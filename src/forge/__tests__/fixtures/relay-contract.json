@@ -1,0 +1,5622 @@
+{
+  "format": 1,
+  "constants": {
+    "surfaces": [
+      "desktop",
+      "cli"
+    ],
+    "sessionStates": [
+      "running",
+      "idle",
+      "ended"
+    ],
+    "baseEventTypes": [
+      "approval-request",
+      "agent-turn",
+      "output",
+      "audit",
+      "status"
+    ],
+    "panelSnapshot": "panel-snapshot",
+    "commandTypes": [
+      "steer",
+      "approve",
+      "reject",
+      "kill"
+    ],
+    "runStatuses": [
+      "PENDING",
+      "RUNNING",
+      "PAUSED",
+      "WAITING_APPROVAL",
+      "COMPLETED",
+      "FAILED",
+      "CANCELLED"
+    ],
+    "limits": {
+      "maxTextLen": 4000,
+      "maxOutputB64Len": 200000,
+      "maxActionIdLen": 200,
+      "maxActionKindLen": 120,
+      "maxLabelLen": 200,
+      "maxCwdLen": 1024,
+      "maxSnapshotAgents": 50,
+      "maxSnapshotRoutines": 50
+    },
+    "snapshot": {
+      "companyNameMax": 120,
+      "agentNameMax": 80,
+      "agentRoleMax": 80,
+      "modelMax": 200,
+      "routineNameMax": 120,
+      "lastOutcomeMax": 40,
+      "runsThisMonthMax": 1000000,
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "agentStatuses": [
+        "idle",
+        "running",
+        "waiting",
+        "error",
+        "paused"
+      ]
+    },
+    "redactionMarker": "«redacted»"
+  },
+  "registration": [
+    {
+      "name": "desktop minimal",
+      "input": {
+        "surface": "desktop"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "desktop"
+      }
+    },
+    {
+      "name": "cli with label and cwd",
+      "input": {
+        "surface": "cli",
+        "label": "laptop",
+        "cwd": "/Users/x/project"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "laptop",
+        "cwd": "/Users/x/project"
+      }
+    },
+    {
+      "name": "label and cwd are trimmed",
+      "input": {
+        "surface": "cli",
+        "label": "  laptop  ",
+        "cwd": "  /tmp/p  "
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "laptop",
+        "cwd": "/tmp/p"
+      }
+    },
+    {
+      "name": "label at max length",
+      "input": {
+        "surface": "desktop",
+        "label": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "desktop",
+        "label": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      }
+    },
+    {
+      "name": "cwd at max length",
+      "input": {
+        "surface": "desktop",
+        "cwd": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "desktop",
+        "cwd": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "name": "surface web is NOT a local session surface",
+      "input": {
+        "surface": "web"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "unknown surface",
+      "input": {
+        "surface": "tablet"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "missing surface",
+      "input": {},
+      "expect": "invalid"
+    },
+    {
+      "name": "blank label",
+      "input": {
+        "surface": "cli",
+        "label": "   "
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "label of 199 chars + one emoji = 200 code points (201 UTF-16 units): valid",
+      "input": {
+        "surface": "cli",
+        "label": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll😀"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll😀"
+      }
+    },
+    {
+      "name": "label of 200 chars + one emoji = 201 code points: invalid",
+      "input": {
+        "surface": "cli",
+        "label": "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll😀"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "label of 100 emoji + 100 chars = 200 code points (300 UTF-16 units, 500 bytes): valid",
+      "input": {
+        "surface": "cli",
+        "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      }
+    },
+    {
+      "name": "NBSP is trimmed",
+      "input": {
+        "surface": "cli",
+        "label": " laptop "
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "laptop"
+      }
+    },
+    {
+      "name": "BOM is trimmed",
+      "input": {
+        "surface": "cli",
+        "label": "﻿laptop"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "laptop"
+      }
+    },
+    {
+      "name": "U+2028 is trimmed",
+      "input": {
+        "surface": "cli",
+        "label": " laptop "
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "laptop"
+      }
+    },
+    {
+      "name": "zero-width space is NOT trimmed",
+      "input": {
+        "surface": "cli",
+        "label": "​laptop"
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli",
+        "label": "​laptop"
+      }
+    },
+    {
+      "name": "null label is invalid (absent is valid)",
+      "input": {
+        "surface": "cli",
+        "label": null
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "unknown fields are stripped",
+      "input": {
+        "surface": "cli",
+        "extra": 1
+      },
+      "expect": "valid",
+      "output": {
+        "surface": "cli"
+      }
+    },
+    {
+      "name": "label over max",
+      "input": {
+        "surface": "cli",
+        "label": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "cwd over max",
+      "input": {
+        "surface": "cli",
+        "cwd": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "expect": "invalid"
+    }
+  ],
+  "sessionEvents": [
+    {
+      "name": "approval-request",
+      "input": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "Run `ls`?"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "Run `ls`?"
+      }
+    },
+    {
+      "name": "approval-request fields are trimmed",
+      "input": {
+        "type": "approval-request",
+        "actionId": " 3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c ",
+        "kind": " shell.exec ",
+        "dialogText": "  Run?  "
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "Run?"
+      }
+    },
+    {
+      "name": "approval-request actionId at max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "kind": "k",
+        "dialogText": "d"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "kind": "k",
+        "dialogText": "d"
+      }
+    },
+    {
+      "name": "approval-request kind at max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "dialogText": "d"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "dialogText": "d"
+      }
+    },
+    {
+      "name": "approval-request dialogText at max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k",
+        "dialogText": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k",
+        "dialogText": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    {
+      "name": "unknown fields are stripped",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k",
+        "dialogText": "d",
+        "foo": 1
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k",
+        "dialogText": "d"
+      }
+    },
+    {
+      "name": "approval-request missing dialogText",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approval-request actionId over max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "kind": "k",
+        "dialogText": "d"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approval-request kind over max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+        "dialogText": "d"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approval-request dialogText over max",
+      "input": {
+        "type": "approval-request",
+        "actionId": "a",
+        "kind": "k",
+        "dialogText": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approval-request blank actionId",
+      "input": {
+        "type": "approval-request",
+        "actionId": "  ",
+        "kind": "k",
+        "dialogText": "d"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "agent-turn",
+      "input": {
+        "type": "agent-turn",
+        "summary": "Fixed the bug."
+      },
+      "expect": "valid",
+      "output": {
+        "type": "agent-turn",
+        "summary": "Fixed the bug."
+      }
+    },
+    {
+      "name": "agent-turn blank summary",
+      "input": {
+        "type": "agent-turn",
+        "summary": ""
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "agent-turn summary over max",
+      "input": {
+        "type": "agent-turn",
+        "summary": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "output",
+      "input": {
+        "type": "output",
+        "textB64": "aGVsbG8K"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "output",
+        "textB64": "aGVsbG8K"
+      }
+    },
+    {
+      "name": "output empty",
+      "input": {
+        "type": "output",
+        "textB64": ""
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "output wrong field name",
+      "input": {
+        "type": "output",
+        "text": "hello"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "audit",
+      "input": {
+        "type": "audit",
+        "summary": "shell.exec approved"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "audit",
+        "summary": "shell.exec approved"
+      }
+    },
+    {
+      "name": "audit blank summary",
+      "input": {
+        "type": "audit",
+        "summary": " "
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "status running",
+      "input": {
+        "type": "status",
+        "state": "running"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "status",
+        "state": "running"
+      }
+    },
+    {
+      "name": "status idle",
+      "input": {
+        "type": "status",
+        "state": "idle"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "status",
+        "state": "idle"
+      }
+    },
+    {
+      "name": "status ended",
+      "input": {
+        "type": "status",
+        "state": "ended"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "status",
+        "state": "ended"
+      }
+    },
+    {
+      "name": "status unknown state",
+      "input": {
+        "type": "status",
+        "state": "paused"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot nullable fields",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "a",
+            "name": "N",
+            "role": "R",
+            "managerId": "boss",
+            "model": null,
+            "effort": null,
+            "status": "waiting",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "a",
+            "name": "N",
+            "role": "R",
+            "managerId": "boss",
+            "model": null,
+            "effort": null,
+            "status": "waiting",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot bad effort",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "a",
+            "name": "N",
+            "role": "R",
+            "managerId": null,
+            "model": null,
+            "effort": "ultra",
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot bad agent status",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "a",
+            "name": "N",
+            "role": "R",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "sleeping",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot negative tokens",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": -1,
+          "outputTokens": 0
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot bad datetime",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "tomorrow",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot nextFireAt with fractional seconds and Z",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00:00.123Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00:00.123Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot nextFireAt with +00:00 offset is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00:00+00:00",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot nextFireAt with +02:00 offset is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T09:00:00+02:00",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot nextFireAt on an impossible date is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-02-30T00:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot company name at 120",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot company name at 121",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent name at 80",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot agent name at 81",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent role at 80",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot agent role at 81",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent model at 200",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot agent model at 201",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot routine name at 120",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot routine name at 121",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot lastOutcome at 40",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "oooooooooooooooooooooooooooooooooooooooo"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "oooooooooooooooooooooooooooooooooooooooo"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot lastOutcome at 41",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "ooooooooooooooooooooooooooooooooooooooooo"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot inputTokens must be an integer",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1.5,
+          "outputTokens": 0
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot outputTokens at the largest safe integer",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 0,
+          "outputTokens": 9007199254740991
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 0,
+          "outputTokens": 9007199254740991
+        }
+      }
+    },
+    {
+      "name": "snapshot outputTokens 9007199254740992 (2^53) is beyond the safe integer range",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 0,
+          "outputTokens": 9007199254740992
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot nextFireAt without seconds is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot nextFireAt on a leap day is valid",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2028-02-29T00:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2028-02-29T00:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot nextFireAt with a lowercase t is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02t07:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot nextFireAt with a lowercase z is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00:00z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot names are trimmed before the length check",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": " nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn ",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot company name of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "   "
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent model of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "  ",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot lastOutcome of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "   "
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot with 50 agents (max)",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_0",
+            "name": "Agent 0",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_2",
+            "name": "Agent 2",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_3",
+            "name": "Agent 3",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_4",
+            "name": "Agent 4",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_5",
+            "name": "Agent 5",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_6",
+            "name": "Agent 6",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_7",
+            "name": "Agent 7",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_8",
+            "name": "Agent 8",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_9",
+            "name": "Agent 9",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_10",
+            "name": "Agent 10",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_11",
+            "name": "Agent 11",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_12",
+            "name": "Agent 12",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_13",
+            "name": "Agent 13",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_14",
+            "name": "Agent 14",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_15",
+            "name": "Agent 15",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_16",
+            "name": "Agent 16",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_17",
+            "name": "Agent 17",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_18",
+            "name": "Agent 18",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_19",
+            "name": "Agent 19",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_20",
+            "name": "Agent 20",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_21",
+            "name": "Agent 21",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_22",
+            "name": "Agent 22",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_23",
+            "name": "Agent 23",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_24",
+            "name": "Agent 24",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_25",
+            "name": "Agent 25",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_26",
+            "name": "Agent 26",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_27",
+            "name": "Agent 27",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_28",
+            "name": "Agent 28",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_29",
+            "name": "Agent 29",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_30",
+            "name": "Agent 30",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_31",
+            "name": "Agent 31",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_32",
+            "name": "Agent 32",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_33",
+            "name": "Agent 33",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_34",
+            "name": "Agent 34",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_35",
+            "name": "Agent 35",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_36",
+            "name": "Agent 36",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_37",
+            "name": "Agent 37",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_38",
+            "name": "Agent 38",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_39",
+            "name": "Agent 39",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_40",
+            "name": "Agent 40",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_41",
+            "name": "Agent 41",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_42",
+            "name": "Agent 42",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_43",
+            "name": "Agent 43",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_44",
+            "name": "Agent 44",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_45",
+            "name": "Agent 45",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_46",
+            "name": "Agent 46",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_47",
+            "name": "Agent 47",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_48",
+            "name": "Agent 48",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_49",
+            "name": "Agent 49",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_0",
+            "name": "Agent 0",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_2",
+            "name": "Agent 2",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_3",
+            "name": "Agent 3",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_4",
+            "name": "Agent 4",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_5",
+            "name": "Agent 5",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_6",
+            "name": "Agent 6",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_7",
+            "name": "Agent 7",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_8",
+            "name": "Agent 8",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_9",
+            "name": "Agent 9",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_10",
+            "name": "Agent 10",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_11",
+            "name": "Agent 11",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_12",
+            "name": "Agent 12",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_13",
+            "name": "Agent 13",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_14",
+            "name": "Agent 14",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_15",
+            "name": "Agent 15",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_16",
+            "name": "Agent 16",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_17",
+            "name": "Agent 17",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_18",
+            "name": "Agent 18",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_19",
+            "name": "Agent 19",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_20",
+            "name": "Agent 20",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_21",
+            "name": "Agent 21",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_22",
+            "name": "Agent 22",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_23",
+            "name": "Agent 23",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_24",
+            "name": "Agent 24",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_25",
+            "name": "Agent 25",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_26",
+            "name": "Agent 26",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_27",
+            "name": "Agent 27",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_28",
+            "name": "Agent 28",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_29",
+            "name": "Agent 29",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_30",
+            "name": "Agent 30",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_31",
+            "name": "Agent 31",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_32",
+            "name": "Agent 32",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_33",
+            "name": "Agent 33",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_34",
+            "name": "Agent 34",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_35",
+            "name": "Agent 35",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_36",
+            "name": "Agent 36",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_37",
+            "name": "Agent 37",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_38",
+            "name": "Agent 38",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_39",
+            "name": "Agent 39",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_40",
+            "name": "Agent 40",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_41",
+            "name": "Agent 41",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_42",
+            "name": "Agent 42",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_43",
+            "name": "Agent 43",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_44",
+            "name": "Agent 44",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_45",
+            "name": "Agent 45",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_46",
+            "name": "Agent 46",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_47",
+            "name": "Agent 47",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_48",
+            "name": "Agent 48",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_49",
+            "name": "Agent 49",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot with 51 agents",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_0",
+            "name": "Agent 0",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_2",
+            "name": "Agent 2",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_3",
+            "name": "Agent 3",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_4",
+            "name": "Agent 4",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_5",
+            "name": "Agent 5",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_6",
+            "name": "Agent 6",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_7",
+            "name": "Agent 7",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_8",
+            "name": "Agent 8",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_9",
+            "name": "Agent 9",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_10",
+            "name": "Agent 10",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_11",
+            "name": "Agent 11",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_12",
+            "name": "Agent 12",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_13",
+            "name": "Agent 13",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_14",
+            "name": "Agent 14",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_15",
+            "name": "Agent 15",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_16",
+            "name": "Agent 16",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_17",
+            "name": "Agent 17",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_18",
+            "name": "Agent 18",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_19",
+            "name": "Agent 19",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_20",
+            "name": "Agent 20",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_21",
+            "name": "Agent 21",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_22",
+            "name": "Agent 22",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_23",
+            "name": "Agent 23",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_24",
+            "name": "Agent 24",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_25",
+            "name": "Agent 25",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_26",
+            "name": "Agent 26",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_27",
+            "name": "Agent 27",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_28",
+            "name": "Agent 28",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_29",
+            "name": "Agent 29",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_30",
+            "name": "Agent 30",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_31",
+            "name": "Agent 31",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_32",
+            "name": "Agent 32",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_33",
+            "name": "Agent 33",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_34",
+            "name": "Agent 34",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_35",
+            "name": "Agent 35",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_36",
+            "name": "Agent 36",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_37",
+            "name": "Agent 37",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_38",
+            "name": "Agent 38",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_39",
+            "name": "Agent 39",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_40",
+            "name": "Agent 40",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_41",
+            "name": "Agent 41",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_42",
+            "name": "Agent 42",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_43",
+            "name": "Agent 43",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_44",
+            "name": "Agent 44",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_45",
+            "name": "Agent 45",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_46",
+            "name": "Agent 46",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_47",
+            "name": "Agent 47",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_48",
+            "name": "Agent 48",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_49",
+            "name": "Agent 49",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          },
+          {
+            "id": "agent_50",
+            "name": "Agent 50",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot with 50 routines (max)",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_0",
+            "name": "Routine 0",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_1",
+            "name": "Routine 1",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_2",
+            "name": "Routine 2",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_3",
+            "name": "Routine 3",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_4",
+            "name": "Routine 4",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_5",
+            "name": "Routine 5",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_6",
+            "name": "Routine 6",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_7",
+            "name": "Routine 7",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_8",
+            "name": "Routine 8",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_9",
+            "name": "Routine 9",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_10",
+            "name": "Routine 10",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_11",
+            "name": "Routine 11",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_12",
+            "name": "Routine 12",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_13",
+            "name": "Routine 13",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_14",
+            "name": "Routine 14",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_15",
+            "name": "Routine 15",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_16",
+            "name": "Routine 16",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_17",
+            "name": "Routine 17",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_18",
+            "name": "Routine 18",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_19",
+            "name": "Routine 19",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_20",
+            "name": "Routine 20",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_21",
+            "name": "Routine 21",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_22",
+            "name": "Routine 22",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_23",
+            "name": "Routine 23",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_24",
+            "name": "Routine 24",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_25",
+            "name": "Routine 25",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_26",
+            "name": "Routine 26",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_27",
+            "name": "Routine 27",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_28",
+            "name": "Routine 28",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_29",
+            "name": "Routine 29",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_30",
+            "name": "Routine 30",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_31",
+            "name": "Routine 31",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_32",
+            "name": "Routine 32",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_33",
+            "name": "Routine 33",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_34",
+            "name": "Routine 34",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_35",
+            "name": "Routine 35",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_36",
+            "name": "Routine 36",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_37",
+            "name": "Routine 37",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_38",
+            "name": "Routine 38",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_39",
+            "name": "Routine 39",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_40",
+            "name": "Routine 40",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_41",
+            "name": "Routine 41",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_42",
+            "name": "Routine 42",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_43",
+            "name": "Routine 43",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_44",
+            "name": "Routine 44",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_45",
+            "name": "Routine 45",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_46",
+            "name": "Routine 46",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_47",
+            "name": "Routine 47",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_48",
+            "name": "Routine 48",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_49",
+            "name": "Routine 49",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_0",
+            "name": "Routine 0",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_1",
+            "name": "Routine 1",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_2",
+            "name": "Routine 2",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_3",
+            "name": "Routine 3",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_4",
+            "name": "Routine 4",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_5",
+            "name": "Routine 5",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_6",
+            "name": "Routine 6",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_7",
+            "name": "Routine 7",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_8",
+            "name": "Routine 8",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_9",
+            "name": "Routine 9",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_10",
+            "name": "Routine 10",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_11",
+            "name": "Routine 11",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_12",
+            "name": "Routine 12",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_13",
+            "name": "Routine 13",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_14",
+            "name": "Routine 14",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_15",
+            "name": "Routine 15",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_16",
+            "name": "Routine 16",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_17",
+            "name": "Routine 17",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_18",
+            "name": "Routine 18",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_19",
+            "name": "Routine 19",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_20",
+            "name": "Routine 20",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_21",
+            "name": "Routine 21",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_22",
+            "name": "Routine 22",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_23",
+            "name": "Routine 23",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_24",
+            "name": "Routine 24",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_25",
+            "name": "Routine 25",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_26",
+            "name": "Routine 26",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_27",
+            "name": "Routine 27",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_28",
+            "name": "Routine 28",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_29",
+            "name": "Routine 29",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_30",
+            "name": "Routine 30",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_31",
+            "name": "Routine 31",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_32",
+            "name": "Routine 32",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_33",
+            "name": "Routine 33",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_34",
+            "name": "Routine 34",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_35",
+            "name": "Routine 35",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_36",
+            "name": "Routine 36",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_37",
+            "name": "Routine 37",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_38",
+            "name": "Routine 38",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_39",
+            "name": "Routine 39",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_40",
+            "name": "Routine 40",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_41",
+            "name": "Routine 41",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_42",
+            "name": "Routine 42",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_43",
+            "name": "Routine 43",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_44",
+            "name": "Routine 44",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_45",
+            "name": "Routine 45",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_46",
+            "name": "Routine 46",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_47",
+            "name": "Routine 47",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_48",
+            "name": "Routine 48",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_49",
+            "name": "Routine 49",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot with 51 routines",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_0",
+            "name": "Routine 0",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_1",
+            "name": "Routine 1",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_2",
+            "name": "Routine 2",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_3",
+            "name": "Routine 3",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_4",
+            "name": "Routine 4",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_5",
+            "name": "Routine 5",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_6",
+            "name": "Routine 6",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_7",
+            "name": "Routine 7",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_8",
+            "name": "Routine 8",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_9",
+            "name": "Routine 9",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_10",
+            "name": "Routine 10",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_11",
+            "name": "Routine 11",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_12",
+            "name": "Routine 12",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_13",
+            "name": "Routine 13",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_14",
+            "name": "Routine 14",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_15",
+            "name": "Routine 15",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_16",
+            "name": "Routine 16",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_17",
+            "name": "Routine 17",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_18",
+            "name": "Routine 18",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_19",
+            "name": "Routine 19",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_20",
+            "name": "Routine 20",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_21",
+            "name": "Routine 21",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_22",
+            "name": "Routine 22",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_23",
+            "name": "Routine 23",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_24",
+            "name": "Routine 24",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_25",
+            "name": "Routine 25",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_26",
+            "name": "Routine 26",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_27",
+            "name": "Routine 27",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_28",
+            "name": "Routine 28",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_29",
+            "name": "Routine 29",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_30",
+            "name": "Routine 30",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_31",
+            "name": "Routine 31",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_32",
+            "name": "Routine 32",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_33",
+            "name": "Routine 33",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_34",
+            "name": "Routine 34",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_35",
+            "name": "Routine 35",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_36",
+            "name": "Routine 36",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_37",
+            "name": "Routine 37",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_38",
+            "name": "Routine 38",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_39",
+            "name": "Routine 39",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_40",
+            "name": "Routine 40",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_41",
+            "name": "Routine 41",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_42",
+            "name": "Routine 42",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_43",
+            "name": "Routine 43",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_44",
+            "name": "Routine 44",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_45",
+            "name": "Routine 45",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_46",
+            "name": "Routine 46",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_47",
+            "name": "Routine 47",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_48",
+            "name": "Routine 48",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_49",
+            "name": "Routine 49",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          },
+          {
+            "id": "routine_50",
+            "name": "Routine 50",
+            "agentId": "agent_0",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot runsThisMonth at max",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 1000000
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 1000000
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot runsThisMonth over max",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 1000001
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot runsThisMonth must be an integer",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 1.5
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "unknown event type",
+      "input": {
+        "type": "typing"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "missing type",
+      "input": {
+        "summary": "x"
+      },
+      "expect": "invalid"
+    }
+  ],
+  "commands": [
+    {
+      "name": "steer",
+      "input": {
+        "type": "steer",
+        "message": "use tabs"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "steer",
+        "message": "use tabs"
+      }
+    },
+    {
+      "name": "steer message is trimmed",
+      "input": {
+        "type": "steer",
+        "message": "  go  "
+      },
+      "expect": "valid",
+      "output": {
+        "type": "steer",
+        "message": "go"
+      }
+    },
+    {
+      "name": "steer blank",
+      "input": {
+        "type": "steer",
+        "message": " "
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "steer over max",
+      "input": {
+        "type": "steer",
+        "message": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "approve",
+      "input": {
+        "type": "approve",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "approve",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      }
+    },
+    {
+      "name": "approve missing actionId",
+      "input": {
+        "type": "approve"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "reject",
+      "input": {
+        "type": "reject",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "reject",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      }
+    },
+    {
+      "name": "reject actionId over max",
+      "input": {
+        "type": "reject",
+        "actionId": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "kill",
+      "input": {
+        "type": "kill"
+      },
+      "expect": "valid",
+      "output": {
+        "type": "kill"
+      }
+    },
+    {
+      "name": "unknown command",
+      "input": {
+        "type": "restart"
+      },
+      "expect": "invalid"
+    }
+  ],
+  "redactText": [
+    {
+      "name": "plain text is untouched",
+      "input": "nothing secret here",
+      "server": "nothing secret here",
+      "client": "nothing secret here"
+    },
+    {
+      "name": "sk- provider key",
+      "input": "key sk-FAKEVECTOR1234567890 end",
+      "server": "key «redacted» end",
+      "client": "key «redacted» end"
+    },
+    {
+      "name": "Bearer token (case-insensitive)",
+      "input": "Authorization: Bearer fakevector.token-value_123",
+      "server": "Authorization: «redacted»",
+      "client": "Authorization: «redacted»"
+    },
+    {
+      "name": "bearer lowercase",
+      "input": "authorization: bearer fakevector.token-value_123",
+      "server": "authorization: «redacted»",
+      "client": "authorization: «redacted»"
+    },
+    {
+      "name": "Bearer followed by a tab",
+      "input": "Bearer\tfakevector.token-value_123",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "BEARER uppercase",
+      "input": "BEARER fakevector.token-value_123",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "sk- with 9 chars after the prefix is below the threshold",
+      "input": "sk-123456789",
+      "server": "sk-123456789",
+      "client": "sk-123456789"
+    },
+    {
+      "name": "sk- with 10 chars after the prefix is redacted",
+      "input": "sk-1234567890",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "sk- embedded inside another word still matches (no boundary)",
+      "input": "task-abcdefghijkl",
+      "server": "ta«redacted»",
+      "client": "ta«redacted»"
+    },
+    {
+      "name": "31 char run is below the opaque threshold",
+      "input": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "server": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "client": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "name": "32 char run is redacted",
+      "input": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "33 chars plus a trailing dot is one run",
+      "input": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "run with - _ . inside counts as one run",
+      "input": "abcdefgh-ijklmnop_qrstuvwx.yz012345",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "a non-ASCII neighbour ends the run (after)",
+      "input": "ccccccccccccccccccccccccccccccccü",
+      "server": "«redacted»ü",
+      "client": "«redacted»ü"
+    },
+    {
+      "name": "a non-ASCII neighbour ends the run (before)",
+      "input": "ücccccccccccccccccccccccccccccccc",
+      "server": "ü«redacted»",
+      "client": "ü«redacted»"
+    },
+    {
+      "name": "several secrets in one string",
+      "input": "sk-FAKEVECTOR1234567890 Bearer fakevector.token-value_123 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "server": "«redacted» «redacted» «redacted»",
+      "client": "«redacted» «redacted» «redacted»"
+    },
+    {
+      "name": "Bearer separated by NBSP",
+      "input": "Bearer fakevector.token-value_123",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "Bearer separated by BOM",
+      "input": "Bearer﻿fakevector.token-value_123",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "Bearer separated by U+0085 is NOT matched",
+      "input": "Bearerfakevector.token-value_123",
+      "server": "Bearerfakevector.token-value_123",
+      "client": "Bearerfakevector.token-value_123"
+    },
+    {
+      "name": "KNOWN GAP: Bearer token with a base64 `+` tail leaks the tail",
+      "input": "Bearer abcdefghij+KLMNOP",
+      "server": "«redacted»+KLMNOP",
+      "client": "«redacted»+KLMNOP"
+    },
+    {
+      "name": "KNOWN GAP: Bearer token with `+` inside the first 10 characters leaks entirely",
+      "input": "Bearer ab+cdefghijklmn",
+      "server": "Bearer ab+cdefghijklmn",
+      "client": "Bearer ab+cdefghijklmn"
+    },
+    {
+      "name": "a UUID is redacted by the general pass (why ids use the structured pass)",
+      "input": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "unicode text is preserved",
+      "input": "Türkçe ığüşöç — 日本語",
+      "server": "Türkçe ığüşöç — 日本語",
+      "client": "Türkçe ığüşöç — 日本語"
+    },
+    {
+      "name": "PROFILES DIFFER: `=` joins the run on the client",
+      "input": "token=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa done",
+      "server": "token=«redacted» done",
+      "client": "«redacted» done"
+    },
+    {
+      "name": "PROFILES DIFFER: standard base64 secret (client redacts, server lets the short segments through)",
+      "input": "key=Zm9vYmFy+Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFy== end",
+      "server": "key=Zm9vYmFy+Zm9vYmFy/Zm9vYmFyZm9vYmFyZm9vYmFy== end",
+      "client": "«redacted» end"
+    },
+    {
+      "name": "PROFILES DIFFER: 40-char run between slashes",
+      "input": "/cccccccccccccccccccccccccccccccccccccccc/",
+      "server": "/«redacted»/",
+      "client": "«redacted»"
+    },
+    {
+      "name": "PROFILES DIFFER: long path without spaces (client redacts, server keeps it readable)",
+      "input": "cwd=/Users/example/Developer/project-name/src/index.ts",
+      "server": "cwd=/Users/example/Developer/project-name/src/index.ts",
+      "client": "«redacted»"
+    }
+  ],
+  "redactStructured": [
+    {
+      "name": "uuid survives (36 chars)",
+      "input": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+      "output": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+    },
+    {
+      "name": "32+ hex id survives",
+      "input": "ffffffffffffffffffffffffffffffffffffffff",
+      "output": "ffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "sk- is still redacted",
+      "input": "sk-FAKEVECTOR1234567890",
+      "output": "«redacted»"
+    },
+    {
+      "name": "Bearer is still redacted",
+      "input": "Bearer aaaaaaaaaaaaaaaaaaaaaaaa",
+      "output": "«redacted»"
+    }
+  ],
+  "redactEvents": [
+    {
+      "name": "approval-request: id/kind keep shape, dialogText redacted",
+      "input": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "export KEY=sk-FAKEVECTOR1234567890 && run"
+      },
+      "output": {
+        "type": "approval-request",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+        "kind": "shell.exec",
+        "dialogText": "export KEY=«redacted» && run"
+      }
+    },
+    {
+      "name": "approval-request: sk- inside actionId is redacted",
+      "input": {
+        "type": "approval-request",
+        "actionId": "sk-FAKEVECTOR1234567890",
+        "kind": "shell.exec",
+        "dialogText": "Run?"
+      },
+      "output": {
+        "type": "approval-request",
+        "actionId": "«redacted»",
+        "kind": "shell.exec",
+        "dialogText": "Run?"
+      }
+    },
+    {
+      "name": "agent-turn",
+      "input": {
+        "type": "agent-turn",
+        "summary": "used Bearer fakevector.token-value_123"
+      },
+      "output": {
+        "type": "agent-turn",
+        "summary": "used «redacted»"
+      }
+    },
+    {
+      "name": "audit",
+      "input": {
+        "type": "audit",
+        "summary": "wrote aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "output": {
+        "type": "audit",
+        "summary": "wrote «redacted»"
+      }
+    },
+    {
+      "name": "status passes through",
+      "input": {
+        "type": "status",
+        "state": "running"
+      },
+      "output": {
+        "type": "status",
+        "state": "running"
+      }
+    },
+    {
+      "name": "output is decoded, redacted, re-encoded",
+      "input": {
+        "type": "output",
+        "textB64": "bGluZTEKc2stRkFLRVZFQ1RPUjEyMzQ1Njc4OTAK"
+      },
+      "output": {
+        "type": "output",
+        "textB64": "bGluZTEKwqtyZWRhY3RlZMK7Cg=="
+      }
+    },
+    {
+      "name": "output with non-ASCII text",
+      "input": {
+        "type": "output",
+        "textB64": "w6dhbMSxxZ/EsXlvciDinJMK"
+      },
+      "output": {
+        "type": "output",
+        "textB64": "w6dhbMSxxZ/EsXlvciDinJMK"
+      }
+    },
+    {
+      "name": "output with invalid UTF-8 bytes decodes lossily to U+FFFD",
+      "input": {
+        "type": "output",
+        "textB64": "//4="
+      },
+      "output": {
+        "type": "output",
+        "textB64": "77+977+9"
+      }
+    },
+    {
+      "name": "KNOWN GAP: panel-snapshot lastOutcome is NOT redacted (free text of at most 40 chars; the daemon is trusted to fill it; nextFireAt is a strict datetime and carries no secret in practice)",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "daily",
+            "agentId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "sk-FAKEVECTOR1234567890"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "daily",
+            "agentId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "sk-FAKEVECTOR1234567890"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot: names redacted, ids structured",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme sk-FAKEVECTOR1234567890"
+        },
+        "agents": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "role": "R",
+            "managerId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "model": "P/sk-FAKEVECTOR1234567890",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 1
+          }
+        ],
+        "routines": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "daily",
+            "agentId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme «redacted»"
+        },
+        "agents": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "«redacted»",
+            "role": "R",
+            "managerId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "model": "P/«redacted»",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 1
+          }
+        ],
+        "routines": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "daily",
+            "agentId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    }
+  ],
+  "redactCommands": [
+    {
+      "name": "steer message redacted",
+      "input": {
+        "type": "steer",
+        "message": "try sk-FAKEVECTOR1234567890"
+      },
+      "output": {
+        "type": "steer",
+        "message": "try «redacted»"
+      }
+    },
+    {
+      "name": "approve actionId keeps uuid",
+      "input": {
+        "type": "approve",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      },
+      "output": {
+        "type": "approve",
+        "actionId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"
+      }
+    },
+    {
+      "name": "reject actionId redacts sk-",
+      "input": {
+        "type": "reject",
+        "actionId": "sk-FAKEVECTOR1234567890"
+      },
+      "output": {
+        "type": "reject",
+        "actionId": "«redacted»"
+      }
+    },
+    {
+      "name": "kill passes through",
+      "input": {
+        "type": "kill"
+      },
+      "output": {
+        "type": "kill"
+      }
+    }
+  ],
+  "includedTypes": [
+    {
+      "name": "panel-snapshot opt-in",
+      "input": "panel-snapshot",
+      "output": [
+        "panel-snapshot"
+      ]
+    },
+    {
+      "name": "comma list with spaces and unknown",
+      "input": " panel-snapshot , bogus ",
+      "output": [
+        "panel-snapshot"
+      ]
+    },
+    {
+      "name": "only unknown",
+      "input": "bogus",
+      "output": []
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "output": []
+    },
+    {
+      "name": "non-string input",
+      "input": 42,
+      "output": []
+    },
+    {
+      "name": "undefined input",
+      "input": null,
+      "output": []
+    }
+  ],
+  "deliverable": [
+    {
+      "name": "approval-request reaches every companion",
+      "eventType": "approval-request",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "agent-turn reaches every companion",
+      "eventType": "agent-turn",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "output reaches every companion",
+      "eventType": "output",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "audit reaches every companion",
+      "eventType": "audit",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "status reaches every companion",
+      "eventType": "status",
+      "included": [],
+      "output": true
+    },
+    {
+      "name": "panel-snapshot withheld without opt-in",
+      "eventType": "panel-snapshot",
+      "included": [],
+      "output": false
+    },
+    {
+      "name": "panel-snapshot delivered with opt-in",
+      "eventType": "panel-snapshot",
+      "included": [
+        "panel-snapshot"
+      ],
+      "output": true
+    },
+    {
+      "name": "unknown type withheld",
+      "eventType": "typing",
+      "included": [],
+      "output": false
+    }
+  ],
+  "daemonSession": [
+    {
+      "name": "nothing stored: register",
+      "stored": null,
+      "response": null,
+      "action": "register"
+    },
+    {
+      "name": "stored session not asked yet: reuse it optimistically, no new registration",
+      "stored": "sess_a",
+      "response": null,
+      "action": "reuse"
+    },
+    {
+      "name": "stored session answers: reuse it",
+      "stored": "sess_a",
+      "response": "ok",
+      "action": "reuse"
+    },
+    {
+      "name": "stored session is gone (404): register and persist the new id",
+      "stored": "sess_a",
+      "response": "404",
+      "action": "register"
+    },
+    {
+      "name": "auth failure keeps the stored session (not a session problem)",
+      "stored": "sess_a",
+      "response": "auth",
+      "action": "retry"
+    },
+    {
+      "name": "transient failure keeps the stored session and backs off",
+      "stored": "sess_a",
+      "response": "transient",
+      "action": "retry"
+    }
+  ]
+}

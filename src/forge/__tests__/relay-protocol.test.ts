@@ -117,10 +117,11 @@ describe("redactControlCommand", () => {
 });
 
 describe("SessionRegistrationSchema", () => {
-  it("accepts all three surfaces (cli/desktop/web)", () => {
-    for (const surface of ["cli", "desktop", "web"] as const) {
+  it("accepts exactly the server's two surfaces (cli/desktop); web is a companion, never a local session", () => {
+    for (const surface of ["cli", "desktop"] as const) {
       expect(SessionRegistrationSchema.safeParse({ surface }).success).toBe(true);
     }
+    expect(SessionRegistrationSchema.safeParse({ surface: "web" }).success).toBe(false);
   });
 
   it("rejects an unknown surface", () => {

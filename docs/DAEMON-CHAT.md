@@ -89,8 +89,25 @@ The phone never connects to the daemon directly. With `braavo daemon run --relay
 LaunchAgent installed with `--relay`), the daemon registers **one relay session** with the
 existing cloud relay. The relay protocol is unchanged, so no platform deploy is needed.
 
-- Registration: `{ surface: "cli", label: "Braavo chat · <hostname>" }`. A mobile client
+- Registration: `{ surface: "cli", label: "Braavo chat · <hostname>" }`. `surface` is exactly
+  `desktop` or `cli` (the relay rejects anything else, `web` included). A mobile client
   recognises a daemon chat session by the label prefix `Braavo chat`.
+- **Session reuse (BRA-095):** the daemon keeps its relay session id and the last delivered phone
+  command in `relay-session.json` next to its state (owner-only, tied to the API it registered with).
+  After a **crash or kill -9** (for example a LaunchAgent restart) it resumes that session instead of
+  registering a new one, and asks the relay only for commands after the saved one, so handled
+  commands (`/run`, `/pause`, steers) never run twice. A **clean stop** (`SIGTERM`/`SIGINT`, also
+  `braavo daemon stop` then `start`) posts `status: ended` and forgets the id: the next start registers
+  a new session. This keeps the relay's 50 sessions per account from filling up with orphans.
+  - If the relay no longer knows the session (`404`: relay restart or eviction) or has ended it (`done`,
+    e.g. after a phone `kill`), the daemon registers a new session, stores it, re-subscribes and sends a
+    fresh panel snapshot. At most one registration per 30 s; a failed registration retries after 30 s,
+    doubling up to 300 s.
+  - Auth errors (401/403 that a token refresh does not fix) keep the session: the daemon re-subscribes
+    after 30 s, doubling up to 300 s, and never registers for them. Transient failures (timeouts, 5xx)
+    are retried by the stream itself.
+  - The decision table is the `daemonSession` section of the shared contract vectors (`@braavo/core`
+    `vectors/relay-contract.json`; the CLI keeps a copy under `src/forge/__tests__/fixtures/`).
 - Phone → daemon: `steer { message }` (≤ 4000 chars) is one user turn in the session's
   current conversation (`source: "relay"`). Commands typed as the whole message:
   - `/new` starts a new conversation;
@@ -100,7 +117,8 @@ existing cloud relay. The relay protocol is unchanged, so no platform deploy is 
   - `/findings [role]` shows the latest findings memory;
   - `/run <routine name>` runs a routine now;
   - `/pause <agent>` and `/resume <agent>` change an agent's state (name, role or id).
-- `kill` aborts the in-flight turn (the daemon keeps running). `approve`/`reject` are no-ops.
+- `kill` aborts the in-flight turn (the daemon keeps running; the relay ends the session, so the daemon
+  registers a fresh one right after). `approve`/`reject` are no-ops.
 - Daemon → phone, per turn:
   1. `status { state: "running" }`.
   2. `output { textB64 }`: base64 UTF-8 chunks of the answer as it streams (batched

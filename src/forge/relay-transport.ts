@@ -28,7 +28,7 @@ import { t } from "./locale";
  */
 import { apiFetch, ApiError, AuthenticationProtocolError, AuthenticationPersistenceError, SessionChangedError, captureSession, isCurrentSession } from "./client";
 import { isConfigOwnerCurrent, UntrustedHostError, type Config } from "./config";
-import type { RelayTransport } from "./relay-bridge";
+import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
 import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
@@ -170,14 +170,18 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
         });
     },
 
-    subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void) {
+    subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, subscribeOptions: SubscribeOptions = {}) {
+      const { onGone, onSeq } = subscribeOptions;
       const controller = new AbortController();
       const owner = captureSession(cfg);
       let stopped = false;
+      // Why the SERVER ended this stream for good (never set by the caller's own unsubscribe): a 404
+      // (session unknown/expired) or the `done` marker. The bridge may then register a new session.
+      let gone: SessionGone | null = null;
       const active = () => !stopped && isCurrentSession(cfg, owner) && isConfigOwnerCurrent(cfg);
 
       void (async () => {
-        let lastSeq = 0;
+        let lastSeq = Number.isSafeInteger(subscribeOptions.afterSeq) && (subscribeOptions.afterSeq as number) > 0 ? (subscribeOptions.afterSeq as number) : 0;
         let retryDelay = RECONNECT_INITIAL_MS;
         while (active()) {
           const connection = new AbortController();
@@ -192,7 +196,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
             });
             if (!active()) break;
             const body = res?.body;
-            if (!body || typeof body.getReader !== "function") { stopped = true; break; }
+            if (!body || typeof body.getReader !== "function") { stopped = true; gone = "transient"; break; }
             reader = body.getReader();
             const decoder = new TextDecoder();
             let buffer = "";
@@ -207,6 +211,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
                 if (block.length > MAX_SSE_BUFFER) continue;
                 if (block.split("\n").some(line => line.startsWith("event:") && line.slice(6).trim() === "done")) {
                   stopped = true;
+                  gone = "done";
                   break;
                 }
                 const frame = parseCommandFrame(block, sessionId);
@@ -214,12 +219,23 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
                 // Record delivery before the callback: it may throw after
                 // taking effect, which must not cause that command to replay.
                 lastSeq = frame.seq;
+                try { onSeq?.(frame.seq); } catch { /* persistence must never break delivery */ }
                 retryDelay = RECONNECT_INITIAL_MS;
                 try { onCmd(frame.command); } catch { /* isolate local callbacks */ }
               }
             }
           } catch (error) {
-            if (!retryable(error)) stopped = true;
+            if (!retryable(error)) {
+              stopped = true;
+              // Tell the bridge WHY the server side ended for good, so a daemon never goes silently deaf:
+              // 404 = session gone; auth problems and other refusals keep the session and re-subscribe later.
+              // A changed local session/host (logout, account switch, untrusted host) stays a deliberate stop.
+              if (error instanceof SessionChangedError || error instanceof UntrustedHostError) { /* deliberate stop */ }
+              else if (error instanceof ApiError && error.status === 404) gone = "404";
+              else if (error instanceof AuthenticationProtocolError || error instanceof AuthenticationPersistenceError
+                || (error instanceof ApiError && (error.status === 401 || error.status === 403))) gone = "auth";
+              else gone = "transient"; // 400/409/410… and anything else non-retryable
+            }
           } finally {
             controller.signal.removeEventListener("abort", abortConnection);
             connection.abort();
@@ -229,6 +245,9 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
           if (!active()) break;
           await waitForReconnect(retryDelay, controller.signal);
           retryDelay = Math.min(RECONNECT_MAX_MS, retryDelay * 2);
+        }
+        if (gone && !controller.signal.aborted) {
+          try { onGone?.(gone); } catch { /* a recovery hook must never break the transport */ }
         }
       })();
 
