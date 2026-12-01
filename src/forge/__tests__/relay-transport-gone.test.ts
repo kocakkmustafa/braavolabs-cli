@@ -30,6 +30,23 @@ describe("subscribeCommands tells the bridge when the SERVER ended the stream (B
     }
   });
 
+  it("other refusals (400/409) → onGone('transient'); auth-protocol errors → 'auth'; a changed local session stays a silent stop", async () => {
+    for (const [status, why] of [[400, "transient"], [409, "transient"]] as const) {
+      const fetchImpl = vi.fn(async () => resp(status, { error: "no" }));
+      const onGone = vi.fn();
+      createRelayTransport({ cfg: baseCfg(), fetchImpl }).subscribeCommands("sess_1", () => {}, { onGone });
+      await vi.waitFor(() => expect(onGone).toHaveBeenCalledWith(why));
+    }
+    const { AuthenticationProtocolError, SessionChangedError } = await import("../client");
+    for (const [error, why] of [[new AuthenticationProtocolError(401, "bad refresh"), "auth"], [new SessionChangedError(), null]] as const) {
+      const fetchImpl = vi.fn(async () => { throw error; });
+      const onGone = vi.fn();
+      createRelayTransport({ cfg: baseCfg(), fetchImpl }).subscribeCommands("sess_1", () => {}, { onGone });
+      await new Promise(r => setTimeout(r, 30));
+      if (why) expect(onGone).toHaveBeenCalledWith(why); else expect(onGone).not.toHaveBeenCalled();
+    }
+  });
+
   it("the `done` marker → onGone('done')", async () => {
     const fetchImpl = vi.fn(async () => ({ ...resp(200, {}), body: bodyOf(["event: done\ndata: {}\n\n"]) }));
     const onGone = vi.fn();

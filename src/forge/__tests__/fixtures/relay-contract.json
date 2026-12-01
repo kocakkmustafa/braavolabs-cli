@@ -43,6 +43,29 @@
       "maxSnapshotAgents": 50,
       "maxSnapshotRoutines": 50
     },
+    "snapshot": {
+      "companyNameMax": 120,
+      "agentNameMax": 80,
+      "agentRoleMax": 80,
+      "modelMax": 200,
+      "routineNameMax": 120,
+      "lastOutcomeMax": 40,
+      "runsThisMonthMax": 1000000,
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "agentStatuses": [
+        "idle",
+        "running",
+        "waiting",
+        "error",
+        "paused"
+      ]
+    },
     "redactionMarker": "«redacted»"
   },
   "registration": [
@@ -781,6 +804,1226 @@
             "agentId": "a",
             "nextFireAt": "tomorrow",
             "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot nextFireAt with fractional seconds and Z",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00:00.123Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00:00.123Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "panel-snapshot nextFireAt with +00:00 offset is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00:00+00:00",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot nextFireAt with +02:00 offset is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T09:00:00+02:00",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "panel-snapshot nextFireAt on an impossible date is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-02-30T00:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot company name at 120",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot company name at 121",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent name at 80",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot agent name at 81",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent role at 80",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot agent role at 81",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent model at 200",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot agent model at 201",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot routine name at 120",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot routine name at 121",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot lastOutcome at 40",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "oooooooooooooooooooooooooooooooooooooooo"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "oooooooooooooooooooooooooooooooooooooooo"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot lastOutcome at 41",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "ooooooooooooooooooooooooooooooooooooooooo"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot inputTokens must be an integer",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1.5,
+          "outputTokens": 0
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot outputTokens at the largest safe integer",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 0,
+          "outputTokens": 9007199254740991
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 0,
+          "outputTokens": 9007199254740991
+        }
+      }
+    },
+    {
+      "name": "snapshot outputTokens 9007199254740992 (2^53) is beyond the safe integer range",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 0,
+          "outputTokens": 9007199254740992
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot nextFireAt without seconds is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot nextFireAt on a leap day is valid",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2028-02-29T00:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2028-02-29T00:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot nextFireAt with a lowercase t or z is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02t07:00:00z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot names are trimmed before the length check",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": " nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn ",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "valid",
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "role": "Engineer",
+            "managerId": null,
+            "model": null,
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    },
+    {
+      "name": "snapshot company name of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "   "
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot agent model of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Agent 1",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "  ",
+            "effort": null,
+            "status": "idle",
+            "runsThisMonth": 0
+          }
+        ],
+        "routines": [
+          {
+            "id": "routine_1",
+            "name": "Daily digest",
+            "agentId": "agent_1",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "ok"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot lastOutcome of only spaces is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": null,
+            "lastOutcome": "   "
           }
         ],
         "month": {
@@ -3855,6 +5098,36 @@
       "client": "«redacted» «redacted» «redacted»"
     },
     {
+      "name": "Bearer separated by NBSP",
+      "input": "Bearer fakevector.token-value_123",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "Bearer separated by BOM",
+      "input": "Bearer﻿fakevector.token-value_123",
+      "server": "«redacted»",
+      "client": "«redacted»"
+    },
+    {
+      "name": "Bearer separated by U+0085 is NOT matched",
+      "input": "Bearerfakevector.token-value_123",
+      "server": "Bearerfakevector.token-value_123",
+      "client": "Bearerfakevector.token-value_123"
+    },
+    {
+      "name": "KNOWN GAP: Bearer token with a base64 `+` tail leaks the tail",
+      "input": "Bearer abcdefghij+KLMNOP",
+      "server": "«redacted»+KLMNOP",
+      "client": "«redacted»+KLMNOP"
+    },
+    {
+      "name": "KNOWN GAP: Bearer token with `+` inside the first 10 characters leaks entirely",
+      "input": "Bearer ab+cdefghijklmn",
+      "server": "Bearer ab+cdefghijklmn",
+      "client": "Bearer ab+cdefghijklmn"
+    },
+    {
       "name": "a UUID is redacted by the general pass (why ids use the structured pass)",
       "input": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
       "server": "«redacted»",
@@ -4008,6 +5281,71 @@
       "output": {
         "type": "output",
         "textB64": "77+977+9"
+      }
+    },
+    {
+      "name": "KNOWN GAP: panel-snapshot lastOutcome and nextFireAt are NOT redacted (free text of at most 40 chars; the daemon is trusted to fill it)",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "daily",
+            "agentId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "sk-FAKEVECTOR1234567890"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "output": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "name": "daily",
+            "agentId": "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c",
+            "nextFireAt": "2026-12-02T07:00:00Z",
+            "lastOutcome": "sk-FAKEVECTOR1234567890"
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
       }
     },
     {

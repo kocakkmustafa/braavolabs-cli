@@ -196,7 +196,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
             });
             if (!active()) break;
             const body = res?.body;
-            if (!body || typeof body.getReader !== "function") { stopped = true; break; }
+            if (!body || typeof body.getReader !== "function") { stopped = true; gone = "transient"; break; }
             reader = body.getReader();
             const decoder = new TextDecoder();
             let buffer = "";
@@ -227,8 +227,14 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
           } catch (error) {
             if (!retryable(error)) {
               stopped = true;
-              if (error instanceof ApiError && error.status === 404) gone = "404";
-              else if (error instanceof ApiError && (error.status === 401 || error.status === 403)) gone = "auth";
+              // Tell the bridge WHY the server side ended for good, so a daemon never goes silently deaf:
+              // 404 = session gone; auth problems and other refusals keep the session and re-subscribe later.
+              // A changed local session/host (logout, account switch, untrusted host) stays a deliberate stop.
+              if (error instanceof SessionChangedError || error instanceof UntrustedHostError) { /* deliberate stop */ }
+              else if (error instanceof ApiError && error.status === 404) gone = "404";
+              else if (error instanceof AuthenticationProtocolError || error instanceof AuthenticationPersistenceError
+                || (error instanceof ApiError && (error.status === 401 || error.status === 403))) gone = "auth";
+              else gone = "transient"; // 400/409/410… and anything else non-retryable
             }
           } finally {
             controller.signal.removeEventListener("abort", abortConnection);

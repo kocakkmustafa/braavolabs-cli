@@ -69,9 +69,10 @@ export interface RelayTransport {
 /**
  * Why the SERVER stopped serving a command stream for good: `404` (session unknown/expired — relay
  * restart or eviction), `done` (the session ended server-side, e.g. after a phone `kill`) or `auth`
- * (401/403 that the transparent refresh could not fix). Never raised for the caller's own unsubscribe.
+ * (401/403 that the transparent refresh could not fix), or `transient` (any other refusal that is not worth
+ * a new session). The last two keep the session. Never raised for the caller's own unsubscribe.
  */
-export type SessionGone = "404" | "done" | "auth";
+export type SessionGone = "404" | "done" | "auth" | "transient";
 
 export interface SubscribeOptions {
   /** The stream is over for good (see SessionGone). */
@@ -148,6 +149,9 @@ export class RelayBridge {
   private lastRegisteredAt = 0;
   private commandSeq = 0;
   private authDelayS = 0;
+  private attachedAt = 0;
+  /** Backoff for sessions the server keeps ending right after they were registered (a `done` storm). */
+  private rapidGoneS = 0;
 
   constructor(transport: RelayTransport, handlers: BridgeHandlers, private options: RelayBridgeOptions = {}) {
     this.transport = transport;
@@ -214,6 +218,7 @@ export class RelayBridge {
 
   private attach(sessionId: string, generation: number): void {
     const current = () => generation === this.generation && this.sessionId === sessionId;
+    this.attachedAt = Date.now();
     this.unsubscribe = this.transport.subscribeCommands(
       sessionId,
       (raw) => { if (current()) this.dispatch(raw); },
@@ -249,11 +254,15 @@ export class RelayBridge {
   private handleGone(sessionId: string, generation: number, why: SessionGone): void {
     if (!this.options.recover) return;
     if (generation !== this.generation || this.sessionId !== sessionId) return;
-    const action = decideRelaySession(sessionId, why === "auth" ? "auth" : "404");
+    const action = decideRelaySession(sessionId, why === "404" || why === "done" ? "404" : why);
     if (action === "register") {
+      // A session that was ended within 2 minutes of its registration counts as a storm: back off 30 → 60 → … → 300 s.
+      const lived = Date.now() - this.lastRegisteredAt;
+      this.rapidGoneS = lived < 120_000 ? Math.min(Math.max(RECOVER_BACKOFF_FIRST_S, this.rapidGoneS * 2), RECOVER_BACKOFF_MAX_S) : 0;
       void this.recover(generation, 0);
     } else if (action === "retry" && !this.timer) {
-      // Keep the session, ask again later (never register for an auth problem).
+      // Keep the session, ask again later (never register for an auth problem or a transient refusal).
+      if (Date.now() - this.attachedAt > 300_000) this.authDelayS = 0; // the stream was healthy for a while
       this.authDelayS = Math.min(this.authDelayS > 0 ? this.authDelayS * 2 : RECOVER_BACKOFF_FIRST_S, RECOVER_BACKOFF_MAX_S);
       this.schedule(this.authDelayS * 1000, () => {
         if (generation === this.generation && this.sessionId === sessionId) this.attach(sessionId, generation);
@@ -267,7 +276,7 @@ export class RelayBridge {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionId = null; // events posted meanwhile are dropped (best-effort mirror), not sent to a dead session
-    const gapMs = MIN_REGISTER_GAP_MS - (Date.now() - this.lastRegisteredAt);
+    const gapMs = Math.max(MIN_REGISTER_GAP_MS, this.rapidGoneS * 1000) - (Date.now() - this.lastRegisteredAt);
     if (gapMs > 0) { this.scheduleRecover(generation, gapMs, previousDelayS); return; }
     try {
       const { sessionId } = await this.transport.register(this.lastReg);

@@ -207,21 +207,54 @@ describe("RelayBridge: auth failures keep the session (decision table: auth → 
 });
 
 describe("RelayBridge: bounded, non-stormy recovery", () => {
-  it("never registers twice within 30 s, even if every fresh session is ended at once", async () => {
+  it("a `done` storm backs off 30 → 60 → 120 s; a healthy session resets it", async () => {
     const r = fakeRelay();
     const bridge = daemon(r);
     await bridge.start(REG); // t=0 register #1
-    r.gone("done");
+    for (const [i, wait] of [[2, 30], [3, 60], [4, 120]] as const) {
+      r.gone("done");
+      await tick(wait * 1000 - 1);
+      expect(r.registers).toHaveLength(i - 1);
+      await tick(1);
+      expect(r.registers).toHaveLength(i);
+    }
+    await tick(5 * 60_000); // the session lives well past the 2-minute storm window
+    r.gone("done"); // e.g. a phone kill: replaced at once
+    await tick();
+    expect(r.registers).toHaveLength(5);
+    r.gone("done"); // ended again right away: the storm counter starts over at 30 s
     await tick(29_999);
-    expect(r.registers).toHaveLength(1);
-    await tick(1); // t=30 s: register #2
-    expect(r.registers).toHaveLength(2);
-    r.gone("done");
-    await tick(29_999);
-    expect(r.registers).toHaveLength(2);
+    expect(r.registers).toHaveLength(5);
     await tick(1);
-    expect(r.registers).toHaveLength(3);
-    expect(r.registers[2] - r.registers[1]).toBeGreaterThanOrEqual(30_000);
+    expect(r.registers).toHaveLength(6);
+  });
+
+  it("any non-404 refusal (`transient`) keeps the session and re-subscribes, never registers", async () => {
+    const r = fakeRelay();
+    const bridge = daemon(r);
+    await bridge.start(REG, { resumeSessionId: "sess_old", resumeAfterSeq: 2 });
+    r.gone("transient");
+    await tick(30_000);
+    expect(r.subs).toHaveLength(2);
+    expect(r.subs[1]).toMatchObject({ id: "sess_old", opts: { afterSeq: 2 } });
+    expect(r.registers).toHaveLength(0);
+  });
+
+  it("the auth backoff starts over after the stream stayed healthy for 5 minutes", async () => {
+    const r = fakeRelay();
+    const bridge = daemon(r);
+    await bridge.start(REG, { resumeSessionId: "sess_old" });
+    r.gone("auth");
+    await tick(30_000); // re-subscribed (attempt 1)
+    r.gone("auth");
+    await tick(60_000); // re-subscribed (attempt 2): delay is now 60 s
+    expect(r.subs).toHaveLength(3);
+    await tick(6 * 60_000); // healthy, but silent
+    r.gone("auth");
+    await tick(29_999);
+    expect(r.subs).toHaveLength(3);
+    await tick(1); // back to 30 s, not 120 s
+    expect(r.subs).toHaveLength(4);
   });
 
   it("a failed registration retries after 30, 60, 120, 240, then every 300 s", async () => {
