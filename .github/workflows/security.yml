@@ -61,8 +61,12 @@ jobs:
           osv-scanner scan source -r --format table . | tee osv-report.txt
           status=${PIPESTATUS[0]}
           { echo '### OSV scan'; echo '```'; cat osv-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$status" -ne 0 ] && [ "$OSV_BLOCKING" = "true" ]; then exit "$status"; fi
-          exit 0
+          # Exit 1 = vulnerabilities found (non-blocking while OSV_BLOCKING=false).
+          # Any other non-zero code (127 general error, 128 no packages) means the
+          # scan did not complete and always fails the job.
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if [ "$status" -eq 1 ] && [ "$OSV_BLOCKING" != "true" ]; then exit 0; fi
+          exit "$status"
 
   sbom:
     name: SBOM generate and scan
@@ -93,5 +97,9 @@ jobs:
           osv-scanner scan source --sbom sbom.spdx.json --format table | tee sbom-report.txt
           status=${PIPESTATUS[0]}
           { echo '### SBOM scan'; echo '```'; cat sbom-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$status" -ne 0 ] && [ "$OSV_BLOCKING" = "true" ]; then exit "$status"; fi
-          exit 0
+          # Exit 1 = vulnerabilities found (non-blocking while OSV_BLOCKING=false).
+          # Any other non-zero code (127 general error, 128 no packages) means the
+          # scan did not complete and always fails the job.
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if [ "$status" -eq 1 ] && [ "$OSV_BLOCKING" != "true" ]; then exit 0; fi
+          exit "$status"
