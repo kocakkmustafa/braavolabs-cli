@@ -39,8 +39,30 @@ jobs:
           sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
       # .gitleaks-baseline.json lists already-triaged historical findings
       # (redacted, no secret values). Anything not in it fails the job.
-      - name: Scan all history
-        run: gitleaks git --no-banner --redact --baseline-path .gitleaks-baseline.json --exit-code 1 .
+      # Push/PR runs scan only the history reachable from the ref under test
+      # (HEAD), so a finding on some other branch cannot break this one. The
+      # all-refs sweep lives in the scheduled job below.
+      - name: Scan this ref's full history
+        run: gitleaks git --no-banner --redact --baseline-path .gitleaks-baseline.json --log-opts="HEAD" --exit-code 1 .
+
+  secrets-all-refs:
+    name: Secret scan (all branches and tags)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+      - name: Scan every branch and tag
+        run: gitleaks git --no-banner --redact --baseline-path .gitleaks-baseline.json --log-opts="--all" --exit-code 1 .
 
   dependencies:
     name: Dependency scan (OSV)
