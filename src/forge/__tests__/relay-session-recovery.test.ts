@@ -240,6 +240,22 @@ describe("RelayBridge: bounded, non-stormy recovery", () => {
     expect(r.registers).toHaveLength(0);
   });
 
+  it("a pending re-subscribe is dropped when the session is replaced meanwhile (a stale timer must not block the next retry)", async () => {
+    const r = fakeRelay();
+    const bridge = daemon(r);
+    await bridge.start(REG, { resumeSessionId: "sess_old" });
+    r.gone("auth"); // re-subscribe timer armed (30 s)
+    r.failPostsWith(new ApiError(404, "Session not found"));
+    await bridge.emitAgentTurn("x"); // a 404 on post: the session is replaced at once
+    r.failPostsWith(null);
+    await tick();
+    expect(bridge.getSessionId()).toBe("sess_1");
+    r.gone("auth"); // the NEW session hits an auth problem: its retry must be scheduled, not skipped
+    await tick(30_000);
+    expect(r.subs.filter(s => s.id === "sess_1")).toHaveLength(2);
+    expect(r.subs.filter(s => s.id === "sess_old")).toHaveLength(1); // the obsolete timer never re-subscribed the old session
+  });
+
   it("the auth backoff starts over after the stream stayed healthy for 5 minutes", async () => {
     const r = fakeRelay();
     const bridge = daemon(r);

@@ -273,6 +273,7 @@ export class RelayBridge {
   private async recover(generation: number, previousDelayS: number): Promise<void> {
     if (generation !== this.generation || this.recovering || !this.lastReg) return;
     this.recovering = true;
+    this.clearTimer(); // a pending re-subscribe for the old session is obsolete (and must not block the next retry)
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionId = null; // events posted meanwhile are dropped (best-effort mirror), not sent to a dead session
