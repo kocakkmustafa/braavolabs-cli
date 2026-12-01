@@ -63,29 +63,49 @@ export interface RelayTransport {
    * of whatever the transport already checked; a fake test transport can
    * push anything). Returns an unsubscribe function.
    */
-  subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, onGone?: (why: SessionGone) => void): () => void;
+  subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, options?: SubscribeOptions): () => void;
 }
 
 /**
- * The server stopped serving this session on its own: `404` (unknown/expired — server restart or
- * eviction) or `done` (the session ended server-side, e.g. after a phone `kill`). Never raised for
- * the caller's own unsubscribe.
+ * Why the SERVER stopped serving a command stream for good: `404` (session unknown/expired — relay
+ * restart or eviction), `done` (the session ended server-side, e.g. after a phone `kill`) or `auth`
+ * (401/403 that the transparent refresh could not fix). Never raised for the caller's own unsubscribe.
  */
-export type SessionGone = "404" | "done";
+export type SessionGone = "404" | "done" | "auth";
+
+export interface SubscribeOptions {
+  /** The stream is over for good (see SessionGone). */
+  onGone?: (why: SessionGone) => void;
+  /**
+   * Resume cursor: only commands with a higher `seq` are delivered. Without it the relay replays its
+   * whole buffer (≤ 250 commands, 1 h) — a resumed session must not re-run commands it already handled.
+   */
+  afterSeq?: number;
+  /** The highest delivered command `seq`, recorded BEFORE the command handler runs (at-most-once). */
+  onSeq?: (seq: number) => void;
+}
 
 export interface RelayBridgeOptions {
   onOutputDropped?: () => void;
   /**
    * Long-running daemon mode (BRA-095): keep one relay session alive. When the server forgets or ends
-   * the session the bridge registers a new one (bounded backoff, 30 s → ×2 → 300 s). Off for
-   * `spawn --bridge`, where a server-ended session means the bridged child is over.
+   * the session the bridge registers a new one (at most one registration per 30 s; failed attempts back
+   * off 30 s → ×2 → 300 s); auth failures keep the session and re-subscribe with the same backoff. Off
+   * for `spawn --bridge`, where a server-ended session means the bridged child is over.
    */
   recover?: boolean;
   /** The current session id after every (re-)registration, `null` after stop(). The daemon persists it. */
   onSessionId?: (id: string | null) => void;
+  /** The highest command `seq` delivered for the current session, so a resume can skip handled commands. */
+  onCommandSeq?: (sessionId: string, seq: number) => void;
   /** After every (re-)registration or resume, e.g. to push a fresh panel snapshot to the phone. */
   onRegistered?: () => void;
 }
+
+/** Minimum time between two registrations in `recover` mode: a relay that keeps ending fresh sessions cannot cause a storm. */
+const MIN_REGISTER_GAP_MS = 30_000;
+const RECOVER_BACKOFF_FIRST_S = 30;
+const RECOVER_BACKOFF_MAX_S = 300;
 
 // ── injected local handlers ─────────────────────────────────────────────
 
@@ -122,8 +142,12 @@ export class RelayBridge {
   private outputLossNotified = false;
   private droppedOutput = 0;
   private lastReg: SessionRegistration | null = null;
+  /** True only while a recovery of the CURRENT generation is running or scheduled; start()/stop() reset it. */
   private recovering = false;
-  private recoverTimer: ReturnType<typeof setTimeout> | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private lastRegisteredAt = 0;
+  private commandSeq = 0;
+  private authDelayS = 0;
 
   constructor(transport: RelayTransport, handlers: BridgeHandlers, private options: RelayBridgeOptions = {}) {
     this.transport = transport;
@@ -137,23 +161,30 @@ export class RelayBridge {
 
   /**
    * Register with the relay and start listening for inbound commands. With `resumeSessionId` (the id the
-   * daemon persisted) no new session is registered: the stored one is subscribed again, and if the server
-   * no longer knows it the `recover` path registers a fresh one (BRA-095).
+   * daemon persisted) no new session is registered: the stored one is subscribed again after
+   * `resumeAfterSeq`, and if the server no longer knows it the `recover` path registers a fresh one (BRA-095).
    */
-  async start(reg: SessionRegistration, startOptions: { resumeSessionId?: string | null } = {}): Promise<{ sessionId: string; resumed: boolean }> {
+  async start(reg: SessionRegistration, startOptions: { resumeSessionId?: string | null; resumeAfterSeq?: number } = {}): Promise<{ sessionId: string; resumed: boolean }> {
     const generation = ++this.generation;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionId = null;
     this.lastReg = reg;
-    this.clearRecoverTimer();
-    const resumed = !!startOptions.resumeSessionId && decideRelaySession(startOptions.resumeSessionId, null) === "reuse";
+    this.recovering = false;
+    this.clearTimer();
+    const stored = startOptions.resumeSessionId ?? null;
+    const resumed = decideRelaySession(stored, null) === "reuse";
     let sessionId: string;
     if (resumed) {
-      sessionId = startOptions.resumeSessionId as string;
+      sessionId = stored as string;
+      this.commandSeq = Math.max(0, Math.floor(startOptions.resumeAfterSeq ?? 0));
     } else {
       ({ sessionId } = await this.transport.register(reg));
-      if (generation === this.generation) this.options.onSessionId?.(sessionId);
+      if (generation === this.generation) {
+        this.lastRegisteredAt = Date.now();
+        this.commandSeq = 0;
+        this.options.onSessionId?.(sessionId);
+      }
     }
     if (generation !== this.generation) {
       // The child may exit while registration is in flight. Mirror its end
@@ -170,8 +201,8 @@ export class RelayBridge {
   /** Stop command delivery immediately, then mirror the captured session's end. */
   async stop(): Promise<void> {
     ++this.generation; // Also cancels a registration that has not returned yet.
-    this.clearRecoverTimer();
     this.recovering = false;
+    this.clearTimer();
     const sessionId = this.sessionId;
     this.sessionId = null;
     this.unsubscribe?.();
@@ -182,10 +213,20 @@ export class RelayBridge {
   }
 
   private attach(sessionId: string, generation: number): void {
+    const current = () => generation === this.generation && this.sessionId === sessionId;
     this.unsubscribe = this.transport.subscribeCommands(
       sessionId,
-      (raw) => { if (generation === this.generation && this.sessionId === sessionId) this.dispatch(raw); },
-      () => this.handleGone(sessionId, generation),
+      (raw) => { if (current()) this.dispatch(raw); },
+      {
+        afterSeq: this.commandSeq,
+        onSeq: (seq) => {
+          if (!current()) return;
+          this.commandSeq = seq;
+          this.authDelayS = 0; // the stream works again
+          try { this.options.onCommandSeq?.(sessionId, seq); } catch { /* persistence must never break delivery */ }
+        },
+        onGone: (why) => this.handleGone(sessionId, generation, why),
+      },
     );
   }
 
@@ -193,41 +234,65 @@ export class RelayBridge {
     try { this.options.onRegistered?.(); } catch { /* a hook must never break the bridge */ }
   }
 
-  private clearRecoverTimer(): void {
-    if (this.recoverTimer) clearTimeout(this.recoverTimer);
-    this.recoverTimer = null;
+  private clearTimer(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
   }
 
-  /** The server stopped serving `sessionId`: in daemon mode register a new session (BRA-095). */
-  private handleGone(sessionId: string, generation: number): void {
+  private schedule(delayMs: number, run: () => void): void {
+    this.clearTimer();
+    this.timer = setTimeout(() => { this.timer = null; run(); }, delayMs);
+    this.timer.unref?.();
+  }
+
+  /** The server stopped serving `sessionId` (BRA-095): in daemon mode follow the shared decision table. */
+  private handleGone(sessionId: string, generation: number, why: SessionGone): void {
     if (!this.options.recover) return;
     if (generation !== this.generation || this.sessionId !== sessionId) return;
-    void this.recover(generation, 0);
+    const action = decideRelaySession(sessionId, why === "auth" ? "auth" : "404");
+    if (action === "register") {
+      void this.recover(generation, 0);
+    } else if (action === "retry" && !this.timer) {
+      // Keep the session, ask again later (never register for an auth problem).
+      this.authDelayS = Math.min(this.authDelayS > 0 ? this.authDelayS * 2 : RECOVER_BACKOFF_FIRST_S, RECOVER_BACKOFF_MAX_S);
+      this.schedule(this.authDelayS * 1000, () => {
+        if (generation === this.generation && this.sessionId === sessionId) this.attach(sessionId, generation);
+      });
+    }
   }
 
   private async recover(generation: number, previousDelayS: number): Promise<void> {
-    if (this.recovering || !this.lastReg) return;
+    if (generation !== this.generation || this.recovering || !this.lastReg) return;
     this.recovering = true;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionId = null; // events posted meanwhile are dropped (best-effort mirror), not sent to a dead session
+    const gapMs = MIN_REGISTER_GAP_MS - (Date.now() - this.lastRegisteredAt);
+    if (gapMs > 0) { this.scheduleRecover(generation, gapMs, previousDelayS); return; }
     try {
       const { sessionId } = await this.transport.register(this.lastReg);
       if (generation !== this.generation) {
+        // Stale recovery (the bridge was stopped or restarted meanwhile): end what it created, touch nothing else.
         try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort */ }
         return;
       }
+      this.lastRegisteredAt = Date.now();
       this.sessionId = sessionId;
+      this.commandSeq = 0;
+      this.authDelayS = 0;
+      this.recovering = false;
       this.options.onSessionId?.(sessionId);
       this.attach(sessionId, generation);
-      this.recovering = false;
       this.notifyRegistered();
     } catch {
-      if (generation !== this.generation) { this.recovering = false; return; }
-      const delayS = Math.min(previousDelayS > 0 ? previousDelayS * 2 : 30, 300);
-      this.recoverTimer = setTimeout(() => { this.recoverTimer = null; this.recovering = false; void this.recover(generation, delayS); }, delayS * 1000);
-      this.recoverTimer.unref?.();
+      if (generation !== this.generation) return;
+      const delayS = Math.min(previousDelayS > 0 ? previousDelayS * 2 : RECOVER_BACKOFF_FIRST_S, RECOVER_BACKOFF_MAX_S);
+      this.scheduleRecover(generation, delayS * 1000, delayS);
     }
+  }
+
+  private scheduleRecover(generation: number, delayMs: number, delayS: number): void {
+    this.schedule(delayMs, () => { this.recovering = false; void this.recover(generation, delayS); });
   }
 
   // ── inbound: companion → local ─────────────────────────────────────────
@@ -293,7 +358,7 @@ export class RelayBridge {
       await this.transport.postEvent(sessionId, redacted);
     } catch (error) {
       // best-effort mirror — see doc comment above. A 404 means the relay forgot the session.
-      if (classifyRelayError(error) === "404") this.handleGone(sessionId, generation);
+      if (classifyRelayError(error) === "404") this.handleGone(sessionId, generation, "404");
     }
   }
 

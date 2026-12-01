@@ -28,7 +28,7 @@ import { t } from "./locale";
  */
 import { apiFetch, ApiError, AuthenticationProtocolError, AuthenticationPersistenceError, SessionChangedError, captureSession, isCurrentSession } from "./client";
 import { isConfigOwnerCurrent, UntrustedHostError, type Config } from "./config";
-import type { RelayTransport, SessionGone } from "./relay-bridge";
+import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
 import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
@@ -170,7 +170,8 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
         });
     },
 
-    subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, onGone?: (why: SessionGone) => void) {
+    subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, subscribeOptions: SubscribeOptions = {}) {
+      const { onGone, onSeq } = subscribeOptions;
       const controller = new AbortController();
       const owner = captureSession(cfg);
       let stopped = false;
@@ -180,7 +181,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
       const active = () => !stopped && isCurrentSession(cfg, owner) && isConfigOwnerCurrent(cfg);
 
       void (async () => {
-        let lastSeq = 0;
+        let lastSeq = Number.isSafeInteger(subscribeOptions.afterSeq) && (subscribeOptions.afterSeq as number) > 0 ? (subscribeOptions.afterSeq as number) : 0;
         let retryDelay = RECONNECT_INITIAL_MS;
         while (active()) {
           const connection = new AbortController();
@@ -218,6 +219,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
                 // Record delivery before the callback: it may throw after
                 // taking effect, which must not cause that command to replay.
                 lastSeq = frame.seq;
+                try { onSeq?.(frame.seq); } catch { /* persistence must never break delivery */ }
                 retryDelay = RECONNECT_INITIAL_MS;
                 try { onCmd(frame.command); } catch { /* isolate local callbacks */ }
               }
@@ -226,6 +228,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
             if (!retryable(error)) {
               stopped = true;
               if (error instanceof ApiError && error.status === 404) gone = "404";
+              else if (error instanceof ApiError && (error.status === 401 || error.status === 403)) gone = "auth";
             }
           } finally {
             controller.signal.removeEventListener("abort", abortConnection);

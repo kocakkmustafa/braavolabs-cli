@@ -2431,7 +2431,8 @@ async function main(): Promise<void> {
           const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
           const bridge = new RelayBridge(createRelayTransport({ cfg }), relayChat.handlers(), {
             recover: true,
-            onSessionId: id => { if (id) sessionStore.save(id); else sessionStore.clear(); },
+            onSessionId: id => { if (id) sessionStore.save(id, 0, cfg.apiUrl); else sessionStore.clear(); },
+            onCommandSeq: (id, seq) => sessionStore.save(id, seq, cfg.apiUrl),
             onRegistered: () => pushSnapshot(),
           });
           relayChat.attach(bridge);
@@ -2453,7 +2454,8 @@ async function main(): Promise<void> {
           const label = `Braavo chat · ${hostname().replace(/\.local$/, "").slice(0, 60)}`;
           let stopped = false; let retry: NodeJS.Timeout | undefined;
           const connect = async (delayS: number): Promise<void> => {
-            try { await bridge.start({ surface: "cli", label }, { resumeSessionId: sessionStore.load() }); console.log(t("Relay chat on · {0}", label)); }
+            const stored = sessionStore.load(cfg.apiUrl);
+            try { await bridge.start({ surface: "cli", label }, { resumeSessionId: stored?.sessionId ?? null, resumeAfterSeq: stored?.commandSeq ?? 0 }); console.log(t("Relay chat on · {0}", label)); }
             catch {
               if (stopped) return;
               console.error(t("Relay unavailable; retrying in {0}s", delayS));
