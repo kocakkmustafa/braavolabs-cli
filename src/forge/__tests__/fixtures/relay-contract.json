@@ -1828,7 +1828,7 @@
       }
     },
     {
-      "name": "snapshot nextFireAt with a lowercase t or z is rejected",
+      "name": "snapshot nextFireAt with a lowercase t is rejected",
       "input": {
         "type": "panel-snapshot",
         "company": {
@@ -1851,7 +1851,42 @@
             "id": "r",
             "name": "R",
             "agentId": "a",
-            "nextFireAt": "2026-12-02t07:00:00z",
+            "nextFireAt": "2026-12-02t07:00:00Z",
+            "lastOutcome": null
+          }
+        ],
+        "month": {
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      },
+      "expect": "invalid"
+    },
+    {
+      "name": "snapshot nextFireAt with a lowercase z is rejected",
+      "input": {
+        "type": "panel-snapshot",
+        "company": {
+          "name": "Acme Co"
+        },
+        "agents": [
+          {
+            "id": "agent_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": null,
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle",
+            "runsThisMonth": 3
+          }
+        ],
+        "routines": [
+          {
+            "id": "r",
+            "name": "R",
+            "agentId": "a",
+            "nextFireAt": "2026-12-02T07:00:00z",
             "lastOutcome": null
           }
         ],
@@ -5284,7 +5319,7 @@
       }
     },
     {
-      "name": "KNOWN GAP: panel-snapshot lastOutcome and nextFireAt are NOT redacted (free text of at most 40 chars; the daemon is trusted to fill it)",
+      "name": "KNOWN GAP: panel-snapshot lastOutcome is NOT redacted (free text of at most 40 chars; the daemon is trusted to fill it; nextFireAt is a strict datetime and carries no secret in practice)",
       "input": {
         "type": "panel-snapshot",
         "company": {
