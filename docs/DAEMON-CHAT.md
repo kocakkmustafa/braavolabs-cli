@@ -89,8 +89,19 @@ The phone never connects to the daemon directly. With `braavo daemon run --relay
 LaunchAgent installed with `--relay`), the daemon registers **one relay session** with the
 existing cloud relay. The relay protocol is unchanged, so no platform deploy is needed.
 
-- Registration: `{ surface: "cli", label: "Braavo chat · <hostname>" }`. A mobile client
+- Registration: `{ surface: "cli", label: "Braavo chat · <hostname>" }`. `surface` is exactly
+  `desktop` or `cli` (the relay rejects anything else, `web` included). A mobile client
   recognises a daemon chat session by the label prefix `Braavo chat`.
+- **Session reuse (BRA-095):** the daemon keeps its relay session id in `relay-session.json` next to
+  its state (owner-only) and resumes that session after a restart instead of registering a new one
+  each time (the relay allows 50 sessions per account; crashed daemons used to leave them behind).
+  If the relay no longer knows the session (it answers `404`: relay restart or eviction) or has ended
+  it (`done`, e.g. after a phone `kill`), the daemon registers a new session once, stores the new id,
+  re-subscribes and sends a fresh panel snapshot; a failed registration retries after 30 s, doubling
+  up to 300 s. Auth errors and transient failures (timeouts, 5xx) keep the stored session. A clean
+  stop (`SIGTERM`/`SIGINT`) posts `status: ended` and forgets the id. The decision table is the
+  `daemonSession` section of the shared contract vectors (`@braavo/core`
+  `vectors/relay-contract.json`; the CLI keeps a copy under `src/forge/__tests__/fixtures/`).
 - Phone → daemon: `steer { message }` (≤ 4000 chars) is one user turn in the session's
   current conversation (`source: "relay"`). Commands typed as the whole message:
   - `/new` starts a new conversation;
@@ -100,7 +111,8 @@ existing cloud relay. The relay protocol is unchanged, so no platform deploy is 
   - `/findings [role]` shows the latest findings memory;
   - `/run <routine name>` runs a routine now;
   - `/pause <agent>` and `/resume <agent>` change an agent's state (name, role or id).
-- `kill` aborts the in-flight turn (the daemon keeps running). `approve`/`reject` are no-ops.
+- `kill` aborts the in-flight turn (the daemon keeps running; the relay ends the session, so the daemon
+  registers a fresh one right after). `approve`/`reject` are no-ops.
 - Daemon → phone, per turn:
   1. `status { state: "running" }`.
   2. `output { textB64 }`: base64 UTF-8 chunks of the answer as it streams (batched

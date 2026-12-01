@@ -39,10 +39,11 @@
  * and silently break the approve/reject round-trip). They get the narrower
  * `redactStructuredId()` instead — see its doc comment.
  *
- * SURFACE NOTE: `SessionRegistration.surface` carries all three of
- * "cli"|"desktop"|"web" (server's Dilim 1 contract) so this one mirror stays
- * usable regardless of which surface registers — `braavo` itself only ever
- * registers as "cli".
+ * SURFACE NOTE: `SessionRegistration.surface` is exactly "desktop"|"cli" — the same
+ * two values the server accepts. "web" is a companion, never a local session: the
+ * old three-value copy would have been rejected by the server's zod parse
+ * (BRA-115). `braavo` itself only ever registers as "cli". The shared golden
+ * vectors (`__tests__/fixtures/relay-contract.json`, from @braavo/core) pin this.
  */
 import { z } from "zod";
 
@@ -119,7 +120,7 @@ export function redactStructuredId(text: string): string {
 }
 
 // ─── SessionRegistration ────────────────────────────────────────────────
-export const SURFACES = ["cli", "desktop", "web"] as const;
+export const SURFACES = ["desktop", "cli"] as const;
 export type Surface = (typeof SURFACES)[number];
 
 export const SessionRegistrationSchema = z.object({

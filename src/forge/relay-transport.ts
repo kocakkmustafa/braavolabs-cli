@@ -28,7 +28,7 @@ import { t } from "./locale";
  */
 import { apiFetch, ApiError, AuthenticationProtocolError, AuthenticationPersistenceError, SessionChangedError, captureSession, isCurrentSession } from "./client";
 import { isConfigOwnerCurrent, UntrustedHostError, type Config } from "./config";
-import type { RelayTransport } from "./relay-bridge";
+import type { RelayTransport, SessionGone } from "./relay-bridge";
 import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
@@ -170,10 +170,13 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
         });
     },
 
-    subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void) {
+    subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, onGone?: (why: SessionGone) => void) {
       const controller = new AbortController();
       const owner = captureSession(cfg);
       let stopped = false;
+      // Why the SERVER ended this stream for good (never set by the caller's own unsubscribe): a 404
+      // (session unknown/expired) or the `done` marker. The bridge may then register a new session.
+      let gone: SessionGone | null = null;
       const active = () => !stopped && isCurrentSession(cfg, owner) && isConfigOwnerCurrent(cfg);
 
       void (async () => {
@@ -207,6 +210,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
                 if (block.length > MAX_SSE_BUFFER) continue;
                 if (block.split("\n").some(line => line.startsWith("event:") && line.slice(6).trim() === "done")) {
                   stopped = true;
+                  gone = "done";
                   break;
                 }
                 const frame = parseCommandFrame(block, sessionId);
@@ -219,7 +223,10 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
               }
             }
           } catch (error) {
-            if (!retryable(error)) stopped = true;
+            if (!retryable(error)) {
+              stopped = true;
+              if (error instanceof ApiError && error.status === 404) gone = "404";
+            }
           } finally {
             controller.signal.removeEventListener("abort", abortConnection);
             connection.abort();
@@ -229,6 +236,9 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
           if (!active()) break;
           await waitForReconnect(retryDelay, controller.signal);
           retryDelay = Math.min(RECONNECT_MAX_MS, retryDelay * 2);
+        }
+        if (gone && !controller.signal.aborted) {
+          try { onGone?.(gone); } catch { /* a recovery hook must never break the transport */ }
         }
       })();
 

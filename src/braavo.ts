@@ -2426,7 +2426,14 @@ async function main(): Promise<void> {
           });
           const { createRelayTransport } = await import("./forge/relay-transport");
           const { RelayBridge } = await import("./forge/relay-bridge");
-          const bridge = new RelayBridge(createRelayTransport({ cfg }), relayChat.handlers());
+          // BRA-095: one relay session per daemon, kept across restarts; a new one only when the server forgets it.
+          const { RelaySessionStore } = await import("./daemon/relay-session-store");
+          const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
+          const bridge = new RelayBridge(createRelayTransport({ cfg }), relayChat.handlers(), {
+            recover: true,
+            onSessionId: id => { if (id) sessionStore.save(id); else sessionStore.clear(); },
+            onRegistered: () => pushSnapshot(),
+          });
           relayChat.attach(bridge);
           relayAudit = text => { void bridge.emitAudit(text.slice(0, 4000)); };
           // Opt-in panel snapshot for the phone: on start and after company changes, at most every 10 s.
@@ -2446,7 +2453,7 @@ async function main(): Promise<void> {
           const label = `Braavo chat · ${hostname().replace(/\.local$/, "").slice(0, 60)}`;
           let stopped = false; let retry: NodeJS.Timeout | undefined;
           const connect = async (delayS: number): Promise<void> => {
-            try { await bridge.start({ surface: "cli", label }); console.log(t("Relay chat on · {0}", label)); }
+            try { await bridge.start({ surface: "cli", label }, { resumeSessionId: sessionStore.load() }); console.log(t("Relay chat on · {0}", label)); }
             catch {
               if (stopped) return;
               console.error(t("Relay unavailable; retrying in {0}s", delayS));

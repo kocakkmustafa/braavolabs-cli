@@ -42,6 +42,7 @@ import {
   type SessionEventState,
   type SessionRegistration,
 } from "./relay-protocol";
+import { classifyRelayError, decideRelaySession } from "./relay-session";
 
 // ── injected transport ──────────────────────────────────────────────────
 
@@ -62,7 +63,28 @@ export interface RelayTransport {
    * of whatever the transport already checked; a fake test transport can
    * push anything). Returns an unsubscribe function.
    */
-  subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void): () => void;
+  subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, onGone?: (why: SessionGone) => void): () => void;
+}
+
+/**
+ * The server stopped serving this session on its own: `404` (unknown/expired — server restart or
+ * eviction) or `done` (the session ended server-side, e.g. after a phone `kill`). Never raised for
+ * the caller's own unsubscribe.
+ */
+export type SessionGone = "404" | "done";
+
+export interface RelayBridgeOptions {
+  onOutputDropped?: () => void;
+  /**
+   * Long-running daemon mode (BRA-095): keep one relay session alive. When the server forgets or ends
+   * the session the bridge registers a new one (bounded backoff, 30 s → ×2 → 300 s). Off for
+   * `spawn --bridge`, where a server-ended session means the bridged child is over.
+   */
+  recover?: boolean;
+  /** The current session id after every (re-)registration, `null` after stop(). The daemon persists it. */
+  onSessionId?: (id: string | null) => void;
+  /** After every (re-)registration or resume, e.g. to push a fresh panel snapshot to the phone. */
+  onRegistered?: () => void;
 }
 
 // ── injected local handlers ─────────────────────────────────────────────
@@ -99,8 +121,11 @@ export class RelayBridge {
   private outputInFlight = 0;
   private outputLossNotified = false;
   private droppedOutput = 0;
+  private lastReg: SessionRegistration | null = null;
+  private recovering = false;
+  private recoverTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(transport: RelayTransport, handlers: BridgeHandlers, private options: { onOutputDropped?: () => void } = {}) {
+  constructor(transport: RelayTransport, handlers: BridgeHandlers, private options: RelayBridgeOptions = {}) {
     this.transport = transport;
     this.handlers = handlers;
   }
@@ -110,35 +135,99 @@ export class RelayBridge {
     return this.sessionId;
   }
 
-  /** Register with the relay and start listening for inbound commands. */
-  async start(reg: SessionRegistration): Promise<{ sessionId: string }> {
+  /**
+   * Register with the relay and start listening for inbound commands. With `resumeSessionId` (the id the
+   * daemon persisted) no new session is registered: the stored one is subscribed again, and if the server
+   * no longer knows it the `recover` path registers a fresh one (BRA-095).
+   */
+  async start(reg: SessionRegistration, startOptions: { resumeSessionId?: string | null } = {}): Promise<{ sessionId: string; resumed: boolean }> {
     const generation = ++this.generation;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionId = null;
-    const { sessionId } = await this.transport.register(reg);
+    this.lastReg = reg;
+    this.clearRecoverTimer();
+    const resumed = !!startOptions.resumeSessionId && decideRelaySession(startOptions.resumeSessionId, null) === "reuse";
+    let sessionId: string;
+    if (resumed) {
+      sessionId = startOptions.resumeSessionId as string;
+    } else {
+      ({ sessionId } = await this.transport.register(reg));
+      if (generation === this.generation) this.options.onSessionId?.(sessionId);
+    }
     if (generation !== this.generation) {
       // The child may exit while registration is in flight. Mirror its end
       // without reopening command delivery or replacing a newer session.
-      try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort */ }
-      return { sessionId };
+      if (!resumed) { try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort */ } }
+      return { sessionId, resumed };
     }
     this.sessionId = sessionId;
-    this.unsubscribe = this.transport.subscribeCommands(sessionId, (raw) => {
-      if (generation === this.generation && this.sessionId === sessionId) this.dispatch(raw);
-    });
-    return { sessionId };
+    this.attach(sessionId, generation);
+    this.notifyRegistered();
+    return { sessionId, resumed };
   }
 
   /** Stop command delivery immediately, then mirror the captured session's end. */
   async stop(): Promise<void> {
     ++this.generation; // Also cancels a registration that has not returned yet.
+    this.clearRecoverTimer();
+    this.recovering = false;
     const sessionId = this.sessionId;
     this.sessionId = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.options.onSessionId?.(null); // a cleanly ended session must never be resumed
     if (!sessionId) return;
     try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort mirror */ }
+  }
+
+  private attach(sessionId: string, generation: number): void {
+    this.unsubscribe = this.transport.subscribeCommands(
+      sessionId,
+      (raw) => { if (generation === this.generation && this.sessionId === sessionId) this.dispatch(raw); },
+      () => this.handleGone(sessionId, generation),
+    );
+  }
+
+  private notifyRegistered(): void {
+    try { this.options.onRegistered?.(); } catch { /* a hook must never break the bridge */ }
+  }
+
+  private clearRecoverTimer(): void {
+    if (this.recoverTimer) clearTimeout(this.recoverTimer);
+    this.recoverTimer = null;
+  }
+
+  /** The server stopped serving `sessionId`: in daemon mode register a new session (BRA-095). */
+  private handleGone(sessionId: string, generation: number): void {
+    if (!this.options.recover) return;
+    if (generation !== this.generation || this.sessionId !== sessionId) return;
+    void this.recover(generation, 0);
+  }
+
+  private async recover(generation: number, previousDelayS: number): Promise<void> {
+    if (this.recovering || !this.lastReg) return;
+    this.recovering = true;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.sessionId = null; // events posted meanwhile are dropped (best-effort mirror), not sent to a dead session
+    try {
+      const { sessionId } = await this.transport.register(this.lastReg);
+      if (generation !== this.generation) {
+        try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort */ }
+        return;
+      }
+      this.sessionId = sessionId;
+      this.options.onSessionId?.(sessionId);
+      this.attach(sessionId, generation);
+      this.recovering = false;
+      this.notifyRegistered();
+    } catch {
+      if (generation !== this.generation) { this.recovering = false; return; }
+      const delayS = Math.min(previousDelayS > 0 ? previousDelayS * 2 : 30, 300);
+      this.recoverTimer = setTimeout(() => { this.recoverTimer = null; this.recovering = false; void this.recover(generation, delayS); }, delayS * 1000);
+      this.recoverTimer.unref?.();
+    }
   }
 
   // ── inbound: companion → local ─────────────────────────────────────────
@@ -196,12 +285,15 @@ export class RelayBridge {
    * never break the local session it's mirroring. No-ops before `start()`.
    */
   private async post(ev: SessionEventInput): Promise<void> {
-    if (!this.sessionId) return;
+    const sessionId = this.sessionId;
+    if (!sessionId) return;
+    const generation = this.generation;
     const redacted = redactSessionEventInput(ev);
     try {
-      await this.transport.postEvent(this.sessionId, redacted);
-    } catch {
-      // best-effort mirror — see doc comment above.
+      await this.transport.postEvent(sessionId, redacted);
+    } catch (error) {
+      // best-effort mirror — see doc comment above. A 404 means the relay forgot the session.
+      if (classifyRelayError(error) === "404") this.handleGone(sessionId, generation);
     }
   }
 
