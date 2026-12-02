@@ -11,10 +11,10 @@ development history remains grouped by date.
 - Phone approvals for CLI employees (`braavo daemon run --relay`, BRA-228, partial MOB-01).
   Pending approvals are shown on the phone and the phone's approve/reject settles
   only that request, once, on the same relay session; replayed, unknown or late
-  commands are refused and the phone is told. Read, search, fetch and edits that
-  create a new file inside the working folder can be approved from the phone;
-  everything else (commands, deletes, moves, edits of existing files, anything
-  unrecognised) must be approved on the computer (`braavo company approve <id>`),
+  commands are refused and the phone is told. Only read, search and fetch can be
+  approved from the phone; everything else (commands, deletes, moves, every file
+  edit including one that creates a new file, anything unrecognised) must be
+  approved on the computer (`braavo company approve <id>`),
   and the phone is told so. A phone reject is always allowed. Decisions leave a
   receipt (who, what, when, request hash). `spawn --bridge` tells the phone that
   it has no approval gate.

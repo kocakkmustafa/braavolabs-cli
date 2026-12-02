@@ -1,7 +1,4 @@
-import { existsSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
 import { t } from "../forge/locale";
-import { insideFolder } from "./acp";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
 /**
@@ -33,23 +30,13 @@ const HARMLESS_KINDS = new Set(["read", "search", "fetch"]);
 /**
  * Can this request be approved with one tap from the phone? An allow-list, so anything not recognised is
  * destructive for this purpose: `delete`, `move`, `execute` (a shell command is agent-written free text and
- * cannot be told apart from `rm -rf`), `other`, `switch_mode`, an unknown kind, and `edit` unless it only
- * CREATES new files inside the working folder (editing an existing file is an overwrite; ACP does not say
- * whether it is a small change or a rewrite). `.git` is never remote. The check runs again at decision time,
- * so a file that appeared after the request turns it into an overwrite.
+ * cannot be told apart from a recursive delete), `edit` (even one that only creates a new file: braavo cannot
+ * make the vendor agent write "only if the file does not exist yet" at execution time), `other`,
+ * `switch_mode` and an unknown kind. Only read/search/fetch may be approved with one tap.
  */
-export function remoteClass(info: Pick<ApprovalInfo, "tool" | "paths" | "workdir">): { remote: true } | { remote: false; why: string } {
+export function remoteClass(info: Pick<ApprovalInfo, "tool">): { remote: true } | { remote: false; why: string } {
   if (HARMLESS_KINDS.has(info.tool)) return { remote: true };
-  if (info.tool !== "edit") return { remote: false, why: `kind ${info.tool}` };
-  if (!info.workdir || info.paths.length === 0) return { remote: false, why: "edit without a known folder or path" };
-  for (const p of info.paths) {
-    if (!insideFolder(info.workdir, p)) return { remote: false, why: "edit outside the working folder" };
-    const full = resolve(info.workdir, p);
-    const rel = relative(resolve(info.workdir), full);
-    if (isAbsolute(rel) || rel.split(sep).includes(".git")) return { remote: false, why: "edit inside .git" };
-    if (existsSync(full)) return { remote: false, why: "edit overwrites an existing file" };
-  }
-  return { remote: true };
+  return { remote: false, why: `kind ${info.tool}` };
 }
 
 interface Mirrored { sessionId: string; info: ApprovalInfo; local: boolean }
@@ -98,7 +85,7 @@ export class RelayApprovals {
       this.audit(t("Approval refused: unknown or old request."));
       return "unknown";
     }
-    // Destructive class (or one that became destructive since): only a reject may come from the phone.
+    // Destructive class: only a reject may come from the phone.
     if (decision === "allow" && (entry.local || !remoteClass(entry.info).remote)) {
       this.audit(t("Approval refused: approve this on your computer (braavo company approve {0}).", actionId));
       return "local-only";

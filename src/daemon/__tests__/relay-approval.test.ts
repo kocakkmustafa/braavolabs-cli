@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
@@ -163,27 +163,18 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
 });
 
 describe("destructive class: no one-tap approval from the phone (Orchestration md.19)", () => {
-  it("classifies by an allow-list: only read/search/fetch and edits that CREATE files inside the folder are remote", () => {
+  it("classifies by an allow-list: only read/search/fetch are remote; every edit (new file or not) is local-only", () => {
     const { workdir } = setup();
-    const at = (tool: string, paths: string[], wd: string | null = workdir) => remoteClass({ tool, paths, workdir: wd });
+    const at = (tool: string, paths: string[], wd: string | null = workdir) => remoteClass({ tool, paths, workdir: wd } as never);
     for (const tool of ["read", "search", "fetch"]) expect(at(tool, [])).toEqual({ remote: true });
-    expect(at("edit", ["brand-new.md"])).toEqual({ remote: true });
-    expect(at("edit", ["notes.md"])).toMatchObject({ remote: false, why: "edit overwrites an existing file" });
+    expect(at("edit", ["brand-new.md"])).toMatchObject({ remote: false, why: "kind edit" }); // a NEW file is local-only too
+    expect(at("edit", ["docs/also-new.md"])).toMatchObject({ remote: false });
+    expect(at("edit", ["notes.md"])).toMatchObject({ remote: false });
     expect(at("edit", ["../outside.md"])).toMatchObject({ remote: false });
-    expect(at("edit", [join("..", "x"), "ok.md"])).toMatchObject({ remote: false });
-    expect(at("edit", [`${workdir}/../etc-passwd-copy`])).toMatchObject({ remote: false });
-    expect(at("edit", [".git/config"])).toMatchObject({ remote: false, why: "edit inside .git" });
+    expect(at("edit", [".git/config"])).toMatchObject({ remote: false });
     expect(at("edit", [])).toMatchObject({ remote: false });
     expect(at("edit", ["x.md"], null)).toMatchObject({ remote: false });
     for (const tool of ["delete", "move", "execute", "other", "switch_mode", "", "rm", "Delete", "unknown-kind"]) expect(at(tool, ["x.md"])).toMatchObject({ remote: false });
-  });
-
-  it("a symlink inside the folder pointing outside is not a remote edit", () => {
-    const { workdir } = setup();
-    const outside = mkdtempSync(join(tmpdir(), "braavo-outside-"));
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    require("node:fs").symlinkSync(outside, join(workdir, "link"));
-    expect(remoteClass({ tool: "edit", paths: ["link/new.md"], workdir })).toMatchObject({ remote: false });
   });
 
   for (const [tool, title, paths] of [
@@ -191,6 +182,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     ["execute", "rm -rf build", []],
     ["move", "Move a.ts over b.ts", ["a.ts"]],
     ["edit", "Edit notes.md", ["notes.md"]],
+    ["edit", "Create brand-new.md", ["brand-new.md"]], // a file that does not exist yet: still local-only (no execution-time O_EXCL in the CLI)
     ["other", "Run migration", []],
   ] as Array<[string, string, string[]]>) {
     it(`negative: a ${tool} request is not shown as a card, the phone is told to approve it on the computer, a phone approve is refused visibly, and nothing runs`, async () => {
@@ -225,24 +217,23 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     expect(store.getApproval(id)!.status).toBe("rejected");
   });
 
-  it("negative: an edit that was a new file when asked but exists when the phone approves is an overwrite and is refused", async () => {
-    const { store, workdir, relay, bridge, ask, lastId } = setup(300);
+  it("negative: phone APPROVE of an edit that creates a new file does not run it and is a visible refusal; the file is never written", async () => {
+    const { store, workdir, relay, bridge, ask, pendingId } = setup(300);
     const answer = ask({ id: "tce", title: "Create fresh.md", tool: "edit", paths: ["fresh.md"] });
-    const id = lastId();
-    expect(bridge.requests).toHaveLength(1); // a new file: remote
-    writeFileSync(join(workdir, "fresh.md"), "someone wrote this meanwhile\n");
+    const id = pendingId();
+    expect(bridge.requests).toHaveLength(0); // not shown as a card
     expect(await relay.remote(id, "allow")).toBe("local-only");
+    expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id}).`);
     expect(store.getApproval(id)!.status).toBe("pending");
     expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(existsSync(join(workdir, "fresh.md"))).toBe(false);
   });
 
-  it("an edit that creates a new file inside the folder is approvable from the phone", async () => {
-    const { workdir, relay, bridge, ask, lastId } = setup();
-    mkdirSync(join(workdir, "docs"));
+  it("a phone REJECT of an edit that creates a new file is allowed", async () => {
+    const { relay, ask, pendingId } = setup();
     const answer = ask({ id: "tce", title: "Create docs/new.md", tool: "edit", paths: ["docs/new.md"] });
-    expect(bridge.requests).toHaveLength(1);
-    expect(await relay.remote(lastId(), "allow")).toBe("settled");
-    expect(await answer).toEqual({ decision: "allow", by: "user" });
+    expect(await relay.remote(pendingId(), "reject")).toBe("settled");
+    expect(await answer).toEqual({ decision: "reject", by: "user" });
   });
 
   it("without --relay there is no phone channel: a daemon whose relay was never started refuses a phone approve visibly", async () => {
