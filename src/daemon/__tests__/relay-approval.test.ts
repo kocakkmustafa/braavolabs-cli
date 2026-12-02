@@ -1,0 +1,361 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DaemonStore } from "../store";
+import { ApprovalCenter, approvalActionHash, type ApprovalInfo, type WorkerDeps } from "../workers";
+import { RelayApprovals, remoteClass, type ApprovalRelayBridge } from "../relay-approval";
+import { RelayChat, type RelayChatBridge } from "../relay-chat";
+import { runTask } from "../tasks";
+import { DEFAULT_ADAPTERS } from "../acp";
+import { makeChildRef, makeSpawnBridgeHandlers } from "../../forge/spawn";
+import { setLocale } from "../../forge/locale";
+
+// BRA-228: phone approve/reject for CLI employees. Every negative case is "the action does not run".
+
+const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
+const closers: Array<() => void> = [];
+afterEach(() => { while (closers.length) closers.pop()!(); setLocale("en"); });
+
+class FakeBridge implements ApprovalRelayBridge {
+  sid: string | null = "sess-1234567890";
+  requests: Array<{ actionId: string; kind: string; text: string }> = [];
+  audits: string[] = [];
+  failing = false;
+  getSessionId() { return this.sid; }
+  async emitApprovalRequest(actionId: string, kind: string, text: string) { if (this.failing) throw new Error("relay down"); this.requests.push({ actionId, kind, text }); }
+  async emitAudit(text: string) { if (this.failing) throw new Error("relay down"); this.audits.push(text); }
+}
+
+const READ = { id: "tc1", title: "Read /etc/hosts", tool: "read", paths: ["/etc/hosts"] };
+
+function setup(timeoutMs = 5_000) {
+  const store = new DaemonStore(":memory:");
+  closers.push(() => store.close());
+  const workdir = mkdtempSync(join(tmpdir(), "braavo-phone-"));
+  writeFileSync(join(workdir, "notes.md"), "old\n");
+  const co = store.createCompany({ name: "Acme" });
+  const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
+  store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
+  const agent = store.getAgent(created.id)!;
+  const center = new ApprovalCenter(store, { timeoutMs });
+  const bridge = new FakeBridge();
+  const relay = new RelayApprovals(center, bridge);
+  const ask = (req: { id: string; title: string; tool: string; paths: string[] } = READ) => center.ask(agent, null, req);
+  const lastId = () => bridge.requests.at(-1)!.actionId;
+  const pendingId = () => store.listApprovals(co.id)[0].id;
+  return { store, co, agent, workdir, center, bridge, relay, ask, lastId, pendingId };
+}
+
+describe("phone approvals for CLI employees (BRA-228)", () => {
+  it("mirrors the request to the phone and a phone approve lets the waiting action run exactly once, with a receipt", async () => {
+    const { store, center, bridge, relay, ask, lastId } = setup();
+    const req = { id: "tc1", title: "GET https://example.com/doc", tool: "fetch", paths: [] as string[] };
+    const answer = ask(req);
+    expect(bridge.requests).toHaveLength(1);
+    expect(bridge.requests[0]).toMatchObject({ kind: "fetch", text: expect.stringContaining("GET https://example.com/doc") });
+    expect(bridge.requests[0].text).toContain("Codex asks to use fetch");
+    const id = lastId();
+    expect(await relay.remote(id, "allow")).toBe("settled");
+    expect(await answer).toEqual({ decision: "allow", by: "user" });
+    const row = store.getApproval(id)!;
+    expect(row).toMatchObject({ status: "allowed", decided_by: "phone:sess-123" });
+    expect(row.decided_at).toBeTruthy();
+    expect(row.action_hash).toBe(approvalActionHash(req));
+    expect(store.recentActivity(row.company_id, 20).some(a => a.verb === "approval-decided" && a.summary.includes("GET https://example.com/doc → allowed (phone:sess-123)"))).toBe(true);
+    expect(bridge.audits).toContain("Approved (phone): GET https://example.com/doc");
+    expect(center.isPending(id)).toBe(false);
+    expect(relay.mirroredCount).toBe(0);
+  });
+
+  it("a phone reject stops the action and says so on the phone", async () => {
+    const { store, bridge, relay, ask, lastId } = setup();
+    const answer = ask();
+    const id = lastId();
+    expect(await relay.remote(id, "reject")).toBe("settled");
+    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    expect(store.getApproval(id)).toMatchObject({ status: "rejected", decided_by: "phone:sess-123" });
+    expect(bridge.audits).toContain("Rejected (phone): Read /etc/hosts");
+  });
+
+  it("negative: a replayed or second decision is refused and cannot flip the first", async () => {
+    const { store, bridge, relay, ask, lastId } = setup();
+    const answer = ask();
+    const id = lastId();
+    expect(await relay.remote(id, "allow")).toBe("settled");
+    expect(await relay.remote(id, "allow")).not.toBe("settled");
+    expect(await relay.remote(id, "reject")).not.toBe("settled");
+    expect(await answer).toEqual({ decision: "allow", by: "user" });
+    expect(store.getApproval(id)!.status).toBe("allowed");
+    expect(bridge.audits.filter(a => a.startsWith("Approval refused"))).toHaveLength(2);
+  });
+
+  it("negative: an unknown or made-up id is refused and tells the phone", async () => {
+    const { store, bridge, relay, ask } = setup(200);
+    const answer = ask();
+    expect(await relay.remote("ap_00000000-0000-0000-0000-000000000000", "allow")).toBe("unknown");
+    expect(await relay.remote("ap_x", "reject")).toBe("unknown");
+    expect(bridge.audits.filter(a => a === "Approval refused: unknown or old request.")).toHaveLength(2);
+    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(store.listApprovals(store.listCompanies()[0].id).map(a => a.status)).toEqual(["expired"]);
+  });
+
+  it("negative: a decision from another relay session is refused (session-bound) and the request falls to its timeout reject", async () => {
+    const { store, bridge, relay, ask, lastId } = setup(200);
+    const answer = ask();
+    const id = lastId();
+    bridge.sid = "sess-other-0000"; // the relay forgot our session and registered a new one
+    expect(await relay.remote(id, "allow")).toBe("unknown");
+    expect(store.getApproval(id)!.status).toBe("pending");
+    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "timeout" });
+  });
+
+  it("negative: a request made while the relay was down was never shown on the phone and cannot be approved from it", async () => {
+    const { bridge, relay, ask, pendingId } = setup(200);
+    bridge.sid = null;
+    const answer = ask();
+    expect(bridge.requests).toHaveLength(0);
+    bridge.sid = "sess-1234567890"; // relay comes back
+    expect(await relay.remote(pendingId(), "allow")).toBe("unknown");
+    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+  });
+
+  it("negative: timeout is a reject, the phone is told, and a late approve changes nothing", async () => {
+    const { store, bridge, relay, ask, lastId } = setup(50);
+    const answer = ask();
+    const id = lastId();
+    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(bridge.audits).toContain("Expired and rejected automatically: Read /etc/hosts");
+    expect(await relay.remote(id, "allow")).not.toBe("settled");
+    expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "timeout" });
+  });
+
+  it("negative: after a daemon restart an old approve (relay command replay) cannot approve anything", async () => {
+    const { store, bridge, ask, lastId } = setup(60_000);
+    void ask();
+    const id = lastId();
+    const restarted = new ApprovalCenter(store, { timeoutMs: 60_000 }); // closes what was pending
+    const relay2 = new RelayApprovals(restarted, bridge);
+    expect(await relay2.remote(id, "allow")).toBe("unknown");
+    expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "restart" });
+  });
+
+  it("negative: a relay that fails never decides anything; the local answer still works and unanswered requests time out to a reject", async () => {
+    const { store, bridge, center, ask, pendingId, co } = setup(100);
+    bridge.failing = true;
+    const answer = ask();
+    const id = pendingId();
+    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    const second = ask({ id: "tc2", title: "ls", tool: "execute", paths: [] });
+    const id2 = store.listApprovals(co.id)[0].id;
+    expect(id2).not.toBe(id);
+    expect(center.decide(id2, "allow")).toBe(true);
+    expect(await second).toEqual({ decision: "allow", by: "user" });
+    expect(store.getApproval(id2)).toMatchObject({ status: "allowed", decided_by: "local" });
+  });
+
+  it("binds the receipt hash to the exact request (tool call, title, paths)", () => {
+    const base = { id: "t1", title: "Edit a", tool: "edit", paths: ["a.ts"] };
+    expect(approvalActionHash(base)).toBe(approvalActionHash({ ...base }));
+    for (const other of [{ ...base, id: "t2" }, { ...base, title: "Edit b" }, { ...base, tool: "delete" }, { ...base, paths: ["b.ts"] }]) expect(approvalActionHash(other)).not.toBe(approvalActionHash(base));
+  });
+});
+
+describe("destructive class: no one-tap approval from the phone (Orchestration md.19)", () => {
+  it("classifies by an allow-list: only read/search/fetch and edits that CREATE files inside the folder are remote", () => {
+    const { workdir } = setup();
+    const at = (tool: string, paths: string[], wd: string | null = workdir) => remoteClass({ tool, paths, workdir: wd });
+    for (const tool of ["read", "search", "fetch"]) expect(at(tool, [])).toEqual({ remote: true });
+    expect(at("edit", ["brand-new.md"])).toEqual({ remote: true });
+    expect(at("edit", ["notes.md"])).toMatchObject({ remote: false, why: "edit overwrites an existing file" });
+    expect(at("edit", ["../outside.md"])).toMatchObject({ remote: false });
+    expect(at("edit", [join("..", "x"), "ok.md"])).toMatchObject({ remote: false });
+    expect(at("edit", [`${workdir}/../etc-passwd-copy`])).toMatchObject({ remote: false });
+    expect(at("edit", [".git/config"])).toMatchObject({ remote: false, why: "edit inside .git" });
+    expect(at("edit", [])).toMatchObject({ remote: false });
+    expect(at("edit", ["x.md"], null)).toMatchObject({ remote: false });
+    for (const tool of ["delete", "move", "execute", "other", "switch_mode", "", "rm", "Delete", "unknown-kind"]) expect(at(tool, ["x.md"])).toMatchObject({ remote: false });
+  });
+
+  it("a symlink inside the folder pointing outside is not a remote edit", () => {
+    const { workdir } = setup();
+    const outside = mkdtempSync(join(tmpdir(), "braavo-outside-"));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require("node:fs").symlinkSync(outside, join(workdir, "link"));
+    expect(remoteClass({ tool: "edit", paths: ["link/new.md"], workdir })).toMatchObject({ remote: false });
+  });
+
+  for (const [tool, title, paths] of [
+    ["delete", "Delete build/", ["build"]],
+    ["execute", "rm -rf build", []],
+    ["move", "Move a.ts over b.ts", ["a.ts"]],
+    ["edit", "Edit notes.md", ["notes.md"]],
+    ["other", "Run migration", []],
+  ] as Array<[string, string, string[]]>) {
+    it(`negative: a ${tool} request is not shown as a card, the phone is told to approve it on the computer, a phone approve is refused visibly, and nothing runs`, async () => {
+      const { store, bridge, relay, ask, pendingId } = setup(300);
+      const answer = ask({ id: "tcd", title, tool, paths });
+      const id = pendingId();
+      expect(bridge.requests).toHaveLength(0);
+      expect(bridge.audits).toEqual([`Approve on your computer: ${title}${paths.length ? ` · ${paths.join(", ")}` : ""} (${tool}). Run: braavo company approve ${id}`]);
+      expect(await relay.remote(id, "allow")).toBe("local-only");
+      expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id}).`);
+      expect(store.getApproval(id)!.status).toBe("pending");
+      expect(await answer).toEqual({ decision: "reject", by: "timeout" }); // nobody approved locally: default reject
+    });
+  }
+
+  it("the local user can still approve the destructive request, and the receipt says it was local", async () => {
+    const { store, center, bridge, ask, pendingId } = setup();
+    const answer = ask({ id: "tcd", title: "rm -rf build", tool: "execute", paths: [] });
+    const id = pendingId();
+    expect(center.decide(id, "allow")).toBe(true);
+    expect(await answer).toEqual({ decision: "allow", by: "user" });
+    expect(store.getApproval(id)).toMatchObject({ status: "allowed", decided_by: "local" });
+    expect(bridge.audits.at(-1)).toBe("Approved (this computer): rm -rf build");
+  });
+
+  it("a phone REJECT of a destructive request is allowed (the safe direction)", async () => {
+    const { store, relay, ask, pendingId } = setup();
+    const answer = ask({ id: "tcd", title: "rm -rf build", tool: "execute", paths: [] });
+    const id = pendingId();
+    expect(await relay.remote(id, "reject")).toBe("settled");
+    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    expect(store.getApproval(id)!.status).toBe("rejected");
+  });
+
+  it("negative: an edit that was a new file when asked but exists when the phone approves is an overwrite and is refused", async () => {
+    const { store, workdir, relay, bridge, ask, lastId } = setup(300);
+    const answer = ask({ id: "tce", title: "Create fresh.md", tool: "edit", paths: ["fresh.md"] });
+    const id = lastId();
+    expect(bridge.requests).toHaveLength(1); // a new file: remote
+    writeFileSync(join(workdir, "fresh.md"), "someone wrote this meanwhile\n");
+    expect(await relay.remote(id, "allow")).toBe("local-only");
+    expect(store.getApproval(id)!.status).toBe("pending");
+    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+  });
+
+  it("an edit that creates a new file inside the folder is approvable from the phone", async () => {
+    const { workdir, relay, bridge, ask, lastId } = setup();
+    mkdirSync(join(workdir, "docs"));
+    const answer = ask({ id: "tce", title: "Create docs/new.md", tool: "edit", paths: ["docs/new.md"] });
+    expect(bridge.requests).toHaveLength(1);
+    expect(await relay.remote(lastId(), "allow")).toBe("settled");
+    expect(await answer).toEqual({ decision: "allow", by: "user" });
+  });
+
+  it("without --relay there is no phone channel: a daemon whose relay was never started refuses a phone approve visibly", async () => {
+    // `braavo daemon run` without --relay never builds RelayChat/RelayApprovals. If a RelayChat exists without approvals attached, the phone still gets a refusal.
+    const store = new DaemonStore(":memory:"); closers.push(() => store.close());
+    const audits: string[] = [];
+    const bridge: RelayChatBridge = { emitOutput: async () => {}, emitAgentTurn: async () => {}, setStatus: async () => {}, emitAudit: async s => { audits.push(s); } };
+    const chat = new RelayChat({} as never, store, { defaultModel: async () => undefined });
+    chat.attach(bridge);
+    await chat.handlers().onApprove("ap_anything");
+    await chat.handlers().onReject("ap_anything");
+    expect(audits).toEqual(["Approval refused: unknown or old request.", "Approval refused: unknown or old request."]);
+  });
+
+  it("a request made on a daemon that is not on the relay is never mirrored", async () => {
+    const { store, bridge, ask } = setup(100);
+    bridge.sid = null; // not registered on the relay
+    const answer = ask({ id: "tcd", title: "rm -rf build", tool: "execute", paths: [] });
+    expect(bridge.audits).toEqual([]);
+    expect(bridge.requests).toEqual([]);
+    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(store.listApprovals(store.listCompanies()[0].id)[0].status).toBe("expired");
+  });
+});
+
+describe("hand-offs", () => {
+  it("RelayChat routes the phone's approve/reject to the mirrored approval", async () => {
+    const { store, bridge, relay, ask, lastId } = setup();
+    const chat = new RelayChat({} as never, store, { defaultModel: async () => undefined });
+    chat.attachApprovals(relay);
+    const answer = ask();
+    await chat.handlers().onReject(lastId());
+    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    const answer2 = ask({ id: "tc9", title: "GET https://example.com", tool: "fetch", paths: [] });
+    await chat.handlers().onApprove(lastId());
+    expect(await answer2).toEqual({ decision: "allow", by: "user" });
+    expect(bridge.audits.some(a => a.startsWith("Approved (phone)"))).toBe(true);
+  });
+
+  it("spawn --bridge has no gate: the phone's approve is ignored and the phone is told (no child is touched)", async () => {
+    const told: string[] = [];
+    const ref = makeChildRef();
+    const handlers = makeSpawnBridgeHandlers(ref, () => undefined, text => told.push(text));
+    await handlers.onApprove("act_1");
+    await handlers.onReject("act_2");
+    expect(told).toEqual([
+      "Companion command approve ignored: braavo spawn has no local approval gate (actionId act_1).",
+      "Companion command reject ignored: braavo spawn has no local approval gate (actionId act_2).",
+    ]);
+  });
+
+  it("the phone line is localised", () => {
+    setLocale("tr");
+    const bridge = new FakeBridge();
+    const store = new DaemonStore(":memory:"); closers.push(() => store.close());
+    const relay = new RelayApprovals(new ApprovalCenter(store), bridge);
+    void relay.remote("ap_zzz", "allow");
+    expect(bridge.audits.at(-1)).toBe("Onay geçersiz: bilinmeyen ya da eski istek.");
+  });
+});
+
+describe("end to end over ACP: only the right answer lets the employee act", () => {
+  function e2e(policy: string, timeoutMs = 600) {
+    const store = new DaemonStore(":memory:"); closers.push(() => store.close());
+    const workdir = mkdtempSync(join(tmpdir(), "braavo-phone-"));
+    writeFileSync(join(workdir, "notes.md"), "old\n");
+    const co = store.createCompany({ name: "Acme" });
+    const worker = store.createAgent({ companyId: co.id, name: "Gemini CLI", role: "engineer", provider: "ACP", model: "gemini", engine: "gemini" });
+    store.setWorker(worker.id, { workdir, approvalPolicy: policy });
+    const bridge = new FakeBridge();
+    const center = new ApprovalCenter(store, { timeoutMs });
+    const relay = new RelayApprovals(center, bridge);
+    const deps: WorkerDeps = { keys: { get: () => undefined }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals: center, timeoutMs: 10_000 };
+    const task = store.createTask({ companyId: co.id, title: "Update the notes", assigneeAgentId: worker.id, createdBy: "user" });
+    return { store, bridge, center, relay, deps, task };
+  }
+
+  it("the destructive edit/command are refused from the phone, the user approves the edit locally, the phone approves a harmless read", async () => {
+    const { store, bridge, center, relay, deps, task } = e2e("ask");
+    const results: Record<string, string> = {};
+    center.observe({
+      onRequest: info => {
+        setTimeout(async () => {
+          if (info.tool === "edit") { results.editPhone = await relay.remote(info.id, "allow"); center.decide(info.id, "allow"); } // refused on the phone, approved at the desk
+          else if (info.tool === "execute") { results.executePhone = await relay.remote(info.id, "allow"); } // refused; nobody approves it → timeout reject
+          else if (info.tool === "read") results.readPhone = await relay.remote(info.id, "allow");
+        }, 10);
+      },
+    });
+    await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps });
+    expect(results).toEqual({ editPhone: "local-only", executePhone: "local-only", readPhone: "settled" });
+    const perms = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => e.data as { tool: string; decision: string; by: string });
+    expect(perms).toEqual([
+      expect.objectContaining({ tool: "edit", decision: "allow", by: "user" }),
+      expect.objectContaining({ tool: "execute", decision: "reject", by: "timeout" }),
+      expect.objectContaining({ tool: "read", decision: "allow", by: "user" }),
+    ]);
+    const rows = store.listApprovals(store.listCompanies()[0].id).reverse();
+    expect(rows.map(r => [r.tool, r.status, r.decided_by?.split(":")[0]])).toEqual([["edit", "allowed", "local"], ["execute", "expired", "timeout"], ["read", "allowed", "phone"]]);
+    expect(bridge.audits.filter(a => a.startsWith("Approval refused: approve this on your computer"))).toHaveLength(2);
+  });
+
+  it("readonly policy: nothing is asked, so a phone approve has nothing to approve and the edit is refused by policy", async () => {
+    const { store, bridge, relay, deps, task } = e2e("readonly");
+    await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps });
+    expect(bridge.requests).toHaveLength(0);
+    expect(await relay.remote("ap_anything", "allow")).toBe("unknown");
+    const perms = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => e.data as { tool: string; decision: string; by: string });
+    expect(perms.find(p => p.tool === "edit")).toMatchObject({ decision: "reject", by: "policy" });
+  });
+
+  it("a request type is passed through ACP unchanged (the classifier sees the agent's own kind)", () => {
+    const info: Pick<ApprovalInfo, "tool" | "paths" | "workdir"> = { tool: "execute", paths: [], workdir: "/w" };
+    expect(remoteClass(info).remote).toBe(false);
+  });
+});

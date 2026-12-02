@@ -1034,7 +1034,7 @@ async function main(): Promise<void> {
         // auth at all, since it never talks to braavolabs's own API.
         requireAuth(cfg);
         const childRef = makeChildRef();
-        const handlers = makeSpawnBridgeHandlers(childRef);
+        const handlers = makeSpawnBridgeHandlers(childRef, undefined, text => { void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined); });
         // zod + the relay contract load only on this opt-in path (and `daemon run --relay`).
         const { createRelayTransport } = await import("./forge/relay-transport");
         const { RelayBridge } = await import("./forge/relay-bridge");
@@ -2436,6 +2436,9 @@ async function main(): Promise<void> {
             onRegistered: () => pushSnapshot(),
           });
           relayChat.attach(bridge);
+          // BRA-228: CLI employees' approvals go to the phone, and its approve/reject settles only those (session-bound, once).
+          const { RelayApprovals } = await import("./daemon/relay-approval");
+          relayChat.attachApprovals(new RelayApprovals(approvals, bridge));
           relayAudit = text => { void bridge.emitAudit(text.slice(0, 4000)); };
           // Opt-in panel snapshot for the phone: on start and after company changes, at most every 10 s.
           const { panel, panelSnapshot } = await import("./daemon/company");
@@ -2541,11 +2544,18 @@ async function main(): Promise<void> {
       if (!id) usage("usage: braavo approve <approvalId> [--deny] [--yes]");
       const decision = has(flags, "deny") ? "REJECTED" : "APPROVED";
       requireConfirmation(flags, getLocale() === "en" ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}` : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id));
-      const d = await apiFetch(`/approvals/${id}/decide`, {
-        method: "POST",
-        body: { decision, reason: flag(flags, "reason") ?? "via braavo cli" },
-        cfg,
-      });
+      let d;
+      try {
+        d = await apiFetch(`/approvals/${id}/decide`, {
+          method: "POST",
+          body: { decision, reason: flag(flags, "reason") ?? "via braavo cli" },
+          cfg,
+        });
+      } catch (error) {
+        // BRA-228: a CLI employee's approval ("ap_<uuid>") lives in the local daemon, not on the platform.
+        if (error instanceof ApiError && error.status === 404 && /^ap_[0-9a-f-]{36}$/i.test(id)) throw new ApiError(404, t("This looks like a worker approval. Use: braavo company approve {0}", id));
+        throw error;
+      }
       let outcome;
       try { outcome = parseApprovalDecision(d, decision); }
       catch (error) { throw new ApiError(502, (error as Error).message); }
