@@ -7,6 +7,13 @@ development history remains grouped by date.
 
 ## Unreleased
 
+### Changed
+- A CLI employee's `edits` approval policy (automatic edits inside its folder) now
+  applies only to work you started yourself (a task you create, a chat, a goal).
+  Work from any other source (triggers, routines, the phone, anything new or
+  unknown) always asks before an edit (BRA-247, default reject). Before, only
+  trigger tasks were lowered to asking.
+
 ### Added
 - Community skills: `braavo skills search | info | install | update | remove |
   report | check`. A package is installed only when the registry's ed25519

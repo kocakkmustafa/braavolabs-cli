@@ -8,7 +8,7 @@ import { Daemon } from "../server";
 import { runTask } from "../tasks";
 import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
-import { ApprovalCenter, type WorkerDeps } from "../workers";
+import { ApprovalCenter, effectivePolicy, type WorkerDeps } from "../workers";
 
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
 const closers: Array<() => Promise<void> | void> = [];
@@ -114,6 +114,31 @@ describe("CLI employee tasks over ACP", () => {
     const edit = store.taskEvents(task.id).find(e => e.kind === "permission" && (e.data as { tool: string }).tool === "edit")!.data;
     expect(edit).toMatchObject({ decision: "reject", by: "timeout" });
     expect(asked[0]).toBe("edit");
+  });
+
+  it("BRA-247: 'edits' is honoured only for an allow-listed origin; anything else (phone, routine, relay, unknown, odd spelling) asks", () => {
+    for (const origin of ["manual", "chat", "goal"]) expect(effectivePolicy(origin, "edits")).toBe("edits");
+    for (const origin of ["trigger", "phone", "relay", "routine", "heartbeat", "delegate", "mobile", "Manual", "manual ", "goal\n", "", null, undefined]) {
+      expect(effectivePolicy(origin as string, "edits")).toBe("ask");
+    }
+    // the other policies are never widened by the origin
+    for (const origin of ["manual", "phone", null]) {
+      expect(effectivePolicy(origin, "ask")).toBe("ask");
+      expect(effectivePolicy(origin, "readonly")).toBe("readonly");
+    }
+    for (const junk of ["", "EDITS", "allow", "all", null, undefined]) expect(effectivePolicy("manual", junk as string)).toBe("ask"); // unknown policy: ask
+  });
+
+  it.each(["phone", "routine", "relay", "some-future-origin"])("negative (BRA-247): a task with origin '%s' never auto-edits under 'edits'; the edit waits for a person and times out to a reject", async origin => {
+    const { store, co, worker } = setup("edits");
+    const task = store.createTask({ companyId: co.id, title: "Run from the phone", assigneeAgentId: worker.id, createdBy: "user", origin });
+    const asked: string[] = [];
+    const approvals: ApprovalCenter = new ApprovalCenter(store, { timeoutMs: 200, onRequest: id => asked.push(store.getApproval(id)!.tool) });
+    await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) });
+    const edit = store.taskEvents(task.id).find(e => e.kind === "permission" && (e.data as { tool: string }).tool === "edit")!.data;
+    expect(edit).toMatchObject({ decision: "reject", by: "timeout" });
+    expect(asked[0]).toBe("edit");
+    expect(store.taskEvents(task.id).some(e => e.kind === "diff")).toBe(false); // nothing was written
   });
 
   it("asks for edits under the default policy and applies the user's allow", async () => {
