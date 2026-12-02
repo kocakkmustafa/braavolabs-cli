@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, writeFileSync, existsSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { ApprovalCenter, approvalActionHash, type ApprovalInfo, type WorkerDeps } from "../workers";
@@ -27,7 +27,7 @@ class FakeBridge implements ApprovalRelayBridge {
   async emitAudit(text: string) { if (this.failing) throw new Error("relay down"); this.audits.push(text); }
 }
 
-const READ = { id: "tc1", title: "Read /etc/hosts", tool: "read", paths: ["/etc/hosts"] };
+const READ = { id: "tc1", title: "Fetch https://example.invalid/page", tool: "fetch", paths: [] as string[] }; // the only kind a phone can approve with one tap (a read inside the folder is allowed without asking)
 
 function setup(timeoutMs = 5_000) {
   const store = new DaemonStore(":memory:");
@@ -75,7 +75,7 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     expect(await relay.remote(id, "reject")).toBe("settled");
     expect(await answer).toEqual({ decision: "reject", by: "user" });
     expect(store.getApproval(id)).toMatchObject({ status: "rejected", decided_by: "phone:sess-123" });
-    expect(bridge.audits).toContain("Rejected (phone): Read /etc/hosts");
+    expect(bridge.audits).toContain("Rejected (phone): Fetch https://example.invalid/page");
   });
 
   it("negative: a replayed or second decision is refused and cannot flip the first", async () => {
@@ -126,7 +126,7 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     const answer = ask();
     const id = lastId();
     expect(await answer).toEqual({ decision: "reject", by: "timeout" });
-    expect(bridge.audits).toContain("Expired and rejected automatically: Read /etc/hosts");
+    expect(bridge.audits).toContain("Expired and rejected automatically: Fetch https://example.invalid/page");
     expect(await relay.remote(id, "allow")).not.toBe("settled");
     expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "timeout" });
   });
@@ -163,10 +163,22 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
 });
 
 describe("destructive class: no one-tap approval from the phone (Orchestration md.19)", () => {
-  it("classifies by an allow-list: only read/search/fetch are remote; every edit (new file or not) is local-only", () => {
+  it("classifies by an allow-list: only a read/search INSIDE the folder and a path-less fetch are remote; every edit (new file or not) is local-only", () => {
     const { workdir } = setup();
     const at = (tool: string, paths: string[], wd: string | null = workdir) => remoteClass({ tool, paths, workdir: wd } as never);
-    for (const tool of ["read", "search", "fetch"]) expect(at(tool, [])).toEqual({ remote: true });
+    expect(at("fetch", [])).toEqual({ remote: true });
+    for (const tool of ["read", "search"]) {
+      expect(at(tool, ["notes.md"])).toEqual({ remote: true });
+      expect(at(tool, ["notes.md", "docs/new.md"])).toEqual({ remote: true });
+      expect(at(tool, [])).toMatchObject({ remote: false }); // no reported path: cannot be shown to stay inside
+      expect(at(tool, ["notes.md"], null)).toMatchObject({ remote: false });
+      expect(at(tool, ["/etc/hosts"])).toMatchObject({ remote: false });
+      expect(at(tool, [join(homedir(), ".ssh", "synthetic-file")])).toMatchObject({ remote: false });
+      expect(at(tool, ["../outside.md"])).toMatchObject({ remote: false });
+      expect(at(tool, ["notes.md", "/etc/hosts"])).toMatchObject({ remote: false }); // one path outside is enough
+      expect(at(tool, [`${workdir}/../elsewhere`])).toMatchObject({ remote: false });
+    }
+    expect(at("fetch", ["/etc/hosts"])).toMatchObject({ remote: false }); // a fetch that names a local path
     expect(at("edit", ["brand-new.md"])).toMatchObject({ remote: false, why: "kind edit" }); // a NEW file is local-only too
     expect(at("edit", ["docs/also-new.md"])).toMatchObject({ remote: false });
     expect(at("edit", ["notes.md"])).toMatchObject({ remote: false });
@@ -184,6 +196,11 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     ["edit", "Edit notes.md", ["notes.md"]],
     ["edit", "Create brand-new.md", ["brand-new.md"]], // a file that does not exist yet: still local-only (no execution-time O_EXCL in the CLI)
     ["other", "Run migration", []],
+    ["read", "Read /etc/hosts", ["/etc/hosts"]], // outside the folder (Y1: a phone tap must not hand out files outside it)
+    ["read", "Read an SSH key", [join(homedir(), ".ssh", "synthetic-file")]],
+    ["search", "Search outside", ["../elsewhere"]],
+    ["read", "Read with no path", []],
+    ["fetch", "Fetch a local file", ["/etc/hosts"]],
   ] as Array<[string, string, string[]]>) {
     it(`negative: a ${tool} request is not shown as a card, the phone is told to approve it on the computer, a phone approve is refused visibly, and nothing runs`, async () => {
       const { store, bridge, relay, ask, pendingId } = setup(300);
@@ -227,6 +244,26 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     expect(store.getApproval(id)!.status).toBe("pending");
     expect(await answer).toEqual({ decision: "reject", by: "timeout" });
     expect(existsSync(join(workdir, "fresh.md"))).toBe(false);
+  });
+
+  it("negative: a read that was inside the folder when asked but is a symlink out of it when the phone approves is refused", async () => {
+    const { store, workdir, relay, bridge, ask, lastId } = setup(300);
+    const answer = ask({ id: "tcs", title: "Read later.md", tool: "read", paths: ["later.md"] });
+    const id = lastId();
+    expect(bridge.requests).toHaveLength(1); // inside the folder: a card
+    symlinkSync(mkdtempSync(join(tmpdir(), "braavo-outside-")), join(workdir, "later.md")); // swapped for a link out of the folder
+    expect(await relay.remote(id, "allow")).toBe("local-only");
+    expect(store.getApproval(id)!.status).toBe("pending");
+    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+  });
+
+  it("a phone REJECT of a read outside the folder is allowed", async () => {
+    const { store, relay, ask, pendingId } = setup();
+    const answer = ask({ id: "tcr", title: "Read /etc/hosts", tool: "read", paths: ["/etc/hosts"] });
+    const id = pendingId();
+    expect(await relay.remote(id, "reject")).toBe("settled");
+    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    expect(store.getApproval(id)!.status).toBe("rejected");
   });
 
   it("a phone REJECT of an edit that creates a new file is allowed", async () => {
@@ -311,7 +348,8 @@ describe("end to end over ACP: only the right answer lets the employee act", () 
     return { store, bridge, center, relay, deps, task };
   }
 
-  it("the destructive edit/command are refused from the phone, the user approves the edit locally, the phone approves a harmless read", async () => {
+  it("the destructive edit/command and a read outside the folder are refused from the phone, the user approves the edit locally, the phone approves a path-less fetch", async () => {
+    process.env.FAKE_ACP_SCENARIO = "fetch"; // the fake agent also asks for a fetch at the end
     const { store, bridge, center, relay, deps, task } = e2e("ask");
     const results: Record<string, string> = {};
     center.observe({
@@ -319,21 +357,23 @@ describe("end to end over ACP: only the right answer lets the employee act", () 
         setTimeout(async () => {
           if (info.tool === "edit") { results.editPhone = await relay.remote(info.id, "allow"); center.decide(info.id, "allow"); } // refused on the phone, approved at the desk
           else if (info.tool === "execute") { results.executePhone = await relay.remote(info.id, "allow"); } // refused; nobody approves it → timeout reject
-          else if (info.tool === "read") results.readPhone = await relay.remote(info.id, "allow");
+          else if (info.tool === "read") { results.readPhone = await relay.remote(info.id, "allow"); } // /etc/hosts: outside the folder, refused; nobody approves it → timeout reject
+          else if (info.tool === "fetch") results.fetchPhone = await relay.remote(info.id, "allow");
         }, 10);
       },
     });
     await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps });
-    expect(results).toEqual({ editPhone: "local-only", executePhone: "local-only", readPhone: "settled" });
+    expect(results).toEqual({ editPhone: "local-only", executePhone: "local-only", readPhone: "local-only", fetchPhone: "settled" });
     const perms = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => e.data as { tool: string; decision: string; by: string });
     expect(perms).toEqual([
       expect.objectContaining({ tool: "edit", decision: "allow", by: "user" }),
       expect.objectContaining({ tool: "execute", decision: "reject", by: "timeout" }),
-      expect.objectContaining({ tool: "read", decision: "allow", by: "user" }),
+      expect.objectContaining({ tool: "read", decision: "reject", by: "timeout" }),
+      expect.objectContaining({ tool: "fetch", decision: "allow", by: "user" }),
     ]);
     const rows = store.listApprovals(store.listCompanies()[0].id).reverse();
-    expect(rows.map(r => [r.tool, r.status, r.decided_by?.split(":")[0]])).toEqual([["edit", "allowed", "local"], ["execute", "expired", "timeout"], ["read", "allowed", "phone"]]);
-    expect(bridge.audits.filter(a => a.startsWith("Approval refused: approve this on your computer"))).toHaveLength(2);
+    expect(rows.map(r => [r.tool, r.status, r.decided_by?.split(":")[0]])).toEqual([["edit", "allowed", "local"], ["execute", "expired", "timeout"], ["read", "expired", "timeout"], ["fetch", "allowed", "phone"]]);
+    expect(bridge.audits.filter(a => a.startsWith("Approval refused: approve this on your computer"))).toHaveLength(3);
   });
 
   it("readonly policy: nothing is asked, so a phone approve has nothing to approve and the edit is refused by policy", async () => {

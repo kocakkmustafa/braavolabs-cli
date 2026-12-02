@@ -1,4 +1,5 @@
 import { t } from "../forge/locale";
+import { insideFolder } from "./acp";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
 /**
@@ -32,11 +33,22 @@ const HARMLESS_KINDS = new Set(["read", "search", "fetch"]);
  * destructive for this purpose: `delete`, `move`, `execute` (a shell command is agent-written free text and
  * cannot be told apart from a recursive delete), `edit` (even one that only creates a new file: braavo cannot
  * make the vendor agent write "only if the file does not exist yet" at execution time), `other`,
- * `switch_mode` and an unknown kind. Only read/search/fetch may be approved with one tap.
+ * `switch_mode` and an unknown kind.
+ *
+ * Only these can be approved with one tap:
+ * - `read` / `search` whose every reported path resolves (symlinks followed) INSIDE the working folder. A
+ *   read inside the folder is already allowed without asking, so in practice a read that reaches the phone is
+ *   outside the folder or names no path: those are local-only ("approve on your computer"), a phone approve
+ *   is a visible refusal (a phone could otherwise hand out `~/.ssh` to the vendor model);
+ * - `fetch` that names no local path.
+ * The check runs again at decision time.
  */
-export function remoteClass(info: Pick<ApprovalInfo, "tool">): { remote: true } | { remote: false; why: string } {
-  if (HARMLESS_KINDS.has(info.tool)) return { remote: true };
-  return { remote: false, why: `kind ${info.tool}` };
+export function remoteClass(info: Pick<ApprovalInfo, "tool" | "paths" | "workdir">): { remote: true } | { remote: false; why: string } {
+  if (info.tool === "fetch") return info.paths.length === 0 ? { remote: true } : { remote: false, why: "fetch names a local path" };
+  if (!HARMLESS_KINDS.has(info.tool)) return { remote: false, why: `kind ${info.tool}` };
+  if (!info.workdir || info.paths.length === 0) return { remote: false, why: `${info.tool} without a known folder or path` };
+  if (!info.paths.every(p => insideFolder(info.workdir as string, p))) return { remote: false, why: `${info.tool} outside the working folder` };
+  return { remote: true };
 }
 
 interface Mirrored { sessionId: string; info: ApprovalInfo; local: boolean }
