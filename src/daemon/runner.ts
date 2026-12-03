@@ -43,6 +43,8 @@ export interface RunnerDeps extends ProviderDeps {
   browser?: { read(url: string): Promise<{ url: string; title: string; text: string; truncated: boolean }> };
   /** CLI employees (plan 3.1): tasks of agents whose engine is claude-code, codex or gemini. */
   worker?: import("./workers").WorkerDeps;
+  /** Hard Stop (BRA-231): runs register here and are aborted by Stop. */
+  runs?: import("./runs").RunRegistry;
   /** Skills (plan 5.3): an agent's task runs with its skills' instructions. */
   skills?: { promptFor(names: string[]): string };
   /** RSS preflight: browser URL policy (default ~/.braavo/browser.json) and fetch internals (tests). */

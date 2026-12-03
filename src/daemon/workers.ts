@@ -13,7 +13,7 @@ import type { RunnerDeps } from "./runner";
  * they are closed as expired at start.
  */
 export class ApprovalCenter {
-  private waiters = new Map<string, (d: "allow" | "reject", by: "user" | "timeout") => void>();
+  private waiters = new Map<string, (d: "allow" | "reject", by: "user" | "timeout" | "stop") => void>();
 
   constructor(
     private readonly store: DaemonStore,
@@ -22,17 +22,17 @@ export class ApprovalCenter {
     this.store.db.prepare("UPDATE approval SET status = 'expired', decided_at = ?, decided_by = 'restart' WHERE status = 'pending'").run(new Date().toISOString());
   }
 
-  ask(agent: AgentRow, taskId: string | null, req: PermissionRequest): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" }> {
+  ask(agent: AgentRow, taskId: string | null, req: PermissionRequest): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }> {
     const id = this.store.createApproval({ companyId: agent.company_id, agentId: agent.id, taskId, title: req.title, tool: req.tool, paths: req.paths });
     this.store.activity({ companyId: agent.company_id, actor: agent.id, verb: "approval-requested", objectType: "approval", objectId: id, summary: `${agent.name}: ${req.tool} · ${req.title}`.slice(0, 200) });
     // The waiter exists before anyone hears of the approval, so even an instant answer lands.
-    const answer = new Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" }>(resolve => {
+    const answer = new Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>(resolve => {
       const timer = setTimeout(() => {
         this.waiters.delete(id);
         if (this.store.decideApproval(id, "expired", "timeout")) resolve({ decision: "reject", by: "timeout" });
       }, this.o.timeoutMs ?? 10 * 60_000);
       timer.unref?.();
-      this.waiters.set(id, (d) => { clearTimeout(timer); resolve({ decision: d, by: "user" }); });
+      this.waiters.set(id, (d, by) => { clearTimeout(timer); resolve({ decision: d, by }); });
     });
     try { this.o.notify?.(`${agent.name} asks for approval`, `${req.tool}: ${req.title}`.slice(0, 200)); } catch { /* best effort */ }
     this.o.onRequest?.(id, agent.company_id);
@@ -47,6 +47,23 @@ export class ApprovalCenter {
     w?.(decision, "user");
     return true;
   }
+
+  /**
+   * Hard Stop (BRA-231): every waiting approval (of one task, or all) is rejected, decided_by `stop`, and its waiter
+   * hears "reject" at once; a later Allow finds nothing pending. Returns how many were cancelled; a second call returns 0.
+   */
+  cancelAll(taskId?: string, by = "stop"): number {
+    let n = 0;
+    for (const id of [...this.waiters.keys()]) {
+      if (taskId !== undefined && this.store.getApproval(id)?.task_id !== taskId) continue;
+      if (!this.store.decideApproval(id, "rejected", by)) continue;
+      const w = this.waiters.get(id);
+      this.waiters.delete(id);
+      w?.("reject", "stop");
+      n += 1;
+    }
+    return n;
+  }
 }
 
 export interface WorkerDeps extends RunnerDeps {
@@ -56,6 +73,8 @@ export interface WorkerDeps extends RunnerDeps {
   context?: (agent: AgentRow, task: TaskRow) => Promise<string> | string;
   turn?: typeof runWorkerTurn;
   timeoutMs?: number;
+  /** Escalation timing after a Stop (tests shorten it); see `WorkerTurn.stopGraceMs`. */
+  stopGraceMs?: { term: number; kill: number };
   onEvent?: (taskId: string, event: WorkerEvent) => void;
 }
 
@@ -72,6 +91,13 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   const runId = `tr_${randomUUID()}`;
   if (!store.claimTask(task.id, runId)) return { outcome: "skipped", note: "already claimed" };
   store.setAgentStatus(agent.id, "running");
+  const run = deps.runs?.register("worker", task.id); // Hard Stop: aborted by Stop, already aborted if the gate closed meanwhile
+  const stoppedResult = (note = "stopped by user"): TaskRunResult => {
+    deps.approvals.cancelAll(task.id); // nothing of this run stays waiting for a person
+    store.updateTask(task.id, { status: "CANCELLED", note, endedAt: now(), lockedByRunId: null });
+    store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
+    return { outcome: "stopped", note };
+  };
   const adapter = deps.adapters[agent.engine];
   let prompt = task.body ? `${task.title}\n\n${task.body}` : task.title;
   try {
@@ -93,7 +119,9 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
       policy: task.origin === "trigger" && agent.approval_policy === "edits" ? "ask" : (agent.approval_policy as ApprovalPolicy) || "ask",
       ask: req => deps.approvals.ask(agent, task.id, req),
       timeoutMs: deps.timeoutMs,
+      signal: run?.signal, stopGraceMs: deps.stopGraceMs,
     } satisfies WorkerTurn);
+    if (result.stopReason === "stopped" || run?.signal.aborted) return stoppedResult();
     if (message.trim()) store.addTaskEvent(task.id, "message", { kind: "message", text: message.trim().slice(0, 8_000) });
     // The vendor bills the user's own plan; the daemon records the run without a price (unpriced call).
     store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: `ACP:${agent.engine}`, model: agent.engine, inputTokens: 0, outputTokens: 0 });
@@ -108,10 +136,12 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     }
     return done ? { outcome: "done" } : { outcome: "failed", note: note ?? undefined };
   } catch (error) {
+    if (run?.signal.aborted) return stoppedResult();
     const note = (error instanceof Error ? error.message : String(error)).slice(0, 300);
     store.updateTask(task.id, { status: "FAILED", note, endedAt: now(), lockedByRunId: null });
     return { outcome: "failed", note };
   } finally {
+    run?.end();
     if (store.getAgent(agent.id)?.status === "running") store.setAgentStatus(agent.id, "idle");
   }
 }

@@ -8,6 +8,12 @@ development history remains grouped by date.
 ## Unreleased
 
 ### Added
+- Hard Stop for CLI employees and tasks (BRA-231): `braavo company stop` (and `POST /v1/stop`)
+  ends every running task (the agent's whole process group: SIGTERM, then SIGKILL),
+  cancels the model call, rejects every waiting approval and closes a persistent
+  gate, so no queued or scheduled task starts. Only `braavo company resume` opens the
+  gate again; a restart does not. Cancelling a RUNNING task (`PATCH` status
+  `CANCELLED`) now stops it instead of answering 409.
 - Community skills: `braavo skills search | info | install | update | remove |
   report | check`. A package is installed only when the registry's ed25519
   signature, the signed manifest (name, version, hashes of the bundle and every

@@ -1,0 +1,236 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { request } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DaemonStore } from "../store";
+import { Daemon } from "../server";
+import { runTask } from "../tasks";
+import { DEFAULT_ADAPTERS, runWorkerTurn } from "../acp";
+import { ApprovalCenter, type WorkerDeps } from "../workers";
+import { RunRegistry, stopEverything } from "../runs";
+
+// BRA-231 (MOB-07, BIL-06): Stop is a HARD stop in every mode. Every case below is "the work does not go on".
+
+const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
+const GRACE = { term: 100, kill: 400 }; // fast escalation for tests
+const closers: Array<() => Promise<void> | void> = [];
+afterEach(async () => { delete process.env.FAKE_ACP_SCENARIO; delete process.env.FAKE_ACP_PIDFILE; while (closers.length) await closers.pop()!(); });
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function waitUntil(cond: () => boolean, ms = 6_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return cond(); }
+async function pids(file: string): Promise<[number, number]> {
+  expect(await waitUntil(() => existsSync(file) && readFileSync(file, "utf8").trim().split(" ").length === 2)).toBe(true);
+  const [a, b] = readFileSync(file, "utf8").trim().split(" ").map(Number);
+  return [a, b];
+}
+
+function setup(over: { policy?: string; path?: string; timeoutMs?: number } = {}) {
+  const store = new DaemonStore(over.path ?? ":memory:");
+  closers.push(() => store.close());
+  const workdir = mkdtempSync(join(tmpdir(), "braavo-stop-"));
+  writeFileSync(join(workdir, "notes.md"), "old\n");
+  const co = store.createCompany({ name: "Acme" });
+  const agent = store.createAgent({ companyId: co.id, name: "Gemini CLI", role: "engineer", provider: "ACP", model: "gemini", engine: "gemini" });
+  store.setWorker(agent.id, { workdir, approvalPolicy: over.policy ?? "ask" });
+  const runs = new RunRegistry(() => store.stoppedAt() !== null);
+  const approvals = new ApprovalCenter(store, { timeoutMs: over.timeoutMs ?? 20_000 });
+  const worker: WorkerDeps = { keys: { get: () => undefined }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 20_000, stopGraceMs: GRACE, runs };
+  const deps = { keys: { get: () => undefined }, worker, runs };
+  const newTask = (origin = "manual") => store.createTask({ companyId: co.id, title: "Update the notes", assigneeAgentId: agent.id, createdBy: "user", origin });
+  return { store, co, agent, workdir, runs, approvals, deps, newTask };
+}
+
+describe("hard stop of the vendor process tree (ACP)", () => {
+  it("negative: an agent that ignores session/cancel and SIGTERM, with a grandchild that also ignores SIGTERM, is dead after the escalation and the turn reports 'stopped'", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-stop-pid-"));
+    const pidFile = join(dir, "pids");
+    process.env.FAKE_ACP_SCENARIO = "stubborn"; process.env.FAKE_ACP_PIDFILE = pidFile;
+    const ac = new AbortController();
+    const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "reject", by: "user" }), policy: "ask", signal: ac.signal, stopGraceMs: GRACE });
+    const [agentPid, kidPid] = await pids(pidFile);
+    expect(alive(agentPid) && alive(kidPid)).toBe(true);
+    const t0 = Date.now(); ac.abort();
+    const result = await turn;
+    expect(result.stopReason).toBe("stopped");
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(await waitUntil(() => !alive(agentPid) && !alive(kidPid))).toBe(true);
+  });
+
+  it("negative: a turn whose signal is already aborted never starts a process", async () => {
+    const ac = new AbortController(); ac.abort();
+    const spawnImpl = vi.fn();
+    const r = await runWorkerTurn({ command: "x", args: [], cwd: tmpdir(), prompt: "x", onEvent() {}, ask: async () => ({ decision: "allow", by: "user" }), policy: "edits", signal: ac.signal, spawnImpl: spawnImpl as never });
+    expect(r.stopReason).toBe("stopped");
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("pending approvals are cancelled by Stop", () => {
+  it("negative: cancelAll rejects every waiting approval (decided_by stop), the waiter hears 'reject', a late allow changes nothing, a second call is harmless", async () => {
+    const { store, co, agent, approvals } = setup();
+    const row = store.getAgent(agent.id)!;
+    const a = approvals.ask(row, null, { id: "t1", title: "rm -rf build", tool: "execute", paths: [] });
+    const b = approvals.ask(row, null, { id: "t2", title: "Edit notes.md", tool: "edit", paths: ["notes.md"] });
+    const ids = store.listApprovals(co.id).map(x => x.id);
+    expect(approvals.cancelAll()).toBe(2);
+    expect(await a).toEqual({ decision: "reject", by: "stop" });
+    expect(await b).toEqual({ decision: "reject", by: "stop" });
+    for (const id of ids) {
+      expect(store.getApproval(id)).toMatchObject({ status: "rejected", decided_by: "stop" });
+      expect(approvals.decide(id, "allow")).toBe(false); // a late Allow finds nothing pending
+    }
+    expect(approvals.cancelAll()).toBe(0);
+  });
+
+  it("cancelAll(taskId) touches only that task's approvals", async () => {
+    const { store, co, agent, approvals, newTask } = setup();
+    const row = store.getAgent(agent.id)!; const t1 = newTask(); const t2 = newTask();
+    const a = approvals.ask(row, t1.id, { id: "t1", title: "one", tool: "execute", paths: [] });
+    approvals.ask(row, t2.id, { id: "t2", title: "two", tool: "execute", paths: [] });
+    expect(approvals.cancelAll(t1.id)).toBe(1);
+    expect(await a).toEqual({ decision: "reject", by: "stop" });
+    expect(store.listApprovals(co.id, "pending")).toHaveLength(1);
+  });
+});
+
+describe("Stop in every mode: policy x task origin", () => {
+  for (const policy of ["ask", "edits", "readonly"]) {
+    for (const origin of ["manual", "chat", "goal", "trigger", "phone"]) {
+      it(`negative: a running ${origin} task under '${policy}' is CANCELLED by stopEverything, its process is gone, nothing is written`, async () => {
+        process.env.FAKE_ACP_SCENARIO = "silent";
+        const { store, workdir, runs, approvals, deps, newTask } = setup({ policy });
+        const task = newTask(origin);
+        const running = runTask(store, task.id, deps);
+        expect(await waitUntil(() => runs.size === 1)).toBe(true);
+        const r = stopEverything({ store, runs, approvals }, "test");
+        expect(r.runs).toBe(1);
+        const result = await running;
+        expect(result.outcome).toBe("stopped");
+        expect(store.getTask(task.id)).toMatchObject({ status: "CANCELLED", locked_by_run_id: null });
+        expect(store.getTask(task.id)!.note).toMatch(/stopped/i);
+        expect(readFileSync(join(workdir, "notes.md"), "utf8")).toBe("old\n");
+        expect(runs.size).toBe(0);
+        expect(store.getAgent(store.listAgents(store.listCompanies()[0].id)[0].id)!.status).not.toBe("running");
+      }, 15_000);
+    }
+  }
+
+  it("negative: Stop while an approval is pending rejects it and the action never runs (no diff, file unchanged), even if the user allows late", async () => {
+    const { store, workdir, runs, approvals, deps, newTask, co } = setup({ policy: "ask" });
+    const task = newTask();
+    const running = runTask(store, task.id, deps);
+    expect(await waitUntil(() => store.listApprovals(co.id, "pending").length === 1)).toBe(true);
+    const [pending] = store.listApprovals(co.id, "pending");
+    const r = stopEverything({ store, runs, approvals }, "phone");
+    expect(r.approvals).toBe(1);
+    expect(approvals.decide(pending.id, "allow")).toBe(false);
+    expect((await running).outcome).toBe("stopped");
+    expect(store.getApproval(pending.id)).toMatchObject({ status: "rejected", decided_by: "stop" });
+    expect(store.taskEvents(task.id).some(e => e.kind === "diff")).toBe(false);
+    expect(readFileSync(join(workdir, "notes.md"), "utf8")).toBe("old\n");
+    expect(store.listApprovals(co.id, "pending")).toHaveLength(0);
+  }, 15_000);
+});
+
+describe("the stop gate (persistent, only an explicit resume opens it)", () => {
+  it("negative: with the gate closed runTask starts nothing (task stays OPEN, no process), and the tick does not even try", async () => {
+    const { store, runs, deps, newTask } = setup();
+    const task = newTask();
+    store.setStopped("phone");
+    const turn = vi.fn();
+    const r = await runTask(store, task.id, { ...deps, worker: { ...deps.worker, turn: turn as never } });
+    expect(r.outcome).toBe("skipped");
+    expect(turn).not.toHaveBeenCalled();
+    expect(store.getTask(task.id)!.status).toBe("OPEN");
+    const runTaskSpy = vi.fn(async () => ({ outcome: "done" }));
+    const daemon = new Daemon({ store, token: "t", version: "test", runTask: runTaskSpy, runs });
+    expect(await daemon.runTasks()).toBeNull();
+    expect(runTaskSpy).not.toHaveBeenCalled();
+    store.clearStopped();
+    expect(await daemon.runTasks()).not.toBeUndefined();
+    expect(runTaskSpy).toHaveBeenCalled();
+  });
+
+  it("negative: a restart (new store on the same file) keeps the gate closed; only clearStopped opens it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-gate-"));
+    const path = join(dir, "daemon.db");
+    const s1 = new DaemonStore(path);
+    expect(s1.stoppedAt()).toBeNull();
+    const at = s1.setStopped("phone");
+    expect(at).toMatch(/^\d{4}-/);
+    s1.close();
+    const s2 = new DaemonStore(path);
+    closers.push(() => s2.close());
+    expect(s2.stoppedAt()).toBe(at); // not reopened by a restart
+    expect(s2.clearStopped()).toBe(true);
+    expect(s2.stoppedAt()).toBeNull();
+    expect(s2.clearStopped()).toBe(false); // already open
+  });
+
+  it("negative: a run that registers AFTER the gate closed gets an already-aborted signal (no start/stop race)", () => {
+    const store = new DaemonStore(":memory:"); closers.push(() => store.close());
+    const runs = new RunRegistry(() => store.stoppedAt() !== null);
+    store.setStopped("phone");
+    const run = runs.register("task", "t_1");
+    expect(run.signal.aborted).toBe(true);
+    run.end();
+    expect(runs.size).toBe(0);
+  });
+
+  it("Stop twice is harmless and the second reports nothing left", async () => {
+    const { store, runs, approvals } = setup();
+    const first = stopEverything({ store, runs, approvals }, "phone");
+    const second = stopEverything({ store, runs, approvals }, "phone");
+    expect(first.runs + first.approvals).toBe(0);
+    expect(second).toMatchObject({ runs: 0, approvals: 0 });
+    expect(store.stoppedAt()).not.toBeNull();
+  });
+});
+
+describe("HTTP: stop, resume, and cancelling a RUNNING task", () => {
+  async function api() {
+    process.env.FAKE_ACP_SCENARIO = "silent";
+    const s = setup(); const token = "tok-test";
+    const daemon = new Daemon({ store: s.store, token, version: "test", approvals: s.approvals, runs: s.runs, runTask: id => runTask(s.store, id, s.deps) });
+    const port = await daemon.listen(0);
+    closers.push(() => daemon.close());
+    const call = (method: string, path: string, body?: unknown, auth = true) => new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method, path, headers: { ...(auth ? { Authorization: `Bearer ${token}` } : {}), "Content-Type": "application/json" } }, res => {
+        let data = ""; res.on("data", c => (data += c)); res.on("end", () => resolve({ status: res.statusCode!, body: data ? JSON.parse(data) : undefined }));
+      });
+      req.on("error", reject); req.end(body === undefined ? undefined : JSON.stringify(body));
+    });
+    return { ...s, daemon, call };
+  }
+
+  it("POST /v1/stop closes the gate, stops the running task and reports the counts; GET shows it; POST /v1/resume opens it; no token, no stop", async () => {
+    const { store, runs, newTask, call } = await api();
+    expect((await call("POST", "/v1/stop", {}, false)).status).toBe(401);
+    const task = newTask();
+    const running = call("POST", `/v1/tasks/${task.id}/run`);
+    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    const stop = await call("POST", "/v1/stop", {});
+    expect(stop.status).toBe(200);
+    expect(stop.body).toMatchObject({ stopped: true, runs: 1, approvals: 0 });
+    await running;
+    expect(store.getTask(task.id)!.status).toBe("CANCELLED");
+    expect((await call("GET", "/v1/stop")).body).toMatchObject({ stopped: true });
+    const blocked = newTask();
+    await call("POST", `/v1/tasks/${blocked.id}/run`);
+    expect(store.getTask(blocked.id)!.status).toBe("OPEN"); // the gate holds on the manual run path too
+    expect((await call("POST", "/v1/resume", {})).body).toMatchObject({ stopped: false });
+    expect((await call("GET", "/v1/stop")).body).toMatchObject({ stopped: false });
+  }, 20_000);
+
+  it("PATCH CANCELLED on a RUNNING task stops that run (it was a 409 before) and leaves the gate open", async () => {
+    const { store, runs, newTask, call } = await api();
+    const task = newTask();
+    const running = call("POST", `/v1/tasks/${task.id}/run`);
+    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    expect((await call("PATCH", `/v1/tasks/${task.id}`, { status: "CANCELLED" })).status).toBe(200);
+    await running;
+    expect(store.getTask(task.id)).toMatchObject({ status: "CANCELLED" });
+    expect(store.stoppedAt()).toBeNull();
+  }, 20_000);
+});
