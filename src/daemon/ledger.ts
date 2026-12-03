@@ -32,7 +32,8 @@ export interface ProgressEntry {
   at: string; step: number; assignee: string; taskId: string | null; outcome: string;
   done: boolean; progressing: boolean; next: "continue" | "replan" | "finish"; reason: string;
 }
-export interface Ledger extends TaskLedger { progress: ProgressEntry[]; stalls: number }
+/** `finalizing`: the manager decided to finish (a step was `done`/`finish`, or the plan ran out). Saved BEFORE the summary call, so a Stop that cuts it resumes at the summary instead of running the steps it decided against. */
+export interface Ledger extends TaskLedger { progress: ProgressEntry[]; stalls: number; finalizing?: boolean }
 
 export const emptyLedger = (): Ledger => ({ facts: [], assumptions: [], plan: [], progress: [], stalls: 0 });
 
@@ -160,7 +161,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
 
     let step = ledger.progress.length;
     let replans = ledger.progress.filter(p => p.next === "replan").length;
-    while (step < MAX_STEPS) {
+    while (!ledger.finalizing && step < MAX_STEPS) {
       // Each executed step used one plan item; a re-plan keeps the executed prefix.
       if (stopped()) return halt(); // no new step (and no new OPEN task) after a Stop
       const pending = ledger.plan[step];
@@ -201,6 +202,9 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
       save(goal, ledger, "RUNNING", null);
     }
 
+    // The decision to finish is written to the ledger first: if Stop cuts the summary, a resume only makes the summary.
+    if (!ledger.finalizing) { ledger.finalizing = true; save(goal, ledger, "RUNNING", null); }
+    if (stopped()) return halt();
     const final = (await ask(FINAL_SYSTEM, `${brief}\n\nStep results:\n${results.join("\n\n").slice(-12_000) || "(none)"}`)).trim();
     const met = ledger.progress.some(p => p.done) || (ledger.progress.length > 0 && ledger.progress.every(p => p.outcome === "done"));
     const status = met ? "DONE" : "FAILED";
