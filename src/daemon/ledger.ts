@@ -196,7 +196,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
       const entry: ProgressEntry = {
         at: now(), step: step + 1, assignee: assignee.name, taskId: task.id, outcome: run.outcome,
         done: false, progressing: !failedStep, next: "continue",
-        reason: failedStep ? `step ${run.outcome}${run.note ? `: ${run.note}` : ""}` : "not assessed (stopped before the progress check)",
+        reason: failedStep ? `step ${run.outcome}${run.note ? `: ${run.note}` : ""}` : "not assessed",
       };
       ledger.progress.push(entry);
       step += 1;

@@ -244,6 +244,25 @@ describe("routines", () => {
     await daemon.tick();
     expect(runRoutineSpy).toHaveBeenCalled();
   });
+
+  it("negative (r3 Ş3): Stop → Resume pressed fast, while the routine is still closing — the run reports 'stopped' with the gate already open again, and its firing is still NOT recorded", async () => {
+    const { store, rt, runs } = routineSetup();
+    const due = rt.next_fire_at;
+    let calls = 0;
+    const runRoutineSpy = vi.fn(async () => {
+      calls += 1;
+      if (calls > 1) return { outcome: "ran" };
+      stopEverything({ store, runs }, "phone"); store.clearStopped();   // the user stops and resumes before the run has closed
+      return { outcome: "stopped" };
+    });
+    const daemon = new Daemon({ store, token: "t".repeat(43), version: "test", runs, runRoutine: runRoutineSpy, now: () => new Date(Date.now() + 60_000) });
+    await daemon.listen(0); closers.push(() => daemon.close());
+    await daemon.tick();
+    expect(runRoutineSpy).toHaveBeenCalledTimes(1);
+    expect(store.getRoutine(rt.id)!.next_fire_at).toBe(due);              // the schedule did not advance
+    await daemon.tick();
+    expect(runRoutineSpy).toHaveBeenCalledTimes(2);                        // still due: it fires on the next tick
+  });
 });
 
 describe("triggers", () => {

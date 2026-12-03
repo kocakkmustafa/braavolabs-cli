@@ -208,7 +208,8 @@ export class Daemon {
       const result = this.o.runRoutine ? await this.o.runRoutine(routineId, { scheduledFor, catchUp }) : { outcome: "ran" };
       // BRA-231: a run the gate refused ("skipped") or that Stop cut ("stopped") did not happen: no execution is recorded and
       // the schedule is not advanced, so after a resume the routine is still due (its catch-up rule applies).
-      if (this.o.store.stoppedAt() && (result.outcome === "skipped" || result.outcome === "stopped")) return result;
+      // "stopped" is never recorded, even when the gate is already open again (a fast Stop → Resume); "skipped" only while it is closed.
+      if (result.outcome === "stopped" || (result.outcome === "skipped" && this.o.store.stoppedAt())) return result;
       this.o.store.recordExecution({ routineId, scheduledFor, outcome: result.outcome, note: result.note, nextFireAt, fired: true });
       const event: DaemonEvent = { type: "routine.executed", routineId, outcome: result.outcome, scheduledFor, catchUp };
       this.emit(event);
