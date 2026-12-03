@@ -194,6 +194,8 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     asked += 1;
     const verdict = asked > MAX_PERMISSIONS_PER_TURN ? "reject" : policyDecision(t.policy, req.tool, req.paths, t.cwd);
     let { decision, by } = verdict === "ask" ? await t.ask(req) : { decision: verdict, by: "policy" as const };
+    // A Stop (or a task cancel) that landed while the question was open: a late Allow must not reach the agent (review O1).
+    if (stopped) return { outcome: { outcome: "cancelled" } };
     // Only one-time grants: an "always" option would let the agent skip us for every later call of that tool.
     const allowOnce = pick(["allow_once"]);
     if (decision === "allow" && !allowOnce) { decision = "reject"; by = "policy"; }

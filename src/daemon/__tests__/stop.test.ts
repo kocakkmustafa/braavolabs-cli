@@ -71,6 +71,25 @@ describe("hard stop of the vendor process tree (ACP)", () => {
     expect(existsSync(promptFile)).toBe(false);
   }, 15_000);
 
+  it("negative (review O1): a late Allow that arrives AFTER the abort, from an agent still alive, is never handed to it (no permission 'allow', no edit event)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-stop-late-"));
+    process.env.FAKE_ACP_SCENARIO = "work"; process.env.FAKE_ACP_IGNORE_CANCEL = "1";
+    closers.push(() => { delete process.env.FAKE_ACP_IGNORE_CANCEL; });
+    const ac = new AbortController();
+    const events: Array<{ kind: string; decision?: string }> = [];
+    let release!: (d: { decision: "allow" | "reject"; by: "user" }) => void;
+    const question = new Promise<{ decision: "allow" | "reject"; by: "user" }>(res => { release = res; });
+    let asked = false;
+    // Long grace: the agent outlives the abort, so only the check after the answer can keep the Allow from it.
+    const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent: e => events.push(e as never), ask: () => { asked = true; return question; }, policy: "ask", signal: ac.signal, stopGraceMs: { term: 5_000, kill: 6_000 } });
+    expect(await waitUntil(() => asked)).toBe(true);
+    ac.abort();                              // the task is cancelled (PATCH): its approval is still open
+    release({ decision: "allow", by: "user" }); // the user answers a moment too late
+    expect((await turn).stopReason).toBe("stopped");
+    expect(events.filter(e => e.kind === "permission" && e.decision === "allow")).toEqual([]);
+    expect(events.some(e => e.kind === "diff" || e.kind === "edit")).toBe(false);
+  }, 15_000);
+
   it("negative: a turn whose signal is already aborted never starts a process", async () => {
     const ac = new AbortController(); ac.abort();
     const spawnImpl = vi.fn();
@@ -251,6 +270,20 @@ describe("the stop gate (persistent, only an explicit resume opens it)", () => {
     expect(runs.stopTask("t_1")).toBe(0); // gone: nothing to stop
   });
 
+  it("negative (review D1): if the gate cannot be written (disk full, locked file) Stop still ends every run and every waiting approval, and the failure is reported", async () => {
+    const { store, agent, runs, approvals } = setup();
+    vi.spyOn(store, "setStopped").mockImplementation(() => { throw new Error("database is locked"); });
+    const run = runs.register("task", "t_1");
+    const waiting = approvals.ask(store.getAgent(agent.id)!, null, { id: "t1", title: "rm -rf build", tool: "execute", paths: [] });
+    const result = stopEverything({ store, runs, approvals }, "phone");
+    expect(run.signal.aborted).toBe(true);
+    expect(await waiting).toEqual({ decision: "reject", by: "stop" });
+    expect(result).toMatchObject({ stopped: true, runs: 1, approvals: 1, stoppedAt: null });
+    expect(result.gateError).toMatch(/database is locked/);
+    expect(store.stoppedAt()).toBeNull(); // the gate is NOT closed: the caller must be told so
+    run.end();
+  });
+
   it("Stop twice is harmless and the second reports nothing left", async () => {
     const { store, runs, approvals } = setup();
     const first = stopEverything({ store, runs, approvals }, "phone");
@@ -262,8 +295,8 @@ describe("the stop gate (persistent, only an explicit resume opens it)", () => {
 });
 
 describe("HTTP: stop, resume, and cancelling a RUNNING task", () => {
-  async function api() {
-    process.env.FAKE_ACP_SCENARIO = "silent";
+  async function api(scenario = "silent") {
+    process.env.FAKE_ACP_SCENARIO = scenario;
     const s = setup(); const token = "tok-test";
     const daemon = new Daemon({ store: s.store, token, version: "test", approvals: s.approvals, runs: s.runs, runTask: id => runTask(s.store, id, s.deps) });
     const port = await daemon.listen(0);
@@ -295,6 +328,32 @@ describe("HTTP: stop, resume, and cancelling a RUNNING task", () => {
     expect((await call("POST", "/v1/resume", {})).body).toMatchObject({ stopped: false });
     expect((await call("GET", "/v1/stop")).body).toMatchObject({ stopped: false });
   }, 20_000);
+
+  it("negative (review O1): PATCH CANCELLED rejects that task's waiting approval AT ONCE (not when the process finally exits); a late Allow changes nothing and the file is untouched", async () => {
+    const s = await api("work"); const { store, runs, approvals, workdir, newTask, call } = s;
+    const task = newTask();
+    const running = call("POST", `/v1/tasks/${task.id}/run`);
+    expect(await waitUntil(() => store.listApprovals(task.company_id, "pending").length === 1)).toBe(true);
+    const [pending] = store.listApprovals(task.company_id, "pending");
+    expect((await call("PATCH", `/v1/tasks/${task.id}`, { status: "CANCELLED" })).status).toBe(200);
+    // No waiting here: at the moment the PATCH answered, the approval is already closed.
+    expect(store.getApproval(pending.id)).toMatchObject({ status: "rejected", decided_by: "stop" });
+    expect(approvals.decide(pending.id, "allow")).toBe(false);
+    await running;
+    expect(readFileSync(join(workdir, "notes.md"), "utf8")).toBe("old\n");
+    expect(runs.size).toBe(0);
+  }, 20_000);
+
+  it("negative (review D3): with the gate closed 'run this task' answers 409 'stopped', not a success-looking 200", async () => {
+    process.env.FAKE_ACP_SCENARIO = "silent";
+    const { store, newTask, call } = await api();
+    const task = newTask();
+    store.setStopped("phone");
+    const r = await call("POST", `/v1/tasks/${task.id}/run`);
+    expect(r.status).toBe(409);
+    expect(JSON.stringify(r.body)).toMatch(/stopped/i);
+    expect(store.getTask(task.id)!.status).toBe("OPEN");
+  });
 
   it("PATCH CANCELLED on a RUNNING task stops that run (it was a 409 before) and leaves the gate open", async () => {
     const { store, runs, newTask, call } = await api();

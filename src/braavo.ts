@@ -1762,9 +1762,14 @@ async function main(): Promise<void> {
       // BRA-231: hard Stop. `stop` closes the gate, ends every running task and rejects every waiting approval; only `resume` opens it again.
       // The gate is daemon-wide, so this runs BEFORE pickCompany(): with several companies a stop must not ask for --company.
       if (sub === "stop" || sub === "resume") {
-        const r = await call<{ stopped: boolean; runs?: number; approvals?: number }>("POST", sub === "stop" ? "/stop" : "/resume", {});
+        // The gate is daemon-wide: a --company that was silently ignored would let the user think one company is spared.
+        if (flag(flags, "company")) die(t("Stop and resume apply to every company; remove --company."));
+        const r = await call<{ stopped: boolean; runs?: number; approvals?: number; gateError?: string }>("POST", sub === "stop" ? "/stop" : "/resume", {});
         emit(flags, r, () => (sub === "stop"
-          ? t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0)
+          ? [
+            t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0),
+            ...(r.gateError ? [t("Warning: the stop gate could not be saved ({0}); new work is NOT blocked. Run stop again.", r.gateError)] : []),
+          ].join("\n")
           : t("Resumed: work may start again.")));
         return;
       }

@@ -43,7 +43,8 @@ export class RunRegistry {
   get size(): number { return this.runs.size; }
 }
 
-export interface StopResult { stopped: true; stoppedAt: string; runs: number; approvals: number }
+/** `gateError` is set when the gate could not be written: runs and approvals were still stopped, but new work is NOT blocked. */
+export interface StopResult { stopped: true; stoppedAt: string | null; runs: number; approvals: number; gateError?: string }
 
 /**
  * Stop everything: close the persistent gate FIRST (nothing new can start, not even in the middle of this call),
@@ -51,8 +52,12 @@ export interface StopResult { stopped: true; stoppedAt: string; runs: number; ap
  * Starting again needs the explicit `DaemonStore.clearStopped` (resume); a restart does not reopen the gate.
  */
 export function stopEverything(d: { store: DaemonStore; runs: RunRegistry; approvals?: ApprovalCenter }, by: string): StopResult {
-  const stoppedAt = d.store.stoppedAt() ?? d.store.setStopped(by);
+  // A gate that cannot be written (disk full, locked file) must not turn Stop into "nothing stopped": end the work anyway
+  // and say so, so the caller can warn that new work is not blocked.
+  let stoppedAt: string | null = null; let gateError: string | undefined;
+  try { stoppedAt = d.store.stoppedAt() ?? d.store.setStopped(by); }
+  catch (error) { gateError = (error instanceof Error ? error.message : String(error)).slice(0, 200); }
   const runs = d.runs.stopAll();
   const approvals = d.approvals?.cancelAll(undefined, "stop") ?? 0;
-  return { stopped: true, stoppedAt, runs, approvals };
+  return { stopped: true, stoppedAt, runs, approvals, ...(gateError ? { gateError } : {}) };
 }

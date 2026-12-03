@@ -517,6 +517,7 @@ export class Daemon {
             // BRA-231: a RUNNING task is stopped (its process tree killed, its approvals rejected); the run itself writes CANCELLED.
             else if (body.status === "CANCELLED" && task.status === "RUNNING") {
               if (!this.o.runs?.stopTask(id)) throw new HttpError(409, "this running task cannot be stopped from here");
+              this.o.approvals?.cancelAll(id, "stop"); // its waiting approvals close now, not when the process finally exits (review O1)
             }
             else if (body.status === "OPEN" && ["DONE", "FAILED", "CANCELLED"].includes(task.status)) store.updateTask(id, { status: "OPEN", note: null, lockedByRunId: null });
             else throw new HttpError(409, `cannot move a ${task.status} task to ${String(body.status)}`);
@@ -534,6 +535,7 @@ export class Daemon {
           const task = store.getTask(id);
           if (!task) throw new HttpError(404, "task not found");
           if (!this.o.runTask) throw new HttpError(404, "tasks are not enabled");
+          if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
           if (this.taskBusy) throw new HttpError(409, "another task is running; try again shortly");
           this.taskBusy = true;
           try {
