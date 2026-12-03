@@ -51,6 +51,14 @@ export function remoteClass(info: Pick<ApprovalInfo, "tool" | "paths" | "workdir
   return { remote: true };
 }
 
+/**
+ * What the phone is shown to type on the computer: `ap_` + the first 8 characters of the id. The relay bridge
+ * redacts every 32+ character opaque token in free text, which destroys a full `ap_<uuid>` (39 characters); a
+ * short reference is not a secret, survives that rule untouched, and `DaemonStore.resolveApprovalRef` maps it
+ * back to the one pending approval (ambiguous or decided: refused). Free-text redaction is NOT loosened.
+ */
+export function approvalRef(id: string): string { return id.slice(0, 11); }
+
 interface Mirrored { sessionId: string; info: ApprovalInfo; local: boolean }
 
 export class RelayApprovals {
@@ -74,7 +82,7 @@ export class RelayApprovals {
     const what = `${info.title}${info.paths.length ? ` · ${info.paths.join(", ")}` : ""}`.slice(0, 600);
     if (!klass.remote) {
       // No card with an Allow button that can only fail: the phone is told where to approve it.
-      this.audit(t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, info.id));
+      this.audit(t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)));
       return;
     }
     const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
@@ -99,7 +107,7 @@ export class RelayApprovals {
     }
     // Destructive class: only a reject may come from the phone.
     if (decision === "allow" && (entry.local || !remoteClass(entry.info).remote)) {
-      this.audit(t("Approval refused: approve this on your computer (braavo company approve {0}).", actionId));
+      this.audit(t("Approval refused: approve this on your computer (braavo company approve {0}).", approvalRef(actionId)));
       return "local-only";
     }
     const row = this.approvals.status(actionId);

@@ -318,6 +318,18 @@ export class DaemonStore {
     return Number(this.db.prepare("UPDATE approval SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'").run(status, this.now(), by, id).changes) > 0;
   }
   getApproval(id: string): ApprovalRow | undefined { return this.db.prepare("SELECT * FROM approval WHERE id = ?").get(id) as ApprovalRow | undefined; }
+  /**
+   * The approval a user-typed reference means. The full id always works. A short reference (`ap_` + at least 8
+   * hex characters, see `approvalRef`) reaches only a PENDING approval and only when exactly one matches; too
+   * short, malformed, already decided or ambiguous finds nothing (the caller then answers "not found").
+   */
+  resolveApprovalRef(ref: string): ApprovalRow | undefined {
+    const exact = this.getApproval(ref);
+    if (exact) return exact;
+    if (!/^ap_[0-9a-f]{8}[0-9a-f-]*$/.test(ref)) return undefined;
+    const rows = this.db.prepare("SELECT * FROM approval WHERE status = 'pending' AND substr(id, 1, ?) = ? LIMIT 2").all(ref.length, ref) as unknown as ApprovalRow[];
+    return rows.length === 1 ? rows[0] : undefined;
+  }
   listApprovals(companyId: string, status?: string): ApprovalRow[] {
     return this.db.prepare("SELECT * FROM approval WHERE company_id = ? AND (? IS NULL OR status = ?) ORDER BY created_at DESC LIMIT 100").all(companyId, status ?? null, status ?? null) as unknown as ApprovalRow[];
   }

@@ -10,6 +10,7 @@ import { runTask } from "../tasks";
 import { DEFAULT_ADAPTERS } from "../acp";
 import { makeChildRef, makeSpawnBridgeHandlers } from "../../forge/spawn";
 import { setLocale } from "../../forge/locale";
+import { RelayBridge as RealRelayBridge } from "../../forge/relay-bridge";
 
 // BRA-228: phone approve/reject for CLI employees. Every negative case is "the action does not run".
 
@@ -207,9 +208,9 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
       const answer = ask({ id: "tcd", title, tool, paths });
       const id = pendingId();
       expect(bridge.requests).toHaveLength(0);
-      expect(bridge.audits).toEqual([`Approve on your computer: ${title}${paths.length ? ` · ${paths.join(", ")}` : ""} (${tool}). Run: braavo company approve ${id}`]);
+      expect(bridge.audits).toEqual([`Approve on your computer: ${title}${paths.length ? ` · ${paths.join(", ")}` : ""} (${tool}). Run: braavo company approve ${id.slice(0, 11)}`]);
       expect(await relay.remote(id, "allow")).toBe("local-only");
-      expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id}).`);
+      expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id.slice(0, 11)}).`);
       expect(store.getApproval(id)!.status).toBe("pending");
       expect(await answer).toEqual({ decision: "reject", by: "timeout" }); // nobody approved locally: default reject
     });
@@ -240,7 +241,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     const id = pendingId();
     expect(bridge.requests).toHaveLength(0); // not shown as a card
     expect(await relay.remote(id, "allow")).toBe("local-only");
-    expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id}).`);
+    expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id.slice(0, 11)}).`);
     expect(store.getApproval(id)!.status).toBe("pending");
     expect(await answer).toEqual({ decision: "reject", by: "timeout" });
     expect(existsSync(join(workdir, "fresh.md"))).toBe(false);
@@ -388,5 +389,94 @@ describe("end to end over ACP: only the right answer lets the employee act", () 
   it("a request type is passed through ACP unchanged (the classifier sees the agent's own kind)", () => {
     const info: Pick<ApprovalInfo, "tool" | "paths" | "workdir"> = { tool: "execute", paths: [], workdir: "/w" };
     expect(remoteClass(info).remote).toBe(false);
+  });
+});
+
+// Codex P2 (relay-approval.ts:77): the real bridge redacts any 32+ char token in an audit line, so a full approval id
+// (`ap_<uuid>`, 39 chars) reached the phone as «redacted». The phone is given a short reference instead.
+describe("the id on the phone survives the real bridge's redaction (Codex P2)", () => {
+  async function realBridge() {
+    const posted: Array<{ type: string; summary?: string }> = [];
+    const transport = {
+      register: async () => ({ sessionId: "sess-1234567890" }),
+      postEvent: async (_s: string, ev: { type: string; summary?: string }) => { posted.push(ev); },
+      subscribeCommands: () => () => undefined,
+    };
+    const bridge = new RealRelayBridge(transport as never, { onSteer() {}, async onApprove() {}, async onReject() {}, async onKill() {} });
+    await bridge.start({ surface: "cli" });
+    return { bridge, posted };
+  }
+  const audits = (posted: Array<{ type: string; summary?: string }>) => posted.filter(e => e.type === "audit").map(e => e.summary!);
+  const settle = () => new Promise(r => setTimeout(r, 20));
+  const EDIT = { id: "tc7", title: "Edit notes.md", tool: "edit", paths: ["notes.md"] };
+
+  it("a local-only request reaches the phone with a usable, unredacted reference that resolves to exactly that approval", async () => {
+    const { store, co, center, ask, pendingId } = setup();
+    const { bridge, posted } = await realBridge();
+    new RelayApprovals(center, bridge as never);
+    const waiting = ask(EDIT);
+    await settle();
+    const line = audits(posted).find(s => s.startsWith("Approve on your computer"))!;
+    expect(line).toBeDefined();
+    expect(line).not.toContain("redacted");
+    const ref = /braavo company approve (\S+)/.exec(line)![1];
+    const full = pendingId();
+    expect(ref).not.toBe(full);
+    expect(full.startsWith(ref)).toBe(true);
+    expect(store.resolveApprovalRef(ref)?.id).toBe(full);
+    center.decide(full, "reject");
+    await waiting;
+    void co;
+  });
+
+  it("the refusal line given to a phone tap-approve carries the same unredacted reference", async () => {
+    const { center, ask, pendingId } = setup();
+    const { bridge, posted } = await realBridge();
+    const relay = new RelayApprovals(center, bridge as never);
+    const waiting = ask(EDIT);
+    const full = pendingId();
+    expect(await relay.remote(full, "allow")).toBe("local-only");
+    await settle();
+    const refusal = audits(posted).find(s => s.startsWith("Approval refused: approve this on your computer"))!;
+    expect(refusal).not.toContain("redacted");
+    expect(full.startsWith(/approve (\S+)\)/.exec(refusal)![1])).toBe(true);
+    center.decide(full, "reject");
+    await waiting;
+  });
+
+  it("free-text secret redaction is NOT weakened: a long token inside the title is still redacted", async () => {
+    const { center, ask, pendingId } = setup();
+    const { bridge, posted } = await realBridge();
+    new RelayApprovals(center, bridge as never);
+    const longToken = "Z".repeat(40);
+    const waiting = ask({ id: "tc9", title: `Edit ${longToken}.md`, tool: "edit", paths: [] });
+    await settle();
+    const all = audits(posted).join("\n");
+    expect(all).not.toContain(longToken);
+    expect(all).toContain("redacted");
+    center.decide(pendingId(), "reject");
+    await waiting;
+  });
+
+  it("a reference resolves only a PENDING approval, only by a long enough unique prefix; anything else is refused", () => {
+    const { store, co, agent } = setup();
+    const mk = () => store.createApproval({ companyId: co.id, agentId: agent.id, taskId: null, title: "t", tool: "edit", paths: [] });
+    const a = mk();
+    expect(store.resolveApprovalRef(a)?.id).toBe(a); // the full id still works
+    expect(store.resolveApprovalRef(a.slice(0, 11))?.id).toBe(a); // ap_ + 8
+    expect(store.resolveApprovalRef(a.slice(0, 10))).toBeUndefined(); // too short
+    expect(store.resolveApprovalRef("ap_")).toBeUndefined();
+    expect(store.resolveApprovalRef("")).toBeUndefined();
+    expect(store.resolveApprovalRef("ap_%%%%%%%%")).toBeUndefined(); // no LIKE wildcards
+    expect(store.resolveApprovalRef("ap_________")).toBeUndefined();
+    store.decideApproval(a, "rejected", "test");
+    expect(store.resolveApprovalRef(a.slice(0, 11))).toBeUndefined(); // already decided: a prefix never reaches it
+    // two pending approvals that share the first 8 characters: the short form is ambiguous, so it is refused
+    const b = mk();
+    const twin = `${b.slice(0, 11)}-ffff-ffff-ffff-ffffffffffff`;
+    (store as unknown as { db: { prepare(s: string): { run(...p: unknown[]): unknown } } }).db
+      .prepare("INSERT INTO approval(id, company_id, agent_id, task_id, title, tool, paths, status, created_at, action_hash) VALUES (?, ?, ?, NULL, 't3', 'edit', '[]', 'pending', 'x', NULL)").run(twin, co.id, agent.id);
+    expect(store.resolveApprovalRef(b.slice(0, 11))).toBeUndefined();
+    expect(store.resolveApprovalRef(b)?.id).toBe(b); // the full id is never ambiguous
   });
 });
