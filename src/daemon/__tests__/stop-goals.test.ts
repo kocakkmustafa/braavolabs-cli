@@ -66,6 +66,31 @@ describe("goals", () => {
     expect(store.getGoal(goal.id)!.ledger).toContain("Draft the page");
   });
 
+  it("negative (Codex P2): the manager already decided to finish, Stop cuts the final summary — on resume the steps it decided NOT to run stay unrun and only the summary is made", async () => {
+    const { store, goal, runs } = setup();
+    const fetchImpl = vi.fn();
+    fetchImpl.mockResolvedValueOnce(sse(plan(["Writer", "Draft the page"], ["Writer", "Publish the draft"])));
+    fetchImpl.mockResolvedValueOnce(sse(verdict(true, "finish")));          // step 1 done, finish: step 2 must never run
+    const state = { aborted: false };
+    fetchImpl.mockImplementationOnce(hang(state));                           // the FINAL summary call hangs until Stop
+    const ranA: string[] = [];
+    const runA = vi.fn(async (taskId: string) => { ranA.push(taskId); store.updateTask(taskId, { status: "DONE", result: "page drafted" }); return { outcome: "done" }; });
+    const first = runGoal(store, goal.id, goalDeps(fetchImpl, runA, runs));
+    expect(await waitUntil(() => fetchImpl.mock.calls.length === 3)).toBe(true);
+    stopEverything({ store, runs }, "phone");
+    expect((await first).status).toBe("WAITING");
+    expect(state.aborted).toBe(true);
+    expect(ranA).toHaveLength(1);
+    // Resume: the saved decision is honoured. No step runs; only the summary call is made.
+    store.clearStopped();
+    fetchImpl.mockResolvedValueOnce(sse("The page is drafted."));
+    const runB = vi.fn();
+    const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
+    expect(runB).not.toHaveBeenCalled();                                    // "Publish the draft" was decided against, and stays unrun
+    expect(again.status).toBe("DONE");
+    expect(store.getGoal(goal.id)!.result).toContain("drafted");
+  }, 20_000);
+
   it("negative: a goal started while the gate is closed makes no model call and opens no task", async () => {
     const { store, goal, runs } = setup();
     store.setStopped("phone");
@@ -117,6 +142,41 @@ describe("routines", () => {
     expect(state.aborted).toBe(true);
     expect(runs.size).toBe(0);
   }, 15_000);
+
+  it("negative (Codex P2): Stop pressed while the FIRST of several due routines runs — the rest are not recorded as fired and the stopped one keeps its schedule; after resume all of them fire", async () => {
+    const { store, co, gm, runs } = routineSetup();
+    const due = new Date(Date.now() - 60_000).toISOString();
+    const mk = (name: string) => store.createRoutine({ companyId: co.id, agentId: gm.id, name, prompt: "x", rrule: "FREQ=DAILY", timezone: "UTC", createdBy: "user", nextFireAt: due });
+    const a = mk("A"); const b = mk("B");
+    for (const r of store.listRoutines()) store.db.prepare("UPDATE routine SET next_fire_at = ? WHERE id = ?").run(due, r.id); // all due now
+    const before = store.listRoutines().map(r => [r.id, r.next_fire_at]);
+    const ran: string[] = [];
+    const runRoutineSpy = vi.fn(async (id: string) => {
+      ran.push(id);
+      if (ran.length === 1) { stopEverything({ store, runs }, "phone"); return { outcome: "stopped", note: "stopped by the user" }; }
+      return { outcome: "skipped", note: "stopped by the user; resume to run" }; // what runRoutine answers with the gate closed
+    });
+    const daemon = new Daemon({ store, token: "t".repeat(43), version: "test", runs, runRoutine: runRoutineSpy });
+    await daemon.tick();
+    expect(ran).toHaveLength(1);                                                  // the others were not even attempted
+    expect(store.listRoutines().map(r => [r.id, r.next_fire_at])).toEqual(before); // nobody lost a firing
+    store.clearStopped();
+    await daemon.tick();
+    // routineSetup's own routine plus A and B are all due: one ran before the Stop, and after the resume ALL THREE run (none lost).
+    expect(store.listRoutines()).toHaveLength(3);
+    expect(ran).toHaveLength(1 + 3);
+    expect(new Set(ran.slice(1))).toEqual(new Set([a.id, b.id, ...store.listRoutines().map(r => r.id)]));
+  });
+
+  it("negative: a routine that was refused by the gate at the very moment it started is not recorded as fired (its schedule stays)", async () => {
+    const { store, rt, runs } = routineSetup();
+    store.db.prepare("UPDATE routine SET next_fire_at = ? WHERE id = ?").run(new Date(Date.now() - 60_000).toISOString(), rt.id);
+    const before = store.getRoutine(rt.id)!.next_fire_at;
+    const runRoutineSpy = vi.fn(async () => { store.setStopped("phone"); return { outcome: "skipped", note: "stopped by the user; resume to run" }; });
+    const daemon = new Daemon({ store, token: "t".repeat(43), version: "test", runs, runRoutine: runRoutineSpy });
+    await daemon.tick();
+    expect(store.getRoutine(rt.id)!.next_fire_at).toBe(before);
+  });
 
   it("negative: the scheduler does not fire due routines while the gate is closed, and 'run now' answers 409; after resume the routine fires", async () => {
     const { store, rt, runs } = routineSetup();
