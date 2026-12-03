@@ -270,4 +270,22 @@ describe("triggers", () => {
     expect(await engine.check(t.id)).toEqual({ fired: 1 }); // the new post was not swallowed
     expect(store.listTasks(co.id).map(x => x.title)).toEqual(["Read: Price cut"]);
   });
+
+  it("negative (r2 low): Stop pressed while a poll is in flight — when the fetch returns, no task opens and the state does not move; after resume the post is picked up", async () => {
+    const { store, co, gm } = setup();
+    let items: Array<[string, string]> = [["a1", "Old post"]];
+    let stopDuringFetch = false;
+    const transport: PinnedTransport = async () => { if (stopDuringFetch) store.setStopped("phone"); return { status: 200, headers: { "content-type": "application/rss+xml" }, body: rss(items) }; };
+    const engine = new TriggerEngine(store, { policy: () => DEFAULT_POLICY, browse: { transport, lookup: async () => ["93.184.216.34"] }, isStopped: () => store.stoppedAt() !== null });
+    const t = store.createTrigger({ id: newTriggerId(), companyId: co.id, agentId: gm.id, name: "Rival blog", kind: "rss", config: { url: "https://blog.example/feed" }, taskTitle: "Read: {title}" });
+    expect(await engine.check(t.id)).toEqual({ fired: 0 });  // baseline
+    items = [["a2", "Price cut"], ["a1", "Old post"]];
+    stopDuringFetch = true;
+    const r = await engine.check(t.id);
+    expect(r.fired).toBe(0);
+    expect(store.listTasks(co.id)).toHaveLength(0);
+    stopDuringFetch = false;
+    store.clearStopped();
+    expect(await engine.check(t.id)).toEqual({ fired: 1 });  // not swallowed
+  });
 });
