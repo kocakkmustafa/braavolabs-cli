@@ -260,6 +260,18 @@ describe("CLI employees over the loopback API", () => {
       const made = await call("POST", `/v1/companies/${co.id}/tasks`, { title: "o", assignee: hired.body.agent.id, ...(sent ? { origin: sent } : {}) });
       expect(store.getTask(made.body.task.id)!.origin).toBe(kept);
     }
+    // An older `braavo mcp serve` sends no origin but always tags its requests `X-Braavo-Client: mcp`: that tag alone makes the task "mcp",
+    // and it wins over a body that claims "chat" or nothing (the more restrictive source).
+    const asMcp = (body: unknown) => new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "POST", path: `/v1/companies/${co.id}/tasks`, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Braavo-Client": "mcp" } }, res => {
+        let data = ""; res.on("data", c => (data += c)); res.on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(data) }));
+      });
+      req.on("error", reject); req.end(JSON.stringify(body));
+    });
+    for (const extra of [{}, { origin: "chat" }, { origin: "manual" }]) {
+      const made = await asMcp({ title: "o", assignee: hired.body.agent.id, ...extra });
+      expect(store.getTask(made.body.task.id)!.origin).toBe("mcp");
+    }
     const task = store.createTask({ companyId: co.id, title: "x", assigneeAgentId: hired.body.agent.id, createdBy: "user" });
     store.addTaskEvent(task.id, "tool_call", { kind: "tool_call", title: "Read" });
     expect((await call("GET", `/v1/tasks/${task.id}/events`)).body.events).toMatchObject([{ seq: 1, kind: "tool_call", data: { title: "Read" } }]);
