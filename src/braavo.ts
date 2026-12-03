@@ -1716,7 +1716,7 @@ async function main(): Promise<void> {
         catch (error) { if (error instanceof DaemonRequestError) die(error.message); throw error; }
       };
       const sub = positionals[0] ?? "show";
-      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals | approve <id> [--deny] | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
+      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
       /** Comma list or @file (every http(s) URL in it, e.g. a KAYNAKLAR.md), deduplicated, at most 20. */
       const urlList = async (value: string | undefined): Promise<string[]> => {
         if (!value) return [];
@@ -1757,6 +1757,20 @@ async function main(): Promise<void> {
         const { company } = await call<{ company: { id: string; name: string } }>("POST", "/companies", { name, mission: flag(flags, "mission") });
         const result = await call<any>("POST", `/companies/${company.id}/hire`, await hireBody());
         emit(flags, { company, ...result }, () => `${t("Company created: {0}", `${company.name} (${company.id})`)}\n${reportHire(result)}`);
+        return;
+      }
+      // BRA-231: hard Stop. `stop` closes the gate, ends every running task and rejects every waiting approval; only `resume` opens it again.
+      // The gate is daemon-wide, so this runs BEFORE pickCompany(): with several companies a stop must not ask for --company.
+      if (sub === "stop" || sub === "resume") {
+        // The gate is daemon-wide: a --company that was silently ignored would let the user think one company is spared.
+        if (flag(flags, "company")) die(t("Stop and resume apply to every company; remove --company."));
+        const r = await call<{ stopped: boolean; runs?: number; approvals?: number; gateError?: string }>("POST", sub === "stop" ? "/stop" : "/resume", {});
+        emit(flags, r, () => (sub === "stop"
+          ? [
+            t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0),
+            ...(r.gateError ? [t("Warning: the stop gate could not be saved ({0}); new work is NOT blocked. Run stop again.", r.gateError)] : []),
+          ].join("\n")
+          : t("Resumed: work may start again.")));
         return;
       }
       const companyId = await pickCompany();
@@ -2342,14 +2356,17 @@ async function main(): Promise<void> {
         const { ApprovalCenter } = await import("./daemon/workers");
         const { loadAdapters } = await import("./daemon/acp");
         const approvals = new ApprovalCenter(store, { notify, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
+        // BRA-231: hard Stop. Runs register here; the persistent gate (store.stoppedAt) is checked at the same moment they register.
+        const { RunRegistry } = await import("./daemon/runs");
+        const runs = new RunRegistry(() => store.stoppedAt() !== null);
         const worker = {
-          keys, notify, memory, approvals, adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
+          keys, notify, memory, approvals, runs, adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
           context: (agent: { id: string }) => [memory.snapshot(agent.id), skills.promptFor(store.agentSkills(agent.id))].filter(Boolean).join("\n\n"),
           onEvent: (taskId: string, e: { kind: string }) => daemon?.emit({ type: "task.event", taskId, kind: e.kind }),
         };
         // Plan 4.5: goals run through the manager's ledger; steps go through the same task runner.
         const { runGoal } = await import("./daemon/ledger");
-        const runTaskNow = (taskId: string) => runTask(store, taskId, { keys, notify, memory, skills, browser, worker });
+        const runTaskNow = (taskId: string) => runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });
         const goals = (goalId: string) => runGoal(store, goalId, {
           keys, memory, notify, runTask: runTaskNow, skills: id => store.agentSkills(id),
           onChange: id => { const g = store.getGoal(id); if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id }); },
@@ -2384,10 +2401,10 @@ async function main(): Promise<void> {
           botToken: () => keys.get(sl.SLACK_BOT_KEY), fetch: ghFetch, notify,
         });
         daemon = new Daemon({
-          store, token, version, chat, memory, skills, browser, approvals, triggers, runGoal: goals,
+          store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
           runRoutine: routineId => runRoutine(store, routineId, { keys, notify, memory, skills }),
           runTask: async taskId => {
-            const result = await runTask(store, taskId, { keys, notify, memory, skills, browser, worker });
+            const result = await runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });
             void replyToSlack(taskId).catch(() => undefined);
             return result;
           },

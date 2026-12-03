@@ -15,6 +15,12 @@ development history remains grouped by date.
   only trigger tasks were lowered to asking.
 
 ### Added
+- Hard Stop for CLI employees and tasks (BRA-231): `braavo company stop` (and `POST /v1/stop`)
+  ends every running task (the agent's whole process group: SIGTERM, then SIGKILL),
+  cancels the model call, rejects every waiting approval and closes a persistent
+  gate, so no queued or scheduled task starts. Only `braavo company resume` opens the
+  gate again; a restart does not. Cancelling a RUNNING task (`PATCH` status
+  `CANCELLED`) now stops it instead of answering 409.
 - Phone approvals for CLI employees (`braavo daemon run --relay`, BRA-228, partial MOB-01).
   Pending approvals are shown on the phone and the phone's approve/reject settles
   only that request, once, on the same relay session; replayed, unknown or late

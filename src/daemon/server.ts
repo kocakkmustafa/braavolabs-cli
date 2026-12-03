@@ -8,6 +8,7 @@ import { isSkillName, SkillError, type SkillRegistry } from "./skills";
 import { BrowseError, type BrowserPolicy, type Page } from "./browse";
 import { APPROVAL_POLICIES, isWorkerEngine } from "./acp";
 import type { ApprovalCenter } from "./workers";
+import { RunRegistry, stopEverything } from "./runs";
 import { ensureConsolidationRoutine } from "./compaction";
 import { newGoalId } from "./ledger";
 import { MAX_WEBHOOK_BYTES, parseEvents, parseRepo } from "./github";
@@ -66,6 +67,8 @@ export interface DaemonOptions {
   runGoal?: (goalId: string) => Promise<{ status: string; note?: string }>;
   /** CLI employees' approval queue (plan 3.1); approval routes answer 404 without it. */
   approvals?: ApprovalCenter;
+  /** Hard Stop (BRA-231): the registry the runs register in; the same instance must be given to `runTask`. */
+  runs?: RunRegistry;
   /** Skills (plan 5.3); skill routes answer 404 without it. */
   skills?: SkillRegistry;
 }
@@ -168,7 +171,7 @@ export class Daemon {
   private goalBusy = false;
   /** Runs at most one task per pass; tasks whose agent cannot run yet are noted and passed over. */
   async runTasks(): Promise<{ taskId: string; outcome: string } | null> {
-    if (!this.o.runTask || this.taskBusy) return null;
+    if (!this.o.runTask || this.taskBusy || this.o.store.stoppedAt()) return null; // after Stop (BRA-231) nothing starts until resume
     this.taskBusy = true;
     try {
       for (const task of this.o.store.runnableTasks(10)) {
@@ -243,6 +246,17 @@ export class Daemon {
           req.on("close", () => { clearInterval(beat); this.subscribers.delete(res); });
           return;
         }
+        case "GET /stop":
+          return this.json(res, 200, { stopped: store.stoppedAt() !== null, stoppedAt: store.stoppedAt() });
+        case "POST /stop": {
+          // Hard Stop (BRA-231): close the persistent gate, abort every run, reject every waiting approval. Idempotent.
+          const result = stopEverything({ store, runs: this.o.runs ?? new RunRegistry(), approvals: this.o.approvals }, "local");
+          for (const co of store.listCompanies()) this.emit({ type: "company.changed", companyId: co.id });
+          return this.json(res, 200, result);
+        }
+        case "POST /resume":
+          // The only way the gate opens again (a restart does not).
+          return this.json(res, 200, { stopped: false, wasStopped: store.clearStopped() });
         case "GET /companies":
           return this.json(res, 200, { companies: store.listCompanies() });
         case "POST /companies": {
@@ -500,6 +514,11 @@ export class Daemon {
           if (body.status !== undefined) {
             // Cancel an open task; reopen a finished, failed or cancelled one. A running task is left to finish.
             if (body.status === "CANCELLED" && task.status === "OPEN") store.updateTask(id, { status: "CANCELLED", endedAt: new Date().toISOString() });
+            // BRA-231: a RUNNING task is stopped (its process tree killed, its approvals rejected); the run itself writes CANCELLED.
+            else if (body.status === "CANCELLED" && task.status === "RUNNING") {
+              if (!this.o.runs?.stopTask(id)) throw new HttpError(409, "this running task cannot be stopped from here");
+              this.o.approvals?.cancelAll(id, "stop"); // its waiting approvals close now, not when the process finally exits (review O1)
+            }
             else if (body.status === "OPEN" && ["DONE", "FAILED", "CANCELLED"].includes(task.status)) store.updateTask(id, { status: "OPEN", note: null, lockedByRunId: null });
             else throw new HttpError(409, `cannot move a ${task.status} task to ${String(body.status)}`);
           }
@@ -516,6 +535,7 @@ export class Daemon {
           const task = store.getTask(id);
           if (!task) throw new HttpError(404, "task not found");
           if (!this.o.runTask) throw new HttpError(404, "tasks are not enabled");
+          if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
           if (this.taskBusy) throw new HttpError(409, "another task is running; try again shortly");
           this.taskBusy = true;
           try {

@@ -96,7 +96,7 @@ export type WorkerEvent =
   | { kind: "tool_update"; id: string; status: string; text?: string }
   | { kind: "diff"; id: string; path: string; oldText: string | null; newText: string }
   | { kind: "plan"; entries: Array<{ content: string; status: string }> }
-  | { kind: "permission"; id: string; title: string; tool: string; decision: "allow" | "reject"; by: "policy" | "user" | "timeout" };
+  | { kind: "permission"; id: string; title: string; tool: string; decision: "allow" | "reject"; by: "policy" | "user" | "timeout" | "stop" };
 
 const MAX_EVENT_TEXT = 8_000;
 const clip = (s: unknown, n = MAX_EVENT_TEXT) => (typeof s === "string" ? s.slice(0, n) : "");
@@ -142,10 +142,13 @@ export interface WorkerTurn {
   prompt: string;
   onEvent(e: WorkerEvent): void;
   /** The policy already said "ask": resolve with the user's decision (or a timeout reject). */
-  ask(req: PermissionRequest): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" }>;
+  ask(req: PermissionRequest): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>;
   policy: ApprovalPolicy;
   timeoutMs?: number;
+  /** Hard Stop (BRA-231): aborting ends the turn as "stopped" and the whole process tree is killed (see `stopGraceMs`). */
   signal?: AbortSignal;
+  /** Escalation after a Stop, in ms from the abort: SIGTERM to the process group at `term`, SIGKILL at `kill`. Default 500 / 2500. */
+  stopGraceMs?: { term: number; kill: number };
   spawnImpl?: (command: string, args: string[], cwd: string) => ChildProcessWithoutNullStreams;
 }
 
@@ -160,12 +163,15 @@ export class AcpError extends Error {}
 /** One prompt to a fresh agent process; resolves after the agent's prompt response (or a failure). */
 export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   if (!existsSync(t.cwd)) throw new AcpError(`working folder not found: ${t.cwd}`);
+  if (t.signal?.aborted) return { stopReason: "stopped", text: "" }; // Stopped before it began: no process is started
   // Own process group (POSIX), so stopping the agent also stops the processes it started.
   const group = process.platform !== "win32";
   const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env, detached: group })))(t.command, t.args, t.cwd);
-  const kill = () => {
-    try { if (group && child.pid) process.kill(-child.pid, "SIGTERM"); else child.kill(); } catch { try { child.kill(); } catch { /* gone */ } }
+  const killTree = (signal: NodeJS.Signals) => {
+    try { if (group && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
   };
+  const kill = () => killTree("SIGTERM");
+  let stopped = false;
   let nextId = 1;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   let text = "";
@@ -184,9 +190,12 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     const req: PermissionRequest = { id: clip(tc.toolCallId, 200), title: clip(tc.title, 300) || clip(tc.kind, 40) || "tool", tool: clip(tc.kind, 40) || "other", paths: (Array.isArray(tc.locations) ? tc.locations : []).map((l: any) => clip(l?.path, 500)).filter(Boolean) };
     const options: Array<{ optionId: string; kind: string }> = Array.isArray(params?.options) ? params.options : [];
     const pick = (kinds: string[]) => kinds.map(k => options.find(o => o.kind === k)).find(Boolean);
+    if (stopped) return { outcome: { outcome: "cancelled" } }; // Stop: nothing new is asked or allowed
     asked += 1;
     const verdict = asked > MAX_PERMISSIONS_PER_TURN ? "reject" : policyDecision(t.policy, req.tool, req.paths, t.cwd);
     let { decision, by } = verdict === "ask" ? await t.ask(req) : { decision: verdict, by: "policy" as const };
+    // A Stop (or a task cancel) that landed while the question was open: a late Allow must not reach the agent (review O1).
+    if (stopped) return { outcome: { outcome: "cancelled" } };
     // Only one-time grants: an "always" option would let the agent skip us for every later call of that tool.
     const allowOnce = pick(["allow_once"]);
     if (decision === "allow" && !allowOnce) { decision = "reject"; by = "policy"; }
@@ -241,14 +250,26 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   child.on("error", err => { for (const p of pending.values()) p.reject(new AcpError(`could not start ${t.command}: ${err.message}`)); pending.clear(); });
   void exited.then(code => { for (const p of pending.values()) p.reject(new AcpError(`${t.command} exited (${code ?? "signal"})${stderr ? `: ${stderr.trim().split("\n").pop()?.slice(0, 200)}` : ""}`)); pending.clear(); });
 
+  // The time limit: ask politely, then SIGTERM, then SIGKILL of the whole group (an agent that ignores SIGTERM cannot hang the turn).
   const stop = () => {
     if (sessionId) send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     setTimeout(kill, 2_000).unref();
+    setTimeout(() => killTree("SIGKILL"), 4_000).unref();
+  };
+  // The user's Stop: cancel, then SIGTERM, then SIGKILL of the group, and the turn ends as "stopped" even if the process lingers.
+  const grace = t.stopGraceMs ?? { term: 500, kill: 2_500 };
+  const hardStop = () => {
+    stopped = true;
+    if (sessionId) send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+    setTimeout(kill, grace.term).unref();
+    setTimeout(() => killTree("SIGKILL"), grace.kill).unref();
+    setTimeout(() => { for (const p of pending.values()) p.reject(new AcpError("stopped")); pending.clear(); }, grace.kill + 1_000).unref();
   };
   const timer = setTimeout(stop, t.timeoutMs ?? 30 * 60_000);
-  t.signal?.addEventListener("abort", stop, { once: true });
+  t.signal?.addEventListener("abort", hardStop, { once: true });
   try {
     const init = await request("initialize", { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    if (stopped) return { stopReason: "stopped", text: text.trim() };
     const offered: string[] = Array.isArray(init?.authMethods) ? init.authMethods.map((m: any) => String(m?.id ?? "")) : [];
     const open = () => request("session/new", { cwd: t.cwd, mcpServers: [] });
     let session: any;
@@ -259,15 +280,18 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       await request("authenticate", { methodId: t.authMethod });
       session = await open();
     }
+    // A Stop that arrived while `initialize` / `session/new` was in flight must not continue into the prompt.
+    if (stopped) return { stopReason: "stopped", text: text.trim() };
     sessionId = String(session?.sessionId ?? "");
     if (!sessionId) throw new AcpError("the agent did not open a session");
     const result = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: t.prompt }] });
-    return { stopReason: clip(result?.stopReason, 40) || "end_turn", text: text.trim() };
+    return { stopReason: stopped ? "stopped" : clip(result?.stopReason, 40) || "end_turn", text: text.trim() };
   } catch (error) {
+    if (stopped) return { stopReason: "stopped", text: text.trim() };
     return { stopReason: "error", text: text.trim(), error: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
   } finally {
     clearTimeout(timer);
-    t.signal?.removeEventListener("abort", stop);
+    t.signal?.removeEventListener("abort", hardStop);
     try { child.stdin.end(); } catch { /* gone */ }
     setTimeout(() => { if (child.exitCode === null) kill(); }, 1_000).unref();
   }

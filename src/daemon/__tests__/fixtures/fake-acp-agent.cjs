@@ -1,6 +1,9 @@
 // A minimal ACP agent for tests: speaks JSON-RPC on stdio like `gemini --acp`.
 // SCENARIO: "work" (default) · "crash" (exits during the prompt) · "silent" (never answers the prompt) · "auth" (needs authenticate first).
 const scenario = process.env.FAKE_ACP_SCENARIO || "work";
+// "stubborn" (BRA-231): ignores SIGTERM and session/cancel, never leaves on stdin end, and starts a grandchild that also ignores SIGTERM;
+// the pids go to FAKE_ACP_PIDFILE. Only a SIGKILL of the whole process group ends it.
+if (scenario === "stubborn") process.on("SIGTERM", () => {});
 let buffer = "";
 let nextId = 1000;
 let signedIn = scenario !== "auth";
@@ -21,6 +24,12 @@ async function prompt(id, params) {
   process.stderr.write(`prompt received (${text.length} chars)\n`);
   if (scenario === "crash") { process.exit(3); }
   if (scenario === "silent") return;
+  if (scenario === "stubborn") {
+    const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: "ignore" });
+    if (process.env.FAKE_ACP_PIDFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PIDFILE, `${process.pid} ${kid.pid}`);
+    setInterval(() => {}, 1000);
+    return;
+  }
   update(s, { sessionUpdate: "plan", entries: [{ content: "Read notes", priority: "high", status: "completed" }, { content: "Update notes", priority: "high", status: "pending" }] });
   update(s, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read notes.md", kind: "read", status: "completed", locations: [{ path: "notes.md" }] });
   const edit = await ask(s, { toolCallId: "t2", title: "Edit notes.md", kind: "edit", locations: [{ path: "notes.md" }] });
@@ -48,9 +57,10 @@ process.stdin.on("data", (chunk) => {
     if (m.id !== undefined && m.method === undefined) { const r = waiting.get(m.id); waiting.delete(m.id); r && r(m.result); continue; }
     if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: "oauth-personal", name: "Google" }, { id: "api-key", name: "Key" }] } });
     else if (m.method === "authenticate") { signedIn = m.params.methodId === "oauth-personal"; send({ jsonrpc: "2.0", id: m.id, result: {} }); }
+    else if (m.method === "session/new" && scenario === "slownew") setTimeout(() => send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } }), 700); // BRA-231: Stop lands while session/new is in flight
     else if (m.method === "session/new") send(signedIn ? { jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } } : { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } });
-    else if (m.method === "session/prompt") void prompt(m.id, m.params);
-    else if (m.method === "session/cancel") process.exit(0);
+    else if (m.method === "session/prompt") { if (process.env.FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PROMPTFILE, "prompt"); void prompt(m.id, m.params); }
+    else if (m.method === "session/cancel") { if (scenario !== "stubborn" && scenario !== "slownew" && !process.env.FAKE_ACP_IGNORE_CANCEL) process.exit(0); }
   }
 });
-process.stdin.on("end", () => process.exit(0));
+process.stdin.on("end", () => { if (scenario !== "stubborn") process.exit(0); });

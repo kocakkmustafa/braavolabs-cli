@@ -24,18 +24,20 @@ import { runWorkerTask } from "./workers";
 
 const MAX_RESULT = 20_000;
 
-export interface TaskRunResult { outcome: "done" | "failed" | "waiting" | "skipped"; note?: string }
+export interface TaskRunResult { outcome: "done" | "failed" | "waiting" | "skipped" | "stopped"; note?: string }
 
 export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDeps, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
   const task = store.getTask(taskId);
   if (!task) return { outcome: "failed", note: "task not found" };
   if (task.status !== "OPEN") return { outcome: "skipped", note: `task is ${task.status}` };
+  // Hard Stop gate (BRA-231): after Stop nothing starts until the user resumes; the task stays OPEN and untouched.
+  if (store.stoppedAt()) return { outcome: "skipped", note: "stopped by the user; resume to run" };
   const agent = task.assignee_agent_id ? store.getAgent(task.assignee_agent_id) : undefined;
   const wait = (note: string): TaskRunResult => { store.updateTask(task.id, { note }); return { outcome: "waiting", note }; };
   if (!agent) return wait("no agent assigned");
   if (agent.status === "paused") return wait(`${agent.name} is paused`);
   // Plan 3.1: a CLI employee works through its own Claude Code / Codex / Gemini CLI over ACP.
-  if (agent.engine !== "native") return deps.worker ? runWorkerTask(store, task, agent, deps.worker, now) : wait("CLI employees are not enabled on this daemon");
+  if (agent.engine !== "native") return deps.worker ? runWorkerTask(store, task, agent, { ...deps.worker, runs: deps.worker.runs ?? deps.runs }, now) : wait("CLI employees are not enabled on this daemon");
   if (agent.status === "error") return wait(`${agent.name} needs setup: add a key or pull a local model (braavo setup)`);
   const blocked = budgetBlock(store, task.company_id, agent.id, now());
   if (blocked) return wait(blocked);
@@ -45,24 +47,45 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   const runId = `tr_${randomUUID()}`;
   if (!store.claimTask(task.id, runId)) return { outcome: "skipped", note: "already claimed" };
   store.setAgentStatus(agent.id, "running");
+  const run = deps.runs?.register("task", task.id); // Hard Stop: aborted by Stop (the model call is cancelled)
   let prompt = task.body ? `${task.title}\n\n${task.body}` : task.title;
+  // Hard Stop: a slow page read or memory search must not keep a stopped task RUNNING, and no further read may start after Stop.
+  // The browser has its own time limit and takes no signal, so the wait is raced against the run's abort (the read itself ends by its limit).
+  const stoppedError = () => new Error("stopped by user");
+  const unlessStopped = <T,>(p: Promise<T>): Promise<T> => {
+    if (!run) return p;
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(stoppedError());
+      if (run.signal.aborted) return onAbort();
+      run.signal.addEventListener("abort", onAbort, { once: true });
+      p.then(resolve, reject).finally(() => run.signal.removeEventListener("abort", onAbort));
+    });
+  };
   try {
     // Plan 5.1: pages the task links to are read under the browser policy and fenced as untrusted.
     if (deps.browser) {
       const pages: string[] = [];
       for (const url of urlsIn(prompt)) {
-        try { pages.push(untrusted(await deps.browser.read(url))); }
-        catch (error) { pages.push(`(not read: ${url} — ${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`); }
+        if (run?.signal.aborted) throw stoppedError();
+        try { pages.push(untrusted(await unlessStopped(deps.browser.read(url)))); }
+        catch (error) {
+          if (run?.signal.aborted) throw stoppedError();
+          pages.push(`(not read: ${url} — ${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`);
+        }
       }
       if (pages.length) prompt = `${prompt}\n\n${UNTRUSTED_NOTE}\n\n${pages.join("\n\n")}`;
     }
+    if (run?.signal.aborted) throw stoppedError();
     let snapshot = ""; let related: Awaited<ReturnType<NonNullable<RunnerDeps["memory"]>["searchHybrid"]>>["hits"] = []; let skills = "";
     try { skills = deps.skills?.promptFor(store.agentSkills(agent.id)) ?? ""; } catch { /* a broken skill folder must not fail the task */ }
     try {
       snapshot = deps.memory?.snapshot(agent.id) ?? "";
-      related = (await deps.memory?.searchHybrid(task.company_id, `${task.title} ${task.body}`.slice(0, 500), { limit: 3, any: true }))?.hits ?? [];
-    } catch { /* memory is context, never a reason to fail the task */ }
-    const signal = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
+      const hybrid = deps.memory?.searchHybrid(task.company_id, `${task.title} ${task.body}`.slice(0, 500), { limit: 3, any: true });
+      related = (hybrid ? await unlessStopped(hybrid) : undefined)?.hits ?? [];
+    } catch { /* memory is context, never a reason to fail the task (a Stop is caught just below) */ }
+    if (run?.signal.aborted) throw stoppedError();
+    const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
+    const signal = run ? AbortSignal.any([timeout, run.signal]) : timeout;
     const result = await collectStream(call.stream({ system: withMemory(agent.system_prompt, snapshot, related, skills), messages: [{ role: "user", content: prompt }] }, signal));
     const conversationId = store.createConversation({ companyId: task.company_id, agentId: agent.id, title: task.title.slice(0, 120), provider: agent.provider, model: agent.model, memorySnapshot: snapshot, skillsSnapshot: skills });
     store.addMessage(conversationId, "user", prompt);
@@ -81,11 +104,17 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     checkBudgets(store, task.company_id, agent.id, now(), deps.notify);
     return done ? { outcome: "done" } : { outcome: "failed", note: "empty answer" };
   } catch (error) {
+    if (run?.signal.aborted) {
+      store.updateTask(task.id, { status: "CANCELLED", note: "stopped by user", endedAt: now(), lockedByRunId: null });
+      store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
+      return { outcome: "stopped", note: "stopped by user" };
+    }
     const note = redact(error instanceof Error ? error.message : String(error), call.apiKey, 200);
     store.updateTask(task.id, { status: "FAILED", note, endedAt: now(), lockedByRunId: null });
     store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-failed", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
     return { outcome: "failed", note };
   } finally {
+    run?.end();
     if (store.getAgent(agent.id)?.status === "running") store.setAgentStatus(agent.id, "idle");
   }
 }

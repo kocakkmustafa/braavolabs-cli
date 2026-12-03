@@ -130,6 +130,8 @@ const MIGRATIONS: string[] = [
    CREATE INDEX task_created_by ON task(created_by, created_at);`,
   // 12: approval receipts (BRA-228) — a hash of the exact request (tool, title, paths, tool call) the decision belongs to.
   `ALTER TABLE approval ADD COLUMN action_hash TEXT;`,
+  // 13: daemon_state (BRA-231): the persistent hard-stop gate. Additive: one small key/value table, nothing existing changes.
+  `CREATE TABLE daemon_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);`,
 ];
 
 export interface TaskRow {
@@ -210,6 +212,26 @@ export class DaemonStore {
   }
 
   close(): void { this.db.close(); }
+
+  // ─── Hard-stop gate (BRA-231) ──────────────────────────────────────────
+  /** When Stop closed the gate (ISO time), or null while work may start. Survives a restart: only `clearStopped` opens it. */
+  stoppedAt(): string | null {
+    const row = this.db.prepare("SELECT value FROM daemon_state WHERE key = 'stopped'").get() as { value: string } | undefined;
+    if (!row) return null;
+    try { const v = JSON.parse(row.value) as { at?: string }; return typeof v.at === "string" ? v.at : row.value; } catch { return row.value; }
+  }
+  /** Closes the gate (idempotent: an already closed gate keeps its first time). Returns the time it was closed. */
+  setStopped(by: string): string {
+    const existing = this.stoppedAt();
+    if (existing) return existing;
+    const at = this.now();
+    this.db.prepare("INSERT OR IGNORE INTO daemon_state(key, value, updated_at) VALUES ('stopped', ?, ?)").run(JSON.stringify({ at, by: by.slice(0, 40) }), at);
+    return this.stoppedAt() ?? at;
+  }
+  /** Opens the gate (the explicit "resume"). False when it was already open. */
+  clearStopped(): boolean {
+    return Number(this.db.prepare("DELETE FROM daemon_state WHERE key = 'stopped'").run().changes) > 0;
+  }
 
   // ─── Company ───────────────────────────────────────────────────────────
   createCompany(input: { name: string; mission?: string; monthlyBudgetUsd?: number }): CompanyRow {
