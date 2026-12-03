@@ -267,6 +267,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   t.signal?.addEventListener("abort", hardStop, { once: true });
   try {
     const init = await request("initialize", { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    if (stopped) return { stopReason: "stopped", text: text.trim() };
     const offered: string[] = Array.isArray(init?.authMethods) ? init.authMethods.map((m: any) => String(m?.id ?? "")) : [];
     const open = () => request("session/new", { cwd: t.cwd, mcpServers: [] });
     let session: any;
@@ -277,6 +278,8 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       await request("authenticate", { methodId: t.authMethod });
       session = await open();
     }
+    // A Stop that arrived while `initialize` / `session/new` was in flight must not continue into the prompt.
+    if (stopped) return { stopReason: "stopped", text: text.trim() };
     sessionId = String(session?.sessionId ?? "");
     if (!sessionId) throw new AcpError("the agent did not open a session");
     const result = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: t.prompt }] });

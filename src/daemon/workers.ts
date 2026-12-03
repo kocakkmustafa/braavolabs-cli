@@ -67,6 +67,8 @@ export class ApprovalCenter {
   }
 
   ask(agent: AgentRow, taskId: string | null, req: PermissionRequest): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }> {
+    // BRA-231: after a Stop nothing may ask a person (or the phone) for anything: refuse at once, leave no pending row.
+    if (this.store.stoppedAt()) return Promise.resolve({ decision: "reject", by: "stop" });
     const actionHash = approvalActionHash(req);
     const id = this.store.createApproval({ companyId: agent.company_id, agentId: agent.id, taskId, title: req.title, tool: req.tool, paths: req.paths, actionHash });
     const timeoutMs = this.o.timeoutMs ?? 10 * 60_000;

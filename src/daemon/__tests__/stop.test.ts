@@ -57,6 +57,20 @@ describe("hard stop of the vendor process tree (ACP)", () => {
     expect(await waitUntil(() => !alive(agentPid) && !alive(kidPid))).toBe(true);
   });
 
+  it("negative: a Stop that lands while session/new is in flight never reaches session/prompt (the agent never sees the prompt)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-stop-new-"));
+    const promptFile = join(dir, "prompt-seen");
+    process.env.FAKE_ACP_SCENARIO = "slownew"; process.env.FAKE_ACP_PROMPTFILE = promptFile;
+    closers.push(() => { delete process.env.FAKE_ACP_PROMPTFILE; });
+    const ac = new AbortController();
+    // Long grace: the process outlives session/new's 700 ms reply, so only the `stopped` check can keep the prompt away.
+    const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "allow", by: "user" }), policy: "edits", signal: ac.signal, stopGraceMs: { term: 5_000, kill: 6_000 } });
+    await new Promise(r => setTimeout(r, 250)); ac.abort();
+    expect((await turn).stopReason).toBe("stopped");
+    await new Promise(r => setTimeout(r, 900));
+    expect(existsSync(promptFile)).toBe(false);
+  }, 15_000);
+
   it("negative: a turn whose signal is already aborted never starts a process", async () => {
     const ac = new AbortController(); ac.abort();
     const spawnImpl = vi.fn();
@@ -93,6 +107,22 @@ describe("pending approvals are cancelled by Stop", () => {
     expect(settled).toEqual([["rejected", "stop"]]);
   });
 
+  it("negative: a request made AFTER the gate closed is refused at once (by stop), leaves no pending row and never reaches the phone", async () => {
+    const { store, co, agent, approvals } = setup();
+    const onRequest = vi.fn();
+    approvals.observe({ onRequest });
+    store.setStopped("phone");
+    const answer = await approvals.ask(store.getAgent(agent.id)!, null, { id: "t1", title: "send a slack message", tool: "slack.post", paths: [] });
+    expect(answer).toEqual({ decision: "reject", by: "stop" });
+    expect(store.listApprovals(co.id)).toHaveLength(0);
+    expect(approvals.cancelAll()).toBe(0);
+    expect(onRequest).not.toHaveBeenCalled();
+    store.clearStopped(); // after an explicit resume it asks again
+    const waiting = approvals.ask(store.getAgent(agent.id)!, null, { id: "t2", title: "again", tool: "execute", paths: [] });
+    expect(store.listApprovals(co.id, "pending")).toHaveLength(1);
+    approvals.cancelAll(); await waiting;
+  });
+
   it("cancelAll(taskId) touches only that task's approvals", async () => {
     const { store, co, agent, approvals, newTask } = setup();
     const row = store.getAgent(agent.id)!; const t1 = newTask(); const t2 = newTask();
@@ -102,6 +132,28 @@ describe("pending approvals are cancelled by Stop", () => {
     expect(await a).toEqual({ decision: "reject", by: "stop" });
     expect(store.listApprovals(co.id, "pending")).toHaveLength(1);
   });
+});
+
+describe("Stop reaches native (model-call) tasks too", () => {
+  it("negative: a task waiting on a model answer that never comes ends CANCELLED the moment Stop is pressed, and the call is aborted", async () => {
+    const store = new DaemonStore(":memory:"); closers.push(() => store.close());
+    const co = store.createCompany({ name: "Acme" });
+    const ag = store.createAgent({ companyId: co.id, name: "Writer", role: "content-social", provider: "GROQ", model: "openai/gpt-oss-20b", systemPrompt: "You write." });
+    const task = store.createTask({ companyId: co.id, title: "Draft", assigneeAgentId: ag.id, createdBy: "user" });
+    const runs = new RunRegistry(() => store.stoppedAt() !== null);
+    let callAborted = false;
+    // A stream that never produces data and errors only when the request is aborted (like fetch does).
+    const fetchImpl = vi.fn(async (_url: unknown, init?: { signal?: AbortSignal }) => new Response(new ReadableStream({
+      start(c) { init?.signal?.addEventListener("abort", () => { callAborted = true; c.error(new Error("aborted")); }); },
+    }), { status: 200 }));
+    const running = runTask(store, task.id, { keys: { get: () => "synthetic-test-secret" }, fetchImpl: fetchImpl as never, runs });
+    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    expect(stopEverything({ store, runs }, "phone").runs).toBe(1);
+    expect(await running).toMatchObject({ outcome: "stopped" });
+    expect(store.getTask(task.id)).toMatchObject({ status: "CANCELLED", note: "stopped by user" });
+    expect(callAborted).toBe(true);
+    expect(runs.size).toBe(0);
+  }, 15_000);
 });
 
 describe("Stop in every mode: policy x task origin", () => {
@@ -186,6 +238,17 @@ describe("the stop gate (persistent, only an explicit resume opens it)", () => {
     expect(run.signal.aborted).toBe(true);
     run.end();
     expect(runs.size).toBe(0);
+  });
+
+  it("negative: stopping a task twice counts the run that is already winding down (the second PATCH is not a 409)", () => {
+    const runs = new RunRegistry();
+    const run = runs.register("task", "t_1");
+    expect(runs.stopTask("t_1")).toBe(1);
+    expect(run.signal.aborted).toBe(true);
+    expect(runs.stopTask("t_1")).toBe(1); // still registered, already aborting
+    expect(runs.stopTask("t_other")).toBe(0);
+    run.end();
+    expect(runs.stopTask("t_1")).toBe(0); // gone: nothing to stop
   });
 
   it("Stop twice is harmless and the second reports nothing left", async () => {

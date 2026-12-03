@@ -30,10 +30,13 @@ export class RunRegistry {
     return n;
   }
 
-  /** Aborts the run(s) of one task (cancelling a RUNNING task). */
+  /**
+   * Aborts the run(s) of one task (cancelling a RUNNING task). Returns how many runs of that task are stopping,
+   * including ones already aborting: pressing Stop twice is not an error (a run still winds down for a few seconds).
+   */
   stopTask(taskId: string): number {
     let n = 0;
-    for (const run of this.runs.values()) if (run.taskId === taskId && !run.ac.signal.aborted) { run.ac.abort(); n += 1; }
+    for (const run of this.runs.values()) if (run.taskId === taskId) { if (!run.ac.signal.aborted) run.ac.abort(); n += 1; }
     return n;
   }
 

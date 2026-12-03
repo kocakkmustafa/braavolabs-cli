@@ -1759,6 +1759,15 @@ async function main(): Promise<void> {
         emit(flags, { company, ...result }, () => `${t("Company created: {0}", `${company.name} (${company.id})`)}\n${reportHire(result)}`);
         return;
       }
+      // BRA-231: hard Stop. `stop` closes the gate, ends every running task and rejects every waiting approval; only `resume` opens it again.
+      // The gate is daemon-wide, so this runs BEFORE pickCompany(): with several companies a stop must not ask for --company.
+      if (sub === "stop" || sub === "resume") {
+        const r = await call<{ stopped: boolean; runs?: number; approvals?: number }>("POST", sub === "stop" ? "/stop" : "/resume", {});
+        emit(flags, r, () => (sub === "stop"
+          ? t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0)
+          : t("Resumed: work may start again.")));
+        return;
+      }
       const companyId = await pickCompany();
       if (sub === "tui") {
         // The company panel in the terminal: agents, budgets and tasks, refreshed every few seconds.
@@ -1895,14 +1904,6 @@ async function main(): Promise<void> {
       if (sub === "approvals") {
         const { approvals } = await call<{ approvals: Array<{ id: string; title: string; tool: string; paths: string[]; status: string; created_at: string }> }>("GET", `/companies/${companyId}/approvals?status=pending`);
         emit(flags, approvals, () => approvals.length ? approvals.map(a => `${a.id}  ${a.tool.padEnd(8)} ${a.title.slice(0, 80)}${a.paths.length ? ` · ${a.paths.join(", ").slice(0, 80)}` : ""}  ${when(a.created_at)}`).join("\n") : t("No approvals waiting."));
-        return;
-      }
-      // BRA-231: hard Stop. `stop` closes the gate, ends every running task and rejects every waiting approval; only `resume` opens it again.
-      if (sub === "stop" || sub === "resume") {
-        const r = await call<{ stopped: boolean; runs?: number; approvals?: number }>("POST", sub === "stop" ? "/stop" : "/resume", {});
-        emit(flags, r, () => (sub === "stop"
-          ? t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0)
-          : t("Resumed: work may start again.")));
         return;
       }
       if (sub === "approve") {

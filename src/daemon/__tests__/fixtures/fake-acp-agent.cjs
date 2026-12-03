@@ -57,9 +57,10 @@ process.stdin.on("data", (chunk) => {
     if (m.id !== undefined && m.method === undefined) { const r = waiting.get(m.id); waiting.delete(m.id); r && r(m.result); continue; }
     if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: "oauth-personal", name: "Google" }, { id: "api-key", name: "Key" }] } });
     else if (m.method === "authenticate") { signedIn = m.params.methodId === "oauth-personal"; send({ jsonrpc: "2.0", id: m.id, result: {} }); }
+    else if (m.method === "session/new" && scenario === "slownew") setTimeout(() => send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } }), 700); // BRA-231: Stop lands while session/new is in flight
     else if (m.method === "session/new") send(signedIn ? { jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } } : { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } });
-    else if (m.method === "session/prompt") void prompt(m.id, m.params);
-    else if (m.method === "session/cancel") { if (scenario !== "stubborn") process.exit(0); }
+    else if (m.method === "session/prompt") { if (process.env.FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PROMPTFILE, "prompt"); void prompt(m.id, m.params); }
+    else if (m.method === "session/cancel") { if (scenario !== "stubborn" && scenario !== "slownew") process.exit(0); }
   }
 });
 process.stdin.on("end", () => { if (scenario !== "stubborn") process.exit(0); });
