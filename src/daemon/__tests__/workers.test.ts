@@ -117,8 +117,9 @@ describe("CLI employee tasks over ACP", () => {
   });
 
   it("BRA-247: 'edits' is honoured only for an allow-listed origin; anything else (phone, routine, relay, unknown, odd spelling) asks", () => {
-    for (const origin of ["manual", "chat", "goal"]) expect(effectivePolicy(origin, "edits")).toBe("edits");
-    for (const origin of ["trigger", "phone", "relay", "routine", "heartbeat", "delegate", "mobile", "Manual", "manual ", "goal\n", "", null, undefined]) {
+    for (const origin of ["manual", "chat"]) expect(effectivePolicy(origin, "edits")).toBe("edits");
+    // goal: the step instruction is written by a model and can carry web content read unprompted in an earlier step; mcp: another program's request
+    for (const origin of ["goal", "mcp", "trigger", "phone", "relay", "routine", "heartbeat", "delegate", "mobile", "Manual", "manual ", "goal\n", "", null, undefined]) {
       expect(effectivePolicy(origin as string, "edits")).toBe("ask");
     }
     // the other policies are never widened by the origin
@@ -129,7 +130,7 @@ describe("CLI employee tasks over ACP", () => {
     for (const junk of ["", "EDITS", "allow", "all", null, undefined]) expect(effectivePolicy("manual", junk as string)).toBe("ask"); // unknown policy: ask
   });
 
-  it.each(["phone", "routine", "relay", "some-future-origin"])("negative (BRA-247): a task with origin '%s' never auto-edits under 'edits'; the edit waits for a person and times out to a reject", async origin => {
+  it.each(["goal", "mcp", "phone", "routine", "relay", "some-future-origin"])("negative (BRA-247): a task with origin '%s' never auto-edits under 'edits'; the edit waits for a person and times out to a reject", async origin => {
     const { store, co, worker } = setup("edits");
     const task = store.createTask({ companyId: co.id, title: "Run from the phone", assigneeAgentId: worker.id, createdBy: "user", origin });
     const asked: string[] = [];
@@ -254,6 +255,11 @@ describe("CLI employees over the loopback API", () => {
     const panel = (await call("GET", `/v1/companies/${co.id}/panel`)).body;
     expect(panel.agents.find((a: any) => a.id === hired.body.agent.id)).toMatchObject({ engine: "codex", approvalPolicy: "edits", workdir });
 
+    // BRA-247: the origin a client names is kept for "chat" and "mcp"; a plain request is the user's own ("manual")
+    for (const [sent, kept] of [[undefined, "manual"], ["chat", "chat"], ["mcp", "mcp"]] as const) {
+      const made = await call("POST", `/v1/companies/${co.id}/tasks`, { title: "o", assignee: hired.body.agent.id, ...(sent ? { origin: sent } : {}) });
+      expect(store.getTask(made.body.task.id)!.origin).toBe(kept);
+    }
     const task = store.createTask({ companyId: co.id, title: "x", assigneeAgentId: hired.body.agent.id, createdBy: "user" });
     store.addTaskEvent(task.id, "tool_call", { kind: "tool_call", title: "Read" });
     expect((await call("GET", `/v1/tasks/${task.id}/events`)).body.events).toMatchObject([{ seq: 1, kind: "tool_call", data: { title: "Read" } }]);

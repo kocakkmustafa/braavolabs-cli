@@ -101,12 +101,13 @@ export class ApprovalCenter {
 }
 
 /**
- * Task origins where a person started the work on their own computer (CLI, panel, a goal they set), so the
+ * Task origins where a person typed the task themselves on their own computer (CLI/panel task, chat), so the
  * employee's `edits` policy may apply. An ALLOW-list (BRA-247, default-reject): a task from anywhere else —
- * a trigger (outside text: feed item, page change, issue), a routine, the phone, a relay or a future origin
- * nobody has thought of yet — never gets automatic edits and always asks.
+ * a trigger (outside text: feed item, page change, issue), a routine, the phone, a relay, an MCP client, a goal
+ * (its step instruction is written by a model and can carry web content read unprompted in an earlier step) or a
+ * future origin nobody has thought of yet — never gets automatic edits and always asks.
  */
-export const EDIT_TRUSTED_ORIGINS: ReadonlySet<string> = new Set(["manual", "chat", "goal"]);
+export const EDIT_TRUSTED_ORIGINS: ReadonlySet<string> = new Set(["manual", "chat"]);
 
 /** The policy a worker turn really runs with: `edits` is honoured only for a trusted origin, else lowered to `ask`. */
 export function effectivePolicy(origin: string | null | undefined, policy: string | null | undefined): ApprovalPolicy {
