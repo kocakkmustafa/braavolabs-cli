@@ -482,7 +482,7 @@ export class Daemon {
           if (!Number.isInteger(priority) || priority < -10 || priority > 10) throw new HttpError(400, "priority must be an integer from -10 to 10");
           const task = store.createTask({
             companyId: id, title: str(body.title, "title", 300), body: typeof body.body === "string" ? body.body.slice(0, 20_000) : undefined,
-            assigneeAgentId: assignee?.id ?? null, createdBy: "user", priority, origin: body.origin === "chat" ? "chat" : "manual",
+            assigneeAgentId: assignee?.id ?? null, createdBy: "user", priority, origin: req.headers["x-braavo-client"] === "mcp" || body.origin === "mcp" ? "mcp" : body.origin === "chat" ? "chat" : "manual", // the MCP tag wins: an older `braavo mcp serve` sends the header but no origin
           });
           store.activity({ companyId: id, actor: "user", verb: "task-created", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
           this.emit({ type: "task.changed", taskId: task.id, companyId: id });

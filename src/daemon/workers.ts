@@ -100,6 +100,21 @@ export class ApprovalCenter {
   }
 }
 
+/**
+ * Task origins where a person typed the task themselves on their own computer (CLI/panel task, chat), so the
+ * employee's `edits` policy may apply. An ALLOW-list (BRA-247, default-reject): a task from anywhere else —
+ * a trigger (outside text: feed item, page change, issue), a routine, the phone, a relay, an MCP client, a goal
+ * (its step instruction is written by a model and can carry web content read unprompted in an earlier step) or a
+ * future origin nobody has thought of yet — never gets automatic edits and always asks.
+ */
+export const EDIT_TRUSTED_ORIGINS: ReadonlySet<string> = new Set(["manual", "chat"]);
+
+/** The policy a worker turn really runs with: `edits` is honoured only for a trusted origin, else lowered to `ask`. */
+export function effectivePolicy(origin: string | null | undefined, policy: string | null | undefined): ApprovalPolicy {
+  const p = (policy === "edits" || policy === "readonly" || policy === "ask") ? policy : "ask";
+  return p === "edits" && !(typeof origin === "string" && EDIT_TRUSTED_ORIGINS.has(origin)) ? "ask" : p;
+}
+
 export interface WorkerDeps extends RunnerDeps {
   adapters: Record<WorkerEngine, import("./acp").Adapter>;
   approvals: ApprovalCenter;
@@ -139,9 +154,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   try {
     const result = await (deps.turn ?? runWorkerTurn)({
       command: adapter.command, args: adapter.args, authMethod: adapter.authMethod, cwd: agent.workdir, prompt, onEvent: record,
-      // Plan 5.4: a task opened by a trigger carries outside text (a feed item, a page change); it never
-      // gets automatic edits, whatever the employee's policy — "edits" is lowered to "ask".
-      policy: task.origin === "trigger" && agent.approval_policy === "edits" ? "ask" : (agent.approval_policy as ApprovalPolicy) || "ask",
+      policy: effectivePolicy(task.origin, agent.approval_policy),
       ask: req => deps.approvals.ask(agent, task.id, req),
       timeoutMs: deps.timeoutMs,
     } satisfies WorkerTurn);

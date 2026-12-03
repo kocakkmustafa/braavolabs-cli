@@ -7,6 +7,13 @@ development history remains grouped by date.
 
 ## Unreleased
 
+### Changed
+- A CLI employee's `edits` approval policy (automatic edits inside its folder) now
+  applies only to work you typed yourself (a task you create, a chat). Work from
+  any other source (goals, MCP clients, triggers, routines, the phone, anything
+  new or unknown) always asks before an edit (BRA-247, default reject). Before,
+  only trigger tasks were lowered to asking.
+
 ### Added
 - Phone approvals for CLI employees (`braavo daemon run --relay`, BRA-228, partial MOB-01).
   Pending approvals are shown on the phone and the phone's approve/reject settles

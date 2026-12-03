@@ -105,7 +105,7 @@ export const TOOLS: Tool[] = [
     run: async (a, d) => {
       const company = await companyId(d, a);
       const agent = await agentOf(d, company, arg(a, "agent", 200));
-      const { task } = await d.json<{ task: { id: string } }>("POST", `/companies/${enc(company)}/tasks`, { title: arg(a, "title", 300), body: opt(a, "body"), assignee: agent.id });
+      const { task } = await d.json<{ task: { id: string } }>("POST", `/companies/${enc(company)}/tasks`, { title: arg(a, "title", 300), body: opt(a, "body"), assignee: agent.id, origin: "mcp" });
       if (a.run !== true) return { task };
       return d.json("POST", `/tasks/${enc(task.id)}/run`);
     },
