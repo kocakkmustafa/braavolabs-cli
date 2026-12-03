@@ -91,6 +91,54 @@ describe("goals", () => {
     expect(store.getGoal(goal.id)!.result).toContain("drafted");
   }, 20_000);
 
+  it("negative (r2 Ş1): Stop during the progress check of a FINISHED step — the step is recorded, so after resume it is NOT run a second time", async () => {
+    const { store, goal, runs } = setup();
+    const fetchImpl = vi.fn();
+    fetchImpl.mockResolvedValueOnce(sse(plan(["Writer", "Draft the page"], ["Writer", "Publish the draft"])));
+    const state = { aborted: false };
+    fetchImpl.mockImplementationOnce(hang(state));                           // the progress check of step 1 hangs until Stop
+    const titles: string[] = [];
+    const runA = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "page drafted" }); return { outcome: "done" }; });
+    const first = runGoal(store, goal.id, goalDeps(fetchImpl, runA, runs));
+    expect(await waitUntil(() => fetchImpl.mock.calls.length === 2)).toBe(true);
+    stopEverything({ store, runs }, "phone");
+    expect((await first).status).toBe("WAITING");
+    expect(state.aborted).toBe(true);
+    expect(titles).toEqual(["Draft the page"]);
+    expect(JSON.parse(store.getGoal(goal.id)!.ledger!).progress).toHaveLength(1);   // the finished step is in the ledger
+    store.clearStopped();
+    fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));   // fresh body per call
+    const runB = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "published" }); return { outcome: "done" }; });
+    const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
+    expect(again.status).toBe("DONE");
+    expect(runB).toHaveBeenCalledTimes(1);
+    expect(titles).toEqual(["Draft the page", "Publish the draft"]);          // step 1 once, step 2 once
+    expect(JSON.parse(store.getGoal(goal.id)!.ledger!).progress.map((p: { step: number }) => p.step)).toEqual([1, 2]);
+  }, 20_000);
+
+  it("negative (r2 low): Stop during the RE-PLAN call — after resume the manager's 'replan' decision is carried out BEFORE any step (the old plan's next step does not run)", async () => {
+    const { store, goal, runs } = setup();
+    const fetchImpl = vi.fn();
+    fetchImpl.mockResolvedValueOnce(sse(plan(["Writer", "Draft the page"], ["Writer", "Publish the draft"])));
+    fetchImpl.mockResolvedValueOnce(sse(verdict(false, "replan")));          // step 1 done, but the manager wants a new plan
+    const state = { aborted: false };
+    fetchImpl.mockImplementationOnce(hang(state));                           // the re-plan call hangs until Stop
+    const titles: string[] = [];
+    const runA = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "page drafted" }); return { outcome: "done" }; });
+    const first = runGoal(store, goal.id, goalDeps(fetchImpl, runA, runs));
+    expect(await waitUntil(() => fetchImpl.mock.calls.length === 3)).toBe(true);
+    stopEverything({ store, runs }, "phone");
+    expect((await first).status).toBe("WAITING");
+    expect(state.aborted).toBe(true);
+    store.clearStopped();
+    fetchImpl.mockResolvedValueOnce(sse(plan(["Writer", "Rewrite the headline"])));   // the re-plan, asked again on resume
+    fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));
+    const runB = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "ok" }); return { outcome: "done" }; });
+    const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
+    expect(again.status).toBe("DONE");
+    expect(titles).toEqual(["Draft the page", "Rewrite the headline"]);       // "Publish the draft" (old plan) never ran
+  }, 20_000);
+
   it("negative: a goal started while the gate is closed makes no model call and opens no task", async () => {
     const { store, goal, runs } = setup();
     store.setStopped("phone");
