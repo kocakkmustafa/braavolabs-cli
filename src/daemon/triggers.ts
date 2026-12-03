@@ -235,6 +235,8 @@ export class TriggerEngine {
         }
         state.hash = hash; state.text = text.slice(0, 20_000);
       }
+      // Stop pressed while the poll was in flight: the state stays where it was and nothing opens, so the events are picked up after a resume.
+      if (this.deps.isStopped?.()) return { fired: 0, note: "stopped by the user; polling resumes after: braavo company resume" };
       this.store.updateTrigger(id, { state: JSON.stringify(state), note: null });
       return { fired: this.fire(t, events) };
     } catch (error) {

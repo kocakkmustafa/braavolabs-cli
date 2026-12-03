@@ -33,7 +33,7 @@ export interface ProgressEntry {
   done: boolean; progressing: boolean; next: "continue" | "replan" | "finish"; reason: string;
 }
 /** `finalizing`: the manager decided to finish (a step was `done`/`finish`, or the plan ran out). Saved BEFORE the summary call, so a Stop that cuts it resumes at the summary instead of running the steps it decided against. */
-export interface Ledger extends TaskLedger { progress: ProgressEntry[]; stalls: number; finalizing?: boolean }
+export interface Ledger extends TaskLedger { progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean }
 
 export const emptyLedger = (): Ledger => ({ facts: [], assumptions: [], plan: [], progress: [], stalls: 0 });
 
@@ -155,12 +155,26 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
       const raw = parseJsonBlock(await ask(ledger.plan.length ? REPLAN_SYSTEM : PLAN_SYSTEM, ledger.plan.length ? `${brief}\n\nLedger so far:\n${ledgerMarkdown(goal, ledger)}` : brief));
       const planned = toTaskLedger(raw, team, manager);
       if (!planned) return save(goal, ledger, "FAILED", "the manager did not return a usable plan");
-      ledger = { ...ledger, ...planned, stalls: 0 };
+      ledger = { ...ledger, ...planned, stalls: 0, replanDue: false };
       save(goal, ledger, "RUNNING", null);
     }
 
     let step = ledger.progress.length;
     let replans = ledger.progress.filter(p => p.next === "replan").length;
+    /** Ask the manager for the rest of the plan. The done steps stay in the progress ledger; the new plan continues after them. Returns a result only when the goal has to stop here. */
+    const replanNow = async (): Promise<GoalRunResult | null> => {
+      const raw = parseJsonBlock(await ask(REPLAN_SYSTEM, `${brief}\n\nLedger so far:\n${ledgerMarkdown(goal, ledger)}\n\nStep results:\n${results.join("\n\n").slice(-8_000)}`));
+      const replanned = toTaskLedger(raw, team, manager);
+      if (!replanned) return save(goal, ledger, "STALLED", "re-planning did not return a usable plan");
+      ledger = { ...ledger, facts: replanned.facts.length ? replanned.facts : ledger.facts, assumptions: replanned.assumptions, plan: [...ledger.plan.slice(0, step), ...replanned.plan].slice(0, MAX_STEPS), stalls: 0, replanDue: false };
+      return null;
+    };
+    if (ledger.replanDue && !ledger.finalizing) { // resumed after a Stop that cut the re-plan call
+      if (stopped()) return halt();
+      const failed = await replanNow();
+      if (failed) return failed;
+      save(goal, ledger, "RUNNING", null);
+    }
     while (!ledger.finalizing && step < MAX_STEPS) {
       // Each executed step used one plan item; a re-plan keeps the executed prefix.
       if (stopped()) return halt(); // no new step (and no new OPEN task) after a Stop
@@ -177,27 +191,30 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
       if (stopped()) return halt(); // the step was stopped with it: no paid progress check, the step is not counted as done
       const finished = store.getTask(task.id)!;
       if (finished.result) results.push(`Step ${step + 1} (${assignee.name}): ${finished.result.slice(0, 1_500)}`);
-      const verdict = parseJsonBlock(await ask(PROGRESS_SYSTEM, `${brief}\n\nPlan:\n${ledger.plan.map((s, i) => `${i + 1}. ${s.assignee}: ${s.instruction}`).join("\n")}\n\nLatest step ${step + 1} by ${assignee.name} — ${run.outcome}${run.note ? ` (${run.note})` : ""}:\n${finished.result?.slice(0, 4_000) ?? "(no result)"}`)) ?? {};
+      // The finished step is written down BEFORE the paid progress check: a Stop that cuts the check must not make a resume run the step again.
       const failedStep = run.outcome !== "done";
       const entry: ProgressEntry = {
         at: now(), step: step + 1, assignee: assignee.name, taskId: task.id, outcome: run.outcome,
-        done: verdict.done === true && !failedStep, progressing: verdict.progressing !== false && !failedStep,
-        next: verdict.next === "finish" || verdict.next === "replan" ? verdict.next : "continue",
-        reason: typeof verdict.reason === "string" ? verdict.reason.slice(0, 300) : failedStep ? `step ${run.outcome}${run.note ? `: ${run.note}` : ""}` : "no assessment",
+        done: false, progressing: !failedStep, next: "continue",
+        reason: failedStep ? `step ${run.outcome}${run.note ? `: ${run.note}` : ""}` : "not assessed (stopped before the progress check)",
       };
       ledger.progress.push(entry);
-      ledger.stalls = entry.progressing ? 0 : ledger.stalls + 1;
       step += 1;
+      save(goal, ledger, "RUNNING", null);
+      const verdict = parseJsonBlock(await ask(PROGRESS_SYSTEM, `${brief}\n\nPlan:\n${ledger.plan.map((s, i) => `${i + 1}. ${s.assignee}: ${s.instruction}`).join("\n")}\n\nLatest step ${step} by ${assignee.name} — ${run.outcome}${run.note ? ` (${run.note})` : ""}:\n${finished.result?.slice(0, 4_000) ?? "(no result)"}`)) ?? {};
+      entry.done = verdict.done === true && !failedStep;
+      entry.progressing = verdict.progressing !== false && !failedStep;
+      entry.next = verdict.next === "finish" || verdict.next === "replan" ? verdict.next : "continue";
+      entry.reason = typeof verdict.reason === "string" ? verdict.reason.slice(0, 300) : failedStep ? entry.reason : "no assessment";
+      ledger.stalls = entry.progressing ? 0 : ledger.stalls + 1;
       if (entry.done || entry.next === "finish") break;
       if (ledger.stalls >= STALL_LIMIT || entry.next === "replan") {
         if (replans >= MAX_REPLANS) return save(goal, ledger, "STALLED", `no progress after ${replans} re-plans: ${entry.reason}`);
         replans += 1;
         entry.next = "replan";
-        const raw = parseJsonBlock(await ask(REPLAN_SYSTEM, `${brief}\n\nLedger so far:\n${ledgerMarkdown(goal, ledger)}\n\nStep results:\n${results.join("\n\n").slice(-8_000)}`));
-        const replanned = toTaskLedger(raw, team, manager);
-        if (!replanned) return save(goal, ledger, "STALLED", "re-planning did not return a usable plan");
-        // The done steps stay in the progress ledger; the new plan continues after them.
-        ledger = { ...ledger, facts: replanned.facts.length ? replanned.facts : ledger.facts, assumptions: replanned.assumptions, plan: [...ledger.plan.slice(0, step), ...replanned.plan].slice(0, MAX_STEPS), stalls: 0 };
+        ledger.replanDue = true; save(goal, ledger, "RUNNING", null); // a Stop that cuts the re-plan call: the resume asks for the new plan before any step
+        const failed = await replanNow();
+        if (failed) return failed;
       }
       save(goal, ledger, "RUNNING", null);
     }

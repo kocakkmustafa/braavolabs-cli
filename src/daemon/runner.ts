@@ -220,6 +220,8 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
       checkBudgets(store, routine.company_id, agent.id, new Date().toISOString(), deps.notify);
     } catch (error) { note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.apiKey, 120)}`; }
   } else note = `no summary: ${call.message}`;
+  // Stop (BRA-231): a cut summary is not a failed summary. Nothing is written or announced, and the seen list stays, so the posts are offered again after a resume.
+  if (deps.signal?.aborted) return { outcome: "stopped", note: "stopped by the user" };
   // Fallback text is written to company memory: feed text is one short line, links only if http(s), fenced as untrusted.
   const line = (t: string, n: number) => t.replace(/\s+/g, " ").trim().slice(0, n);
   const okLink = (l: string) => { try { return /^https?:$/.test(new URL(l).protocol) ? line(l, 300) : ""; } catch { return ""; } };
@@ -247,9 +249,11 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   const monitorStore = makeMonitorStore(join(deps.monitorRoot ?? join(CONFIG_DIR, "monitor", "routines"), routine.id.replace(/[^A-Za-z0-9_-]/g, "")));
 
   const outcomes: CheckOutcome[] = []; const failed: string[] = []; const defs = new Map<string, MonitorDef>();
+  const snapshots = new Map<string, ReturnType<typeof monitorStore.readState>>(); // page state before this run, to put back if Stop cuts the summary
   for (const url of urls) {
     const def: MonitorDef = { id: pageId(url), url, notify, everyMinutes: 15, createdAt: routine.created_at };
     defs.set(url, def);
+    snapshots.set(url, monitorStore.readState(def.id));
     try { outcomes.push(await checkMonitor(def, { store: monitorStore, fetchImpl: deps.fetchImpl as never })); }
     catch { failed.push(url); }
   }
@@ -299,6 +303,11 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
       note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.apiKey, 120)}`;
     }
   } else note = `no summary: ${call.message}`;
+  // Stop (BRA-231): nothing is written or announced, and the page snapshots go back to what they were, so the change is still a change after a resume.
+  if (deps.signal?.aborted) {
+    for (const [url, before] of snapshots) if (before.state) monitorStore.writeState(defs.get(url)!.id, before.state, before.text ?? "");
+    return { outcome: "stopped", note: "stopped by the user" };
+  }
 
   const at = new Date().toISOString();
   appendFinding(deps.memory?.root ?? deps.memoryRoot ?? join(CONFIG_DIR, "memory"), routine.company_id, agent.role, { at, title: routine.name, pages: changed, summary });
