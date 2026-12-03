@@ -8,6 +8,13 @@ development history remains grouped by date.
 ## Unreleased
 
 ### Added
+- Stop reaches goals, routines and trigger polls too, and a phone Stop of `braavo spawn --bridge`
+  ends the whole process tree (BRA-231, parts 2 and 2b). While stopped the scheduler fires
+  nothing, routine run-now and goal run answer 409, a running goal parks (resumable) and
+  rss/web/github triggers are not polled. `spawn --bridge` now runs the vendor CLI in its own
+  process group: a phone kill sends SIGTERM to the group, then SIGKILL after 2.5 s, and the
+  phone is told; Ctrl-C and hangup in the terminal are forwarded to that group (a second
+  press kills it). The phone also hears "Stopped on this computer: n running, m approvals".
 - Hard Stop for CLI employees and tasks (BRA-231): `braavo company stop` (and `POST /v1/stop`)
   ends every running task (the agent's whole process group: SIGTERM, then SIGKILL),
   cancels the model call, rejects every waiting approval and closes a persistent
