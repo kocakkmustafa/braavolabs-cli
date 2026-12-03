@@ -1,11 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeChildRef, makeSpawnBridgeHandlers, spawnVendorBridged, type BridgedChildLike, type SpawnImplBridged } from "../spawn";
 import { RelayBridge, type RelayTransport } from "../relay-bridge";
 
 // BRA-231 PR-2b: a phone Stop of `braavo spawn --bridge` ends the WHOLE process tree (group SIGTERM, then SIGKILL) and tells the phone.
+
+// D5: a red (or failing) test must not leave processes or temp dirs behind: everything real is registered here and removed afterwards.
+const cleanups: Array<() => void> = [];
+afterEach(() => { while (cleanups.length) { try { cleanups.pop()!(); } catch { /* already gone */ } } });
+/** Real processes write their pids to `pidFile`; afterwards their groups are killed and the temp dir is removed, pass or fail. */
+function cleanupLater(dir: string, pidFile: string, spy?: { mockRestore(): void }) {
+  cleanups.push(() => {
+    spy?.mockRestore();
+    if (existsSync(pidFile)) for (const pid of readFileSync(pidFile, "utf8").trim().split(" ").map(Number).filter(n => n > 1)) {
+      try { process.kill(-pid, "SIGKILL"); } catch { /* not a group leader */ }
+      try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function waitUntil(cond: () => boolean, ms = 6_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return cond(); }
@@ -48,6 +63,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
     const handlers = makeSpawnBridgeHandlers(childRef, () => {}, text => phone.push(text), { killGraceMs: 300 });
     const bridge = new RelayBridge(tr.t, handlers);
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    cleanupLater(dir, pidFile, stderrSpy);
     const done = spawnVendorBridged(process.execPath, ["-e", script], { bridge, childRef, cwd: dir });
     expect(await waitUntil(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim().split(" ").length === 2)).toBe(true);
     const [childPid, kidPid] = readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
@@ -61,6 +77,102 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
     stderrSpy.mockRestore();
   }, 20_000);
 
+  it("negative (r Y1): the vendor CLI leaves on the FIRST SIGTERM but its grandchild ignores it — the group is swept as soon as the leader exits, long before the grace (real processes)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-spawn-sweep-"));
+    const pidFile = join(dir, "pids");
+    const ready = join(dir, "kid-ready");   // the grandchild says so once its SIGTERM-ignoring handler is installed (otherwise SIGTERM may kill it before)
+    const script = `
+      process.on("SIGTERM", () => process.exit(0));
+      const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});require('node:fs').writeFileSync(" + JSON.stringify(${JSON.stringify(ready)}) + ",'1');setInterval(()=>{},1000)"], { stdio: "ignore" });
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, process.pid + " " + kid.pid);
+      setInterval(() => {}, 1000);`;
+    const tr = transport(); const childRef = makeChildRef();
+    const handlers = makeSpawnBridgeHandlers(childRef, () => {}, () => {}, { killGraceMs: 30_000 }); // a grace timer cannot be what saves us
+    const bridge = new RelayBridge(tr.t, handlers);
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    cleanupLater(dir, pidFile, stderrSpy);
+    const done = spawnVendorBridged(process.execPath, ["-e", script], { bridge, childRef, cwd: dir });
+    expect(await waitUntil(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim().split(" ").length === 2)).toBe(true);
+    const [childPid, kidPid] = readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
+    expect(await waitUntil(() => existsSync(ready))).toBe(true);
+    expect(alive(kidPid)).toBe(true);
+    tr.emit({ type: "kill" });
+    await done;                                        // braavo would call process.exit right here
+    expect(alive(childPid)).toBe(false);
+    expect(await waitUntil(() => !alive(kidPid), 1_500)).toBe(true); // the SIGTERM-ignoring grandchild is dead without any grace
+  }, 20_000);
+
+  it("negative (r O2): on Windows there are no process groups — the child is not detached and a Stop ends it with child.kill, never a negative pid", async () => {
+    const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    cleanups.push(() => Object.defineProperty(process, "platform", real));
+    const tr = transport(); const childRef = makeChildRef(); const killed: Array<[number, string]> = [];
+    const killImpl = (pid: number, sig: NodeJS.Signals) => { killed.push([pid, sig]); };
+    const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}, undefined, { killImpl, killGraceMs: 50 }));
+    const fake = fakeChild(321);
+    const seen: Array<Record<string, unknown>> = [];
+    const p = spawnVendorBridged("C:\\claude.exe", [], { bridge, childRef, killImpl, spawnImpl: ((_c: string, _a: string[], opts: Record<string, unknown>) => { seen.push(opts); return fake.child; }) as unknown as SpawnImplBridged });
+    await tick();
+    expect(seen[0]).toMatchObject({ detached: false });
+    tr.emit({ type: "kill" });
+    await tick();
+    expect(killed).toEqual([]);                         // no group signal at all
+    expect(fake.killSignals).toContain("SIGTERM");      // the child itself was asked to end
+    process.emit("SIGINT");
+    expect(fake.killSignals).toContain("SIGINT");       // the terminal's Ctrl-C reaches it as well
+    fake.exit(1); await p;
+    expect(killed).toEqual([]);
+  });
+
+  it("negative (r O2): a group signal that throws (not ESRCH on a gone group, but unsupported) falls back to child.kill", async () => {
+    const tr = transport(); const childRef = makeChildRef();
+    const killImpl = () => { throw new Error("EPERM-like"); };
+    const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}, undefined, { killImpl, killGraceMs: 50 }));
+    const fake = fakeChild(654);
+    const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, killImpl, spawnImpl: (() => fake.child) as SpawnImplBridged });
+    await tick();
+    tr.emit({ type: "kill" });
+    await tick();
+    expect(fake.killSignals).toContain("SIGTERM");
+    fake.exit(1); await p;
+  });
+
+  it("negative (r O1): SIGQUIT is forwarded to the group, and a braavo that exits any other way (process 'exit') sweeps the live child's group synchronously", async () => {
+    const tr = transport(); const childRef = makeChildRef(); const killed: Array<[number, string]> = [];
+    const killImpl = (pid: number, sig: NodeJS.Signals) => { killed.push([pid, sig]); };
+    const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}, undefined, { killImpl }));
+    const fake = fakeChild(1234);
+    const exitBefore = new Set(process.listeners("exit"));
+    const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, killImpl, spawnImpl: (() => fake.child) as SpawnImplBridged });
+    await tick();
+    process.emit("SIGQUIT");
+    expect(killed).toEqual([[-1234, "SIGQUIT"]]);
+    const mine = process.listeners("exit").filter(l => !exitBefore.has(l));
+    expect(mine).toHaveLength(1);                       // braavo is about to die with the child alive
+    (mine[0] as () => void)();
+    expect(killed.at(-1)).toEqual([-1234, "SIGKILL"]);
+    fake.exit(0); await p;
+    expect(process.listeners("exit").filter(l => !exitBefore.has(l))).toHaveLength(0); // removed once the child is gone
+  });
+
+  it("negative (r D1): the second-press counter forgets after a few seconds — a Ctrl-C an hour later is a plain SIGINT again, two quick presses still escalate", async () => {
+    vi.useFakeTimers();
+    try {
+      const tr = transport(); const childRef = makeChildRef(); const killed: Array<[number, string]> = [];
+      const killImpl = (pid: number, sig: NodeJS.Signals) => { killed.push([pid, sig]); };
+      const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}, undefined, { killImpl }));
+      const fake = fakeChild(88);
+      const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, killImpl, spawnImpl: (() => fake.child) as SpawnImplBridged });
+      await vi.advanceTimersByTimeAsync(5);
+      process.emit("SIGINT");
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      process.emit("SIGINT");
+      process.emit("SIGINT");
+      expect(killed).toEqual([[-88, "SIGINT"], [-88, "SIGINT"], [-88, "SIGKILL"]]);
+      fake.exit(0); await p;
+    } finally { vi.useRealTimers(); }
+  });
+
   it("a child with a pid is signalled as a GROUP (-pid): SIGTERM at once, SIGKILL after the grace, and the phone hears both steps", async () => {
     vi.useFakeTimers();
     try {
@@ -68,7 +180,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
       const handlers = makeSpawnBridgeHandlers(childRef, () => {}, text => phone.push(text), { killGraceMs: 1_000, killImpl: (pid, sig) => { killed.push([pid, sig]); } });
       const bridge = new RelayBridge(tr.t, handlers);
       const fake = fakeChild(4242);
-      const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, spawnImpl: (() => fake.child) as SpawnImplBridged });
+      const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, spawnImpl: (() => fake.child) as SpawnImplBridged, killImpl: (pid, sig) => { killed.push([pid, sig]); } });
       await vi.advanceTimersByTimeAsync(5);
       tr.emit({ type: "kill" });
       await vi.advanceTimersByTimeAsync(5);
@@ -78,23 +190,25 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
       expect(killed).toEqual([[-4242, "SIGTERM"], [-4242, "SIGKILL"]]);
       expect(phone).toHaveLength(2);
       fake.exit(null); await p;
+      expect(killed.at(-1)).toEqual([-4242, "SIGKILL"]); // the exit sweeps the group once more
     } finally { vi.useRealTimers(); }
   });
 
-  it("a child that leaves on SIGTERM alone is not force-killed or announced as forced, but leftovers of its group are still swept after the grace", async () => {
+  it("a child that leaves on SIGTERM alone is not announced as forced, and leftovers of its group are swept AT ONCE (no grace to wait for)", async () => {
     vi.useFakeTimers();
     try {
       const tr = transport(); const childRef = makeChildRef(); const phone: string[] = []; const killed: Array<[number, string]> = [];
       const handlers = makeSpawnBridgeHandlers(childRef, () => {}, text => phone.push(text), { killGraceMs: 1_000, killImpl: (pid, sig) => { killed.push([pid, sig]); } });
       const bridge = new RelayBridge(tr.t, handlers);
       const fake = fakeChild(777);
-      const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, spawnImpl: (() => fake.child) as SpawnImplBridged });
+      const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, spawnImpl: (() => fake.child) as SpawnImplBridged, killImpl: (pid, sig) => { killed.push([pid, sig]); } });
       await vi.advanceTimersByTimeAsync(5);
       tr.emit({ type: "kill" });
       await vi.advanceTimersByTimeAsync(5);
       fake.exit(null); await p;                        // the leader left by itself
+      expect(killed).toEqual([[-777, "SIGTERM"], [-777, "SIGKILL"]]); // a grandchild may have stayed: the group is swept right now
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(killed).toEqual([[-777, "SIGTERM"], [-777, "SIGKILL"]]); // a grandchild may have stayed: the group is swept
+      expect(killed).toHaveLength(2);                  // and the grace timer does not signal a group that is already gone (pid reuse)
       expect(phone).toHaveLength(1);                   // but the phone is not told "forced": the session had already ended
     } finally { vi.useRealTimers(); }
   });
@@ -104,7 +218,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
     const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}));
     const fake = fakeChild(5);
     const seen: Array<Record<string, unknown>> = [];
-    const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, spawnImpl: ((_c: string, _a: string[], opts: Record<string, unknown>) => { seen.push(opts); return fake.child; }) as unknown as SpawnImplBridged });
+    const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, spawnImpl: ((_c: string, _a: string[], opts: Record<string, unknown>) => { seen.push(opts); return fake.child; }) as unknown as SpawnImplBridged, killImpl: () => {} });
     await tick();
     expect(seen[0]).toMatchObject({ stdio: "pipe", detached: true });
     fake.exit(0); await p;
