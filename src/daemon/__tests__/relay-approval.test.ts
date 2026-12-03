@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { ApprovalCenter, approvalActionHash, type ApprovalInfo, type WorkerDeps } from "../workers";
-import { RelayApprovals, remoteClass, type ApprovalRelayBridge } from "../relay-approval";
+import { RelayApprovals, approvalRef, looksLikeWorkerApproval, remoteClass, type ApprovalRelayBridge } from "../relay-approval";
 import { RelayChat, type RelayChatBridge } from "../relay-chat";
 import { runTask } from "../tasks";
 import { DEFAULT_ADAPTERS } from "../acp";
@@ -456,6 +456,26 @@ describe("the id on the phone survives the real bridge's redaction (Codex P2)", 
     expect(all).toContain("redacted");
     center.decide(pendingId(), "reject");
     await waiting;
+  });
+
+  it("negative (review D1): the phone cannot decide a request by sending the SHORT reference as the id: unknown, the request keeps waiting, the full id still works", async () => {
+    const { center, bridge, relay, ask, pendingId } = setup();
+    const answer = ask(); // a path-less fetch: the one class a phone may approve
+    const full = pendingId();
+    const short = approvalRef(full);
+    expect(short).toBe(full.slice(0, 11));
+    expect(await relay.remote(short, "allow")).toBe("unknown");
+    expect(await relay.remote(short, "reject")).toBe("unknown");
+    expect(bridge.audits.filter(a => a === "Approval refused: unknown or old request.")).toHaveLength(2);
+    expect(center.isPending(full)).toBe(true); // nothing was decided
+    expect(await relay.remote(full, "allow")).toBe("settled");
+    expect(await answer).toEqual({ decision: "allow", by: "user" });
+  });
+
+  it("review D3: the hint for `braavo approve ap_…` recognises the full id AND the short phone reference, and nothing else", () => {
+    const full = `ap_${"0123abcd"}-4567-89ab-cdef-0123456789ab`;
+    for (const ok of [full, full.slice(0, 11), full.slice(0, 20), full.toUpperCase().replace("AP_", "ap_")]) expect(looksLikeWorkerApproval(ok)).toBe(true);
+    for (const no of ["", "ap_", "ap_0123abc", "ap_0123abcg", "ap_0123abcd extra", "xp_0123abcd", `${full}0`, "approval_0123abcd", "ap_0123abcd\n"]) expect(looksLikeWorkerApproval(no)).toBe(false);
   });
 
   it("a reference resolves only a PENDING approval, only by a long enough unique prefix; anything else is refused", () => {
