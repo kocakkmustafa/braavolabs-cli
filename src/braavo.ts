@@ -2553,7 +2553,8 @@ async function main(): Promise<void> {
         });
       } catch (error) {
         // BRA-228: a CLI employee's approval ("ap_<uuid>") lives in the local daemon, not on the platform.
-        if (error instanceof ApiError && error.status === 404 && /^ap_[0-9a-f-]{36}$/i.test(id)) throw new ApiError(404, t("This looks like a worker approval. Use: braavo company approve {0}", id));
+        // (the full id or the short reference the phone shows)
+        if (error instanceof ApiError && error.status === 404 && (await import("./daemon/relay-approval")).looksLikeWorkerApproval(id)) throw new ApiError(404, t("This looks like a worker approval. Use: braavo company approve {0}", id));
         throw error;
       }
       let outcome;

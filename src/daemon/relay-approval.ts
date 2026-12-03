@@ -59,6 +59,9 @@ export function remoteClass(info: Pick<ApprovalInfo, "tool" | "paths" | "workdir
  */
 export function approvalRef(id: string): string { return id.slice(0, 11); }
 
+/** Is this typed text a CLI employee's approval id (`ap_<uuid>`) or the short phone reference (`ap_` + 8 hex or more)? Used for the `braavo approve` hint. */
+export function looksLikeWorkerApproval(text: string): boolean { return /^ap_[0-9a-f]{8}[0-9a-f-]{0,28}$/i.test(text); }
+
 interface Mirrored { sessionId: string; info: ApprovalInfo; local: boolean }
 
 export class RelayApprovals {
