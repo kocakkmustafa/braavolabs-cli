@@ -49,23 +49,41 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   store.setAgentStatus(agent.id, "running");
   const run = deps.runs?.register("task", task.id); // Hard Stop: aborted by Stop (the model call is cancelled)
   let prompt = task.body ? `${task.title}\n\n${task.body}` : task.title;
+  // Hard Stop: a slow page read or memory search must not keep a stopped task RUNNING, and no further read may start after Stop.
+  // The browser has its own time limit and takes no signal, so the wait is raced against the run's abort (the read itself ends by its limit).
+  const stoppedError = () => new Error("stopped by user");
+  const unlessStopped = <T,>(p: Promise<T>): Promise<T> => {
+    if (!run) return p;
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(stoppedError());
+      if (run.signal.aborted) return onAbort();
+      run.signal.addEventListener("abort", onAbort, { once: true });
+      p.then(resolve, reject).finally(() => run.signal.removeEventListener("abort", onAbort));
+    });
+  };
   try {
     // Plan 5.1: pages the task links to are read under the browser policy and fenced as untrusted.
     if (deps.browser) {
       const pages: string[] = [];
       for (const url of urlsIn(prompt)) {
-        try { pages.push(untrusted(await deps.browser.read(url))); }
-        catch (error) { pages.push(`(not read: ${url} — ${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`); }
+        if (run?.signal.aborted) throw stoppedError();
+        try { pages.push(untrusted(await unlessStopped(deps.browser.read(url)))); }
+        catch (error) {
+          if (run?.signal.aborted) throw stoppedError();
+          pages.push(`(not read: ${url} — ${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`);
+        }
       }
       if (pages.length) prompt = `${prompt}\n\n${UNTRUSTED_NOTE}\n\n${pages.join("\n\n")}`;
     }
+    if (run?.signal.aborted) throw stoppedError();
     let snapshot = ""; let related: Awaited<ReturnType<NonNullable<RunnerDeps["memory"]>["searchHybrid"]>>["hits"] = []; let skills = "";
     try { skills = deps.skills?.promptFor(store.agentSkills(agent.id)) ?? ""; } catch { /* a broken skill folder must not fail the task */ }
     try {
       snapshot = deps.memory?.snapshot(agent.id) ?? "";
-      related = (await deps.memory?.searchHybrid(task.company_id, `${task.title} ${task.body}`.slice(0, 500), { limit: 3, any: true }))?.hits ?? [];
-    } catch { /* memory is context, never a reason to fail the task */ }
-    if (run?.signal.aborted) throw new Error("stopped by user");
+      const hybrid = deps.memory?.searchHybrid(task.company_id, `${task.title} ${task.body}`.slice(0, 500), { limit: 3, any: true });
+      related = (hybrid ? await unlessStopped(hybrid) : undefined)?.hits ?? [];
+    } catch { /* memory is context, never a reason to fail the task (a Stop is caught just below) */ }
+    if (run?.signal.aborted) throw stoppedError();
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const signal = run ? AbortSignal.any([timeout, run.signal]) : timeout;
     const result = await collectStream(call.stream({ system: withMemory(agent.system_prompt, snapshot, related, skills), messages: [{ role: "user", content: prompt }] }, signal));
