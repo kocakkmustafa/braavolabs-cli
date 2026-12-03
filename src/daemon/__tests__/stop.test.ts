@@ -175,6 +175,26 @@ describe("Stop reaches native (model-call) tasks too", () => {
   }, 15_000);
 });
 
+describe("Stop during a native task's page reads (Codex P2)", () => {
+  it("negative: Stop while the first page read is pending ends the task at once and the second read never starts", async () => {
+    const store = new DaemonStore(":memory:"); closers.push(() => store.close());
+    const co = store.createCompany({ name: "Acme" });
+    const ag = store.createAgent({ companyId: co.id, name: "Writer", role: "content-social", provider: "GROQ", model: "openai/gpt-oss-20b", systemPrompt: "You write." });
+    const task = store.createTask({ companyId: co.id, title: "Summarise", body: "Read https://a.example/one and https://b.example/two", assigneeAgentId: ag.id, createdBy: "user" });
+    const runs = new RunRegistry(() => store.stoppedAt() !== null);
+    const read = vi.fn((_url: string) => new Promise<never>(() => { /* never answers: a slow page */ }));
+    const fetchImpl = vi.fn();
+    const running = runTask(store, task.id, { keys: { get: () => "synthetic-test-secret" }, fetchImpl: fetchImpl as never, runs, browser: { read } as never });
+    expect(await waitUntil(() => read.mock.calls.length === 1)).toBe(true);
+    expect(stopEverything({ store, runs }, "phone").runs).toBe(1);
+    expect(await running).toMatchObject({ outcome: "stopped" }); // does not wait for the slow page
+    expect(read).toHaveBeenCalledTimes(1);                       // the second URL was never fetched
+    expect(fetchImpl).not.toHaveBeenCalled();                    // and no model call was made
+    expect(store.getTask(task.id)).toMatchObject({ status: "CANCELLED", note: "stopped by user" });
+    expect(runs.size).toBe(0);
+  }, 15_000);
+});
+
 describe("Stop in every mode: policy x task origin", () => {
   for (const policy of ["ask", "edits", "readonly"]) {
     for (const origin of ["manual", "chat", "goal", "trigger", "phone"]) {
