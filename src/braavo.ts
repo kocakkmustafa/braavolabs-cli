@@ -1763,13 +1763,12 @@ async function main(): Promise<void> {
       // The gate is daemon-wide, so this runs BEFORE pickCompany(): with several companies a stop must not ask for --company.
       if (sub === "stop" || sub === "resume") {
         // The gate is daemon-wide: a --company that was silently ignored would let the user think one company is spared.
-        if (flag(flags, "company")) die(t("Stop and resume apply to every company; remove --company."));
-        const r = await call<{ stopped: boolean; runs?: number; approvals?: number; gateError?: string }>("POST", sub === "stop" ? "/stop" : "/resume", {});
+        // Any form counts, also a bare `--company` with no value (which `flag()` reads as undefined).
+        if (flags.company !== undefined) die(t("Stop and resume apply to every company; remove --company."));
+        // A gate that could not be saved comes back as an error (HTTP 503) whose message says new work is NOT blocked.
+        const r = await call<{ stopped: boolean; runs?: number; approvals?: number }>("POST", sub === "stop" ? "/stop" : "/resume", {});
         emit(flags, r, () => (sub === "stop"
-          ? [
-            t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0),
-            ...(r.gateError ? [t("Warning: the stop gate could not be saved ({0}); new work is NOT blocked. Run stop again.", r.gateError)] : []),
-          ].join("\n")
+          ? t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0)
           : t("Resumed: work may start again.")));
         return;
       }

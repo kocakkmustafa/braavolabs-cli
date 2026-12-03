@@ -255,6 +255,8 @@ export class Daemon {
           // Hard Stop (BRA-231): close the persistent gate, abort every run, reject every waiting approval. Idempotent.
           const result = stopEverything({ store, runs: this.o.runs ?? new RunRegistry(), approvals: this.o.approvals }, "local");
           for (const co of store.listCompanies()) this.emit({ type: "company.changed", companyId: co.id });
+          // The work was stopped, but a gate that could not be saved is an ERROR for the caller: new work is NOT blocked (review r2 D1).
+          if (result.gateError) throw new HttpError(503, `stop gate could not be saved (${result.gateError}); ${result.runs} running and ${result.approvals} approvals were stopped, but new work is NOT blocked. Run stop again.`);
           return this.json(res, 200, result);
         }
         case "POST /resume":
