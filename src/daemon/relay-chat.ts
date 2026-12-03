@@ -1,6 +1,8 @@
 import type { DaemonStore } from "./store";
 import { ChatError, type ChatService } from "./chat";
 import { isAIProvider } from "../core/providers";
+import { t } from "../forge/locale";
+import type { RelayApprovals } from "./relay-approval";
 /**
  * Phone chat over the cloud relay (plan 1.4; docs/DAEMON-CHAT.md §4). The daemon
  * registers one relay session and treats every `steer` as a user turn in its
@@ -16,6 +18,7 @@ export interface RelayChatBridge {
   emitOutput(text: string): Promise<void>;
   emitAgentTurn(summary: string): Promise<void>;
   setStatus(state: "running" | "idle" | "ended"): Promise<void>;
+  emitAudit?(summary: string): Promise<void>;
 }
 
 export interface RelayChatOptions {
@@ -36,6 +39,7 @@ const summary = (text: string) => {
 
 export class RelayChat {
   private bridge?: RelayChatBridge;
+  private approvals?: Pick<RelayApprovals, "remote">;
   private queue: Promise<void> = Promise.resolve();
   private current?: string;
   private nextModel?: { provider: string; model: string };
@@ -46,14 +50,23 @@ export class RelayChat {
 
   attach(bridge: RelayChatBridge): void { this.bridge = bridge; }
 
-  /** BridgeHandlers for RelayBridge: steer = a turn, kill = stop the turn (never the daemon). */
+  /** BRA-228: phone approvals for CLI employees. Without it a phone approve/reject is refused (nothing is ever approved by default). */
+  attachApprovals(approvals: Pick<RelayApprovals, "remote">): void { this.approvals = approvals; }
+
+  /** BridgeHandlers for RelayBridge: steer = a turn, kill = stop the turn (never the daemon), approve/reject = the mirrored CLI-employee approval. */
   handlers() {
     return {
       onSteer: (message: string) => { void this.onSteer(message); },
       onKill: async () => { if (this.current) this.chat.abort(this.current); },
-      onApprove: async () => {},
-      onReject: async () => {},
+      onApprove: async (actionId: string) => { await this.decide(actionId, "allow"); },
+      onReject: async (actionId: string) => { await this.decide(actionId, "reject"); },
     };
+  }
+
+  /** No approvals attached (remote approvals are not on): the phone sees a refusal, never silence. */
+  private async decide(actionId: string, decision: "allow" | "reject"): Promise<void> {
+    if (this.approvals) { await this.approvals.remote(actionId, decision); return; }
+    await this.post(async b => { await b.emitAudit?.(t("Approval refused: unknown or old request.")); });
   }
 
   private post(fn: (b: RelayChatBridge) => Promise<void>): Promise<void> {
