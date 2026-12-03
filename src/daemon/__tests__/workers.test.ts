@@ -236,7 +236,8 @@ describe("CLI employees over the loopback API", () => {
     const [pending] = (await call("GET", `/v1/companies/${co.id}/approvals?status=pending`)).body.approvals;
     expect(pending).toMatchObject({ title: "npm test", tool: "execute", paths: [] });
     expect((await call("POST", `/v1/approvals/${pending.id}`, { decision: "maybe" })).status).toBe(400);
-    expect((await call("POST", `/v1/approvals/${pending.id}`, { decision: "allow" })).body.approval.status).toBe("allowed");
+    expect((await call("POST", `/v1/approvals/${pending.id.slice(0, 10)}`, { decision: "allow" })).status).toBe(404); // too short a reference reaches nothing
+    expect((await call("POST", `/v1/approvals/${pending.id.slice(0, 11)}`, { decision: "allow" })).body.approval).toMatchObject({ id: pending.id, status: "allowed" }); // the short reference the phone shows
     expect(await waiting).toEqual({ decision: "allow", by: "user" });
     expect((await call("POST", `/v1/approvals/${pending.id}`, { decision: "reject" })).status).toBe(409);
   });

@@ -1,9 +1,27 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, TaskRow } from "./store";
 import { budgetBlock } from "./budget";
 import { isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type PermissionRequest, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import type { RunnerDeps } from "./runner";
+
+/** One approval request as the observers (phone relay, receipts) see it. */
+export interface ApprovalInfo {
+  id: string; companyId: string; agentId: string; agentName: string; tool: string; title: string; paths: string[];
+  /** sha256 of the exact request (tool, title, paths, tool call id): what a decision is bound to. */
+  actionHash: string; timeoutMs: number; workdir: string | null;
+}
+export type ApprovalStatus = "allowed" | "rejected" | "expired";
+export interface ApprovalObserver {
+  onRequest?(info: ApprovalInfo): void;
+  /** `by`: "local", "phone:<session>", "timeout". */
+  onSettled?(info: ApprovalInfo, status: ApprovalStatus, by: string): void;
+}
+
+/** The hash a decision is bound to: tool, title, paths and the agent's own tool call id. */
+export function approvalActionHash(req: PermissionRequest): string {
+  return createHash("sha256").update(JSON.stringify([req.tool, req.title, req.paths, req.id])).digest("hex");
+}
 
 /**
  * Approvals for CLI employees (plan 3.1). A permission the policy cannot settle becomes a
@@ -11,9 +29,15 @@ import type { RunnerDeps } from "./runner";
  * decides in the panel, the phone or `braavo company approve`, or until it times out to a
  * reject. Pending approvals from before a daemon restart can no longer be answered, so
  * they are closed as expired at start.
+ *
+ * BRA-228: a decision is bound to ONE pending request (the waiter closure), settles once
+ * (`status = 'pending'` guard) and leaves a receipt (who, what, when): the row's
+ * `decided_by`/`decided_at`/`action_hash` plus an `approval-decided` activity line.
  */
 export class ApprovalCenter {
   private waiters = new Map<string, (d: "allow" | "reject", by: "user" | "timeout" | "stop") => void>();
+  private pending = new Map<string, ApprovalInfo>();
+  private observers: ApprovalObserver[] = [];
 
   constructor(
     private readonly store: DaemonStore,
@@ -22,28 +46,55 @@ export class ApprovalCenter {
     this.store.db.prepare("UPDATE approval SET status = 'expired', decided_at = ?, decided_by = 'restart' WHERE status = 'pending'").run(new Date().toISOString());
   }
 
+  /** Watch requests and decisions (the phone relay mirrors them). A failing observer never affects a decision. */
+  observe(observer: ApprovalObserver): () => void {
+    this.observers.push(observer);
+    return () => { this.observers = this.observers.filter(x => x !== observer); };
+  }
+
+  /** Stored status of an approval (`pending`, `allowed`, `rejected`, `expired`), if it exists. */
+  status(id: string): string | undefined { return this.store.getApproval(id)?.status; }
+
+  /** Still waiting for an answer in this daemon run. */
+  isPending(id: string): boolean { return this.pending.has(id); }
+
+  private settle(id: string, status: ApprovalStatus, by: string): void {
+    const info = this.pending.get(id);
+    this.pending.delete(id);
+    if (!info) return;
+    this.store.activity({ companyId: info.companyId, actor: info.agentId, verb: "approval-decided", objectType: "approval", objectId: id, summary: `${info.agentName}: ${info.tool} · ${info.title} → ${status} (${by})`.slice(0, 200) });
+    for (const ob of this.observers) { try { ob.onSettled?.(info, status, by); } catch { /* an observer must not change a decision */ } }
+  }
+
   ask(agent: AgentRow, taskId: string | null, req: PermissionRequest): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }> {
-    const id = this.store.createApproval({ companyId: agent.company_id, agentId: agent.id, taskId, title: req.title, tool: req.tool, paths: req.paths });
+    const actionHash = approvalActionHash(req);
+    const id = this.store.createApproval({ companyId: agent.company_id, agentId: agent.id, taskId, title: req.title, tool: req.tool, paths: req.paths, actionHash });
+    const timeoutMs = this.o.timeoutMs ?? 10 * 60_000;
+    const info: ApprovalInfo = { id, companyId: agent.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths, actionHash, timeoutMs, workdir: agent.workdir };
+    this.pending.set(id, info);
     this.store.activity({ companyId: agent.company_id, actor: agent.id, verb: "approval-requested", objectType: "approval", objectId: id, summary: `${agent.name}: ${req.tool} · ${req.title}`.slice(0, 200) });
     // The waiter exists before anyone hears of the approval, so even an instant answer lands.
     const answer = new Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>(resolve => {
       const timer = setTimeout(() => {
         this.waiters.delete(id);
-        if (this.store.decideApproval(id, "expired", "timeout")) resolve({ decision: "reject", by: "timeout" });
-      }, this.o.timeoutMs ?? 10 * 60_000);
+        if (this.store.decideApproval(id, "expired", "timeout")) { this.settle(id, "expired", "timeout"); resolve({ decision: "reject", by: "timeout" }); }
+      }, timeoutMs);
       timer.unref?.();
       this.waiters.set(id, (d, by) => { clearTimeout(timer); resolve({ decision: d, by }); });
     });
     try { this.o.notify?.(`${agent.name} asks for approval`, `${req.tool}: ${req.title}`.slice(0, 200)); } catch { /* best effort */ }
+    for (const ob of this.observers) { try { ob.onRequest?.(info); } catch { /* best effort */ } }
     this.o.onRequest?.(id, agent.company_id);
     return answer;
   }
 
   /** The user's answer; false when the approval is unknown or already settled. */
-  decide(id: string, decision: "allow" | "reject", by = "user"): boolean {
-    if (!this.store.decideApproval(id, decision === "allow" ? "allowed" : "rejected", by)) return false;
+  decide(id: string, decision: "allow" | "reject", by = "local"): boolean {
+    const status = decision === "allow" ? "allowed" : "rejected";
+    if (!this.store.decideApproval(id, status, by)) return false;
     const w = this.waiters.get(id);
     this.waiters.delete(id);
+    this.settle(id, status, by);
     w?.(decision, "user");
     return true;
   }
@@ -59,6 +110,7 @@ export class ApprovalCenter {
       if (!this.store.decideApproval(id, "rejected", by)) continue;
       const w = this.waiters.get(id);
       this.waiters.delete(id);
+      this.settle(id, "rejected", by); // the receipt line and the phone's "rejected" audit line, as for any decision
       w?.("reject", "stop");
       n += 1;
     }

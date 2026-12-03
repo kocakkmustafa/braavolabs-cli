@@ -247,7 +247,13 @@ export function makeSpawnBridgeHandlers(
       `· ${t("Companion command {0} ignored: braavo spawn has no local approval gate (actionId {1}).", kind, actionId)}\n`,
     );
   },
+  /** BRA-228: the phone is told too (a redacted audit line), so an ignored approval is never silent there. */
+  tellPhone?: (text: string) => void,
 ): BridgeHandlers {
+  const ignored = (kind: "approve" | "reject", actionId: string) => {
+    onIgnored(kind, actionId);
+    try { tellPhone?.(t("Companion command {0} ignored: braavo spawn has no local approval gate (actionId {1}).", kind, actionId)); } catch { /* best effort */ }
+  };
   return {
     onSteer(message: string) {
       // The companion's message is written into the vendor CLI's stdin as if
@@ -260,10 +266,10 @@ export function makeSpawnBridgeHandlers(
       if (oneLine) ref.current?.stdin.write(`${oneLine}\n`);
     },
     async onApprove(actionId: string) {
-      onIgnored("approve", actionId);
+      ignored("approve", actionId);
     },
     async onReject(actionId: string) {
-      onIgnored("reject", actionId);
+      ignored("reject", actionId);
     },
     async onKill() {
       ref.current?.kill("SIGTERM");

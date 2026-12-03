@@ -83,6 +83,16 @@ describe("pending approvals are cancelled by Stop", () => {
     expect(approvals.cancelAll()).toBe(0);
   });
 
+  it("the phone relay hears the cancel: observers get onSettled(rejected, by stop) so the phone's pending card is closed", async () => {
+    const { store, agent, approvals } = setup();
+    const settled: Array<[string, string]> = [];
+    approvals.observe({ onSettled: (info, status, by) => settled.push([status, by]) });
+    const waiting = approvals.ask(store.getAgent(agent.id)!, null, { id: "t1", title: "rm -rf build", tool: "execute", paths: [] });
+    approvals.cancelAll();
+    await waiting;
+    expect(settled).toEqual([["rejected", "stop"]]);
+  });
+
   it("cancelAll(taskId) touches only that task's approvals", async () => {
     const { store, co, agent, approvals, newTask } = setup();
     const row = store.getAgent(agent.id)!; const t1 = newTask(); const t2 = newTask();

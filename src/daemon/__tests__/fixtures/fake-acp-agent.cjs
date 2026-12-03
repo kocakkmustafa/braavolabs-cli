@@ -40,6 +40,7 @@ async function prompt(id, params) {
   const run = await ask(s, { toolCallId: "t3", title: "rm -rf build", kind: "execute" });
   update(s, { sessionUpdate: "tool_call_update", toolCallId: "t3", status: run.outcome.optionId === "yes" ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: run.outcome.optionId === "yes" ? "removed" : "not allowed" } }] });
   const outside = await ask(s, { toolCallId: "t4", title: "Read /etc/hosts", kind: "read", locations: [{ path: "/etc/hosts" }] });
+  if (scenario === "fetch") await ask(s, { toolCallId: "t5", title: "Fetch https://example.invalid/page", kind: "fetch" });
   update(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done: notes updated" } });
   update(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `; outside read ${outside.outcome.optionId === "yes" ? "allowed" : "refused"}.` } });
   send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });

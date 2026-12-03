@@ -437,13 +437,13 @@ export class Daemon {
         }
         case "POST /approvals/:id": {
           if (!this.o.approvals) throw new HttpError(404, "approvals are not enabled on this daemon");
-          const approval = store.getApproval(id);
+          const approval = store.resolveApprovalRef(id); // a full id, or the short reference the phone was shown
           if (!approval) throw new HttpError(404, "approval not found");
           const body = await readJson(req);
           if (body.decision !== "allow" && body.decision !== "reject") throw new HttpError(400, "decision must be allow or reject");
-          if (!this.o.approvals.decide(id, body.decision)) throw new HttpError(409, `approval is already ${store.getApproval(id)?.status}`);
-          const decided = store.getApproval(id)!;
-          this.emit({ type: "approval.decided", approvalId: id, companyId: decided.company_id, status: decided.status });
+          if (!this.o.approvals.decide(approval.id, body.decision)) throw new HttpError(409, `approval is already ${store.getApproval(approval.id)?.status}`);
+          const decided = store.getApproval(approval.id)!;
+          this.emit({ type: "approval.decided", approvalId: approval.id, companyId: decided.company_id, status: decided.status });
           return this.json(res, 200, { approval: { ...decided, paths: JSON.parse(decided.paths) } });
         }
         case "GET /templates":
