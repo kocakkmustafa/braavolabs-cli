@@ -45,6 +45,8 @@ export interface RunnerDeps extends ProviderDeps {
   worker?: import("./workers").WorkerDeps;
   /** Hard Stop (BRA-231): runs register here and are aborted by Stop. */
   runs?: import("./runs").RunRegistry;
+  /** Set by `runRoutine` for the inner run: aborted by Stop, joined with the time limit on every model call. */
+  signal?: AbortSignal;
   /** Skills (plan 5.3): an agent's task runs with its skills' instructions. */
   skills?: { promptFor(names: string[]): string };
   /** RSS preflight: browser URL policy (default ~/.braavo/browser.json) and fetch internals (tests). */
@@ -86,7 +88,7 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
   if (!deps.memory) return { outcome: "skipped-preflight-unsupported", note: "company memory is not enabled" };
   const call = noModel ? null : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, deps);
   const summarize = call?.ok ? async (_owner: AgentRow, text: string) => {
-    const r = await collectStream(call.stream({ system: CONSOLIDATE_SYSTEM, messages: [{ role: "user", content: text.slice(-60_000) }] }, AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS)));
+    const r = await collectStream(call.stream({ system: CONSOLIDATE_SYSTEM, messages: [{ role: "user", content: text.slice(-60_000) }] }, inferenceSignal(deps)));
     store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
     return r.text;
   } : undefined;
@@ -97,7 +99,28 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
 
 const CONSOLIDATE_SYSTEM = "You keep an agent's work journal short. Summarise the journal entries you are given into at most 12 bullets: what was done, decisions, facts worth keeping, open threads. Same language as the entries.";
 
+/** The model-call time limit, joined with Stop's signal when this run is registered. */
+const inferenceSignal = (deps: RunnerDeps): AbortSignal => {
+  const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
+  return deps.signal ? AbortSignal.any([timeout, deps.signal]) : timeout;
+};
+
+/**
+ * Hard Stop (BRA-231): a routine run registers like a task. With the gate closed it does nothing ("skipped"); a Stop during
+ * the run cancels its model call and the run reports "stopped".
+ */
 export async function runRoutine(store: DaemonStore, routineId: string, deps: RunnerDeps): Promise<RunResult> {
+  const gate = deps.runs?.register("routine");
+  if (gate?.signal.aborted) { gate.end(); return { outcome: "skipped", note: "stopped by the user; resume to run" }; }
+  try {
+    const result = await runRoutineBody(store, routineId, gate ? { ...deps, signal: gate.signal } : deps);
+    return gate?.signal.aborted ? { outcome: "stopped", note: "stopped by the user" } : result;
+  } finally {
+    gate?.end();
+  }
+}
+
+async function runRoutineBody(store: DaemonStore, routineId: string, deps: RunnerDeps): Promise<RunResult> {
   const routine = store.getRoutine(routineId);
   if (!routine) return { outcome: "failed", note: "routine not found" };
   const agent = store.getAgent(routine.agent_id);
@@ -121,7 +144,7 @@ export async function runRoutine(store: DaemonStore, routineId: string, deps: Ru
   if (!call.ok) return { outcome: "failed", note: call.message };
   const provider = agent.provider;
 
-  const signal = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
+  const signal = inferenceSignal(deps);
   let result: Awaited<ReturnType<typeof collectStream>>;
   try {
     result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: routine.prompt }] }, signal));
@@ -191,7 +214,7 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   let summary: string | undefined; let note: string | undefined;
   if (call.ok) {
     try {
-      const r = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS)));
+      const r = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, inferenceSignal(deps)));
       summary = r.text.trim() || undefined;
       store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
       checkBudgets(store, routine.company_id, agent.id, new Date().toISOString(), deps.notify);
@@ -264,7 +287,7 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   const prompt = [routine.prompt, "", ...changed.map(o => summaryPrompt(defs.get(o.url)!, o))].join("\n");
   if (call.ok) {
     try {
-      const signal = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
+      const signal = inferenceSignal(deps);
       const result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, signal));
       summary = result.text.trim() || undefined;
       conversationId = store.createConversation({ companyId: routine.company_id, agentId: agent.id, title: routine.name, provider: agent.provider, model: agent.model });

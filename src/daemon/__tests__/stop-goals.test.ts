@@ -1,0 +1,165 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { request } from "node:http";
+import { DaemonStore } from "../store";
+import { Daemon } from "../server";
+import { DEFAULT_POLICY, type PinnedTransport } from "../browse";
+import { TriggerEngine, newTriggerId } from "../triggers";
+import { newGoalId, runGoal, type LedgerDeps } from "../ledger";
+import { runRoutine } from "../runner";
+import { RunRegistry, stopEverything } from "../runs";
+
+// BRA-231 PR-2: Stop also ends goals, routines and trigger polls. Every case is "the work does not go on".
+
+const KEY = "synthetic-test-secret";
+const closers: Array<() => Promise<void> | void> = [];
+afterEach(async () => { while (closers.length) await closers.pop()!(); });
+async function waitUntil(cond: () => boolean, ms = 6_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return cond(); }
+
+const sse = (text: string) => new Response([
+  `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: "stop" }] })}\n\n`,
+  `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 20, completion_tokens: 5 } })}\n\n`, "data: [DONE]\n\n",
+].join(""), { status: 200 });
+const plan = (...steps: Array<[string, string]>) => JSON.stringify({ facts: [], assumptions: [], plan: steps.map(([assignee, instruction]) => ({ assignee, instruction })) });
+const verdict = (done: boolean, next: string) => "```json\n" + JSON.stringify({ done, progressing: true, next, reason: "ok" }) + "\n```";
+/** A model call that never answers and errors only when the request is aborted (like fetch does). */
+const hang = (state: { aborted: boolean }) => vi.fn(async (_url: unknown, init?: { signal?: AbortSignal }) => new Response(new ReadableStream({
+  start(c) { init?.signal?.addEventListener("abort", () => { state.aborted = true; c.error(new Error("aborted")); }); },
+}), { status: 200 }));
+
+function setup() {
+  const store = new DaemonStore(":memory:"); closers.push(() => store.close());
+  const co = store.createCompany({ name: "Acme" });
+  const gm = store.createAgent({ companyId: co.id, name: "GM", role: "ceo", provider: "GROQ", model: "openai/gpt-oss-20b" });
+  const writer = store.createAgent({ companyId: co.id, name: "Writer", role: "content-social", provider: "GROQ", model: "x", reportsToAgentId: gm.id });
+  const goal = store.createGoal({ id: newGoalId(), companyId: co.id, managerAgentId: gm.id, title: "Launch the product page", body: "By Monday." });
+  const runs = new RunRegistry(() => store.stoppedAt() !== null);
+  return { store, co, gm, writer, goal, runs };
+}
+const goalDeps = (fetchImpl: unknown, runTask: LedgerDeps["runTask"], runs: RunRegistry): LedgerDeps =>
+  ({ keys: { get: () => KEY }, fetchImpl: fetchImpl as never, runTask, runs });
+
+describe("goals", () => {
+  it("negative: Stop during a step halts the goal there (WAITING, resumable): no progress check, no next step; after resume the SAME step runs again", async () => {
+    const { store, goal, runs } = setup();
+    const fetchImpl = vi.fn();
+    fetchImpl.mockResolvedValueOnce(sse(plan(["Writer", "Draft the page"], ["Writer", "Publish the draft"])));
+    fetchImpl.mockResolvedValue(sse(verdict(true, "finish")));
+    const stoppingRunner = vi.fn(async (taskId: string) => {
+      stopEverything({ store, runs }, "phone");
+      store.updateTask(taskId, { status: "CANCELLED", note: "stopped by user" });
+      return { outcome: "stopped", note: "stopped by user" };
+    });
+    const r = await runGoal(store, goal.id, goalDeps(fetchImpl, stoppingRunner, runs));
+    expect(r.status).toBe("WAITING");
+    expect(store.getGoal(goal.id)).toMatchObject({ status: "WAITING" });
+    expect(store.getGoal(goal.id)!.note).toMatch(/stopped/i);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);            // only the plan: no verdict call after the stop, no final summary
+    expect(stoppingRunner).toHaveBeenCalledTimes(1);       // no second step
+    expect(store.listTasks(goal.company_id)).toHaveLength(1);
+    expect(runs.size).toBe(0);
+    // Resume: the goal continues from the ledger, step 1 again (it never counted as done).
+    store.clearStopped();
+    const finisher = vi.fn(async (taskId: string) => { store.updateTask(taskId, { status: "DONE", result: "ok" }); return { outcome: "done" }; });
+    const again = await runGoal(store, goal.id, goalDeps(fetchImpl, finisher, runs));
+    expect(again.status).toBe("DONE");
+    expect(finisher).toHaveBeenCalledTimes(1);
+    expect(store.getGoal(goal.id)!.ledger).toContain("Draft the page");
+  });
+
+  it("negative: a goal started while the gate is closed makes no model call and opens no task", async () => {
+    const { store, goal, runs } = setup();
+    store.setStopped("phone");
+    const fetchImpl = vi.fn(); const runTask = vi.fn();
+    const r = await runGoal(store, goal.id, goalDeps(fetchImpl, runTask, runs));
+    expect(r.status).toBe("WAITING");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(runTask).not.toHaveBeenCalled();
+    expect(store.listTasks(goal.company_id)).toHaveLength(0);
+  });
+
+  it("negative: Stop while the manager's own model call is in flight cancels that call and parks the goal (it is NOT marked FAILED)", async () => {
+    const { store, goal, runs } = setup();
+    const state = { aborted: false };
+    const fetchImpl = hang(state);
+    const running = runGoal(store, goal.id, goalDeps(fetchImpl, vi.fn(), runs));
+    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    expect(stopEverything({ store, runs }, "phone").runs).toBe(1);
+    expect((await running).status).toBe("WAITING");
+    expect(state.aborted).toBe(true);
+    expect(store.getGoal(goal.id)!.status).toBe("WAITING");
+    expect(runs.size).toBe(0);
+  }, 15_000);
+});
+
+describe("routines", () => {
+  function routineSetup() {
+    const s = setup();
+    const rt = s.store.createRoutine({ companyId: s.co.id, agentId: s.gm.id, name: "Morning scan", prompt: "Summarize.", rrule: "FREQ=DAILY", timezone: "UTC", createdBy: "user", nextFireAt: new Date().toISOString() });
+    return { ...s, rt };
+  }
+
+  it("negative: a routine run while the gate is closed calls no model", async () => {
+    const { store, rt, runs } = routineSetup();
+    store.setStopped("phone");
+    const fetchImpl = vi.fn();
+    const r = await runRoutine(store, rt.id, { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, runs });
+    expect(r.outcome).toBe("skipped");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("negative: Stop while a routine's model call is in flight cancels the call and the run reports 'stopped'", async () => {
+    const { store, rt, runs } = routineSetup();
+    const state = { aborted: false };
+    const running = runRoutine(store, rt.id, { keys: { get: () => KEY }, fetchImpl: hang(state) as never, runs });
+    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    expect(stopEverything({ store, runs }, "phone").runs).toBe(1);
+    expect((await running).outcome).toBe("stopped");
+    expect(state.aborted).toBe(true);
+    expect(runs.size).toBe(0);
+  }, 15_000);
+
+  it("negative: the scheduler does not fire due routines while the gate is closed, and 'run now' answers 409; after resume the routine fires", async () => {
+    const { store, rt, runs } = routineSetup();
+    const runRoutineSpy = vi.fn(async () => ({ outcome: "ran" }));
+    const daemon = new Daemon({ store, token: "t".repeat(43), version: "test", runs, runRoutine: runRoutineSpy, now: () => new Date(Date.now() + 60_000) });
+    const port = await daemon.listen(0); closers.push(() => daemon.close());
+    store.setStopped("phone");
+    expect(await daemon.tick()).toEqual([]);
+    expect(runRoutineSpy).not.toHaveBeenCalled();
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "POST", path: `/v1/routines/${rt.id}/run`, headers: { Authorization: `Bearer ${"t".repeat(43)}`, "Content-Type": "application/json" } }, res => { res.resume(); res.on("end", () => resolve(res.statusCode!)); });
+      req.on("error", reject); req.end("{}");
+    });
+    expect(status).toBe(409);
+    expect(runRoutineSpy).not.toHaveBeenCalled();
+    store.clearStopped();
+    await daemon.tick();
+    expect(runRoutineSpy).toHaveBeenCalled();
+  });
+});
+
+describe("triggers", () => {
+  const rss = (items: Array<[string, string]>) => `<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title>${items.map(([id, title]) =>
+    `<item><title><![CDATA[${title}]]></title><link>https://blog.example/${id}</link><guid>${id}</guid><description>About ${title}</description></item>`).join("")}</channel></rss>`;
+
+  it("negative: while the gate is closed a feed is not even fetched, its state does not move, and the event opens its task after resume (nothing is lost)", async () => {
+    const { store, co, gm } = setup();
+    let items: Array<[string, string]> = [["a1", "Old post"]];
+    let fetched = 0;
+    const transport: PinnedTransport = async () => { fetched += 1; return { status: 200, headers: { "content-type": "application/rss+xml" }, body: rss(items) }; };
+    const engine = new TriggerEngine(store, { policy: () => DEFAULT_POLICY, browse: { transport, lookup: async () => ["93.184.216.34"] }, isStopped: () => store.stoppedAt() !== null });
+    const t = store.createTrigger({ id: newTriggerId(), companyId: co.id, agentId: gm.id, name: "Rival blog", kind: "rss", config: { url: "https://blog.example/feed" }, taskTitle: "Read: {title}" });
+    expect(await engine.check(t.id)).toEqual({ fired: 0 }); // baseline
+    items = [["a2", "Price cut"], ["a1", "Old post"]];
+    const before = fetched;
+    store.setStopped("phone");
+    const stopped = await engine.check(t.id);
+    expect(stopped.fired).toBe(0);
+    expect(stopped.note).toMatch(/stopped/i);
+    expect(fetched).toBe(before);                         // no network while stopped
+    expect(store.listTasks(co.id)).toHaveLength(0);
+    store.clearStopped();
+    expect(await engine.check(t.id)).toEqual({ fired: 1 }); // the new post was not swallowed
+    expect(store.listTasks(co.id).map(x => x.title)).toEqual(["Read: Price cut"]);
+  });
+});

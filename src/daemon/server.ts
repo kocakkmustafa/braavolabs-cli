@@ -151,6 +151,8 @@ export class Daemon {
 
   /** One scheduler pass; returns the actions taken (exposed for tests and `routine run-now`). */
   async tick(): Promise<TickAction[]> {
+    // BRA-231: nothing is scheduled while the stop gate is closed. After a resume each routine's own catch-up rule applies.
+    if (this.o.store.stoppedAt()) return [];
     const routines = this.o.store.listRoutines().map(r => ({
       id: r.id, rrule: r.rrule, timezone: r.timezone, catchUp: (r.catch_up === "skip" ? "skip" : "once") as "once" | "skip",
       nextFireAt: r.next_fire_at ?? r.created_at, enabled: r.enabled === 1, running: this.running.has(r.id),
@@ -192,6 +194,7 @@ export class Daemon {
   async runNow(routineId: string): Promise<{ outcome: string; note?: string }> {
     const routine = this.o.store.getRoutine(routineId);
     if (!routine) throw new HttpError(404, "routine not found");
+    if (this.o.store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
     if (this.running.has(routineId)) throw new HttpError(409, "routine is already running");
     return this.execute(routineId, this.now().toISOString(), false, routine.next_fire_at ?? routine.created_at);
   }
@@ -420,6 +423,7 @@ export class Daemon {
           const goal = store.getGoal(id);
           if (!goal) throw new HttpError(404, "goal not found");
           if (!this.o.runGoal) throw new HttpError(404, "goals are not enabled on this daemon");
+          if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
           if (this.goalBusy) throw new HttpError(409, "another goal is running; try again when it finishes");
           if (goal.status === "DONE" || goal.status === "RUNNING") throw new HttpError(409, `goal is ${goal.status}`);
           // A goal takes many steps: it runs in the background and reports through goal.changed events.
