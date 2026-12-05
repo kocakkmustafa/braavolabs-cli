@@ -144,8 +144,14 @@ export class CompanyMemory {
     if (content.length > max) throw new MemoryError(413, `${path} is limited to ${max} characters`);
     const { full, scope } = this.file(companyId, path);
     mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
+    // The origin row and the file are two writes that cannot be one. Order them so that a failure or a crash between
+    // them never leaves outside text under a trusted row (fail closed): an untrusted origin is recorded BEFORE its text
+    // reaches the file; a trusted one goes through "unknown" first and is promoted only AFTER the file is written.
+    // The whole text is replaced, so the writer is the only author left.
+    const trusted = TRUSTED_MEMORY_ORIGINS.has(origin);
+    this.setOrigin(companyId, path, trusted ? UNKNOWN_ORIGIN : origin);
     writeFileSync(full, content.endsWith("\n") || !content ? content : `${content}\n`, { mode: 0o600 });
-    this.setOrigin(companyId, path, origin); // the whole text is replaced, so the writer is the only author left
+    if (trusted) this.setOrigin(companyId, path, origin);
     this.reindex(companyId);
     this.commit(`${author}: ${path}`);
     const st = statSync(full);
@@ -162,9 +168,13 @@ export class CompanyMemory {
     const existed = existsSync(full);
     if (existed && statSync(full).size + text.length > NOTE_MAX) throw new MemoryError(413, `${path} is full; trim it first`);
     const before = existed ? (this.originOf(companyId, path) ?? UNKNOWN_ORIGIN) : null;
-    appendFileSync(full, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
     const kept = before !== null && !TRUSTED_MEMORY_ORIGINS.has(before) ? before : null;
-    this.setOrigin(companyId, path, kept ?? origin);
+    const final = kept ?? origin;
+    // Same ordering as `write`: untrusted first (before its text is in the file), trusted only after the append.
+    const trusted = TRUSTED_MEMORY_ORIGINS.has(final);
+    this.setOrigin(companyId, path, trusted ? UNKNOWN_ORIGIN : final);
+    appendFileSync(full, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
+    if (trusted) this.setOrigin(companyId, path, final);
     this.reindex(companyId);
     this.commit(`${author}: ${path}`);
   }
