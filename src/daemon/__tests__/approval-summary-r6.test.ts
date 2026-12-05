@@ -305,3 +305,25 @@ describe("r6 · B3: the oracle is the rule, not the code", () => {
   it("4000 random event sequences, fixed seed", () => { const r = rng(20261207); for (let n = 0; n < 4000; n++) one(r, 20261207, n); }, 120_000);
   it("4000 random event sequences, random seed", () => { const seed = Math.floor(Math.random() * 2 ** 31); const r = rng(seed); for (let n = 0; n < 4000; n++) one(r, seed, n); }, 120_000);
 });
+
+// ── r6 reviewer findings (each red first) ────────────────────────────────────
+describe("r6 reviewer · quoted program names, other background routes, the own-call exemption", () => {
+  it("ORTA-1: a code program written with quotes or escapes inside the word is still a code program", () => {
+    for (const c of ["m'ake' SESSION=rm test", "s'h' -c x --token=abc", "\"b\"ash run --token=abc", "b\\ash run --token=abc", "\\sh run --token=abc", "$'sh' run --token=abc", "timeout 5 p'ython3' x TOKEN=abc"]) expect(full(c), c).toBe(showText(c));
+  });
+  it("ORTA-2: a job started in the background by other routes keeps later results unknown", () => {
+    for (const command of ["bash -c 'sleep 9 &'", "tmux new -d ./w.sh", "screen -dm ./w.sh", "systemd-run ./w.sh", "coproc ./w.sh", "launchctl submit -l x ./w.sh", "sh -c \"(sleep 9; sed -i s/a/b/ f) & \""]) {
+      const log = new TurnLog();
+      log.observe({ sessionUpdate: "tool_call", toolCallId: "bg", kind: "execute", status: "in_progress", title: "bg", rawInput: { command } });
+      log.observe(ev("bg", "execute", "completed"));
+      run(log, "t", "npm test");
+      expect(verdict(log), command).toEqual({ status: "unknown", stale: true });
+    }
+  });
+  it("DÜŞÜK-3: only a call that has not run yet is exempt; a call already running under the request's id is not", () => {
+    const log = new TurnLog();
+    log.observe({ sessionUpdate: "tool_call", toolCallId: "req", kind: "execute", status: "in_progress", title: "b", rawInput: { command: "make build" } });
+    run(log, "t", "npm test");
+    expect(verdict(log, "req")).toEqual({ status: "unknown", stale: true });
+  });
+});
