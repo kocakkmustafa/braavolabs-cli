@@ -1,5 +1,6 @@
 import type { DaemonStore } from "./store";
 import type { ApprovalCenter } from "./workers";
+import { t } from "../forge/locale";
 
 /**
  * Hard Stop (BRA-231, MOB-07/BIL-06). Every run that can touch the computer or spend a model call (a task, a CLI
@@ -60,4 +61,15 @@ export function stopEverything(d: { store: DaemonStore; runs: RunRegistry; appro
   const runs = d.runs.stopAll();
   const approvals = d.approvals?.cancelAll(undefined, "stop") ?? 0;
   return { stopped: true, stoppedAt, runs, approvals, ...(gateError ? { gateError } : {}) };
+}
+
+/**
+ * The one line the phone is told after a Stop. A gate that could not be saved is a WARNING (the work was stopped, new
+ * work is NOT blocked), as the HTTP answer already says (503); never a plain "stopped". The error text (it can hold a
+ * file path) stays on the computer.
+ */
+export function stopAuditText(r: StopResult): string {
+  return r.gateError
+    ? t("WARNING Stopped on this computer: {0} running, {1} approvals cancelled, but new work is NOT blocked (the stop could not be saved). Press Stop again.", r.runs, r.approvals)
+    : t("Stopped on this computer: {0} running, {1} approvals cancelled.", r.runs, r.approvals);
 }
