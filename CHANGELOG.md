@@ -16,6 +16,12 @@ development history remains grouped by date.
   in `GET /v1/companies/:id/approvals` (new `summary` field). Needs no new phone app version.
 
 ### Security
+- A memory note you saved only counts as yours while its text is exactly what the daemon wrote for you (BRA-293).
+  Text changed by anything else (an editor, an agent's own file tool, a write that raced yours) makes the note
+  "unknown", and a CLI employee's `edits` policy asks again until you save the note again (desktop, or
+  `braavo company memory edit <note> --text …`). Closes the gap that an employee whose working folder covers
+  `~/.braavo` could rewrite its own note silently. Notes saved after BRA-262 but before this carry no digest and
+  are asked about once more.
 - Memory notes now record who wrote them (BRA-262, default reject). A CLI employee's
   `edits` policy is lowered to asking while the notes it starts with (company,
   department, its core note) include text that did not come from you typing it:
