@@ -38,7 +38,8 @@ const lines = (s: string): string[] => (s === "" ? [] : s.replace(/\r\n?/g, "\n"
  * U+061C, bidi controls, tag characters), line/paragraph separators (Zl, Zp) and lone surrogates shown as visible `\uXXXX` text: a path or
  * command cannot repaint, reverse or hide anything on the card. The shown text is never normalised (BRA-236 review K4).
  */
-const visible = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, c => {
+const visible = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Zs}⠀ㅤᅟᅠ͏]/gu, c => {
+  if (c === " ") return c; // the ordinary space is the one blank that stays; every lookalike blank is shown as an escape
   const cp = c.codePointAt(0) ?? 0;
   return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, "0")}`;
 });
@@ -168,42 +169,61 @@ const SECRET_RULES: Array<[RegExp, string]> = [
   [new RegExp(`(authorization["']?\\s*[:=]\\s*["']?)(?:(?:basic|bearer|token|digest|negotiate|apikey)\\s+)?${V_BARE}`, "gi"), MASK],
   [new RegExp(`((?:^|[\\s"'])[a-z0-9_-]{0,40}(?:api-?key|token|secret|passw(?:or)?d|auth)[a-z0-9_-]{0,40}["']?\\s*:\\s*["']?)${V_BARE}`, "gi"), MASK], // header: value
   [new RegExp(`\\b([A-Za-z0-9_]{0,40}(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|AUTH)[A-Za-z0-9_]{0,40})[ \\t]{0,3}=[ \\t]{0,3}${VALUE}`, "gi"), `=${MASK}`], // NAME=value, NAME = value
-  [new RegExp(`(--?(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?token|auth)\\s+)${VALUE}`, "gi"), MASK], // --password value
-  [new RegExp(`(\\s-p)(?=[^\\s-])${VALUE}`, "g"), MASK], // mysql -pSecret, -p'a secret'
-  // `-p abc` / `-a abc` as a separate argument: only after tools where it IS the password (`mkdir -p dir`, `cp -p` stay readable).
+  [new RegExp(`((?<![\\w-])--?(?:(?:client|oauth|bearer|bot|app|admin|root|db|user|private|session|refresh|id)-)?(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?token|auth)\\s+)${VALUE}`, "gi"), MASK], // --password value (`--skip-auth` is a flag, not a secret)
+  // `-pSecret` / `-p'a secret'` and `-p abc` / `-a abc`: only after tools where it IS the password (`mkdir -p dir`, `cp -pR`, `ls -pa` stay readable).
+  [new RegExp(`(\\b(?:docker\\s+login|mysql\\w{0,10}|mariadb|sshpass|redis-cli|mongosh?|7za?|unrar|rar)\\b[^|;&\\n]{0,200}?\\s-p)(?=[^\\s-])${VALUE}`, "g"), MASK],
   [new RegExp(`(\\b(?:docker\\s+login|mysql\\w{0,10}|mariadb|sshpass|redis-cli|mongosh?)\\b[^|;&\\n]{0,200}?\\s-[pa]\\s+)${VALUE}`, "g"), MASK],
   // `npm config set //r/:_authToken abc`, `aws configure set aws_secret_access_key abc`: the value follows the name after a space.
   [new RegExp(`(\\bset\\s+[^\\s"'$\`;&|<>()]{0,80}(?:token|secret|passw(?:or)?d|passphrase|key|auth)[^\\s"'$\`;&|<>()]{0,40}\\s+)${VALUE}`, "gi"), MASK],
   // Cookie: a=b; c=d — the value may hold `;` only when another `name=` pair follows; any other `;`, `&`, `|`, `$`, backtick, quote or newline ends it.
-  [new RegExp(`((?:set-)?cookie["']?\\s*:\\s*)(?:[^"'\\n;&|$\`<>()]|;(?=\\s*[\\w.-]{1,40}=)){1,500}`, "gi"), MASK],
+  // Inside quotes (`-H 'Cookie: a=b; c=d'`) the value runs to the closing quote; a `$` or backtick ends it (it would run).
+  [new RegExp(`(["'](?:set-)?cookie\\s*:\\s*)[^"'\\n$\`]{1,500}`, "gi"), MASK],
+  // Unquoted, the shell ends the word at a space or separator: `Cookie: a=b; FOO=1 cmd` is a header word, then a COMMAND that runs.
+  [new RegExp(`((?:^|\\s)(?:set-)?cookie\\s*:\\s*)${V_BARE}`, "gi"), MASK],
   [new RegExp(`(\\b(?:curl|wget|http|https|xh)\\b[^|;&\\n]{0,300}?\\s(?:-b|--cookie|--load-cookies)(?:\\s+|=))${VALUE}`, "gi"), MASK],
   [new RegExp(`(\\s-u\\s*|\\s--user[=\\s]+)[^\\s:"'$\`;&|<>()]*:${V_BARE}`, "g"), MASK], // curl -u user:pass
   [/\b(?:[rsp]k_(?:live|test)_[A-Za-z0-9]{6,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g, MASK], // well-known key shapes
 ];
 
 /** The text the rules MATCH on: Unicode-normalised (full-width `ＰＡＳＳＷＯＲＤ` becomes `PASSWORD`) with the same length as the original, so match positions carry over. Never shown. */
-const matchForm = (text: string): string => {
-  const nf = text.normalize("NFKC");
-  if (nf.length === text.length) return nf;
-  return text.replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/\u3000/g, " ");
+const matchForm = (text: string): { folded: string; start: number[]; end: number[] } => {
+  let folded = "";
+  const start: number[] = [], end: number[] = [];
+  let offset = 0;
+  for (const c of text) { // one code point at a time: a character that grows or shrinks when normalised cannot shift the others
+    for (const f of c.normalize("NFKC")) for (let i = 0; i < f.length; i++) { folded += f[i]; start.push(offset); end.push(offset + c.length); }
+    offset += c.length;
+  }
+  return { folded, start, end };
 };
 
-/** Applies the rules on the match form and the replacements on the ORIGINAL text: what is not a secret is shown exactly as it was sent. */
+/**
+ * Finds the secrets on the match form and replaces them in the ORIGINAL text, through the position maps: what is not a secret is shown
+ * exactly as it was sent. All rules look at the same text; overlapping hits are merged into one mask.
+ */
 function maskSecrets(original: string): string {
-  let orig = original, folded = matchForm(original);
+  const { folded, start, end } = matchForm(original);
+  const spans: Array<[number, number, string]> = [];
   for (const [pattern, suffix] of SECRET_RULES) {
-    let o = "", f = "", last = 0;
     for (const m of folded.matchAll(pattern)) {
-      const index = m.index ?? 0, keep = (m[1] ?? "").length;
-      o += orig.slice(last, index + keep) + suffix;
-      f += folded.slice(last, index + keep) + suffix;
-      last = index + m[0].length;
+      const index = m.index ?? 0, keep = (m[1] ?? "").length, last = index + m[0].length - 1;
+      if (last < index + keep) continue;
+      spans.push([keep === 0 ? start[index] : end[index + keep - 1], end[last], suffix]);
     }
-    orig = o + orig.slice(last);
-    folded = f + folded.slice(last);
   }
-  return orig;
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  let out = "", at = 0, cur: [number, number, string] | null = null;
+  const flush = (): void => { if (cur) { out += original.slice(at, cur[0]) + cur[2]; at = cur[1]; } };
+  for (const span of spans) {
+    if (cur && span[0] < cur[1]) cur[1] = Math.max(cur[1], span[1]);
+    else { flush(); cur = [...span]; }
+  }
+  flush();
+  return out + original.slice(at);
 }
+
+/** A path-looking word (absolute, `./`, `../`, `~/`) a reader needs to see: the relay's redaction blanks any 32+ run of path characters, so it is shown in pieces too. */
+const PATHWORD = /(?<=^|[\s"'=(])((?:~|\.{1,2})?\/[A-Za-z0-9+_.\-\/=]{31,})/g;
 
 /** `scheme://[userinfo@]HOST`: the host is what a reader must see (BRA-236 review K5). */
 const HOST = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/(?:[^\s/@"']*@)?)([^\s/:?#"'@]{1,253})/gi;
@@ -219,7 +239,9 @@ const hostPieces = (host: string): string => (host.length < 32 ? host : (host.ma
 export function maskCommand(command: string): string {
   const shown = visible(maskSecrets(command.slice(0, MAX_COMMAND_INPUT)));
   const hosts: string[] = [];
-  const spared = shown.replace(HOST, (_m, before: string, host: string) => { hosts.push(hostPieces(host)); return `${before}\u0000${hosts.length - 1}\u0000`; });
+  const spared = shown
+    .replace(HOST, (_m, before: string, host: string) => { hosts.push(hostPieces(host)); return `${before}\u0000${hosts.length - 1}\u0000`; })
+    .replace(PATHWORD, (word: string) => { hosts.push(hostPieces(word)); return `\u0000${hosts.length - 1}\u0000`; });
   const text = redact(spared).replace(/\u0000(\d+)\u0000/g, (_m, i: string) => hosts[Number(i)] ?? "").replace(/ {2,}/g, " ").trim();
   // The cut never falls inside a host: it moves out to the end of the last host (at most 300 characters in all).
   let cut = COMMAND_CHARS;
