@@ -253,8 +253,7 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   for (const url of urls) {
     const def: MonitorDef = { id: pageId(url), url, notify, everyMinutes: 15, createdAt: routine.created_at };
     defs.set(url, def);
-    snapshots.set(url, monitorStore.readState(def.id));
-    try { outcomes.push(await checkMonitor(def, { store: monitorStore, fetchImpl: deps.fetchImpl as never })); }
+    try { snapshots.set(url, monitorStore.readState(def.id)); outcomes.push(await checkMonitor(def, { store: monitorStore, fetchImpl: deps.fetchImpl as never })); }
     catch { failed.push(url); }
   }
   // A change must survive an immediate second fetch: pages that rotate prices per request
