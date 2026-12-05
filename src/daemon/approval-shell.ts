@@ -135,7 +135,8 @@ export function simpleCommands(src: string, toks: Tok[]): Simple[] {
   return out;
 }
 
-const baseOf = (raw: string): string => raw.replace(/^["']|["']$/g, "").toLowerCase().replace(/^.*\//, "");
+/** The program name a word spells to the shell: quotes and escapes ANYWHERE in the word are taken off (`m'ake'`, `b\ash`, `$'sh'`), then the path prefix. */
+const baseOf = (raw: string): string => raw.replace(/\\(.)/gs, "$1").replace(/\$(?=['"])/g, "").replace(/["']/g, "").toLowerCase().replace(/^.*\//, "");
 
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"]);
 /** Options of the wrappers that take a VALUE (`sudo -u root cmd`, `nice -n 5 cmd`): the value is not the command. */
