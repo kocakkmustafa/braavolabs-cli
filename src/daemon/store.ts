@@ -132,6 +132,10 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE approval ADD COLUMN action_hash TEXT;`,
   // 13: daemon_state (BRA-231): the persistent hard-stop gate. Additive: one small key/value table, nothing existing changes.
   `CREATE TABLE daemon_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);`,
+  // 14: where a memory note came from (BRA-262). Additive; a note with no row here is "unknown" and is not trusted.
+  `CREATE TABLE memory_origin (
+     company_id TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE, path TEXT NOT NULL, origin TEXT NOT NULL, updated_at TEXT NOT NULL,
+     PRIMARY KEY (company_id, path));`,
 ];
 
 export interface TaskRow {

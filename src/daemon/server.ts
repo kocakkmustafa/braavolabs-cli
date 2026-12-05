@@ -626,8 +626,11 @@ export class Daemon {
           if (typeof body.path !== "string" || typeof body.content !== "string") throw new HttpError(400, "path and content are required");
           // Provenance only (same token either way): an edit made through `braavo mcp serve` is labelled so the
           // user can see in activity and git history what an outside agent wrote into an agent's memory.
-          const author = req.headers["x-braavo-client"] === "mcp" ? "mcp" : "user";
-          const doc = memory.write(id, body.path, body.content, author);
+          // BRA-262: the origin also decides whether a later agent run may trust the note (see CompanyMemory.snapshotTrust).
+          // The MCP tag wins; a body `origin` can only LOWER trust (a relay or a goal says so), never claim to be the user.
+          const claimed = typeof body.origin === "string" && /^[a-z][a-z0-9-]{0,19}$/.test(body.origin) && body.origin !== "manual" && body.origin !== "chat" ? body.origin : null;
+          const author = req.headers["x-braavo-client"] === "mcp" ? "mcp" : claimed ?? "user";
+          const doc = memory.write(id, body.path, body.content, author, author);
           store.activity({ companyId: id, actor: author, verb: "memory-edited", objectType: "memory", objectId: body.path, summary: body.path });
           this.emit({ type: "company.changed", companyId: id });
           return this.json(res, 200, { doc });
