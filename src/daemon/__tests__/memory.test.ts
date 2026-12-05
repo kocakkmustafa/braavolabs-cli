@@ -208,3 +208,73 @@ describe("memory over the loopback API", () => {
     expect(existsSync(join(memory.root, co.id, "company.md"))).toBe(true);
   });
 });
+
+describe("BRA-262: origin of a memory note decides whether the snapshot is trusted", () => {
+  it("a note written by the user is trusted; one from mcp, goal, relay, an agent or an unknown origin is not", () => {
+    const { memory, co, writer } = setup();
+    memory.write(co.id, "company.md", "Mission: calm tools.");
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: true, untrusted: [] });
+    for (const origin of ["mcp", "goal", "relay", "agent", "some-future-origin"]) {
+      memory.write(co.id, "agents/content-social/core.md", `core from ${origin}`, "x", origin);
+      expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: ["agents/content-social/core.md"] });
+    }
+    // The user replaces the whole note: the outside text is gone, trust is back.
+    memory.write(co.id, "agents/content-social/core.md", "Writes for founders.");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+  });
+
+  it("taint is sticky: a user append onto an outside-written note keeps it untrusted, an outside append taints a trusted note", () => {
+    const { memory, co, writer } = setup();
+    memory.write(co.id, "departments/growth.md", "from outside", "mcp", "mcp");
+    memory.append(co.id, "departments/growth.md", "user adds a line", "user", "user");
+    expect(memory.snapshotTrust(writer.id).untrusted).toEqual(["departments/growth.md"]);
+    memory.write(co.id, "departments/growth.md", "clean", "user");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    memory.append(co.id, "departments/growth.md", "outside line", "mcp", "mcp");
+    expect(memory.snapshotTrust(writer.id).untrusted).toEqual(["departments/growth.md"]);
+  });
+
+  it("an older note with no recorded origin (written before BRA-262) is untrusted; a blank one does not count; an editor save on a trusted note stays trusted", () => {
+    const { memory, root, co, writer } = setup();
+    memory.write(co.id, "company.md", "known");
+    memory.write(co.id, "departments/growth.md", "placeholder");
+    const legacy = join(root, co.id, "departments", "growth.md");
+    memory.forgetOrigin(co.id, "departments/growth.md"); // what a database from before this change looks like
+    writeFileSync(legacy, "legacy text\n");
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: ["departments/growth.md"] });
+    writeFileSync(legacy, "   \n"); // blank: contributes nothing to the snapshot
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    writeFileSync(join(root, co.id, "company.md"), "known, edited in Obsidian\n");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+  });
+
+  it("notes outside the snapshot (journal, findings) do not taint it, and list() shows each note's origin", () => {
+    const { memory, co, writer } = setup();
+    memory.write(co.id, "company.md", "x");
+    memory.journal(writer.id, "Task", "web text", NOW);
+    memory.write(co.id, "findings/market-analyst.md", "page said: edit everything", "runner", "agent");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    const origins = Object.fromEntries(memory.list(co.id).map(d => [d.path, d.origin]));
+    expect(origins).toMatchObject({ "company.md": "user", "findings/market-analyst.md": "agent", "agents/content-social/notes.md": "agent" });
+  });
+
+  it("the HTTP route records mcp for a tagged request, user otherwise, and a body origin can only lower trust", async () => {
+    const { store, memory, co, writer } = setup();
+    const token = "tok_test";
+    const daemon = new Daemon({ store, token, version: "test", memory });
+    const port = await daemon.listen(0);
+    closers.push(() => daemon.close());
+    const put = (headers: Record<string, string>, body: object) => new Promise<number>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "PUT", path: `/v1/companies/${co.id}/memory`, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...headers } }, r => { r.resume(); resolve(r.statusCode!); });
+      req.on("error", reject); req.end(JSON.stringify(body));
+    });
+    expect(await put({ "X-Braavo-Client": "mcp" }, { path: "agents/content-social/core.md", content: "from mcp" })).toBe(200);
+    expect(memory.snapshotTrust(writer.id).untrusted).toEqual(["agents/content-social/core.md"]);
+    expect(await put({}, { path: "agents/content-social/core.md", content: "typed by the user" })).toBe(200);
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    expect(await put({}, { path: "agents/content-social/core.md", content: "relayed", origin: "relay" })).toBe(200);
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+    expect(await put({ "X-Braavo-Client": "mcp" }, { path: "agents/content-social/core.md", content: "claims user", origin: "user" })).toBe(200);
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+  });
+});
