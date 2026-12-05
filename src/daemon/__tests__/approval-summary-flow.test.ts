@@ -83,7 +83,7 @@ describe("approval summary, end to end (BRA-236 phase 1)", () => {
     expect(req.summary!.request).toEqual({ kind: "files", files: [{ path: "src/c.ts", added: 2, removed: 0, created: true }], more: 0 });
     expect(req.summary!.applied).toMatchObject({ files: 2, added: 2 + 2, removed: 0 + 1, paths: ["src/a.ts", "src/b.ts"] });
     // e1 +2, e2: x,y → x,Y,z = +2 −1; the test ran BEFORE the second edit, so it is stale
-    expect(req.summary!.test).toEqual({ state: "ran", run: { status: "failed", runner: "vitest", passed: 41, failed: 2 }, stale: true });
+    expect(req.summary!.test).toMatchObject({ state: "ran", run: { status: "failed", runner: "vitest", passed: 41, failed: 2 }, stale: true });
     expect(JSON.stringify(req.summary)).not.toContain("DIFF-OR-OUTPUT-TEXT");
   });
 
