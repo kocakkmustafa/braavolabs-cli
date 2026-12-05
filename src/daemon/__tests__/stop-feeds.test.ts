@@ -97,4 +97,28 @@ describe("web routine", () => {
     expect(readFileSync(s.findings, "utf8")).toContain("$39");
     expect(s.notes).toHaveLength(1);
   }, 20_000);
+
+  it("negative (Codex P2 r5): Stop cuts the summary → the price FACT of the cancelled change is not kept either; a later real $39 change is still summarised and notified", async () => {
+    const s = setup({ type: "web", urls: ["https://rival.example/pricing"], notify: ["price", "plans", "promo"] });
+    const url = "https://rival.example/pricing";
+    let price = "$49";
+    let model: (init?: { signal?: AbortSignal }) => Response = () => sse("- Pro dropped from $49 to $39.");
+    const fetchImpl = vi.fn(async (u: string, init?: { signal?: AbortSignal }) => (String(u).startsWith("https://rival.example") ? page(price) : model(init)));
+    const modelCalls = () => fetchImpl.mock.calls.filter(c => !String(c[0]).startsWith("https://rival.example")).length;
+    const deps: RunnerDeps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, runs: s.runs, notify: (a, b) => s.notes.push([a, b]), monitorRoot: join(s.root, "monitor"), memoryRoot: join(s.root, "mem") };
+    await runRoutine(s.store, s.rt.id, deps);                                    // baseline $49
+    price = "$39"; model = hangUntilAbort;
+    const running = runRoutine(s.store, s.rt.id, deps);
+    expect(await waitUntil(() => modelCalls() === 1)).toBe(true);
+    stopEverything({ store: s.store, runs: s.runs }, "phone");
+    expect(await running).toMatchObject({ outcome: "stopped" });
+    expect(s.store.facts(s.co.id, "price", url).map(f => f.value)).toEqual(["$49"]);   // the cancelled $39 left no fact
+    // Resume while the page is back at $49 …
+    s.store.clearStopped(); price = "$49";
+    expect(await runRoutine(s.store, s.rt.id, deps)).toMatchObject({ outcome: "no-change" });
+    // … and then the $39 really arrives: it is a new change, not a "recurring" one.
+    price = "$39"; model = () => sse("- Pro dropped from $49 to $39.");
+    expect((await runRoutine(s.store, s.rt.id, deps)).outcome).toBe("changed");
+    expect(s.notes).toHaveLength(1);
+  }, 20_000);
 });
