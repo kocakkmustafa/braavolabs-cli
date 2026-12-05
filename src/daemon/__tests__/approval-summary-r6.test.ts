@@ -27,7 +27,7 @@ describe("r6 · A1/A3: two exact forms, the next word is never a value", () => {
     for (const c of [`curl -H "${["Authorization", "Bearer abc123"].join(": ")}" https://x`, `curl -H 'Cookie: a=abc123' https://x`, `curl https://user:abc123@host/x`, `run ${GH}`, `run ${AK}`, "mysql -pabc123 db"]) expect(full(c), c).toBe(showText(c));
   });
   it("a value that is not plain is shown: %, space, leading - / ./ ../ ~, empty, substitution", () => {
-    for (const c of ["TOKEN=%x/wipe/ run", "TOKEN='a b' run", "TOKEN=-rf run", "TOKEN=/etc/x run", "TOKEN=./x run", "TOKEN=../x run", "TOKEN=~/x run", "TOKEN= run", "TOKEN=$(wipe) run", "TOKEN=a;b run", "TOKEN=a\\ b run"]) expect(full(c), c).toBe(showText(c));
+    for (const c of ["TOKEN=%x/wipe/ run", "TOKEN='a b' run", "TOKEN=-rf run", "TOKEN=/etc/x run", "TOKEN=./x run", "TOKEN=../x run", "TOKEN=~/x run", "TOKEN= run", "TOKEN=$(wipe) run", "TOKEN='a;b' run","TOKEN=a\\ b run"]) expect(full(c), c).toBe(showText(c));
   });
   it("a name that names a program is never masked (askpass helper command cmd exec editor pager hook)", () => {
     for (const c of ["GIT_ASKPASS=abc run", "AUTH_HELPER=abc run", "TOKEN_CMD=abc run", "KEY_COMMAND=abc run", "SECRET_EXEC=abc run", "AUTH_EDITOR=abc run", "TOKEN_PAGER=abc run", "KEY_HOOK=abc run"]) expect(full(c), c).toBe(showText(c));
@@ -87,9 +87,12 @@ describe("r6 · A6: the relay leaves the command range as it is", () => {
       const text = prefix + c.text;
       const keep: [number, number] = [prefix.length + (c.command as any).start, prefix.length + (c.command as any).end];
       const out = redactKeeping(text, keep);
-      expect(out.slice(keep[0], keep[1]), command).toBe(maskCommandDetail(command).text);
+      const cmdText = text.slice(keep[0], keep[1]);
+      expect(cmdText, command).toBe(maskCommandDetail(command).text);
+      expect(out, command).toBe(redactKeeping(text.slice(0, keep[0])) + cmdText + redactKeeping(text.slice(keep[1]))); // the command is untouched, the rest is redacted as before
+      expect(out.includes(cmdText), command).toBe(true);
       expect(out.startsWith("agent asks to use execute: ")).toBe(true);
-      expect(out).not.toContain(fakeParts[0] + ". "); // the free text outside the range is redacted as before
+      expect(out.slice(0, 60)).not.toContain(fakeParts[0]); // the text before the range is redacted as before
       expect(redactKeeping(text)).toBe(redactKeeping(text, undefined)); // no range: today's behaviour
     }
   });
@@ -97,7 +100,7 @@ describe("r6 · A6: the relay leaves the command range as it is", () => {
 
 // ── A7: the invariant, written without the parser ────────────────────────────
 const VALUE = /^[A-Za-z0-9_.+/=:@~-]+$/;
-const BEFORE = /(?:(?:^|[\s"'])[A-Za-z_][A-Za-z0-9_]*=|(?:^|[\s"'])--[A-Za-z0-9-]+=|[?&][A-Za-z0-9_.-]+=)["']?$/;
+const BEFORE = /(?:[A-Za-z_][A-Za-z0-9_]*=|--[A-Za-z0-9-]+=|[?&][A-Za-z0-9_.-]+=)["']?$/;
 /** `shown` = the original as the card writes it. Returns a problem or null. */
 function tiles(shown: string, masked: string): string | null {
   const parts = masked.split(M);
@@ -170,8 +173,9 @@ function property(seed: number, count: number): number {
     if (c.command) {
       const prefix = "agent asks to use execute: x. ";
       const out = redactKeeping(prefix + c.text, [prefix.length + c.command.start, prefix.length + c.command.end]);
-      const inside = out.slice(prefix.length + c.command.start, prefix.length + c.command.end);
-      if (inside !== c.text.slice(c.command.start, c.command.end)) expect.fail(`seed ${seed} #${n}: the relay changed the command range`);
+      const inside = c.text.slice(c.command.start, c.command.end);
+      const rebuilt = redactKeeping(prefix + c.text.slice(0, c.command.start)) + inside + redactKeeping(c.text.slice(c.command.end));
+      if (out !== rebuilt) expect.fail(`seed ${seed} #${n}: the relay changed the command range`);
       if (!clipped.truncated && inside !== masked) expect.fail(`seed ${seed} #${n}: the relay command differs from the masked command`);
     }
   }

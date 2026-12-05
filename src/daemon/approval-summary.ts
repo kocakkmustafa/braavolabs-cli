@@ -1,6 +1,5 @@
 import { t } from "../forge/locale";
-import { redact } from "../forge/relay-protocol";
-import { applyEdits, carriesCode, maskable, mergeEdits, parseShell, secretEdits, simpleCommands } from "./approval-shell";
+import { applyEdits, parseShell, secretEdits, simpleCommands } from "./approval-shell";
 
 export { parseShell };
 
@@ -83,11 +82,12 @@ const baseName = (token: string): string => token.slice(token.lastIndexOf("/") +
 /** A runner is a bare name or one under `node_modules/.bin/`: `/tmp/x/vitest` or `./evil/jest` is some other program (BRA-236 review ORTA-2). */
 const trustedRunnerPath = (token: string): boolean => !token.includes("/") || /(^|\/)(?:node_modules\/\.bin|vendor\/bin)\/[^/]+$/.test(token);
 /** Flags that print help, a version or a list instead of running the tests. */
-const NOT_A_RUN = /^(?:-h|--help|--version|--collect-only|--co|--listTests|--list-tests|--list|-list|--no-run|--showConfig)$/;
+const NOT_A_RUN = /^(?:-h|--help|--version|--collect-only|--co|--listTests|--list-tests|--list|-list|--no-run|--showConfig|--dry-run)$/;
 
 /** One command segment (no `&&`/`;`/`|`): the runner it STARTS, after env assignments and the usual launchers; null when it starts anything else. */
 function segmentRunner(segment: string): string | null {
   let tok = segment.trim().split(/\s+/).filter(Boolean);
+  if (tok.some(x => NOT_A_RUN.test(x))) return null; // checked on EVERY word first: `npx` drops flags below
   while (tok.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok[0])) tok = tok.slice(1); // CI=1 …
   for (let guard = 0; guard < 4 && tok.length; guard++) {
     const head = baseName(tok[0]);
@@ -109,6 +109,7 @@ function segmentRunner(segment: string): string | null {
   const program = baseName(tok[0]);
   if (tok.slice(1).some(x => NOT_A_RUN.test(x))) return null;
   const direct = DIRECT.get(program);
+  if (direct && tok[1] === "list") return null; // `vitest list` prints the names of the tests, it runs none
   if (direct) return trustedRunnerPath(tok[0]) ? direct : null;
   if (program === "cargo") return tok[1] === "test" || tok[1] === "nextest" ? "cargo" : null;
   if (program === "go") return tok[1] === "test" ? "go" : null;
@@ -152,7 +153,8 @@ export function analyzeCommand(command: string): { runner: string; trailing: boo
   if (!runner) return null;
   const allowed = new Set<unknown>();
   for (const r of cmds[0]?.redirects ?? []) {
-    if (r.op.text === ">&" && r.fd && r.fd.end === r.op.start && r.target && r.target.start === r.op.end && /^(?:\d+|-)$/.test(command.slice(r.target.start, r.target.end))) allowed.add(r.op);
+    // Only `2>&1` (stderr into stdout) is free: `1>&2`, `1>&-`, `>&-` and `>file` move or close the output the counts are read from.
+    if (r.op.text === ">&" && r.fd && r.fd.end === r.op.start && command.slice(r.fd.start, r.fd.end) === "2" && r.target && r.target.start === r.op.end && command.slice(r.target.start, r.target.end) === "1") allowed.add(r.op);
   }
   const simple = cmds.length === 1 && parsed.toks.every(tok => tok.type !== "op" || allowed.has(tok)) && !cmds[0].args.some(w => w.hasSubst);
   return { runner, trailing: !simple };
@@ -189,8 +191,8 @@ export function parseTestCounts(output: string, runner = ""): { passed?: number;
 /** `scheme://[userinfo@]HOST`: the host is what a reader must see. */
 const HOST = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/(?:[^\s/@"']*@)?)([^\s/:?#"'@]{1,253})/gi;
 
-/** A run of 32+ address characters is what the relay's own redaction blanks: it is shown in pieces joined by `·` (cut after a `/` or `.` when there is one), so every letter stays readable. */
-const pieces = (text: string): string => text.replace(/sk-(?=[A-Za-z0-9_-]{10})/g, "sk·-").replace(/[A-Za-z0-9+/=._-]{32,}/g, run => {
+/** For file PATHS only (never a command, round 6 A5): a run of 32+ path characters is what the relay's own redaction blanks; it is shown in pieces joined by `·` so every letter stays readable. */
+const pieces = (text: string): string => text.replace(/[A-Za-z0-9+/=._-]{32,}/g, run => {
   const out: string[] = [];
   for (let pos = 0; run.length - pos > 28;) {
     const window = run.slice(pos, pos + 28);
@@ -203,42 +205,16 @@ const pieces = (text: string): string => text.replace(/sk-(?=[A-Za-z0-9_-]{10})/
   return out.join("·");
 });
 
-/** A word that is neither masked nor a command name: a path or host is shown in pieces; any other opaque long token goes through the relay's own `redact()`. */
-function spareOrRedact(raw: string): string {
-  const bare = raw.replace(/^["']|["']$/g, "");
-  if (bare.length >= 32 && bare.includes("/") && /^[A-Za-z0-9_.\-/~]+$/.test(bare)) return pieces(raw);
-  const keep: string[] = [];
-  const spared = raw.replace(HOST, (_m, before: string, host: string) => { keep.push(pieces(host)); return `${before}\u0000${keep.length - 1}\u0000`; });
-  return redact(spared).replace(/\u0000(\d+)\u0000/g, (_m, i: string) => keep[Number(i)] ?? "");
-}
-
 export interface MaskedCommand { text: string; unparsed?: true; truncated?: true }
 
-/** The whole command as the card writes it, nothing cut. A command that does not parse cleanly is shown raw and unmasked (`unparsed`). */
+/** The whole command as the card writes it, nothing cut and nothing added. A command that does not parse cleanly is shown raw and unmasked (`unparsed`). */
 export function maskCommandFull(command: string): MaskedCommand {
-  if (command.length > MAX_PARSE) return { text: pieces(showText(command)), unparsed: true };
+  if (command.length > MAX_PARSE) return { text: showText(command), unparsed: true };
   const parsed = parseShell(command);
-  if (!parsed.ok) return { text: pieces(showText(command)), unparsed: true };
-  const cmds = simpleCommands(command, parsed.toks);
-  const edits = secretEdits(command, cmds);
-  const merged = mergeEdits(edits);
-  // Words that can never be a hidden value (round 5, A4): redirect targets and every word of a command that carries code.
-  const shown = new Set<number>();
-  for (const c of cmds) {
-    for (const r of c.redirects) if (r.target) shown.add(r.target.start);
-    if (carriesCode(command, c)) for (const w of c.args) shown.add(w.start);
-  }
-  let j = 0;
-  for (const tok of parsed.toks) {
-    if (tok.type !== "word") continue;
-    while (j < merged.length && merged[j][1] <= tok.start) j++;
-    if (j < merged.length && merged[j][0] < tok.end) continue; // masked already
-    const raw = command.slice(tok.start, tok.end);
-    // Only a word that is a plain value (A1) may go through the relay's free-text redaction; everything else is shown in pieces, so the relay's last pass cannot blank it.
-    const next = tok.isCommandName || shown.has(tok.start) || tok.hasSubst || !maskable(raw) ? pieces(raw) : spareOrRedact(raw);
-    if (next !== raw) merged.splice(j, 0, [tok.start, tok.end, next]);
-  }
-  return { text: pieces(showText(applyEdits(command, merged))) }; // after showText: its escapes (`\\u000a`) can join a word into a run the relay would blank
+  if (!parsed.ok) return { text: showText(command), unparsed: true };
+  const edits = secretEdits(command, simpleCommands(command, parsed.toks));
+  // Round 6, A5: the card command is the original text; the ONLY difference is `«redacted»` in place of an A1/A4 value (no dots, no splitting, no re-quoting).
+  return { text: showText(applyEdits(command, edits)) };
 }
 
 const gapMark = (n: number): string => ` ${t("… [{0} characters not shown] …", n)} `;
@@ -317,10 +293,25 @@ const samePath = (a: string, b: string): boolean => {
   return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
 };
 
-interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number }
+interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean }
 
 /** Tools known to only READ: everything else that finishes after a test started makes its result stale. */
 const READ_ONLY_KINDS = new Set(["read", "search"]);
+
+/**
+ * Round 6, B1: did this call throw a job into the BACKGROUND (a lone `&` operator, not `&&`; `nohup`, `setsid`, `disown`; or a `run_in_background`-style field)?
+ * The call itself returns "completed" at once, the job runs on. No end event of such a job is recognised, so it counts as running until the end of the turn.
+ */
+const backgroundOf = (rawInput: any, command: string): boolean => {
+  if (rawInput && typeof rawInput === "object" && (rawInput.run_in_background === true || rawInput.runInBackground === true || rawInput.background === true)) return true;
+  if (!command) return false;
+  const parsed = parseShell(command.slice(0, MAX_PARSE));
+  if (parsed.ok) {
+    if (parsed.toks.some(tok => tok.type === "op" && tok.text === "&")) return true;
+    return parsed.toks.some(tok => tok.type === "word" && /^(?:nohup|setsid|disown)$/.test(command.slice(tok.start, tok.end).replace(/^["']|["']$/g, "").replace(/^.*\//, "")));
+  }
+  return /(?:^|[^&])&(?![&>])/.test(command) || /\b(?:nohup|setsid|disown)\b/.test(command); // unparsed: when in doubt, it is a background job
+};
 
 /** The exit code a tool update reports (ACP agents differ in where they put it); null when it reports none. */
 const exitCodeOf = (update: any): number | null => {
@@ -367,6 +358,7 @@ export class TurnLog {
       if (typeof update.title === "string") call.title = update.title.slice(0, 300);
       const command = commandOf(update.rawInput);
       if (command) call.command = command.slice(0, MAX_COMMAND_INPUT);
+      if (!READ_ONLY_KINDS.has(call.kind) && backgroundOf(update.rawInput, command)) call.background = true;
       const diffs = diffsOf(update.content);
       if (diffs.length) call.diffs = diffs.slice(0, MAX_FILES); // a resent diff REPLACES the earlier one: never counted twice
       // A call that STARTS a known runner is read for counts; only ONE simple command counts as proof (analyzeCommand: `trailing: false`).
@@ -436,19 +428,22 @@ export class TurnLog {
     let added = 0, removed = 0;
     for (const v of this.totals.values()) { added += v.added; removed += v.removed; }
     const last = this.lastTest;
-    // Round 5, B4: ANY tool but a known reader (every shell command, every edit with or without preview, failed or not, `other`, a sub-agent, a background job)
-    // that ENDED after the test started, or is still running and began before the test ended, may have changed what the test looked at.
-    // A runner call is a test itself. A tool that only started after the test ended and has not finished (an edit waiting for approval) has changed nothing yet.
+    // Rounds 5 and 6, B4/B1/B2: ANY tool but a known reader (every shell command, every edit with or without preview, failed or not, `other`, a sub-agent)
+    // that ENDED after the test started, or is STILL RUNNING (whenever it began), or was thrown to the background before the test ended (no end of it is ever seen),
+    // may have changed what the test looked at. A pure test run is a test itself. The ONLY exemption is the call this very request is about, while it has not run yet.
+    const own = str(toolCall?.toolCallId, 200);
     let stale = this.overflow;
-    if (last) for (const c of this.calls.values()) {
+    if (last) for (const [id, c] of this.calls) {
       if (c.pure || READ_ONLY_KINDS.has(c.kind) || c.start === last.start) continue;
-      if (c.end !== undefined ? c.end > last.start : c.start < last.end) { stale = true; break; }
+      if (c.end === undefined && id === own) continue;
+      if (c.end === undefined || c.end > last.start || (c.background && c.start < last.end)) { stale = true; break; }
     }
     return {
       request,
       applied: { files: paths.length, added, removed, paths: paths.slice(0, MAX_PATHS), more: Math.max(0, paths.length - MAX_PATHS) },
       // A full record cannot say whether the last run is still current: show it as unknown and stale, never as a fresh "passed".
-      test: last ? { state: "ran", run: this.overflow ? { ...last.run, status: "unknown" } : last.run, stale } : { state: "none" },
+      // A result that is not current is never passed in the data either (the API reads the same object as the card).
+      test: last ? { state: "ran", run: this.overflow || (stale && last.run.status === "passed") ? { ...last.run, status: "unknown" } : last.run, stale } : { state: "none" },
     };
   }
 }
@@ -487,10 +482,16 @@ const middleCut = (text: string, remove: number): string => {
  * then the "files changed so far" line, then the COMMAND (in the middle, with a visible `…`: its head and its last part stay). The warning lines
  * and the "not run since the last change" line are never dropped and never cut. A stale result is never written as "passed".
  */
-export function renderApprovalSummary(s: ApprovalSummary): string {
+export function renderApprovalSummary(s: ApprovalSummary): string { return renderApprovalCard(s).text; }
+
+/**
+ * The card text and, when the card carries a command, where that command lies in the text (`command`: start/end offsets of the command text as shown).
+ * The range is for the relay bridge only (process-internal, never on the wire): it leaves that range as it is and redacts the rest (round 6, A6).
+ */
+export function renderApprovalCard(s: ApprovalSummary): { text: string; command?: { start: number; end: number } } {
   const label = t("As reported by the agent.");
   const cap = SUMMARY_CHARS - label.length - 1;
-  interface Parts { req: string; warn: string[]; applied: string; test: string; stale: string }
+  interface Parts { req: string; warn: string[]; applied: string; test: string; stale: string; cmd?: string }
   const build = (shrink: number, testLevel: number, withApplied: boolean): Parts => {
     const out: Parts = { req: "", warn: [], applied: "", test: "", stale: "" };
     const r = s.request;
@@ -502,7 +503,8 @@ export function renderApprovalSummary(s: ApprovalSummary): string {
       out.req = t("This request: {0}.", shown.join(", ") + (rest > 0 ? ` ${t("and {0} more", rest)}` : ""));
       if (r.files.some(f => f.unmatched)) out.warn.push(t("Warning: a file in this preview is not among the paths this request names."));
     } else if (r?.kind === "command") {
-      out.req = t("This request runs: {0}.", shrink > 0 ? middleCut(r.command, shrink) : r.command); // already in visible form
+      out.cmd = shrink > 0 ? middleCut(r.command, shrink) : r.command; // already in visible form
+      out.req = t("This request runs: {0}.", out.cmd);
       if (r.unparsed) out.warn.push(t("Warning: the command could not be parsed, so nothing in it was masked."));
       if (r.truncated || shrink > 0) out.warn.push(t("Warning: the command is not shown in full."));
     } else if (r?.kind === "no-preview") out.req = t("This request: the agent sent no preview.");
@@ -520,21 +522,29 @@ export function renderApprovalSummary(s: ApprovalSummary): string {
     return out;
   };
   const join = (p: Parts): string => [p.req, ...p.warn, p.applied, p.test, p.stale].filter(Boolean).join(" ");
-  const finish = (text: string): string => `${text} ${label}`;
+  const finish = (text: string, p: Parts, cutReq = false): { text: string; command?: { start: number; end: number } } => {
+    const out = `${text} ${label}`;
+    if (p.cmd === undefined) return { text: out };
+    const start = t("This request runs: {0}.", "\u0000").indexOf("\u0000");
+    let end = start + p.cmd.length;
+    if (cutReq) end = Math.min(end, Math.max(start, p.req.length - 1));
+    end = Math.min(end, out.length);
+    return start >= 0 && start <= end ? { text: out, command: { start, end } } : { text: out };
+  };
   let p = build(0, 0, true);
   for (const [testLevel, withApplied] of [[0, true], [1, true], [2, true], [2, false]] as const) {
     p = build(0, testLevel, withApplied);
-    if (join(p).length <= cap) return finish(join(p));
+    if (join(p).length <= cap) return finish(join(p), p);
   }
   // The command shrinks in the middle (a few passes: the extra warning line is added by the first one).
   let shrink = join(p).length - cap + 4;
   for (let i = 0; i < 5 && s.request?.kind === "command"; i++) {
     p = build(shrink, 2, false);
-    if (join(p).length <= cap) return finish(join(p));
+    if (join(p).length <= cap) return finish(join(p), p);
     shrink += join(p).length - cap;
   }
   // Last resort (a card whose fixed lines alone are long, or a files request): only the request line gives way, with a visible `…`.
   const others = join({ ...p, req: "" }).length + (p.req ? 1 : 0);
   p = { ...p, req: `${p.req.slice(0, Math.max(0, cap - others - 1))}…` };
-  return finish(join(p).slice(0, cap));
+  return finish(join(p).slice(0, cap), p, true);
 }
