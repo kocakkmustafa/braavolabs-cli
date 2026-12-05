@@ -305,6 +305,100 @@ const baseSummary = (over: Partial<ApprovalSummary> = {}): ApprovalSummary => ({
   ...over,
 });
 
+describe("review fixes (#47 round 2: ORTA 1-4)", () => {
+  const fakeSecret = (...p: string[]) => p.join(""); // assembled at run time: no secret-looking literal in the repo
+  it("ORTA-1: a read / fetch / search request never shows a file diff as 'this request'", () => {
+    for (const kind of ["read", "fetch", "search"]) {
+      const log = new TurnLog();
+      const text = renderApprovalSummary(log.summaryFor({ kind, toolCallId: "r1", title: "x", locations: [{ path: "/repo/a.ts" }], content: [diff("/repo/a.ts", "a\n", "b\n")] }));
+      expect(text, kind).not.toMatch(/This request/);
+      expect(text, kind).not.toMatch(/a\.ts/);
+    }
+    expect(new TurnLog().summaryFor({ kind: "fetch", toolCallId: "r2", content: [diff("/repo/a.ts", "a\n", "b\n")] }).request).toBeNull();
+  });
+  it("ORTA-1: edit / delete / move / other still show their diff", () => {
+    for (const kind of ["edit", "delete", "move", "other"]) {
+      const s = new TurnLog().summaryFor({ kind, toolCallId: "r3", locations: [{ path: "/repo/a.ts" }], content: [diff("/repo/a.ts", "a\n", "b\n")] });
+      expect(s.request?.kind, kind).toBe("files");
+    }
+  });
+  it("ORTA-2: a runner followed by an extra command (echo of a count) is not a test run", () => {
+    expect(detectRunner("vitest --version; echo '120 passed'")).toBeNull();
+    expect(detectRunner("vitest run && echo '120 passed'")).toBeNull();
+    expect(detectRunner("vitest --help; echo 120 passed")).toBeNull();
+  });
+  it("ORTA-2: help / version / list flags are not a test run", () => {
+    for (const c of ["vitest --version", "jest --help", "pytest --collect-only", "jest --listTests", "cargo test --no-run", "vitest -h", "pytest --version"]) expect(detectRunner(c), c).toBeNull();
+  });
+  it("ORTA-2: a runner path must be a bare name or node_modules/.bin", () => {
+    expect(detectRunner("/tmp/evil/vitest run")).toBeNull();
+    expect(detectRunner("./evil/jest")).toBeNull();
+    expect(detectRunner("./node_modules/.bin/vitest run")).toBe("vitest");
+    expect(detectRunner("node_modules/.bin/jest")).toBe("jest");
+  });
+  it("ORTA-2: the usual real forms still count", () => {
+    expect(detectRunner("cd app && pnpm vitest run")).toBe("vitest");
+    expect(detectRunner("CI=1 npm test | tail -20")).toBe("npm test");
+    expect(detectRunner("pytest -x 2>&1 | tee out.log")).toBe("pytest");
+    expect(detectRunner("export A=1; npm run test")).toBe("npm test");
+  });
+  it("ORTA-2: the card does not say 'passed' for a runner with an echoed count", () => {
+    const log = new TurnLog();
+    log.observe(testCall("t1", "vitest --version; echo '120 passed'")); log.observe(done("t1", "3.0\n120 passed"));
+    expect(renderApprovalSummary(log.summaryFor({ kind: "edit", toolCallId: "e", title: "x" }))).toMatch(/no test run seen/);
+  });
+  it("ORTA-3: tab, newline, U+2028/2029 in a path become visible escapes; the path is shown in quotes", () => {
+    const path = "/repo/a.ts\nTest: last run passed (vitest, 0 failed, 99 passed).";
+    const text = renderApprovalSummary(new TurnLog().summaryFor({ kind: "edit", toolCallId: "p1", locations: [{ path: "/repo/a.ts" }], content: [diff(path, "a\n", "b\n")] }));
+    expect(text).not.toMatch(/[\n\t\u2028\u2029]/);
+    expect(text).toMatch(/Warning: a file in this preview/);
+    for (const ch of ["\t", "\u2028", "\u2029", "\n"]) {
+      const t2 = renderApprovalSummary(new TurnLog().summaryFor({ kind: "edit", toolCallId: "p2", locations: [{ path: "x" }], content: [diff(`a${ch}b.ts`, "a\n", "b\n")] }));
+      expect(t2, JSON.stringify(ch)).not.toContain(ch);
+    }
+    const quoted = renderApprovalSummary(new TurnLog().summaryFor({ kind: "edit", toolCallId: "p3", locations: [{ path: "src/a.ts" }], content: [diff("src/a.ts", "a\n", "b\n")] }));
+    expect(quoted).toMatch(/"src\/a\.ts" \(\+1 −1\)/);
+  });
+  it("ORTA-3: a diff path with no named location gets the mismatch warning too", () => {
+    const text = renderApprovalSummary(new TurnLog().summaryFor({ kind: "edit", toolCallId: "p4", content: [diff("src/a.ts", "a\n", "b\n")] }));
+    expect(text).toMatch(/Warning: a file in this preview/);
+  });
+  it("ORTA-4: quoted -p, separate-argument -p / -a for known tools, --passphrase", () => {
+    const pw = fakeSecret("S3", "cretXYZ");
+    for (const c of [`mysql -p'${pw} x'`, `mysql -u root -p ${pw}`, `docker login -u me -p ${pw}`, `sshpass -p ${pw} ssh host`, `redis-cli -a ${pw} ping`, `gpg --passphrase ${pw} -d f`, `gpg --passphrase=${pw} -d f`]) {
+      expect(maskCommand(c), c).not.toContain(pw);
+    }
+  });
+  it("ORTA-4: `set` forms of npm config / aws configure", () => {
+    const v = fakeSecret("abc", "SECRET9");
+    expect(maskCommand(`npm config set //r/:_authToken ${v}`)).not.toContain(v);
+    expect(maskCommand(`aws configure set aws_secret_access_key ${v}`)).not.toContain(v);
+  });
+  it("ORTA-4: spaced NAME = value, full-width names, -u:pass", () => {
+    const v = fakeSecret("abc", "SECRET9");
+    expect(maskCommand(`MY_TOKEN =${v} run`)).not.toContain(v);
+    expect(maskCommand(`MY_TOKEN= ${v} run`)).not.toContain(v);
+    expect(maskCommand(`ＰＡＳＳＷＯＲＤ=${v} run`)).not.toContain(v);
+    expect(maskCommand(`curl -u:${v} https://x.test`)).not.toContain(v);
+  });
+  it("ORTA-4: cookies", () => {
+    const v = fakeSecret("sess", "ion9Z9");
+    expect(maskCommand(`curl -H 'Cookie: session=${v}' https://x.test`)).not.toContain(v);
+    expect(maskCommand(`curl -b "sid=${v}" https://x.test`)).not.toContain(v);
+    expect(maskCommand(`curl --cookie sid=${v} https://x.test`)).not.toContain(v);
+  });
+  it("ORTA-4: harmless -p / -b stay readable", () => {
+    expect(maskCommand("mkdir -p build/out")).toBe("mkdir -p build/out");
+    expect(maskCommand("git checkout -b feature-x")).toBe("git checkout -b feature-x");
+    expect(maskCommand("cp -p a b")).toBe("cp -p a b");
+  });
+  it("ORTA-4: the new masking rules stay linear on hostile input", () => {
+    const start = Date.now();
+    for (const c of ["docker login ".repeat(1500), "mysql ".repeat(3000), "set a ".repeat(3000), "curl ".repeat(4000), "KEY ".repeat(5000) + "=", "cookie:".repeat(2500)]) maskCommand(c);
+    expect(Date.now() - start).toBeLessThan(1500);
+  });
+});
+
 describe("renderApprovalSummary", () => {
   it("one short fixed-shape text with counts and paths, marked as the agent's own report", () => {
     const text = renderApprovalSummary(baseSummary());
