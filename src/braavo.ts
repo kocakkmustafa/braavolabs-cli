@@ -2356,7 +2356,7 @@ async function main(): Promise<void> {
         const { loadAdapters } = await import("./daemon/acp");
         const approvals = new ApprovalCenter(store, { notify, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
         // BRA-231: hard Stop. Runs register here; the persistent gate (store.stoppedAt) is checked at the same moment they register.
-        const { RunRegistry } = await import("./daemon/runs");
+        const { RunRegistry, stopAuditText } = await import("./daemon/runs");
         const runs = new RunRegistry(() => store.stoppedAt() !== null);
         const worker = {
           keys, notify, memory, approvals, runs, adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
@@ -2402,7 +2402,7 @@ async function main(): Promise<void> {
         daemon = new Daemon({
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
-          onStop: r => relayAudit?.(t("Stopped on this computer: {0} running, {1} approvals cancelled.", r.runs, r.approvals)),
+          onStop: r => relayAudit?.(stopAuditText(r)),
           runRoutine: routineId => runRoutine(store, routineId, { keys, notify, memory, skills, runs }),
           runTask: async taskId => {
             const result = await runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });

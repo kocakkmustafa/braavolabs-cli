@@ -8,7 +8,7 @@ import { Daemon } from "../server";
 import { runTask } from "../tasks";
 import { DEFAULT_ADAPTERS, runWorkerTurn } from "../acp";
 import { ApprovalCenter, type WorkerDeps } from "../workers";
-import { RunRegistry, stopEverything } from "../runs";
+import { RunRegistry, stopAuditText, stopEverything } from "../runs";
 
 // BRA-231 (MOB-07, BIL-06): Stop is a HARD stop in every mode. Every case below is "the work does not go on".
 
@@ -400,4 +400,36 @@ describe("HTTP: stop, resume, and cancelling a RUNNING task", () => {
     expect(store.getTask(task.id)).toMatchObject({ status: "CANCELLED" });
     expect(store.stoppedAt()).toBeNull();
   }, 20_000);
+});
+
+describe("the line the phone gets after a Stop (BRA-262 low note)", () => {
+  it("a Stop whose gate was saved says it stopped", () => {
+    const line = stopAuditText({ stopped: true, stoppedAt: "2026-12-05T08:00:00.000Z", runs: 2, approvals: 1 });
+    expect(line).toBe("Stopped on this computer: 2 running, 1 approvals cancelled.");
+  });
+
+  it("negative: a Stop whose gate could NOT be saved is a WARNING that new work is not blocked, never a plain 'stopped'", () => {
+    const line = stopAuditText({ stopped: true, stoppedAt: null, runs: 2, approvals: 1, gateError: "EROFS: read-only file system, /home/u/.braavo/daemon.db" });
+    expect(line.startsWith("WARNING")).toBe(true);
+    expect(line).toMatch(/NOT blocked/);
+    expect(line).toMatch(/2 running, 1 approvals/);
+    expect(line).not.toContain("daemon.db"); // the error text (a path) stays on the computer
+  });
+
+  it("the daemon hands the phone that line when the gate cannot be saved, and still answers the caller 503", async () => {
+    const store = new DaemonStore(":memory:");
+    closers.push(() => store.close());
+    vi.spyOn(store, "setStopped").mockImplementation(() => { throw new Error("disk full"); });
+    const lines: string[] = [];
+    const daemon = new Daemon({ store, token: "tok_test", version: "test", runs: new RunRegistry(), onStop: r => lines.push(stopAuditText(r)) });
+    const port = await daemon.listen(0);
+    closers.push(() => daemon.close());
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "POST", path: "/v1/stop", headers: { Authorization: "Bearer tok_test" } }, r => { r.resume(); resolve(r.statusCode!); });
+      req.on("error", reject); req.end();
+    });
+    expect(status).toBe(503);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].startsWith("WARNING")).toBe(true);
+  });
 });
