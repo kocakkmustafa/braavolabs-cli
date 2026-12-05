@@ -286,7 +286,7 @@ describe("review fixes (#44)", () => {
   });
 
   it("P3-4 the 'as reported by the agent' label is never cut off, in any language, even at the worst case", () => {
-    const worst = { ...baseSummary(), request: { kind: "files" as const, files: Array.from({ length: 9 }, (_, i) => ({ path: `${"d".repeat(120)}/file${i}.ts`, added: 123456789, removed: 987654321, created: false, unmatched: true })), more: 4 }, applied: { files: 999999999, added: 999999999, removed: 999999999, paths: [], more: 0 } };
+    const worst = { ...baseSummary(), request: { kind: "files" as const, files: Array.from({ length: 9 }, (_, i) => ({ path: `${"d".repeat(120)}/file${i}.ts`, added: 123456789, removed: 987654321, created: false, unmatched: true as const })), more: 4 }, applied: { files: 999999999, added: 999999999, removed: 999999999, paths: [], more: 0 } };
     for (const locale of ["en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "id", "ko", "pl", "hi", "zh-Hans"]) {
       setLocale(locale);
       const text = renderApprovalSummary(worst);
