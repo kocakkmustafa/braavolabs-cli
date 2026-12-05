@@ -92,7 +92,7 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
     store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
     return r.text;
   } : undefined;
-  const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize });
+  const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize, signal: deps.signal });
   const how = summarize ? `${report.summarized} summarised` : `archived only${noModel ? ` (${noModel.split(":")[0]})` : call && !call.ok ? " (no usable model)" : ""}`;
   return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}` };
 }
