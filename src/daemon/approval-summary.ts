@@ -33,8 +33,15 @@ export const SUMMARY_CHARS = 500;
 
 const lines = (s: string): string[] => (s === "" ? [] : s.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n"));
 
-/** Control, ANSI-escape and bidi-override characters shown as visible `\uXXXX` text: a path or command cannot repaint or reverse the card. */
-const visible = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/**
+ * Control characters (Cc: ESC, tab, newline \u2026), every Unicode FORMAT character (Cf: zero-width space/joiner, U+2060, U+FEFF, soft hyphen,
+ * U+061C, bidi controls, tag characters), line/paragraph separators (Zl, Zp) and lone surrogates shown as visible `\uXXXX` text: a path or
+ * command cannot repaint, reverse or hide anything on the card. The shown text is never normalised (BRA-236 review K4).
+ */
+const visible = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, c => {
+  const cp = c.codePointAt(0) ?? 0;
+  return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, "0")}`;
+});
 
 /**
  * Added/removed line counts between two texts, from the RAW text (an event keeps only 8000 characters, so a count
@@ -111,11 +118,20 @@ function segmentRunner(segment: string): string | null {
  * command, a config file, `pnpm add -D vitest` or `echo 'go test later'` are not test runs). Names only, never the command.
  */
 export function detectRunner(command: string): string | null {
+  const found = analyzeCommand(command);
+  return found && !found.trailing ? found.runner : null;
+}
+
+/**
+ * Like `detectRunner`, but a runner followed by something that is not an output filter (`| grep`, `; echo`, `&& lint`) is still REPORTED,
+ * with `trailing: true`: it was a test run, but what follows may print or hide the result, so the card must not read counts from it
+ * and must not keep the earlier result either (BRA-236 review K2: when in doubt the card says "unknown", never an old "passed").
+ */
+export function analyzeCommand(command: string): { runner: string; trailing: boolean } | null {
   const segments = command.slice(0, MAX_COMMAND_INPUT).replace(/[0-9]*>&[0-9]*|&>/g, " ").split(/&&|\|\||[;|\n&]/).map(x => x.trim()).filter(Boolean);
   for (let i = 0; i < segments.length; i++) {
     const runner = segmentRunner(segments[i]);
-    // Everything after the runner must be an output filter: `vitest --version; echo '120 passed'` is not a test run.
-    if (runner) return segments.slice(i + 1).every(x => FILTERS.has(baseName(x.split(/\s+/)[0]))) ? runner : null;
+    if (runner) return { runner, trailing: !segments.slice(i + 1).every(x => FILTERS.has(baseName(x.split(/\s+/)[0]))) };
   }
   return null;
 }
@@ -139,35 +155,76 @@ export function parseTestCounts(output: string, runner = ""): { passed?: number;
 // ── masking a command for the card ────────────────────────────────────────────
 
 const MASK = "«redacted»";
-/** Every rule is linear (bounded repeats, no nested open-ended quantifiers) and runs on the WHOLE command before anything is cut. */
+/**
+ * The value of a secret ends where the shell's structure begins (BRA-236 review K1): an unquoted value never contains a space, a quote,
+ * `;` `&` `|` `<` `>` `(` `)` `$` or a backtick, and a double-quoted value never contains `$` or a backtick (a command substitution RUNS).
+ * Where a value does not fit, the rule does not match and the text is SHOWN: when in doubt the card shows what runs.
+ */
+const V_BARE = "[^\\s\"'$`;&|<>()]+";
+const VALUE = `(?:"[^"$\`]*"|'[^']*'|${V_BARE})`;
+/** Every rule is linear (bounded repeats, no nested open-ended quantifiers) and runs on the WHOLE command before anything is cut. `suffix` replaces everything after capture group 1 (the kept prefix). */
 const SECRET_RULES: Array<[RegExp, string]> = [
-  [/(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\s/@"']+@/gi, `$1${MASK}@`], // https://user:password@host, https://token@host
-  [/(authorization["']?\s*[:=]\s*["']?)(?:(?:basic|bearer|token|digest|negotiate|apikey)\s+)?[^\s"']+/gi, `$1${MASK}`],
-  [/((?:^|[\s"'])[a-z0-9_-]{0,40}(?:api-?key|token|secret|passw(?:or)?d|auth)[a-z0-9_-]{0,40}["']?\s*:\s*["']?)[^\s"']+/gi, `$1${MASK}`], // header: value
-  [/\b([A-Za-z0-9_]{0,40}(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|AUTH)[A-Za-z0-9_]{0,40})[ \t]{0,3}=[ \t]{0,3}("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1=${MASK}`], // NAME=value, NAME = value
-  [/(--?(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?token|auth)\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`], // --password value
-  [/(\s-p)(?=[^\s-])(?:"[^"]*"|'[^']*'|[^\s"']+)/g, `$1${MASK}`], // mysql -pSecret, -p'a secret'
+  [new RegExp(`(\\b[a-z][a-z0-9+.-]{0,20}:\\/\\/)[^\\s/@"'$\`;&|<>()]+@`, "gi"), `${MASK}@`], // https://user:password@host, https://token@host
+  [new RegExp(`(authorization["']?\\s*[:=]\\s*["']?)(?:(?:basic|bearer|token|digest|negotiate|apikey)\\s+)?${V_BARE}`, "gi"), MASK],
+  [new RegExp(`((?:^|[\\s"'])[a-z0-9_-]{0,40}(?:api-?key|token|secret|passw(?:or)?d|auth)[a-z0-9_-]{0,40}["']?\\s*:\\s*["']?)${V_BARE}`, "gi"), MASK], // header: value
+  [new RegExp(`\\b([A-Za-z0-9_]{0,40}(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|AUTH)[A-Za-z0-9_]{0,40})[ \\t]{0,3}=[ \\t]{0,3}${VALUE}`, "gi"), `=${MASK}`], // NAME=value, NAME = value
+  [new RegExp(`(--?(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?token|auth)\\s+)${VALUE}`, "gi"), MASK], // --password value
+  [new RegExp(`(\\s-p)(?=[^\\s-])${VALUE}`, "g"), MASK], // mysql -pSecret, -p'a secret'
   // `-p abc` / `-a abc` as a separate argument: only after tools where it IS the password (`mkdir -p dir`, `cp -p` stay readable).
-  [/(\b(?:docker\s+login|mysql\w{0,10}|mariadb|sshpass|redis-cli|mongosh?)\b[^|;&\n]{0,200}?\s-[pa]\s+)("[^"]*"|'[^']*'|[^\s"']+)/g, `$1${MASK}`],
+  [new RegExp(`(\\b(?:docker\\s+login|mysql\\w{0,10}|mariadb|sshpass|redis-cli|mongosh?)\\b[^|;&\\n]{0,200}?\\s-[pa]\\s+)${VALUE}`, "g"), MASK],
   // `npm config set //r/:_authToken abc`, `aws configure set aws_secret_access_key abc`: the value follows the name after a space.
-  [/(\bset\s+[^\s"']{0,80}(?:token|secret|passw(?:or)?d|passphrase|key|auth)[^\s"']{0,40}\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`],
-  [/((?:set-)?cookie["']?\s*:\s*)[^"'\n]{1,500}/gi, `$1${MASK}`], // Cookie: a=b; c=d
-  [/(\b(?:curl|wget|http|https|xh)\b[^|;&\n]{0,300}?\s(?:-b|--cookie|--load-cookies)(?:\s+|=))("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`],
-  [/(\s-u\s*|\s--user[=\s]+)[^\s:"']*:[^\s"']+/g, `$1${MASK}`], // curl -u user:pass
+  [new RegExp(`(\\bset\\s+[^\\s"'$\`;&|<>()]{0,80}(?:token|secret|passw(?:or)?d|passphrase|key|auth)[^\\s"'$\`;&|<>()]{0,40}\\s+)${VALUE}`, "gi"), MASK],
+  // Cookie: a=b; c=d — the value may hold `;` only when another `name=` pair follows; any other `;`, `&`, `|`, `$`, backtick, quote or newline ends it.
+  [new RegExp(`((?:set-)?cookie["']?\\s*:\\s*)(?:[^"'\\n;&|$\`<>()]|;(?=\\s*[\\w.-]{1,40}=)){1,500}`, "gi"), MASK],
+  [new RegExp(`(\\b(?:curl|wget|http|https|xh)\\b[^|;&\\n]{0,300}?\\s(?:-b|--cookie|--load-cookies)(?:\\s+|=))${VALUE}`, "gi"), MASK],
+  [new RegExp(`(\\s-u\\s*|\\s--user[=\\s]+)[^\\s:"'$\`;&|<>()]*:${V_BARE}`, "g"), MASK], // curl -u user:pass
   [/\b(?:[rsp]k_(?:live|test)_[A-Za-z0-9]{6,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g, MASK], // well-known key shapes
 ];
 
+/** The text the rules MATCH on: Unicode-normalised (full-width `ＰＡＳＳＷＯＲＤ` becomes `PASSWORD`) with the same length as the original, so match positions carry over. Never shown. */
+const matchForm = (text: string): string => {
+  const nf = text.normalize("NFKC");
+  if (nf.length === text.length) return nf;
+  return text.replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/\u3000/g, " ");
+};
+
+/** Applies the rules on the match form and the replacements on the ORIGINAL text: what is not a secret is shown exactly as it was sent. */
+function maskSecrets(original: string): string {
+  let orig = original, folded = matchForm(original);
+  for (const [pattern, suffix] of SECRET_RULES) {
+    let o = "", f = "", last = 0;
+    for (const m of folded.matchAll(pattern)) {
+      const index = m.index ?? 0, keep = (m[1] ?? "").length;
+      o += orig.slice(last, index + keep) + suffix;
+      f += folded.slice(last, index + keep) + suffix;
+      last = index + m[0].length;
+    }
+    orig = o + orig.slice(last);
+    folded = f + folded.slice(last);
+  }
+  return orig;
+}
+
+/** `scheme://[userinfo@]HOST`: the host is what a reader must see (BRA-236 review K5). */
+const HOST = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/(?:[^\s/@"']*@)?)([^\s/:?#"'@]{1,253})/gi;
+/** A host the relay's own redaction would blank (a run of 32+ address characters) is shown in pieces joined by `·`, so every letter stays readable. */
+const hostPieces = (host: string): string => (host.length < 32 ? host : (host.match(/.{1,28}/g) ?? [host]).join("·"));
+
 /**
  * A command as the card may show it: secrets masked on the whole text FIRST (named secrets, header values, URL userinfo, `-p`/`-u`,
- * well-known key shapes, then the relay's own `redact()` for long opaque tokens), whitespace folded, control characters made
- * visible, and only then cut to 80 characters. A mask is best effort: it cannot know every secret shape, so the card says
- * "as reported by the agent" and the full command stays on the computer.
+ * well-known key shapes; never over a shell separator or a substitution), control and format characters made visible (a newline is
+ * shown, not folded), then the relay's own `redact()` for long opaque tokens (a URL host is spared), and only then cut to 80 characters.
+ * A mask is best effort: it cannot know every secret shape, so the card says "as reported by the agent" and the full command stays on the computer.
  */
 export function maskCommand(command: string): string {
-  let text = command.slice(0, MAX_COMMAND_INPUT).normalize("NFKC"); // full-width `ＰＡＳＳＷＯＲＤ` folds to ASCII before the rules
-  for (const [pattern, replacement] of SECRET_RULES) text = text.replace(pattern, replacement);
-  text = visible(redact(text).replace(/[\t\n\r\v\f]+/g, " ").replace(/ {2,}/g, " ").trim());
-  return text.length > COMMAND_CHARS ? `${text.slice(0, COMMAND_CHARS)}…` : text;
+  const shown = visible(maskSecrets(command.slice(0, MAX_COMMAND_INPUT)));
+  const hosts: string[] = [];
+  const spared = shown.replace(HOST, (_m, before: string, host: string) => { hosts.push(hostPieces(host)); return `${before}\u0000${hosts.length - 1}\u0000`; });
+  const text = redact(spared).replace(/\u0000(\d+)\u0000/g, (_m, i: string) => hosts[Number(i)] ?? "").replace(/ {2,}/g, " ").trim();
+  // The cut never falls inside a host: it moves out to the end of the last host (at most 300 characters in all).
+  let cut = COMMAND_CHARS;
+  for (const m of text.matchAll(HOST)) cut = Math.max(cut, Math.min((m.index ?? 0) + m[0].length, 300));
+  return text.length > cut ? `${text.slice(0, cut)}…` : text;
 }
 
 // ── reading what the agent reports ────────────────────────────────────────────
@@ -235,11 +292,17 @@ export class TurnLog {
       const diffs = diffsOf(update.content);
       if (diffs.length) call.diffs = diffs.slice(0, MAX_FILES); // a resent diff REPLACES the earlier one: never counted twice
       // Only an execute call that STARTS a known runner is read for counts (the scan is bounded and linear).
-      const runner = call.kind === "execute" && call.command ? detectRunner(call.command) : null;
-      const out = runner ? textsOf(update) : "";
+      const found = call.kind === "execute" && call.command ? analyzeCommand(call.command) : null;
+      const runner = found?.runner ?? null;
+      const out = runner && !found?.trailing ? textsOf(update) : ""; // a trailing command may print counts of its own: never read
       if (out) {
         const counts = parseTestCounts(out, runner ?? "");
-        if (counts.passed !== undefined || counts.failed !== undefined) call.counts = counts;
+        if (counts.passed !== undefined || counts.failed !== undefined) {
+          // Streamed output: a later chunk never erases a failure seen earlier in the SAME run (Codex P2).
+          const prev = call.counts;
+          const failed = Math.max(prev?.failed ?? 0, counts.failed ?? 0);
+          call.counts = { ...(counts.passed ?? prev?.passed) === undefined ? {} : { passed: counts.passed ?? prev?.passed }, ...(counts.failed === undefined && prev?.failed === undefined ? {} : { failed }) };
+        }
       }
       const status = typeof update.status === "string" ? update.status : "";
       if ((status !== "completed" && status !== "failed") || this.settled.has(id)) return;
@@ -250,12 +313,14 @@ export class TurnLog {
           this.totals.set(f.path, { added: t0.added + f.added, removed: t0.removed + f.removed });
         }
         this.editSeq += 1;
+      } else if (status === "completed" && (call.kind === "edit" || call.kind === "delete" || call.kind === "move")) {
+        this.editSeq += 1; // an edit that came without a diff still changed files: the earlier test result is stale (Codex P2)
       }
       if (runner) {
-        const c = call.counts;
+        const c = found?.trailing ? null : call.counts;
         // The status alone proves nothing (a runner that exits 0 with nothing run, a wrapper that hides a failure): "passed" needs
         // counts that say so; a failed status or any failed count is "failed"; everything else is "unknown".
-        const status2: TestRun["status"] = status === "failed" || (c?.failed ?? 0) > 0 ? "failed" : c && (c.passed ?? 0) > 0 ? "passed" : "unknown";
+        const status2: TestRun["status"] = found?.trailing ? "unknown" : status === "failed" || (c?.failed ?? 0) > 0 ? "failed" : c && (c.passed ?? 0) > 0 ? "passed" : "unknown";
         const run: TestRun = { status: status2, runner, ...(c ? { passed: c.passed ?? 0, failed: c.failed ?? 0 } : {}) };
         this.lastTest = { run, seq: this.editSeq };
       }
@@ -293,7 +358,17 @@ export class TurnLog {
  * Long paths keep their tail (the file name matters most) and stay under 32 characters of path characters in a row:
  * the relay masks any longer run as a secret token, which would blank the very file name this line is for.
  */
-const shortPath = (p: string): string => { const v = visible(p); return `"${v.length > 31 ? `…${v.slice(-30)}` : v}"`; };
+const shortPath = (p: string): string => {
+  const v = visible(p).replace(/"/g, "\\u0022"); // a quote in a path must not end the quoted name: one file never looks like two
+  if (v.length <= 31) return `"${v}"`;
+  const segments = v.split("/");
+  if (!segments.includes("..")) return `"…${v.slice(-30)}"`;
+  // A path that climbs with `..` keeps every `..` and its last part: the middle folders are dropped, never the head (BRA-236 review K5).
+  const parts = [...segments];
+  for (let i = 0; i < parts.length - 1 && parts.join("/").length > 31; i++) if (parts[i] !== ".." && parts[i] !== "") parts[i] = "…";
+  const joined = parts.filter((s, i) => !(s === "…" && parts[i - 1] === "…")).join("/");
+  return `"${joined.length > 31 ? `${joined.slice(0, 30)}…` : joined}"`;
+};
 const MAX_CARD_FILES = 3;
 
 /** The fixed-shape card text, in the daemon's language, at most 500 characters; the "as reported by the agent" label is never cut. */
