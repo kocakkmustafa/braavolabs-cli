@@ -660,6 +660,26 @@ describe("round 4 · A: structure-keeping masking", () => {
     log.observe(testCall("t1", "pytest")); log.observe(done("t1", "=== 3 passed, 1 error in 0.2s ==="));
     expect(renderApprovalSummary(log.summaryFor({ kind: "other", toolCallId: "q", title: "x" }))).toMatch(/last run failed/);
   });
+  it("reviewer r4b: a files card with long paths keeps the stale line and the label in every language", () => {
+    const p = (n: string) => `/very/long/folder/${"d".repeat(40)}/${n}${"f".repeat(60)}.ts`;
+    const summary: ApprovalSummary = {
+      request: { kind: "files", files: [p("a"), p("b"), p("c")].map(path => ({ path, added: 123, removed: 456, created: false, unmatched: true })), more: 40 },
+      applied: { files: 12, added: 1234, removed: 567, paths: [], more: 0 },
+      test: { state: "ran", run: { status: "passed", runner: "vitest", command: "npx vitest run src/some/long/folder/name.test.ts", passed: 123, failed: 0 }, stale: true },
+    };
+    for (const locale of ["en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "id", "ko", "pl", "hi", "zh-Hans"]) {
+      setLocale(locale);
+      const text = renderApprovalSummary(summary);
+      expect(text.length, locale).toBeLessThanOrEqual(500);
+      expect(text, locale).toContain(t("Not run since the last change."));
+      expect(text, locale).toContain(t("As reported by the agent."));
+    }
+  });
+  it("reviewer r4b: 'error' in prose is not a failure; a real pytest error still is", () => {
+    expect(parseTestCounts("3 passed\n1 error handlers ok\n1 errors.ts", "vitest")).toEqual({ passed: 3 });
+    expect(parseTestCounts("=== 3 passed, 1 error in 0.2s ===", "pytest")).toEqual({ passed: 3, failed: 1 });
+    expect(parseTestCounts("3 passed, 0 errors", "pytest")).toEqual({ passed: 3, failed: 0 });
+  });
   it("hostile input stays fast and never throws (100 000 characters each)", () => {
     const big = (s: string) => s.repeat(Math.ceil(100_000 / s.length)).slice(0, 100_000);
     const started = Date.now();

@@ -165,12 +165,12 @@ export function analyzeCommand(command: string): { runner: string; trailing: boo
  */
 export function parseTestCounts(output: string, runner = ""): { passed?: number; failed?: number } {
   const text = output.length > SCAN_TAIL ? output.slice(-SCAN_TAIL) : output;
-  const pick = (word: string): number | undefined => {
-    const all = [...text.matchAll(new RegExp(`(?<!\\d)(\\d{1,9})(?!\\d)[ \\t]{1,4}${word}\\b`, "g"))].map(m => Number(m[1]));
+  const pick = (word: string, after = ""): number | undefined => {
+    const all = [...text.matchAll(new RegExp(`(?<!\\d)(\\d{1,9})(?!\\d)[ \\t]{1,4}${word}\\b${after}`, "gm"))].map(m => Number(m[1]));
     if (!all.length) return undefined;
     return runner === "cargo" ? all.reduce((x, y) => x + y, 0) : all[all.length - 1];
   };
-  const passed = pick("passed"), errors = pick("errors?");
+  const passed = pick("passed"), errors = pick("errors?", "(?=[ \\t]*(?:$|[,;|)\\]=]|in\\s))");
   // An error (a collection error, an unhandled error) is a failure: "3 passed, 1 error" is never a pass.
   const failedOnly = pick("failed");
   const failed = failedOnly === undefined && errors === undefined ? undefined : (failedOnly ?? 0) + (errors ?? 0);
@@ -459,8 +459,9 @@ const middleCut = (text: string, remove: number): string => {
 export function renderApprovalSummary(s: ApprovalSummary): string {
   const label = t("As reported by the agent.");
   const cap = SUMMARY_CHARS - label.length - 1;
-  const build = (shrink: number, withApplied: boolean): string => {
+  const build = (shrink: number, withApplied: boolean): { head: string; tail: string } => {
     const parts: string[] = [];
+    let tailAt = 0;
     const r = s.request;
     if (r?.kind === "files") {
       const shown = r.files.slice(0, MAX_CARD_FILES).map(f => f.created
@@ -475,6 +476,7 @@ export function renderApprovalSummary(s: ApprovalSummary): string {
       if (r.truncated || shrink > 0) parts.push(t("Warning: the command is not shown in full."));
     } else if (r?.kind === "no-preview") parts.push(t("This request: the agent sent no preview."));
     if (withApplied && s.applied.files > 0) parts.push(t("So far this turn, files changed: {0} (+{1} −{2}).", s.applied.files, s.applied.added, s.applied.removed));
+    tailAt = parts.length;
     if (s.test.state === "none") parts.push(t("Test: no test run seen in this turn."));
     else {
       const { run, stale } = s.test;
@@ -483,10 +485,12 @@ export function renderApprovalSummary(s: ApprovalSummary): string {
       parts.push(t(run.status === "passed" ? "Test: last run passed ({0})." : run.status === "failed" ? "Test: last run failed ({0})." : "Test: last run, result unknown ({0}).", detail));
       if (stale) parts.push(t("Not run since the last change."));
     }
-    return parts.join(" ");
+    return { head: parts.slice(0, tailAt).join(" "), tail: parts.slice(tailAt).join(" ") };
   };
-  let text = build(0, true);
-  if (text.length > cap) text = build(0, false);
-  if (text.length > cap) text = build(text.length - cap + 4, false); // +4: the extra warning line may be added
-  return `${text.slice(0, cap)} ${label}`;
+  const len = (b: { head: string; tail: string }): number => (b.head && b.tail ? b.head.length + 1 + b.tail.length : b.head.length + b.tail.length);
+  let b = build(0, true);
+  if (len(b) > cap) b = build(0, false);
+  if (len(b) > cap) b = build(len(b) - cap + 4, false); // +4: the extra warning line may be added
+  if (len(b) > cap) b = { head: `${b.head.slice(0, Math.max(0, cap - b.tail.length - 2))}…`, tail: b.tail }; // the test line and the stale line stay whole
+  return `${[b.head, b.tail].filter(Boolean).join(" ").slice(0, cap)} ${label}`;
 }
