@@ -234,7 +234,7 @@ describe("BRA-262: origin of a memory note decides whether the snapshot is trust
     expect(memory.snapshotTrust(writer.id).untrusted).toEqual(["departments/growth.md"]);
   });
 
-  it("an older note with no recorded origin (written before BRA-262) is untrusted; a blank one does not count; an editor save on a trusted note stays trusted", () => {
+  it("an older note with no recorded origin (written before BRA-262) is untrusted; a blank one does not count; an editor save on a trusted note is no longer trusted (BRA-293)", () => {
     const { memory, root, co, writer } = setup();
     memory.write(co.id, "company.md", "known");
     memory.write(co.id, "departments/growth.md", "placeholder");
@@ -245,7 +245,9 @@ describe("BRA-262: origin of a memory note decides whether the snapshot is trust
     writeFileSync(legacy, "   \n"); // blank: contributes nothing to the snapshot
     expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
     writeFileSync(join(root, co.id, "company.md"), "known, edited in Obsidian\n");
-    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    // BRA-293: BRA-262 kept "user" here because the daemon cannot see who typed. The text no longer matches what the user
+    // saved through the daemon, so it is "unknown" until they save it again (the cost: one more question).
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: ["company.md"] });
   });
 
   it("notes outside the snapshot (journal, findings) do not taint it, and list() shows each note's origin", () => {
@@ -315,5 +317,109 @@ describe("BRA-262: origin of a memory note decides whether the snapshot is trust
     expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
     expect(await put({ "X-Braavo-Client": "mcp" }, { path: "agents/content-social/core.md", content: "claims user", origin: "user" })).toBe(200);
     expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+  });
+});
+
+describe("BRA-293: a note whose text changed outside the daemon is no longer the user's", () => {
+  const PATH = "agents/content-social/core.md";
+  const fileOf = (root: string, companyId: string, path = PATH) => join(root, companyId, ...path.split("/"));
+  type Spy = { setOrigin(c: string, p: string, o: string, sha?: string): void };
+
+  it("an edit made outside the program, even one of the same length, makes a user note unknown; the user's own save makes it theirs again", () => {
+    const { memory, root, co, writer } = setup();
+    memory.write(co.id, PATH, "Writes for founders.");
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: true, untrusted: [] });
+    writeFileSync(fileOf(root, co.id), "Writes for pirates!!.\n"); // same number of characters
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: [PATH] });
+    expect(memory.list(co.id).find(d => d.path === PATH)!.origin).toBe("unknown");
+    memory.write(co.id, PATH, "Writes for founders, again.");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    expect(memory.list(co.id).find(d => d.path === PATH)!.origin).toBe("user");
+  });
+
+  it("putting the exact saved text back brings trust back (the digest matches again)", () => {
+    const { memory, root, co, writer } = setup();
+    memory.write(co.id, PATH, "Writes for founders.");
+    const saved = readFileSync(fileOf(root, co.id), "utf8");
+    writeFileSync(fileOf(root, co.id), "something else\n");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+    writeFileSync(fileOf(root, co.id), saved);
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+  });
+
+  it("a user note recorded before this change (a 'user' row with no digest) is unknown: the safe default", () => {
+    const { store, memory, co, writer } = setup();
+    memory.write(co.id, PATH, "Writes for founders.");
+    store.db.prepare("UPDATE memory_origin SET content_sha = NULL").run(); // what BRA-262's rows look like
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: [PATH] });
+    memory.write(co.id, PATH, "Saved again."); // one save and it is theirs again
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+  });
+
+  it("a user append keeps an outside edit untrusted; an append onto a clean user note stays trusted and moves the digest along", () => {
+    const { memory, root, co, writer } = setup();
+    memory.write(co.id, PATH, "line one");
+    memory.append(co.id, PATH, "line two", "user", "user");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true); // our own append is not an "outside" change
+    writeFileSync(fileOf(root, co.id), "line one\nline two\nsneaked in\n");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+    memory.append(co.id, PATH, "line three", "user", "user");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false); // sticky: the sneaked text is still in the note
+    memory.write(co.id, PATH, "clean again");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+  });
+
+  it("race: text that lands in the file between our write and the promotion to 'user' (an agent writing at that moment) is never blessed", () => {
+    const { memory, root, co, writer } = setup();
+    memory.write(co.id, PATH, "user text v1");
+    const real = (memory as unknown as Spy).setOrigin.bind(memory);
+    let calls = 0;
+    vi.spyOn(memory as unknown as Spy, "setOrigin").mockImplementation((c, p, o, sha) => {
+      calls += 1;
+      if (calls === 2) writeFileSync(fileOf(root, co.id), "written by an agent at this very moment\n"); // after our file write, before the promotion
+      real(c, p, o, sha);
+    });
+    memory.write(co.id, PATH, "user text v2", "user", "user");
+    vi.restoreAllMocks();
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: [PATH] });
+    // the same for an append
+    memory.write(co.id, PATH, "user text v3");
+    const real2 = (memory as unknown as Spy).setOrigin.bind(memory);
+    calls = 0;
+    vi.spyOn(memory as unknown as Spy, "setOrigin").mockImplementation((c, p, o, sha) => {
+      calls += 1;
+      if (calls === 2) writeFileSync(fileOf(root, co.id), "written by an agent at this very moment\n");
+      real2(c, p, o, sha);
+    });
+    memory.append(co.id, PATH, "more", "user", "user");
+    vi.restoreAllMocks();
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+  });
+
+  it("a missing or blank note does not count; an untrusted origin stays untrusted whatever the digest says", () => {
+    const { memory, root, co, writer } = setup();
+    memory.write(co.id, PATH, "from mcp", "x", "mcp");
+    expect(memory.snapshotTrust(writer.id).untrusted).toEqual([PATH]);
+    unlinkSync(fileOf(root, co.id));
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true); // no text, nothing to trust or distrust
+  });
+
+  it("over HTTP: a note saved through the API lists as 'user'; after an outside edit the list says 'unknown'", async () => {
+    const { store, memory, root, co } = setup();
+    const token = "tok_test";
+    const daemon = new Daemon({ store, token, version: "test", memory });
+    const port = await daemon.listen(0);
+    closers.push(() => daemon.close());
+    const call = (method: string, path: string, body?: object) => new Promise<any>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method, path, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } }, r => {
+        let data = ""; r.on("data", c => (data += c)); r.on("end", () => resolve(JSON.parse(data || "{}")));
+      });
+      req.on("error", reject); req.end(body ? JSON.stringify(body) : undefined);
+    });
+    await call("PUT", `/v1/companies/${co.id}/memory`, { path: PATH, content: "typed by the user" });
+    const origin = async () => (await call("GET", `/v1/companies/${co.id}/memory`)).docs.find((d: any) => d.path === PATH).origin;
+    expect(await origin()).toBe("user");
+    writeFileSync(fileOf(root, co.id), "rewritten by a program\n");
+    expect(await origin()).toBe("unknown");
   });
 });
