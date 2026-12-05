@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { request } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
@@ -396,12 +397,65 @@ describe("BRA-293: a note whose text changed outside the daemon is no longer the
     expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
   });
 
-  it("a missing or blank note does not count; an untrusted origin stays untrusted whatever the digest says", () => {
+  it("an untrusted origin stays untrusted even when a matching digest is recorded for it", () => {
     const { memory, root, co, writer } = setup();
     memory.write(co.id, PATH, "from mcp", "x", "mcp");
+    const text = readFileSync(fileOf(root, co.id), "utf8");
+    (memory as unknown as Spy).setOrigin(co.id, PATH, "mcp", createHash("sha256").update(text, "utf8").digest("hex")); // digest matches the file
     expect(memory.snapshotTrust(writer.id).untrusted).toEqual([PATH]);
+    expect(memory.list(co.id).find(d => d.path === PATH)!.origin).toBe("mcp");
+  });
+
+  it("a missing note and a blank note have no text to trust or distrust", () => {
+    const { memory, root, co, writer } = setup();
+    memory.write(co.id, PATH, "Writes for founders.");
     unlinkSync(fileOf(root, co.id));
-    expect(memory.snapshotTrust(writer.id).trusted).toBe(true); // no text, nothing to trust or distrust
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    memory.write(co.id, PATH, "   \n");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+  });
+
+  it("an editor that turns the note into CRLF or adds a BOM makes it unknown (strict on purpose: the digest is of the exact bytes' text)", () => {
+    const { memory, root, co, writer } = setup();
+    memory.write(co.id, PATH, "Line one.\nLine two.");
+    const saved = readFileSync(fileOf(root, co.id), "utf8");
+    writeFileSync(fileOf(root, co.id), saved.replace(/\n/g, "\r\n"));
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: [PATH] });
+    expect(memory.list(co.id).find(d => d.path === PATH)!.origin).toBe("unknown");
+    writeFileSync(fileOf(root, co.id), saved);
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    writeFileSync(fileOf(root, co.id), `﻿${saved}`);
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: [PATH] });
+    expect(memory.list(co.id).find(d => d.path === PATH)!.origin).toBe("unknown");
+  });
+
+  it("a note that cannot be read is listed as unknown; it does not fail the whole list", () => {
+    const { memory, root, co } = setup();
+    memory.write(co.id, PATH, "Writes for founders.");
+    memory.write(co.id, "company.md", "We build tools.");
+    const file = fileOf(root, co.id);
+    chmodSync(file, 0o000);
+    try {
+      let readable = true;
+      try { readFileSync(file, "utf8"); } catch { readable = false; }
+      if (!readable) {
+        const docs = memory.list(co.id);
+        expect(docs.find(d => d.path === PATH)!.origin).toBe("unknown");
+        expect(docs.find(d => d.path === "company.md")!.origin).toBe("user");
+      }
+    } finally { chmodSync(file, 0o600); }
+  });
+
+  it("a read failure during the list is unknown, never an error (forced, also when the process may read everything)", () => {
+    const { memory, co } = setup();
+    memory.write(co.id, PATH, "Writes for founders.");
+    memory.write(co.id, "company.md", "We build tools.");
+    const real = (memory as unknown as { effectiveOrigin(c: string, p: string, t: string | null): string | null }).effectiveOrigin.bind(memory);
+    vi.spyOn(memory as unknown as { effectiveOrigin(c: string, p: string, t: string | null): string | null }, "effectiveOrigin")
+      .mockImplementation((c, p, t) => { if (p === PATH) throw new Error("EIO"); return real(c, p, t); });
+    const docs = memory.list(co.id);
+    expect(docs.find(d => d.path === PATH)!.origin).toBe("unknown");
+    expect(docs.find(d => d.path === "company.md")!.origin).toBe("user");
   });
 
   it("over HTTP: a note saved through the API lists as 'user'; after an outside edit the list says 'unknown'", async () => {
