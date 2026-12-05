@@ -1,7 +1,7 @@
 /**
  * BRA-236 round 4: a small shell reader for the approval card. The card must never hide what RUNS, so a command is first split into
  * shell WORDS and OPERATORS on the RAW characters (no Unicode normalisation: a full-width quote is an ordinary letter to the shell),
- * and secret masking changes only the value part INSIDE one word. A mask can never spread over two words or over an operator, a word
+ * and secret masking (round 6: two exact forms only) changes only the value part INSIDE one word. A mask can never spread over two words or over an operator, a word
  * with a substitution is never masked, and a command name never is. When the text does not parse cleanly nothing is masked at all.
  * Display only: this never changes what is executed.
  */
@@ -179,108 +179,66 @@ export function commandOf(src: string, c: Simple): { index: number; name: string
   return idx < 0 ? { index: -1, name: "" } : { index: idx, name: baseOf(src.slice(c.args[idx].start, c.args[idx].end)) };
 }
 
-// ── masking inside one word ───────────────────────────────────────────────────
+// ── masking inside one word (BRA-236 round 6) ─────────────────────────────────
+// Exactly TWO forms are ever masked: a word that is ALL of `NAME=VALUE` (S1) or `--long-flag=VALUE` (S2), and the value of a secret query
+// parameter inside a word that is a whole http(s) address (A4). The next word is NEVER a value. Everything else is shown as written:
+// a secret in the open is better than code that is hidden.
 
 export const MASK = "«redacted»";
 export type Edit = [number, number, string];
 
-const norm = (s: string): string => s.normalize("NFKC").toLowerCase();
-/** Key words are matched on a normalised copy of an already delimited word; quotes and operators are never matched on it. */
-const KEYISH = /(?:key|token|secret|passw(?:or)?d|pass|pwd|credential|auth(?!or(?!iz))|cookie)/;
-/** A key that names a PROGRAM to run (`GIT_ASKPASS`, `credential.helper`, `KEY_HOOK`): its value is code, never a secret: shown, never masked (round 5, A1 d). */
-const EXEC_KEY = /(?:askpass|helper|command|cmd|exec|editor|pager|hook|process|program|script|shell)/;
-const keyish = (name: string): boolean => { const n = norm(name); return KEYISH.test(n) && !EXEC_KEY.test(n); };
-
-/**
- * Round 5, A1: a value is masked ONLY when it is certainly harmless to hide: one plain word (once its quotes are taken off) of
- * `A-Z a-z 0-9 _ . + / = : @ % ~ -`, that does not start with `-` (an option) and is not a path (`/`, `./`, `../`, `~`). Anything else is shown as it is:
- * showing a secret is better than hiding what runs.
- */
-const PLAIN_VALUE = /^[A-Za-z0-9_.+/=:@%~-]+$/;
-export function maskable(text: string): boolean {
-  const bare = text.replace(/["']/g, "");
-  return PLAIN_VALUE.test(bare) && !bare.startsWith("-") && !/^(?:\/|\.\/|\.\.\/|~)/.test(bare);
+/** Words that make a name look like a secret's name (one constant). */
+export const SECRET_NAME_WORDS = ["token", "secret", "password", "passwd", "pwd", "apikey", "api_key", "key", "auth", "credential", "bearer", "cookie", "session"];
+/** A name that names a PROGRAM to run: its value is code, never a secret. */
+export const PROGRAM_NAME_WORDS = ["askpass", "helper", "command", "cmd", "exec", "editor", "pager", "hook"];
+const secretName = (name: string): boolean => {
+  const n = name.toLowerCase();
+  const flat = n.replace(/[-_]/g, "");
+  return SECRET_NAME_WORDS.some(w => n.includes(w) || flat.includes(w.replace(/_/g, ""))) && !PROGRAM_NAME_WORDS.some(w => n.includes(w));
+};
+/** A value that is certainly harmless to hide: plain characters only (no `%`), not an option, not a path. */
+const VALUE_CHARS = /^[A-Za-z0-9_.+/=:@~-]+$/;
+export function maskableValue(v: string): boolean {
+  return v !== "" && VALUE_CHARS.test(v) && !v.startsWith("-") && !/^(?:\/|\.\/|\.\.\/|~)/.test(v);
 }
 
-/**
- * Round 5, A2: programs that run their arguments as CODE (a shell, a remote shell, a container exec, `xargs`, `watch`, `awk`, `sed` ...). One list.
- * `find` (-exec), `git` (-c) and the interpreters (-c / -e) are caught by the flag test below, not by name.
- */
-export const CODE_COMMANDS: ReadonlySet<string> = new Set(["eval", "sh", "bash", "zsh", "dash", "ksh", "fish", "su", "ssh", "xargs", "watch", "docker", "podman", "kubectl", "nsenter", "chroot", "awk", "sed"]);
-const CODE_FLAGS: ReadonlySet<string> = new Set(["-c", "-e", "-lc", "-ic", "-ec", "-xc", "-cl", "--command", "--exec", "-exec", "-execdir", "-ok", "-okdir"]);
-/** Does this simple command hand code to something? Then none of its words is masked. */
+/** Programs that run their arguments (or a script) as CODE. By NAME: any word of a simple command (quotes and path prefix taken off) that is listed switches masking off for that command. */
+export const CODE_PROGRAMS: ReadonlySet<string> = new Set(["eval", "sh", "bash", "zsh", "dash", "ksh", "fish", "su", "ssh", "sshpass", "xargs", "watch", "parallel", "docker", "podman", "kubectl", "nsenter", "chroot", "find", "git", "make", "awk", "gawk", "sed", "node", "deno", "bun", "perl", "ruby", "php", "lua", "Rscript", "osascript", "pwsh", "powershell", "tclsh", "expect"].map(s => s.toLowerCase()));
+const codeProgram = (base: string): boolean => CODE_PROGRAMS.has(base) || /^python[0-9.]*$/.test(base);
 export function carriesCode(src: string, c: Simple): boolean {
-  if (CODE_COMMANDS.has(commandOf(src, c).name)) return true;
-  if (commandOf(src, c).name !== "sshpass" && c.args.some(w => CODE_COMMANDS.has(baseOf(src.slice(w.start, w.end))))) return true; // `timeout 10 ssh host ...`: a wrapper we do not know hides the program
-  return c.args.some(w => {
-    const raw = src.slice(w.start, w.end).replace(/^["']|["']$/g, "");
-    return CODE_FLAGS.has(raw) || raw.startsWith("--command=") || raw.startsWith("--exec=");
-  });
+  return c.args.some(w => codeProgram(baseOf(src.slice(w.start, w.end))));
 }
-const PLAIN_NAME = /^[^\s"'$`\\]+$/;
-const FLAG_NEXT = /^--?(?:(?:client|oauth|bearer|bot|app|admin|root|db|user|private|session|refresh|id)-)?(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?token|auth)$/;
-const SCHEMES = new Set(["basic", "bearer", "token", "digest", "negotiate", "apikey"]);
-const PASSWORD_TOOLS = /^(?:mysql\w{0,10}|mariadb|sshpass|redis-cli|mongosh?|7za?|unrar|rar)$/;
-const SEPARATE_P_TOOLS = /^(?:mysql\w{0,10}|mariadb|sshpass|redis-cli|mongosh?)$/;
-const HTTP_TOOLS = /^(?:curl|wget|http|https|xh)$/;
-const SHAPES = /(?:[rsp]k_(?:live|test)_[A-Za-z0-9]{6,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g;
-const USERINFO = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)([^\s/@"'$`;&|<>()]+)@/gi;
 
-/** The mask edits for secrets: every edit lies inside ONE word that has no substitution and is not a command name. */
+const S1 = /^(["']?)([A-Za-z_][A-Za-z0-9_]*)=(["']?)([^"'\\$`]*)\3\1$/;
+const S2 = /^(["']?)(--[A-Za-z][A-Za-z0-9-]*)=(["']?)([^"'\\$`]*)\3\1$/;
+const ADDRESS = /^["']?https?:\/\//i;
+
+/** The mask edits for secrets: every edit lies inside ONE word that has no substitution, in a simple command that carries no code. */
 export function secretEdits(src: string, cmds: Simple[]): Edit[] {
   const out: Edit[] = [];
-  let edits: Edit[] = [];
-  const text = (w: Word): string => src.slice(w.start, w.end);
-  const maskWhole = (w: Word | undefined): void => { if (w && !w.hasSubst && !w.isCommandName) edits.push([w.start, w.end, MASK]); };
-  const maskFrom = (w: Word, offset: number): void => { if (w.start + offset < w.end) edits.push([w.start + offset, w.end, MASK]); };
   for (const c of cmds) {
-    edits = [];
-    const a = c.args;
-    const { index: ci, name } = commandOf(src, c);
-    const passTool = PASSWORD_TOOLS.test(name) || (name === "docker" && ci >= 0 && ci + 1 < a.length && text(a[ci + 1]) === "login");
-    for (let k = 0; k < a.length; k++) {
-      const w = a[k];
-      if (w.isCommandName || w.hasSubst) continue;
-      const raw = text(w);
-      const eq = raw.indexOf("=");
-      if (eq > 0 && PLAIN_NAME.test(raw.slice(0, eq)) && keyish(raw.slice(0, eq))) { // NAME=value, --token=value
-        if (eq + 1 < raw.length) maskFrom(w, eq + 1); else maskWhole(a[k + 1]);
-      } else if (raw.startsWith("=") && k > 0 && !text(a[k - 1]).includes("=") && PLAIN_NAME.test(text(a[k - 1])) && keyish(text(a[k - 1]))) { // NAME = value
-        if (raw.length > 1) maskFrom(w, 1); else maskWhole(a[k + 1]);
-      }
-      const header = /^(["']?)([A-Za-z0-9_-]{1,40}):[ \t]*/.exec(raw); // Cookie: x, 'Authorization: Bearer x', Cookie:x
-      if (header && keyish(header[2])) {
-        let valueStart = w.start + header[0].length;
-        const valueEnd = header[1] && raw.length > header[0].length && raw.endsWith(header[1]) ? w.end - 1 : w.end;
-        const scheme = /^([A-Za-z]+)[ \t]+/.exec(src.slice(valueStart, valueEnd)); // `Bearer x`: the scheme stays visible, the credential is the one plain word after it
-        if (scheme && SCHEMES.has(norm(scheme[1]))) valueStart += scheme[0].length;
-        if (valueStart < valueEnd) {
-          const value = src.slice(valueStart, valueEnd);
-          if (maskable(value)) edits.push([valueStart, valueEnd, MASK]);
-          else for (const m of value.matchAll(/([A-Za-z0-9_.-]+)=([A-Za-z0-9_.+/=:@%~-]+)/g)) edits.push([valueStart + (m.index ?? 0) + m[1].length + 1, valueStart + (m.index ?? 0) + m[0].length, MASK]); // Cookie: a=1; b=2
+    if (carriesCode(src, c)) continue;
+    for (const w of c.args) {
+      if (w.hasSubst || w.isCommandName) continue;
+      const raw = src.slice(w.start, w.end);
+      const m = S1.exec(raw) ?? S2.exec(raw);
+      if (m) {
+        const [, q1, name, q2, value] = m;
+        if (secretName(name) && maskableValue(value)) {
+          const at = w.start + q1.length + name.length + 1 + q2.length;
+          out.push([at, at + value.length, MASK]);
         }
-        else { const next = a[k + 1]; if (next && SCHEMES.has(norm(text(next)))) maskWhole(a[k + 2]); else maskWhole(next); }
+        continue;
       }
-      if (FLAG_NEXT.test(norm(raw))) maskWhole(a[k + 1]); // --token VALUE: the ONE word after it
-      if (passTool) {
-        if (raw === "-p" && SEPARATE_P_TOOLS.test(name)) maskWhole(a[k + 1]);
-        else if (/^-p[^-]/.test(raw)) maskFrom(w, 2);
-        if (name === "redis-cli" && raw === "-a") maskWhole(a[k + 1]);
+      if (ADDRESS.test(raw) && !/[\\$`]/.test(raw)) {
+        for (const q of raw.matchAll(/[?&]([A-Za-z0-9_.-]{1,40})=([^&#"'\s]+)/g)) {
+          if (secretName(q[1]) && maskableValue(q[2])) {
+            const at = w.start + (q.index ?? 0) + 1 + q[1].length + 1;
+            out.push([at, at + q[2].length, MASK]);
+          }
+        }
       }
-      if (name === "docker" && raw === "-p" && passTool) maskWhole(a[k + 1]);
-      if (HTTP_TOOLS.test(name)) {
-        if (raw === "-u" || raw === "--user" || raw === "-b" || raw === "--cookie" || raw === "--load-cookies") maskWhole(a[k + 1]);
-        else if (/^-u./.test(raw) && raw.includes(":")) maskFrom(w, 2);
-        else if (raw.startsWith("--user=")) maskFrom(w, 7);
-      }
-      if (raw === "set" && k + 2 < a.length && !a[k + 1].hasSubst && keyish(text(a[k + 1]))) maskWhole(a[k + 2]); // npm config set _authToken X
-      for (const m of raw.matchAll(/[?&]([A-Za-z0-9_.-]{1,40})=([^&#"'\s$`\\;]+)/g)) { // an address query: ?token=VALUE&x=1 (round 5, A6): only the value is masked
-        if (keyish(m[1])) edits.push([w.start + (m.index ?? 0) + 1 + m[1].length + 1, w.start + (m.index ?? 0) + m[0].length, MASK]);
-      }
-      for (const m of raw.matchAll(USERINFO)) edits.push([w.start + (m.index ?? 0) + m[1].length, w.start + (m.index ?? 0) + m[1].length + m[2].length, MASK]);
-      for (const m of raw.matchAll(SHAPES)) edits.push([w.start + (m.index ?? 0), w.start + (m.index ?? 0) + m[0].length, MASK]);
     }
-    if (!carriesCode(src, c)) for (const e of edits) if (maskable(src.slice(e[0], e[1]))) out.push(e);
   }
   return out;
 }

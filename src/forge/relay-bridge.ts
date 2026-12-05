@@ -359,11 +359,11 @@ export class RelayBridge {
    * the companion mirror is best-effort observability, and losing it must
    * never break the local session it's mirroring. No-ops before `start()`.
    */
-  private async post(ev: SessionEventInput): Promise<void> {
+  private async post(ev: SessionEventInput, keep?: readonly [number, number]): Promise<void> {
     const sessionId = this.sessionId;
     if (!sessionId) return;
     const generation = this.generation;
-    const redacted = redactSessionEventInput(ev);
+    const redacted = redactSessionEventInput(ev, keep);
     try {
       await this.transport.postEvent(sessionId, redacted);
     } catch (error) {
@@ -375,8 +375,8 @@ export class RelayBridge {
   /** Mirror an approval-request up to the companion. braavo carries no local
    * gate that produces this today (see module header) — kept for contract
    * parity; nothing in this build currently calls it. */
-  emitApprovalRequest(actionId: string, kind: string, dialogText: string): Promise<void> {
-    return this.post({ type: "approval-request", actionId, kind, dialogText });
+  emitApprovalRequest(actionId: string, kind: string, dialogText: string, keep?: readonly [number, number]): Promise<void> {
+    return this.post({ type: "approval-request", actionId, kind, dialogText }, keep);
   }
 
   /** Mirror a chunk of terminal/agent output (base64, bounded). This is what
@@ -406,8 +406,8 @@ export class RelayBridge {
   }
 
   /** Mirror a redacted audit-ledger line. */
-  emitAudit(summary: string): Promise<void> {
-    return this.post({ type: "audit", summary });
+  emitAudit(summary: string, keep?: readonly [number, number]): Promise<void> {
+    return this.post({ type: "audit", summary }, keep);
   }
 
   /** Mirror a redacted agent-turn summary — never the raw transcript. */

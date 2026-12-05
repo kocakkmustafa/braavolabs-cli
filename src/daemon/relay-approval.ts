@@ -1,6 +1,6 @@
 import { t } from "../forge/locale";
 import { insideFolder } from "./acp";
-import { renderApprovalSummary } from "./approval-summary";
+import { renderApprovalCard } from "./approval-summary";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
 /**
@@ -20,8 +20,9 @@ import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
  */
 export interface ApprovalRelayBridge {
   getSessionId(): string | null;
-  emitApprovalRequest(actionId: string, kind: string, dialogText: string): Promise<void>;
-  emitAudit(summary: string): Promise<void>;
+  /** `keep` (round 6): a process-internal range of the text that the relay's free-text redaction must leave as it is (the card's command). Never sent. */
+  emitApprovalRequest(actionId: string, kind: string, dialogText: string, keep?: readonly [number, number]): Promise<void>;
+  emitAudit(summary: string, keep?: readonly [number, number]): Promise<void>;
 }
 
 export type RemoteDecisionResult = "settled" | "unknown" | "not-waiting" | "local-only";
@@ -76,7 +77,7 @@ export class RelayApprovals {
     });
   }
 
-  private audit(text: string): void { void this.bridge.emitAudit(text.slice(0, 4000)).catch(() => { /* best-effort mirror */ }); }
+  private audit(text: string, keep?: readonly [number, number]): void { void this.bridge.emitAudit(text.slice(0, 4000), keep).catch(() => { /* best-effort mirror */ }); }
 
   private onRequest(info: ApprovalInfo): void {
     const sessionId = this.bridge.getSessionId();
@@ -86,14 +87,18 @@ export class RelayApprovals {
     const what = `${info.title}${info.paths.length ? ` · ${info.paths.join(", ")}` : ""}`.slice(0, 600);
     // BRA-236: the agent's own report of the change and the tests (counts and paths), one short line; none → the old text exactly.
     let extra = "";
-    try { if (info.summary) extra = ` ${renderApprovalSummary(info.summary)}`; } catch { extra = ""; }
+    let command: { start: number; end: number } | undefined;
+    try { if (info.summary) { const card = renderApprovalCard(info.summary); extra = ` ${card.text}`; command = card.command; } } catch { extra = ""; command = undefined; }
+    const keepIn = (text: string): readonly [number, number] | undefined => (command ? [text.length - extra.length + 1 + command.start, text.length - extra.length + 1 + command.end] : undefined);
     if (!klass.remote) {
       // No card with an Allow button that can only fail: the phone is told where to approve it.
-      this.audit(t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)) + extra);
+      const line = t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)) + extra;
+      this.audit(line, keepIn(line));
       return;
     }
     const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
-    void this.bridge.emitApprovalRequest(info.id, info.tool, t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes) + extra)
+    const dialog = t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes) + extra;
+    void this.bridge.emitApprovalRequest(info.id, info.tool, dialog, keepIn(dialog))
       .catch(() => { /* best-effort mirror */ });
   }
 
