@@ -188,7 +188,7 @@ const norm = (s: string): string => s.normalize("NFKC").toLowerCase();
 /** Key words are matched on a normalised copy of an already delimited word; quotes and operators are never matched on it. */
 const KEYISH = /(?:key|token|secret|passw(?:or)?d|pass|pwd|credential|auth(?!or(?!iz))|cookie)/;
 /** A key that names a PROGRAM to run (`GIT_ASKPASS`, `credential.helper`, `KEY_HOOK`): its value is code, never a secret: shown, never masked (round 5, A1 d). */
-const EXEC_KEY = /(?:askpass|helper|command|cmd|exec|editor|pager|hook)/;
+const EXEC_KEY = /(?:askpass|helper|command|cmd|exec|editor|pager|hook|process|program|script|shell)/;
 const keyish = (name: string): boolean => { const n = norm(name); return KEYISH.test(n) && !EXEC_KEY.test(n); };
 
 /**
@@ -211,6 +211,7 @@ const CODE_FLAGS: ReadonlySet<string> = new Set(["-c", "-e", "-lc", "-ic", "-ec"
 /** Does this simple command hand code to something? Then none of its words is masked. */
 export function carriesCode(src: string, c: Simple): boolean {
   if (CODE_COMMANDS.has(commandOf(src, c).name)) return true;
+  if (commandOf(src, c).name !== "sshpass" && c.args.some(w => CODE_COMMANDS.has(baseOf(src.slice(w.start, w.end))))) return true; // `timeout 10 ssh host ...`: a wrapper we do not know hides the program
   return c.args.some(w => {
     const raw = src.slice(w.start, w.end).replace(/^["']|["']$/g, "");
     return CODE_FLAGS.has(raw) || raw.startsWith("--command=") || raw.startsWith("--exec=");

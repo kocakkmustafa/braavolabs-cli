@@ -317,7 +317,7 @@ const samePath = (a: string, b: string): boolean => {
   return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
 };
 
-interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; abnormal?: boolean; exit?: number }
+interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number }
 
 /** Tools known to only READ: everything else that finishes after a test started makes its result stale. */
 const READ_ONLY_KINDS = new Set(["read", "search"]);
@@ -374,6 +374,7 @@ export class TurnLog {
       const runner = found?.runner ?? null;
       const proof = !!found && !found.trailing;
       if (runner) call.runner = true;
+      if (runner && proof) call.pure = true; // a test and nothing else: only such a call is exempt from making a result stale
       const exit = exitCodeOf(update);
       if (exit !== null) call.exit = exit;
       if (abnormalOf(update)) call.abnormal = true;
@@ -440,7 +441,7 @@ export class TurnLog {
     // A runner call is a test itself. A tool that only started after the test ended and has not finished (an edit waiting for approval) has changed nothing yet.
     let stale = this.overflow;
     if (last) for (const c of this.calls.values()) {
-      if (c.runner || READ_ONLY_KINDS.has(c.kind) || c.start === last.start) continue;
+      if (c.pure || READ_ONLY_KINDS.has(c.kind) || c.start === last.start) continue;
       if (c.end !== undefined ? c.end > last.start : c.start < last.end) { stale = true; break; }
     }
     return {

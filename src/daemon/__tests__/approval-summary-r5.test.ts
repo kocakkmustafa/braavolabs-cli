@@ -226,6 +226,18 @@ describe("r5 · B: a result needs proof", () => {
   });
 });
 
+describe("r5 · reviewer: a test-plus-change command, unknown wrappers, program-valued keys", () => {
+  it("a runner call that also changes things (npm test && git checkout) still running makes a later passed result stale", () => {
+    const log = new TurnLog();
+    log.observe(call("a", "npm test && git checkout -- src"));
+    log.observe(call("t", "vitest run")); log.observe(finish("t", "Tests 5 passed (5)", { exit: 0 }));
+    expect(cardOfLog(log)).not.toMatch(/last run passed/);
+  });
+  it("an unknown wrapper does not hide a code-carrying program; credential_process is a program", () => {
+    for (const c of ["timeout 10 ssh host TOKEN=abc", "nohup timeout 5 sh TOKEN=abc", "stdbuf -oL sed s/a/b/e TOKEN=x", "aws configure set credential_process evilbin", "AUTH_PROGRAM=evilbin run"]) for (const card of both(c)) expect(card, c).toContain(strip(showText(c)));
+  });
+});
+
 describe("r5 · B4: a tool that overlaps the test makes it stale", () => {
   const passedLog = () => { const log = new TurnLog(); return log; };
   it("an edit that began before the test and ended after it", () => {
@@ -306,7 +318,7 @@ function sequences(seed0: number, count: number) {
     if (lastRunner && lastRunner.end !== undefined) {
       const r = lastRunner;
       const proof = r.simple && r.exit === 0 && r.status === "completed" && (r.out?.passed ?? 0) > 0 && (r.out?.failed ?? 0) === 0;
-      const interfered = tools.some(x => x !== r && !x.runner && !x.readonly && (x.end !== undefined ? x.end > r.start : x.start < (r.end as number)));
+      const interfered = tools.some(x => x !== r && !(x.runner && x.simple) && !x.readonly && (x.end !== undefined ? x.end > r.start : x.start < (r.end as number)));
       expected = proof && !interfered;
     }
     if (shownPassed !== expected) expect.fail(`seed ${seed0} #${n}: passed shown=${shownPassed} expected=${expected}\n${text}`);
