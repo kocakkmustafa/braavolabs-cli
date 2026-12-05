@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -95,6 +96,23 @@ describe("web routine", () => {
     const again = await runRoutine(s.store, s.rt.id, deps);
     expect(again.outcome).toBe("changed");
     expect(readFileSync(s.findings, "utf8")).toContain("$39");
+    expect(s.notes).toHaveLength(1);
+  }, 20_000);
+
+  it("negative (Codex P2 r6): one page with an unreadable state.json is a failed page — the other page's change is still summarised and notified", async () => {
+    const urls = ["https://rival.example/a", "https://rival.example/b"];
+    const s = setup({ type: "web", urls, notify: ["price", "plans", "promo"] });
+    const price: Record<string, string> = { "https://rival.example/a": "$49", "https://rival.example/b": "$19" };
+    const fetchImpl = vi.fn(async (u: string) => (String(u).startsWith("https://rival.example") ? page(price[String(u)]) : sse("- Page A dropped from $49 to $39.")));
+    const deps: RunnerDeps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, runs: s.runs, notify: (a, b) => s.notes.push([a, b]), monitorRoot: join(s.root, "monitor"), memoryRoot: join(s.root, "mem") };
+    await runRoutine(s.store, s.rt.id, deps);                                   // baseline for both pages
+    const pid = (url: string) => `p-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`;
+    const dir = join(deps.monitorRoot!, s.rt.id.replace(/[^A-Za-z0-9_-]/g, ""));
+    writeFileSync(join(dir, pid(urls[1]), "state.json"), "{ torn");              // page B's state is unreadable
+    price["https://rival.example/a"] = "$39";                                    // page A really changes
+    const r = await runRoutine(s.store, s.rt.id, deps);
+    expect(r.outcome).toBe("changed");
+    expect(r.note).toContain("1 failed");
     expect(s.notes).toHaveLength(1);
   }, 20_000);
 
