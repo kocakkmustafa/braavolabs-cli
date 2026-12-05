@@ -66,7 +66,7 @@ describe("maskCommand", () => {
 describe("TurnLog", () => {
   it("this request: every diff block of the permission request, from the raw text", () => {
     const log = new TurnLog();
-    const s = log.summaryFor({ kind: "edit", toolCallId: "t1", title: "Edit", content: [diff("src/a.ts", "a\nb\n", "a\nB\nc\n"), diff("src/new.ts", null, "x\n")] });
+    const s = log.summaryFor({ kind: "edit", toolCallId: "t1", title: "Edit", locations: [{ path: "src/a.ts" }, { path: "src/new.ts" }], content: [diff("src/a.ts", "a\nb\n", "a\nB\nc\n"), diff("src/new.ts", null, "x\n")] });
     expect(s.request).toEqual({ kind: "files", files: [{ path: "src/a.ts", added: 2, removed: 1, created: false }, { path: "src/new.ts", added: 1, removed: 0, created: true }], more: 0 });
   });
   it("an edit request with no diff says there is no preview (never an invented number)", () => {
@@ -402,7 +402,7 @@ describe("review fixes (#47 round 2: ORTA 1-4)", () => {
 describe("renderApprovalSummary", () => {
   it("one short fixed-shape text with counts and paths, marked as the agent's own report", () => {
     const text = renderApprovalSummary(baseSummary());
-    expect(text).toContain("src/a.ts (+12 −3)");
+    expect(text).toContain("\"src/a.ts\" (+12 −3)");
     expect(text).toContain("files changed: 2 (+30 −8)");
     expect(text).toContain("vitest");
     expect(text).toContain("2 failed, 41 passed");
@@ -411,7 +411,7 @@ describe("renderApprovalSummary", () => {
     expect(text.length).toBeLessThanOrEqual(500);
   });
   it("new file, command, no preview, no tests, no applied edits", () => {
-    expect(renderApprovalSummary(baseSummary({ request: { kind: "files", files: [{ path: "n.ts", added: 4, removed: 0, created: true }], more: 0 } }))).toMatch(/n\.ts \(new file/);
+    expect(renderApprovalSummary(baseSummary({ request: { kind: "files", files: [{ path: "n.ts", added: 4, removed: 0, created: true }], more: 0 } }))).toMatch(/"n\.ts" \(new file/);
     expect(renderApprovalSummary(baseSummary({ request: { kind: "command", command: "pnpm test" } }))).toContain("pnpm test");
     expect(renderApprovalSummary(baseSummary({ request: { kind: "no-preview" } }))).toMatch(/no preview/i);
     const bare = renderApprovalSummary(baseSummary({ request: null, applied: { files: 0, added: 0, removed: 0, paths: [], more: 0 }, test: { state: "none" } }));

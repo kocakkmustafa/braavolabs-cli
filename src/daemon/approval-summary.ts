@@ -34,7 +34,7 @@ export const SUMMARY_CHARS = 500;
 const lines = (s: string): string[] => (s === "" ? [] : s.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n"));
 
 /** Control, ANSI-escape and bidi-override characters shown as visible `\uXXXX` text: a path or command cannot repaint or reverse the card. */
-const visible = (text: string): string => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const visible = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 /**
  * Added/removed line counts between two texts, from the RAW text (an event keeps only 8000 characters, so a count
@@ -66,6 +66,12 @@ export function diffCounts(oldText: string | null, newText: string): { added: nu
 const PM = new Set(["npm", "pnpm", "yarn", "bun"]);
 const DIRECT = new Map([["vitest", "vitest"], ["jest", "jest"], ["pytest", "pytest"], ["py.test", "pytest"], ["mocha", "mocha"], ["rspec", "rspec"], ["phpunit", "phpunit"]]);
 const baseName = (token: string): string => token.slice(token.lastIndexOf("/") + 1);
+/** A runner is a bare name or one under `node_modules/.bin/`: `/tmp/x/vitest` or `./evil/jest` is some other program (BRA-236 review ORTA-2). */
+const trustedRunnerPath = (token: string): boolean => !token.includes("/") || /(^|\/)(?:node_modules\/\.bin|vendor\/bin)\/[^/]+$/.test(token);
+/** Flags that print help, a version or a list instead of running the tests. */
+const NOT_A_RUN = /^(?:-h|--help|-v|-V|--version|--collect-only|--co|--listTests|--list-tests|--list|-list|--no-run|--showConfig)$/;
+/** After the runner only these may follow (output filters): anything else could print a count of its own. */
+const FILTERS = new Set(["tail", "head", "tee", "cat"]);
 
 /** One command segment (no `&&`/`;`/`|`): the runner it STARTS, after env assignments and the usual launchers; null when it starts anything else. */
 function segmentRunner(segment: string): string | null {
@@ -88,8 +94,9 @@ function segmentRunner(segment: string): string | null {
   }
   if (!tok.length) return null;
   const program = baseName(tok[0]);
+  if (tok.slice(1).some(x => NOT_A_RUN.test(x))) return null;
   const direct = DIRECT.get(program);
-  if (direct) return direct;
+  if (direct) return trustedRunnerPath(tok[0]) ? direct : null;
   if (program === "cargo") return tok[1] === "test" || tok[1] === "nextest" ? "cargo" : null;
   if (program === "go") return tok[1] === "test" ? "go" : null;
   if (program === "dotnet") return tok[1] === "test" ? "dotnet" : null;
@@ -103,9 +110,11 @@ function segmentRunner(segment: string): string | null {
  * command, a config file, `pnpm add -D vitest` or `echo 'go test later'` are not test runs). Names only, never the command.
  */
 export function detectRunner(command: string): string | null {
-  for (const segment of command.slice(0, MAX_COMMAND_INPUT).split(/&&|\|\||[;|\n]/)) {
-    const runner = segmentRunner(segment);
-    if (runner) return runner;
+  const segments = command.slice(0, MAX_COMMAND_INPUT).split(/&&|\|\||[;|\n]/).map(x => x.trim()).filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    const runner = segmentRunner(segments[i]);
+    // Everything after the runner must be an output filter: `vitest --version; echo '120 passed'` is not a test run.
+    if (runner) return segments.slice(i + 1).every(x => FILTERS.has(baseName(x.split(/\s+/)[0]))) ? runner : null;
   }
   return null;
 }
@@ -134,10 +143,16 @@ const SECRET_RULES: Array<[RegExp, string]> = [
   [/(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\s/@"']+@/gi, `$1${MASK}@`], // https://user:password@host, https://token@host
   [/(authorization["']?\s*[:=]\s*["']?)(?:(?:basic|bearer|token|digest|negotiate|apikey)\s+)?[^\s"']+/gi, `$1${MASK}`],
   [/((?:^|[\s"'])[a-z0-9_-]{0,40}(?:api-?key|token|secret|passw(?:or)?d|auth)[a-z0-9_-]{0,40}["']?\s*:\s*["']?)[^\s"']+/gi, `$1${MASK}`], // header: value
-  [/\b([A-Za-z0-9_]{0,40}(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|AUTH)[A-Za-z0-9_]{0,40})=("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1=${MASK}`], // NAME=value
-  [/(--?(?:password|passwd|pass|pwd|token|secret|api-?key|access-?token|auth)\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`], // --password value
-  [/(\s-p)(?=[^\s-])[^\s"']+/g, `$1${MASK}`], // mysql -pSecret
-  [/(\s-u\s*|\s--user[=\s]+)[^\s:"']+:[^\s"']+/g, `$1${MASK}`], // curl -u user:pass
+  [/\b([A-Za-z0-9_]{0,40}(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|AUTH)[A-Za-z0-9_]{0,40})[ \t]{0,3}=[ \t]{0,3}("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1=${MASK}`], // NAME=value, NAME = value
+  [/(--?(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?token|auth)\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`], // --password value
+  [/(\s-p)(?=[^\s-])(?:"[^"]*"|'[^']*'|[^\s"']+)/g, `$1${MASK}`], // mysql -pSecret, -p'a secret'
+  // `-p abc` / `-a abc` as a separate argument: only after tools where it IS the password (`mkdir -p dir`, `cp -p` stay readable).
+  [/(\b(?:docker\s+login|mysql\w{0,10}|mariadb|sshpass|redis-cli|mongosh?|psql)\b[^|;&\n]{0,200}?\s-[pa]\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`],
+  // `npm config set //r/:_authToken abc`, `aws configure set aws_secret_access_key abc`: the value follows the name after a space.
+  [/(\bset\s+[^\s"']{0,80}(?:token|secret|passw(?:or)?d|passphrase|key|auth)[^\s"']{0,40}\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`],
+  [/((?:set-)?cookie["']?\s*:\s*)[^"'\n]{1,500}/gi, `$1${MASK}`], // Cookie: a=b; c=d
+  [/(\b(?:curl|wget|http|https|xh)\b[^|;&\n]{0,300}?\s(?:-b|--cookie|--load-cookies)(?:\s+|=))("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`],
+  [/(\s-u\s*|\s--user[=\s]+)[^\s:"']*:[^\s"']+/g, `$1${MASK}`], // curl -u user:pass
   [/\b(?:[rsp]k_(?:live|test)_[A-Za-z0-9]{6,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g, MASK], // well-known key shapes
 ];
 
@@ -148,7 +163,7 @@ const SECRET_RULES: Array<[RegExp, string]> = [
  * "as reported by the agent" and the full command stays on the computer.
  */
 export function maskCommand(command: string): string {
-  let text = command.slice(0, MAX_COMMAND_INPUT);
+  let text = command.slice(0, MAX_COMMAND_INPUT).normalize("NFKC"); // full-width `ＰＡＳＳＷＯＲＤ` folds to ASCII before the rules
   for (const [pattern, replacement] of SECRET_RULES) text = text.replace(pattern, replacement);
   text = visible(redact(text).replace(/[\t\n\r\v\f]+/g, " ").replace(/ {2,}/g, " ").trim());
   return text.length > COMMAND_CHARS ? `${text.slice(0, COMMAND_CHARS)}…` : text;
@@ -253,8 +268,10 @@ export class TurnLog {
       const kind = str(toolCall?.kind, 40);
       const command = commandOf(toolCall?.rawInput);
       const named: string[] = (Array.isArray(toolCall?.locations) ? toolCall.locations : []).map((l: any) => str(l?.path, 500)).filter(Boolean);
-      const files = diffsOf(toolCall?.content).map(f => (named.length > 0 && !named.some(p => samePath(p, f.path)) ? { ...f, unmatched: true as const } : f));
+      // A diff path the request does not name (or a request that names no path at all) is marked: the card warns.
+      const files = diffsOf(toolCall?.content).map(f => (!named.some(p => samePath(p, f.path)) ? { ...f, unmatched: true as const } : f));
       if (kind === "execute") request = command ? { kind: "command", command: maskCommand(command) } : { kind: "no-preview" }; // a diff on a command is not what runs
+      else if (kind === "read" || kind === "fetch" || kind === "search") request = null; // one-tap kinds: a diff on them is not an edit, never shown as one
       else if (files.length) request = { kind: "files", files: files.slice(0, MAX_FILES), more: Math.max(0, files.length - MAX_FILES) };
       else if (kind === "edit" || kind === "delete" || kind === "move") request = { kind: "no-preview" };
     } catch { request = null; }
@@ -275,7 +292,7 @@ export class TurnLog {
  * Long paths keep their tail (the file name matters most) and stay under 32 characters of path characters in a row:
  * the relay masks any longer run as a secret token, which would blank the very file name this line is for.
  */
-const shortPath = (p: string): string => { const v = visible(p); return v.length > 31 ? `…${v.slice(-30)}` : v; };
+const shortPath = (p: string): string => { const v = visible(p); return `"${v.length > 31 ? `…${v.slice(-30)}` : v}"`; };
 const MAX_CARD_FILES = 3;
 
 /** The fixed-shape card text, in the daemon's language, at most 500 characters; the "as reported by the agent" label is never cut. */

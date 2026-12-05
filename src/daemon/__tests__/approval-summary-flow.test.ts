@@ -110,7 +110,7 @@ describe("approval summary, end to end (BRA-236 phase 1)", () => {
     // a harmless kind reaches the phone as a card (fetch names no path) …
     void center.ask(agent, null, { id: "c1", title: "GET https://example.com", tool: "fetch", paths: [], summary });
     expect(bridge.requests[0].text).toContain("Codex asks to use fetch");
-    expect(bridge.requests[0].text).toContain("src/a.ts (+12 −3)");
+    expect(bridge.requests[0].text).toContain("\"src/a.ts\" (+12 −3)");
     expect(bridge.requests[0].text).toContain("As reported by the agent.");
     expect(bridge.requests[0].text.length).toBeLessThan(1_200);
     // … an edit is "approve on your computer": that audit line carries it too
