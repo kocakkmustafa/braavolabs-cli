@@ -321,5 +321,13 @@ describe("CLI employees over the loopback API", () => {
     expect((await call("POST", `/v1/approvals/${pending.id.slice(0, 11)}`, { decision: "allow" })).body.approval).toMatchObject({ id: pending.id, status: "allowed" }); // the short reference the phone shows
     expect(await waiting).toEqual({ decision: "allow", by: "user" });
     expect((await call("POST", `/v1/approvals/${pending.id}`, { decision: "reject" })).status).toBe(409);
+    // BRA-236: the list shows the summary as an object (additive field); a row without one shows null
+    expect(pending.summary).toBeNull();
+    const summary = { request: { kind: "no-preview" }, applied: { files: 0, added: 0, removed: 0, paths: [], more: 0 }, test: { state: "none" } };
+    const second = approvals.ask(store.getAgent(hired.body.agent.id)!, task.id, { id: "t10", title: "Edit a.ts", tool: "edit", paths: ["a.ts"], summary: summary as never });
+    const withSummary = (await call("GET", `/v1/companies/${co.id}/approvals?status=pending`)).body.approvals.find((a: any) => a.title === "Edit a.ts");
+    expect(withSummary.summary).toEqual(summary);
+    approvals.cancelAll(task.id);
+    expect(await second).toEqual({ decision: "reject", by: "stop" });
   });
 });

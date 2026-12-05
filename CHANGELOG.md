@@ -7,6 +7,14 @@ development history remains grouped by date.
 
 ## Unreleased
 
+### Added
+- The approval card for a CLI employee now says how big the change is and how the tests stand (BRA-236, phase 1):
+  the files and the number of added/removed lines of the request, what the agent has already changed this turn, and the
+  last test run it reported (`failed`/`passed`, runner name, counts; "not run since the last change"). Counts and paths
+  only: no file content, diff text or test output. It is the agent's own report and the card says so; the approval
+  itself is bound to the same action as before. Shown on the phone card, in the "approve on your computer" line and
+  in `GET /v1/companies/:id/approvals` (new `summary` field). Needs no new phone app version.
+
 ### Security
 - Memory notes now record who wrote them (BRA-262, default reject). A CLI employee's
   `edits` policy is lowered to asking while the notes it starts with (company,

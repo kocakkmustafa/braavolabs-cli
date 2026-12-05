@@ -39,6 +39,12 @@ const PROVIDERS = new Set(["ANTHROPIC", "OPENAI", "GOOGLE", "MISTRAL", "GROQ", "
 const EFFORTS = new Set(["none", "low", "medium", "high", "max"]);
 
 /** An agent of the company by id or (case-insensitive) name. */
+/** The stored approval summary (BRA-236) as an object, or null for an older row / unreadable text. */
+function parseSummary(text: string | null): unknown {
+  if (!text) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
+
 function resolveAgent(store: DaemonStore, companyId: string, ref: string) {
   const agents = store.listAgents(companyId);
   return agents.find(a => a.id === ref) ?? agents.find(a => a.name.toLowerCase() === ref.trim().toLowerCase());
@@ -449,7 +455,7 @@ export class Daemon {
         }
         case "GET /companies/:id/approvals": {
           const status = url.searchParams.get("status") ?? undefined;
-          return this.json(res, 200, { approvals: store.listApprovals(id, status).map(a => ({ ...a, paths: JSON.parse(a.paths) })) });
+          return this.json(res, 200, { approvals: store.listApprovals(id, status).map(a => ({ ...a, paths: JSON.parse(a.paths), summary: parseSummary(a.summary) })) });
         }
         case "POST /approvals/:id": {
           if (!this.o.approvals) throw new HttpError(404, "approvals are not enabled on this daemon");

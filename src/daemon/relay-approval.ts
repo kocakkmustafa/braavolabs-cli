@@ -1,5 +1,6 @@
 import { t } from "../forge/locale";
 import { insideFolder } from "./acp";
+import { renderApprovalSummary } from "./approval-summary";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
 /**
@@ -83,13 +84,16 @@ export class RelayApprovals {
     const klass = remoteClass(info);
     this.mirrored.set(info.id, { sessionId, info, local: !klass.remote });
     const what = `${info.title}${info.paths.length ? ` · ${info.paths.join(", ")}` : ""}`.slice(0, 600);
+    // BRA-236: the agent's own report of the change and the tests (counts and paths), one short line; none → the old text exactly.
+    let extra = "";
+    try { if (info.summary) extra = ` ${renderApprovalSummary(info.summary)}`; } catch { extra = ""; }
     if (!klass.remote) {
       // No card with an Allow button that can only fail: the phone is told where to approve it.
-      this.audit(t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)));
+      this.audit(t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)) + extra);
       return;
     }
     const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
-    void this.bridge.emitApprovalRequest(info.id, info.tool, t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes))
+    void this.bridge.emitApprovalRequest(info.id, info.tool, t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes) + extra)
       .catch(() => { /* best-effort mirror */ });
   }
 
