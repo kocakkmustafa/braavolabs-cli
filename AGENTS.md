@@ -18,6 +18,6 @@ Bu dosya Codex ve diğer kod ajanları içindir. Kısa tutulur; ayrıntı `CLAUD
 - Bitirmeden: analiz ve test temiz olmalı; çıktının son 5 satırını rapora koy.
 
 ## Dokunulmaz
-- Sürüm numarası (`package.json`, `CHANGELOG.md`), imzalama ve npm yayın yapılandırması (`prepublishOnly`) — yalnız açık talimatla; `npm publish` kurucu kapısıdır.
+- Sürüm numarası (`package.json`, `CHANGELOG.md`), imzalama ve npm yayın yapılandırması (`prepublishOnly`) — yalnız açık talimatla (görev emri); `npm publish` da böyledir.
 - Kullanıcı yapılandırması `~/.braavo` ve sır dosyaları (`.env*`, anahtarlar, `~/.secrets`).
 - Burun Farkı ve Iron Bank.
