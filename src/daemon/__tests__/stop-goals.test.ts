@@ -107,6 +107,7 @@ describe("goals", () => {
     expect(titles).toEqual(["Draft the page"]);
     expect(JSON.parse(store.getGoal(goal.id)!.ledger!).progress).toHaveLength(1);   // the finished step is in the ledger
     store.clearStopped();
+    fetchImpl.mockResolvedValueOnce(sse(verdict(false, "continue")));         // the check of step 1, asked again on resume: go on
     fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));   // fresh body per call
     const runB = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "published" }); return { outcome: "done" }; });
     const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
