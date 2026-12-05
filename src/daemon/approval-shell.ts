@@ -187,7 +187,35 @@ export type Edit = [number, number, string];
 const norm = (s: string): string => s.normalize("NFKC").toLowerCase();
 /** Key words are matched on a normalised copy of an already delimited word; quotes and operators are never matched on it. */
 const KEYISH = /(?:key|token|secret|passw(?:or)?d|pass|pwd|credential|auth(?!or(?!iz))|cookie)/;
-const keyish = (name: string): boolean => KEYISH.test(norm(name));
+/** A key that names a PROGRAM to run (`GIT_ASKPASS`, `credential.helper`, `KEY_HOOK`): its value is code, never a secret: shown, never masked (round 5, A1 d). */
+const EXEC_KEY = /(?:askpass|helper|command|cmd|exec|editor|pager|hook)/;
+const keyish = (name: string): boolean => { const n = norm(name); return KEYISH.test(n) && !EXEC_KEY.test(n); };
+
+/**
+ * Round 5, A1: a value is masked ONLY when it is certainly harmless to hide: one plain word (once its quotes are taken off) of
+ * `A-Z a-z 0-9 _ . + / = : @ % ~ -`, that does not start with `-` (an option) and is not a path (`/`, `./`, `../`, `~`). Anything else is shown as it is:
+ * showing a secret is better than hiding what runs.
+ */
+const PLAIN_VALUE = /^[A-Za-z0-9_.+/=:@%~-]+$/;
+export function maskable(text: string): boolean {
+  const bare = text.replace(/["']/g, "");
+  return PLAIN_VALUE.test(bare) && !bare.startsWith("-") && !/^(?:\/|\.\/|\.\.\/|~)/.test(bare);
+}
+
+/**
+ * Round 5, A2: programs that run their arguments as CODE (a shell, a remote shell, a container exec, `xargs`, `watch`, `awk`, `sed` ...). One list.
+ * `find` (-exec), `git` (-c) and the interpreters (-c / -e) are caught by the flag test below, not by name.
+ */
+export const CODE_COMMANDS: ReadonlySet<string> = new Set(["eval", "sh", "bash", "zsh", "dash", "ksh", "fish", "su", "ssh", "xargs", "watch", "docker", "podman", "kubectl", "nsenter", "chroot", "awk", "sed"]);
+const CODE_FLAGS: ReadonlySet<string> = new Set(["-c", "-e", "-lc", "-ic", "-ec", "-xc", "-cl", "--command", "--exec", "-exec", "-execdir", "-ok", "-okdir"]);
+/** Does this simple command hand code to something? Then none of its words is masked. */
+export function carriesCode(src: string, c: Simple): boolean {
+  if (CODE_COMMANDS.has(commandOf(src, c).name)) return true;
+  return c.args.some(w => {
+    const raw = src.slice(w.start, w.end).replace(/^["']|["']$/g, "");
+    return CODE_FLAGS.has(raw) || raw.startsWith("--command=") || raw.startsWith("--exec=");
+  });
+}
 const PLAIN_NAME = /^[^\s"'$`\\]+$/;
 const FLAG_NEXT = /^--?(?:(?:client|oauth|bearer|bot|app|admin|root|db|user|private|session|refresh|id)-)?(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?token|auth)$/;
 const SCHEMES = new Set(["basic", "bearer", "token", "digest", "negotiate", "apikey"]);
@@ -199,11 +227,13 @@ const USERINFO = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)([^\s/@"'$`;&|<>()]+)@/gi;
 
 /** The mask edits for secrets: every edit lies inside ONE word that has no substitution and is not a command name. */
 export function secretEdits(src: string, cmds: Simple[]): Edit[] {
-  const edits: Edit[] = [];
+  const out: Edit[] = [];
+  let edits: Edit[] = [];
   const text = (w: Word): string => src.slice(w.start, w.end);
   const maskWhole = (w: Word | undefined): void => { if (w && !w.hasSubst && !w.isCommandName) edits.push([w.start, w.end, MASK]); };
   const maskFrom = (w: Word, offset: number): void => { if (w.start + offset < w.end) edits.push([w.start + offset, w.end, MASK]); };
   for (const c of cmds) {
+    edits = [];
     const a = c.args;
     const { index: ci, name } = commandOf(src, c);
     const passTool = PASSWORD_TOOLS.test(name) || (name === "docker" && ci >= 0 && ci + 1 < a.length && text(a[ci + 1]) === "login");
@@ -219,9 +249,15 @@ export function secretEdits(src: string, cmds: Simple[]): Edit[] {
       }
       const header = /^(["']?)([A-Za-z0-9_-]{1,40}):[ \t]*/.exec(raw); // Cookie: x, 'Authorization: Bearer x', Cookie:x
       if (header && keyish(header[2])) {
-        const valueStart = w.start + header[0].length;
+        let valueStart = w.start + header[0].length;
         const valueEnd = header[1] && raw.length > header[0].length && raw.endsWith(header[1]) ? w.end - 1 : w.end;
-        if (valueStart < valueEnd) edits.push([valueStart, valueEnd, MASK]);
+        const scheme = /^([A-Za-z]+)[ \t]+/.exec(src.slice(valueStart, valueEnd)); // `Bearer x`: the scheme stays visible, the credential is the one plain word after it
+        if (scheme && SCHEMES.has(norm(scheme[1]))) valueStart += scheme[0].length;
+        if (valueStart < valueEnd) {
+          const value = src.slice(valueStart, valueEnd);
+          if (maskable(value)) edits.push([valueStart, valueEnd, MASK]);
+          else for (const m of value.matchAll(/([A-Za-z0-9_.-]+)=([A-Za-z0-9_.+/=:@%~-]+)/g)) edits.push([valueStart + (m.index ?? 0) + m[1].length + 1, valueStart + (m.index ?? 0) + m[0].length, MASK]); // Cookie: a=1; b=2
+        }
         else { const next = a[k + 1]; if (next && SCHEMES.has(norm(text(next)))) maskWhole(a[k + 2]); else maskWhole(next); }
       }
       if (FLAG_NEXT.test(norm(raw))) maskWhole(a[k + 1]); // --token VALUE: the ONE word after it
@@ -237,11 +273,15 @@ export function secretEdits(src: string, cmds: Simple[]): Edit[] {
         else if (raw.startsWith("--user=")) maskFrom(w, 7);
       }
       if (raw === "set" && k + 2 < a.length && !a[k + 1].hasSubst && keyish(text(a[k + 1]))) maskWhole(a[k + 2]); // npm config set _authToken X
+      for (const m of raw.matchAll(/[?&]([A-Za-z0-9_.-]{1,40})=([^&#"'\s$`\\;]+)/g)) { // an address query: ?token=VALUE&x=1 (round 5, A6): only the value is masked
+        if (keyish(m[1])) edits.push([w.start + (m.index ?? 0) + 1 + m[1].length + 1, w.start + (m.index ?? 0) + m[0].length, MASK]);
+      }
       for (const m of raw.matchAll(USERINFO)) edits.push([w.start + (m.index ?? 0) + m[1].length, w.start + (m.index ?? 0) + m[1].length + m[2].length, MASK]);
       for (const m of raw.matchAll(SHAPES)) edits.push([w.start + (m.index ?? 0), w.start + (m.index ?? 0) + m[0].length, MASK]);
     }
+    if (!carriesCode(src, c)) for (const e of edits) if (maskable(src.slice(e[0], e[1]))) out.push(e);
   }
-  return edits;
+  return out;
 }
 
 /** Overlapping edits become one (the first one's text); the result is applied on the original, left to right. */

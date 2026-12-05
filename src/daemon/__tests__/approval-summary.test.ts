@@ -11,6 +11,8 @@ const editCall = (id: string, path: string, oldText: string | null, newText: str
   ({ sessionUpdate: "tool_call", toolCallId: id, title: `Edit ${path}`, kind: "edit", status: "pending", content: [diff(path, oldText, newText)] });
 const done = (id: string, text?: string, status = "completed") =>
   ({ sessionUpdate: "tool_call_update", toolCallId: id, status, ...(text ? { content: [{ type: "content", content: { type: "text", text } }] } : {}) });
+/** A finished tool that reports exit code 0: the only proof a test passed (round 5, B2). */
+const doneOk = (id: string, text: string, exit = 0) => ({ ...done(id, text), rawOutput: { exit_code: exit } });
 const testCall = (id: string, command: string) => ({ sessionUpdate: "tool_call", toolCallId: id, title: `Run ${command}`, kind: "execute", status: "pending", rawInput: { command } });
 
 describe("diffCounts", () => {
@@ -118,7 +120,7 @@ describe("TurnLog", () => {
     log.observe(testCall("t1", "pnpm vitest run")); log.observe(done("t1", "Tests  2 failed | 41 passed (43)"));
     const s = log.summaryFor({ kind: "read", toolCallId: "x", title: "r" });
     expect(s.test).toMatchObject({ state: "ran", run: { status: "failed", runner: "vitest", passed: 41, failed: 2 }, stale: false });
-    log.observe(testCall("t2", "pnpm vitest run")); log.observe(done("t2", "Tests  43 passed (43)\nSECRET-OUTPUT-LINE"));
+    log.observe(testCall("t2", "pnpm vitest run")); log.observe(doneOk("t2", "Tests  43 passed (43)\nSECRET-OUTPUT-LINE"));
     const s2 = log.summaryFor({ kind: "read", toolCallId: "x", title: "r" });
     expect(s2.test).toMatchObject({ state: "ran", run: { status: "passed", runner: "vitest", passed: 43, failed: 0 }, stale: false });
     expect(JSON.stringify(s2)).not.toContain("SECRET-OUTPUT-LINE");
@@ -200,7 +202,7 @@ describe("review fixes (#44)", () => {
 
   it("P1-2 a run with counts decides by the counts; a run with no counts is 'unknown' and the card says so", () => {
     const log = new TurnLog();
-    log.observe(testCall("t1", "pytest -q")); log.observe(done("t1", "4 passed in 0.1s"));
+    log.observe(testCall("t1", "pytest -q")); log.observe(doneOk("t1", "4 passed in 0.1s"));
     expect(log.summaryFor(readOnlyAsk).test).toMatchObject({ state: "ran", run: { status: "passed", runner: "pytest", passed: 4, failed: 0 }, stale: false });
     log.observe(testCall("t2", "pytest -q")); log.observe(done("t2", "collected 0 items"));
     const s = log.summaryFor(readOnlyAsk);
@@ -215,11 +217,11 @@ describe("review fixes (#44)", () => {
     ["URL token as user", j("git clone https://ghpass", "12345@github.com/o/r.git"), j("ghpass", "12345")],
     ["PGPASSWORD env", j("PGPASS", "WORD=", "Hunter2", "Hunter2", " psql -h db"), "Hunter2"],
     ["short API_KEY env", j("API_", "KEY=", "abc123", "def456", " npm test"), j("abc123", "def456")],
-    ["quoted secret env", j("DB_PASS", "WORD='p4ss word!' ./run.sh"), "p4ss"],
+    ["quoted secret env", j("DB_PASS", "WORD='p4ssw0rd' ./run.sh"), "p4ssw0rd"],
     ["Basic authorization", j("curl -H 'Author", "ization: Basic ", "dXNlcj", "pwYXNz", "' https://x.test"), j("dXNlcj", "pwYXNz")],
     ["token authorization", j("curl -H \"Author", "ization: tok", "en ", "abcd1234", "efgh", "\" https://x.test"), j("abcd1234", "efgh")],
     ["x-api-key header", j("curl -H 'X-Api-", "Key: ", "k3y-v4", "lue-9", "' https://x.test"), j("k3y-v4", "lue-9")],
-    ["mysql -p<password>", j("mysql -uroot -p", "S3cret", "Pass!", " -e 'select 1'"), j("S3cret", "Pass")],
+    ["mysql -p<password>", j("mysql -uroot -p", "S3cret", "Pass1", " db"), j("S3cret", "Pass")],
     ["curl -u user:pass", j("curl -u adm", "in:", "Sup3r", "S3cret", " https://x.test"), j("Sup3r", "S3cret")],
     ["--password flag", j("tool --pass", "word ", "hunter2", "value", " --other"), j("hunter2", "value")],
     ["--token=value flag", j("tool --tok", "en=", "tok3n", "value99"), j("tok3n", "value99")],
@@ -372,7 +374,7 @@ describe("review fixes (#47 round 2: ORTA 1-4)", () => {
   });
   it("ORTA-4: quoted -p, separate-argument -p / -a for known tools, --passphrase", () => {
     const pw = fakeSecret("S3", "cretXYZ");
-    for (const c of [`mysql -p'${pw} x'`, `mysql -u root -p ${pw}`, `docker login -u me -p ${pw}`, `sshpass -p ${pw} ssh host`, `redis-cli -a ${pw} ping`, `gpg --passphrase ${pw} -d f`, `gpg --passphrase=${pw} -d f`]) {
+    for (const c of [`mysql -p'${pw}'`, `mysql -u root -p ${pw}`, `sshpass -p ${pw} ssh host`, `redis-cli -a ${pw} ping`, `gpg --passphrase ${pw} -d f`, `gpg --passphrase=${pw} -d f`]) {
       expect(maskCommand(c), c).not.toContain(pw);
     }
   });
@@ -690,7 +692,7 @@ describe("round 4 · A: structure-keeping masking", () => {
   });
   it("regression ban: ordinary secrets are still masked", () => {
     const s = ["ab", "c123"].join("");
-    for (const c of [`tool --token ${s}`, `mysql -p ${s}`, `curl -H "Authorization: Bearer ${s}" x`, `curl -H 'Authorization: Bearer ${s}' x`, `echo Authorization: Bearer ${s}`, `curl -H "Cookie: a=${s}" x`, `echo Cookie: a=${s}`, `PASSWORD=${s} cmd`, `curl https://user:${s}@host.example/x`, `docker login -p ${s}`, `mysql -p${s} db`, `tool --password=${s}`, `curl -u me:${s} x`, `npm config set //r/:_authToken ${s}`, `tool ＰＡＳＳＷＯＲＤ=${s} x`]) {
+    for (const c of [`tool --token ${s}`, `mysql -p ${s}`, `curl -H "Authorization: Bearer ${s}" x`, `curl -H 'Authorization: Bearer ${s}' x`, `echo Authorization: Bearer ${s}`, `curl -H "Cookie: a=${s}" x`, `echo Cookie: a=${s}`, `PASSWORD=${s} cmd`, `curl https://user:${s}@host.example/x`, `mysql -p${s} db`, `tool --password=${s}`, `curl -u me:${s} x`, `npm config set //r/:_authToken ${s}`, `tool ＰＡＳＳＷＯＲＤ=${s} x`]) {
       expect(m(c).text, c).not.toContain(s);
     }
     expect(m(`tool --token ${s}`).text).toBe("tool --token «redacted»");
