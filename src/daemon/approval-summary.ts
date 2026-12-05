@@ -293,7 +293,7 @@ const samePath = (a: string, b: string): boolean => {
   return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
 };
 
-interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean }
+interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean; running?: boolean }
 
 /** Tools known to only READ: everything else that finishes after a test started makes its result stale. */
 const READ_ONLY_KINDS = new Set(["read", "search"]);
@@ -302,15 +302,18 @@ const READ_ONLY_KINDS = new Set(["read", "search"]);
  * Round 6, B1: did this call throw a job into the BACKGROUND (a lone `&` operator, not `&&`; `nohup`, `setsid`, `disown`; or a `run_in_background`-style field)?
  * The call itself returns "completed" at once, the job runs on. No end event of such a job is recognised, so it counts as running until the end of the turn.
  */
+const BACKGROUND_WORDS = /^(?:nohup|setsid|disown|tmux|screen|systemd-run|coproc|launchctl|daemonize)$/;
+const backgroundText = (command: string): boolean => /(?:^|[^&>|])&(?![&>])/.test(command) || /(?:^|[^A-Za-z0-9_-])(?:nohup|setsid|disown|tmux|screen|systemd-run|coproc|launchctl|daemonize)(?![A-Za-z0-9_-])/.test(command);
 const backgroundOf = (rawInput: any, command: string): boolean => {
   if (rawInput && typeof rawInput === "object" && (rawInput.run_in_background === true || rawInput.runInBackground === true || rawInput.background === true)) return true;
   if (!command) return false;
   const parsed = parseShell(command.slice(0, MAX_PARSE));
   if (parsed.ok) {
     if (parsed.toks.some(tok => tok.type === "op" && tok.text === "&")) return true;
-    return parsed.toks.some(tok => tok.type === "word" && /^(?:nohup|setsid|disown)$/.test(command.slice(tok.start, tok.end).replace(/^["']|["']$/g, "").replace(/^.*\//, "")));
+    if (parsed.toks.some(tok => tok.type === "word" && BACKGROUND_WORDS.test(command.slice(tok.start, tok.end).replace(/\\(.)/gs, "$1").replace(/["']/g, "").replace(/^.*\//, "")))) return true;
+    return backgroundText(command); // a lone `&` or a background word INSIDE a quoted string (`sh -c 'sleep 9 &'`)
   }
-  return /(?:^|[^&])&(?![&>])/.test(command) || /\b(?:nohup|setsid|disown)\b/.test(command); // unparsed: when in doubt, it is a background job
+  return backgroundText(command); // unparsed: when in doubt, it is a background job
 };
 
 /** The exit code a tool update reports (ACP agents differ in where they put it); null when it reports none. */
@@ -381,6 +384,7 @@ export class TurnLog {
         }
       }
       const status = typeof update.status === "string" ? update.status : "";
+      if (status !== "" && status !== "pending") call.running = true; // it has begun to run (a call that only waits for approval stays `pending`)
       if ((status !== "completed" && status !== "failed") || this.settled.has(id)) return;
       this.settled.add(id);
       call.end = ++this.tick;
@@ -435,7 +439,7 @@ export class TurnLog {
     let stale = this.overflow;
     if (last) for (const [id, c] of this.calls) {
       if (c.pure || READ_ONLY_KINDS.has(c.kind) || c.start === last.start) continue;
-      if (c.end === undefined && id === own) continue;
+      if (c.end === undefined && id === own && !c.running) continue; // the call this request is about, while it has not run yet
       if (c.end === undefined || c.end > last.start || (c.background && c.start < last.end)) { stale = true; break; }
     }
     return {
