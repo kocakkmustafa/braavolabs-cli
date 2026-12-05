@@ -258,6 +258,45 @@ describe("BRA-262: origin of a memory note decides whether the snapshot is trust
     expect(origins).toMatchObject({ "company.md": "user", "findings/market-analyst.md": "agent", "agents/content-social/notes.md": "agent" });
   });
 
+  it("O1: the origin row is written BEFORE untrusted text reaches the file, and a failing or interrupted origin write never leaves outside text trusted", () => {
+    const { memory, root, co, writer } = setup();
+    const path = "agents/content-social/core.md";
+    const file = join(root, co.id, ...path.split("/"));
+    memory.write(co.id, path, "typed by the user");
+    // (1) untrusted write: at the moment its origin is recorded the file must NOT hold the new text yet
+    const seen: string[] = [];
+    const real = (memory as unknown as { setOrigin(c: string, p: string, o: string): void }).setOrigin.bind(memory);
+    const spy = vi.spyOn(memory as unknown as { setOrigin(c: string, p: string, o: string): void }, "setOrigin").mockImplementation((c, p, o) => { seen.push(`${o}:${readFileSync(file, "utf8").trim()}`); real(c, p, o); });
+    memory.write(co.id, path, "outside text", "mcp", "mcp");
+    expect(seen[0]).toBe("mcp:typed by the user");
+    spy.mockRestore();
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+    // (2) the origin write fails: the outside text must not land in a note that is still marked as the user's
+    memory.write(co.id, path, "typed again by the user");
+    vi.spyOn(memory as unknown as { setOrigin(): void }, "setOrigin").mockImplementation(() => { throw new Error("database is locked"); });
+    expect(() => memory.write(co.id, path, "outside text 2", "mcp", "mcp")).toThrow(/locked/);
+    expect(() => memory.append(co.id, path, "outside line", "mcp", "mcp")).toThrow(/locked/);
+    expect(readFileSync(file, "utf8")).not.toContain("outside");
+    vi.restoreAllMocks();
+    // (3) a user write whose FINAL origin row fails (or the process dies between the two): the row says "unknown", never a stale "user"
+    memory.write(co.id, path, "user text v1");
+    let calls = 0;
+    const real2 = (memory as unknown as { setOrigin(c: string, p: string, o: string): void }).setOrigin.bind(memory);
+    vi.spyOn(memory as unknown as { setOrigin(c: string, p: string, o: string): void }, "setOrigin").mockImplementation((c, p, o) => { calls += 1; if (calls === 2) throw new Error("killed here"); real2(c, p, o); });
+    expect(() => memory.write(co.id, path, "user text v2", "user", "user")).toThrow(/killed/);
+    vi.restoreAllMocks();
+    expect(memory.originOf(co.id, path)).toBe("unknown");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+    // and the same for an append
+    memory.write(co.id, path, "user text v3");
+    calls = 0;
+    const real3 = (memory as unknown as { setOrigin(c: string, p: string, o: string): void }).setOrigin.bind(memory);
+    vi.spyOn(memory as unknown as { setOrigin(c: string, p: string, o: string): void }, "setOrigin").mockImplementation((c, p, o) => { calls += 1; if (calls === 2) throw new Error("killed here"); real3(c, p, o); });
+    expect(() => memory.append(co.id, path, "more", "user", "user")).toThrow(/killed/);
+    vi.restoreAllMocks();
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+  });
+
   it("the HTTP route records mcp for a tagged request, user otherwise, and a body origin can only lower trust", async () => {
     const { store, memory, co, writer } = setup();
     const token = "tok_test";
