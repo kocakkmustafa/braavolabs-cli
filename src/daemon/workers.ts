@@ -129,10 +129,15 @@ export class ApprovalCenter {
  */
 export const EDIT_TRUSTED_ORIGINS: ReadonlySet<string> = new Set(["manual", "chat"]);
 
-/** The policy a worker turn really runs with: `edits` is honoured only for a trusted origin, else lowered to `ask`. */
-export function effectivePolicy(origin: string | null | undefined, policy: string | null | undefined): ApprovalPolicy {
+/**
+ * The policy a worker turn really runs with: `edits` is honoured only for a trusted task origin, else lowered to `ask`.
+ * BRA-262: also lowered when the memory snapshot the run starts with holds a note that was not written by the user
+ * (`untrustedContext`): a task the user typed themselves is no longer "theirs" once the text it is read with came
+ * from MCP, a goal, the relay or a model.
+ */
+export function effectivePolicy(origin: string | null | undefined, policy: string | null | undefined, untrustedContext = false): ApprovalPolicy {
   const p = (policy === "edits" || policy === "readonly" || policy === "ask") ? policy : "ask";
-  return p === "edits" && !(typeof origin === "string" && EDIT_TRUSTED_ORIGINS.has(origin)) ? "ask" : p;
+  return p === "edits" && (untrustedContext || !(typeof origin === "string" && EDIT_TRUSTED_ORIGINS.has(origin))) ? "ask" : p;
 }
 
 export interface WorkerDeps extends RunnerDeps {
@@ -173,6 +178,16 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     const context = (await deps.context?.(agent, task))?.trim();
     if (context) prompt = `${context}\n\n---\n\nTask: ${prompt}`;
   } catch { /* context is optional */ }
+  // BRA-262: only a task that would auto-edit needs the check. If it cannot be made, the answer is "not trusted".
+  let policy = effectivePolicy(task.origin, agent.approval_policy);
+  if (policy === "edits" && deps.memory) {
+    let why: string | null = null;
+    try { const t = deps.memory.snapshotTrust(agent.id); if (!t.trusted) why = `memory notes not written by you: ${t.untrusted.join(", ")}`; } catch { why = "memory trust could not be checked"; }
+    if (why) {
+      policy = effectivePolicy(task.origin, agent.approval_policy, true);
+      store.activity({ companyId: task.company_id, actor: agent.id, verb: "edits-lowered", objectType: "task", objectId: task.id, summary: `${agent.name}: edits ask first (${why})`.slice(0, 200) });
+    }
+  }
   let message = "";
   const record = (e: WorkerEvent) => {
     // Message chunks are joined into one "message" event at the end; the rest are kept as they come.
@@ -183,7 +198,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   try {
     const result = await (deps.turn ?? runWorkerTurn)({
       command: adapter.command, args: adapter.args, authMethod: adapter.authMethod, cwd: agent.workdir, prompt, onEvent: record,
-      policy: effectivePolicy(task.origin, agent.approval_policy),
+      policy,
       ask: req => deps.approvals.ask(agent, task.id, req),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,

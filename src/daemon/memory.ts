@@ -72,7 +72,17 @@ export function scopeOf(path: string): Scope | null {
   return null;
 }
 
-export interface MemoryDoc { path: string; scope: Scope; bytes: number; updatedAt: string }
+/**
+ * Who wrote a note (BRA-262). Only the user, typing on their own computer, writes a note the agent may treat as
+ * theirs: an ALLOW-list, default-reject, like EDIT_TRUSTED_ORIGINS (BRA-247). Text that came through MCP, a goal,
+ * the relay, an agent's own output or any future origin is not trusted, and neither is a note with no recorded
+ * origin (written before this field existed: it cannot be told apart from an MCP write).
+ */
+export const TRUSTED_MEMORY_ORIGINS: ReadonlySet<string> = new Set(["user"]);
+/** What `list()` shows for a note with no recorded origin. */
+export const UNKNOWN_ORIGIN = "unknown";
+
+export interface MemoryDoc { path: string; scope: Scope; bytes: number; updatedAt: string; /** who wrote it last (see TRUSTED_MEMORY_ORIGINS) */ origin: string }
 export interface MemoryHit { path: string; scope: string; heading: string; snippet: string }
 
 export interface MemoryOptions {
@@ -106,25 +116,55 @@ export class CompanyMemory {
     return existsSync(full) ? readFileSync(full, "utf8") : null;
   }
 
-  /** Replace a note. Core notes stay small: they go into every conversation of the agent. */
-  write(companyId: string, path: string, content: string, author = "user"): MemoryDoc {
+  /** The recorded origin of a note, or null when none was recorded. */
+  originOf(companyId: string, path: string): string | null {
+    const row = this.store.db.prepare("SELECT origin FROM memory_origin WHERE company_id = ? AND path = ?").get(companyId, path) as { origin: string } | undefined;
+    return row?.origin ?? null;
+  }
+
+  private setOrigin(companyId: string, path: string, origin: string): void {
+    this.store.db.prepare(`INSERT INTO memory_origin(company_id, path, origin, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(company_id, path) DO UPDATE SET origin = excluded.origin, updated_at = excluded.updated_at`).run(companyId, path, origin, this.now());
+  }
+
+  /** Drop a note's recorded origin: it reads as "unknown" (not trusted) afterwards, like a note from before BRA-262. */
+  forgetOrigin(companyId: string, path: string): void {
+    this.store.db.prepare("DELETE FROM memory_origin WHERE company_id = ? AND path = ?").run(companyId, path);
+  }
+
+  private now(): string { return (this.opts.now ?? (() => new Date().toISOString()))(); }
+
+  /**
+   * Replace a note. Core notes stay small: they go into every conversation of the agent.
+   * `origin` says who is writing (default: the user); the note carries it from now on (BRA-262).
+   */
+  write(companyId: string, path: string, content: string, author = "user", origin = "user"): MemoryDoc {
     if (typeof content !== "string") throw new MemoryError(400, "content must be text");
     const max = path.endsWith("/core.md") ? CORE_MAX : NOTE_MAX;
     if (content.length > max) throw new MemoryError(413, `${path} is limited to ${max} characters`);
     const { full, scope } = this.file(companyId, path);
     mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
     writeFileSync(full, content.endsWith("\n") || !content ? content : `${content}\n`, { mode: 0o600 });
+    this.setOrigin(companyId, path, origin); // the whole text is replaced, so the writer is the only author left
     this.reindex(companyId);
     this.commit(`${author}: ${path}`);
     const st = statSync(full);
-    return { path, scope, bytes: st.size, updatedAt: st.mtime.toISOString() };
+    return { path, scope, bytes: st.size, updatedAt: st.mtime.toISOString(), origin };
   }
 
-  append(companyId: string, path: string, text: string, author = "user"): void {
+  /**
+   * Add to a note. Taint is sticky: the text already there stays, so a note that was not trusted (or whose origin is
+   * unknown) is not made trusted by a user's append; and an append from an untrusted origin makes a trusted note untrusted.
+   */
+  append(companyId: string, path: string, text: string, author = "user", origin = "user"): void {
     const { full } = this.file(companyId, path);
     mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
-    if (existsSync(full) && statSync(full).size + text.length > NOTE_MAX) throw new MemoryError(413, `${path} is full; trim it first`);
+    const existed = existsSync(full);
+    if (existed && statSync(full).size + text.length > NOTE_MAX) throw new MemoryError(413, `${path} is full; trim it first`);
+    const before = existed ? (this.originOf(companyId, path) ?? UNKNOWN_ORIGIN) : null;
     appendFileSync(full, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
+    const kept = before !== null && !TRUSTED_MEMORY_ORIGINS.has(before) ? before : null;
+    this.setOrigin(companyId, path, kept ?? origin);
     this.reindex(companyId);
     this.commit(`${author}: ${path}`);
   }
@@ -136,7 +176,7 @@ export class CompanyMemory {
     return this.walk(dir).map(full => {
       const path = relative(dir, full).split(sep).join("/");
       const st = statSync(full);
-      return { path, scope: scopeOf(path)!, bytes: st.size, updatedAt: st.mtime.toISOString() };
+      return { path, scope: scopeOf(path)!, bytes: st.size, updatedAt: st.mtime.toISOString(), origin: this.originOf(companyId, path) ?? UNKNOWN_ORIGIN };
     }).sort((a, b) => order(a.scope) - order(b.scope) || a.path.localeCompare(b.path));
   }
 
@@ -159,6 +199,24 @@ export class CompanyMemory {
   agentPaths(agent: AgentRow): { core: string; notes: string; department: string } {
     const s = agentSlug(agent, this.store.listAgents(agent.company_id));
     return { core: `agents/${s}/core.md`, notes: `agents/${s}/notes.md`, department: `departments/${departmentOf(agent)}.md` };
+  }
+
+  /**
+   * Is everything in the agent's snapshot written by a trusted origin (BRA-262)? Lists the notes that are not:
+   * text from MCP, a goal, the relay or a model, or a note whose origin was never recorded. Only notes that really
+   * contribute text to the snapshot count (a blank one does not). A note the user edited in an editor keeps the
+   * origin it had: the daemon cannot see who typed, and an untrusted note is never promoted by an edit it did not see.
+   */
+  snapshotTrust(agentId: string): { trusted: boolean; untrusted: string[] } {
+    const agent = this.store.getAgent(agentId);
+    if (!agent) return { trusted: true, untrusted: [] };
+    const paths = this.agentPaths(agent);
+    const untrusted = ["company.md", paths.department, paths.core].filter(path => {
+      if (!(this.read(agent.company_id, path) ?? "").trim()) return false;
+      const origin = this.originOf(agent.company_id, path);
+      return origin === null || !TRUSTED_MEMORY_ORIGINS.has(origin);
+    });
+    return { trusted: untrusted.length === 0, untrusted };
   }
 
   /** The agent's view of the scope tree: company > department > agent core, each part capped. */
@@ -184,7 +242,7 @@ export class CompanyMemory {
     if (!agent) return;
     const body = text.trim().length > 1_200 ? `${text.trim().slice(0, 1_200)}…` : text.trim();
     try {
-      this.append(agent.company_id, this.agentPaths(agent).notes, `\n## ${at.slice(0, 16).replace("T", " ")} UTC · ${title.replace(/\s+/g, " ").slice(0, 120)}\n\n${body}\n`, agent.id);
+      this.append(agent.company_id, this.agentPaths(agent).notes, `\n## ${at.slice(0, 16).replace("T", " ")} UTC · ${title.replace(/\s+/g, " ").slice(0, 120)}\n\n${body}\n`, agent.id, "agent"); // the text is a model's output, which can carry web content
     } catch { /* a full journal must not fail the task */ }
   }
 

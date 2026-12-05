@@ -165,7 +165,7 @@ describe("CLI employee tasks over ACP", () => {
     const turn = (async (t: { policy: string }) => { seen = t.policy; return { stopReason: "end_turn", text: "ok" }; }) as unknown as WorkerDeps["turn"];
     await runTask(store, task.id, { keys: { get: () => undefined }, memory, worker: deps(store, { memory, turn }) });
     expect(seen).toBe("ask");
-    expect(store.recentActivity(co.id, 20).some(a => a.verb === "edits-lowered" && a.objectId === task.id)).toBe(true);
+    expect(store.recentActivity(co.id, 20).some(a => a.verb === "edits-lowered" && a.summary.includes("could not be checked"))).toBe(true);
   });
 
   it.each(["goal", "mcp", "phone", "routine", "relay", "some-future-origin"])("negative (BRA-247): a task with origin '%s' never auto-edits under 'edits'; the edit waits for a person and times out to a reject", async origin => {
