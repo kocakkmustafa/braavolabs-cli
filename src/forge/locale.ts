@@ -1,6 +1,7 @@
 /** Authored CLI text only. Values, protocol tokens, provider output and JSON stay verbatim. */
 import { EXTRA_LOCALES, extraRows } from "./locale-extra";
 import { approvalRows } from "./locale-approval";
+import { summaryRows } from "./locale-summary";
 export const LOCALES = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const;
 export type Locale = (typeof LOCALES)[number];
 const intlLocales: Record<Locale, string> = { tr: "tr-TR", en: "en-US", "es-419": "es-419", "pt-BR": "pt-BR", de: "de-DE", fr: "fr-FR", ja: "ja-JP", ar: "ar-u-nu-arab", it: "it-IT", ko: "ko-KR", id: "id-ID", pl: "pl-PL", hi: "hi-IN", "zh-Hans": "zh-Hans-CN" };
@@ -565,6 +566,8 @@ for (const row of rows) columns.forEach((locale, index) => { catalogue[locale][r
 for (const row of extraRows) EXTRA_LOCALES.forEach((locale, index) => { catalogue[locale][row[0]] = row[index + 1]; });
 // BRA-228: one row per key, all fourteen columns (en first, then the locale columns above, then EXTRA_LOCALES).
 for (const row of approvalRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// BRA-236: approval card summary, same shape.
+for (const row of summaryRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 export function t(source: string, ...values: unknown[]): string {
   const template = catalogue[active][source] ?? catalogue.en[source] ?? source;
   return template.replace(/\{(\d+)\}/g, (_match, index) => {

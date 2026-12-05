@@ -52,7 +52,7 @@ describe("detectRunner / parseTestCounts", () => {
 
 describe("maskCommand", () => {
   it("keeps 80 characters, marks the cut, and masks secrets BEFORE cutting", () => {
-    const long = `pnpm test -- ${"x".repeat(200)}`;
+    const long = `pnpm test ${"ab ".repeat(60)}`;
     const masked = maskCommand(long);
     expect(masked.length).toBeLessThanOrEqual(81);
     expect(masked.endsWith("…")).toBe(true);
@@ -159,7 +159,7 @@ describe("renderApprovalSummary", () => {
   it("one short fixed-shape text with counts and paths, marked as the agent's own report", () => {
     const text = renderApprovalSummary(baseSummary());
     expect(text).toContain("src/a.ts (+12 −3)");
-    expect(text).toContain("2 files (+30 −8)");
+    expect(text).toContain("files changed: 2 (+30 −8)");
     expect(text).toContain("vitest");
     expect(text).toContain("2 failed, 41 passed");
     expect(text).toMatch(/not run since the last change/i);
