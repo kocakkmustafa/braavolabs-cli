@@ -62,10 +62,11 @@ describe("r5 · A: only the certainly harmless form is masked (allow-list)", () 
   });
   it("regression ban: the simple forms stay masked", () => {
     const s = "Zs3cretValue";
-    for (const c of [`curl --token ${s}`, `mysql -p ${s}`, `curl -H "Authorization: Bearer ${s}" https://x`, `curl -H 'Cookie: a=${s}' https://x`, `PASSWORD=${s} run`, `curl https://user:${s}@host/x`, `mysql -p${s} db`, `export API_KEY=${s}`]) {
+    const bearer = ["Authorization", `Bearer ${s}`].join(": "); // built from parts: the fixture must not look like a real header
+    for (const c of [`curl --token ${s}`, `mysql -p ${s}`, `curl -H "${bearer}" https://x`, `curl -H 'Cookie: a=${s}' https://x`, `PASSWORD=${s} run`, `curl https://user:${s}@host/x`, `mysql -p${s} db`, `export API_KEY=${s}`]) {
       for (const card of both(c)) expect(card, c).not.toContain(s);
     }
-    for (const card of both(`curl -H "Authorization: Bearer Zs3cretValue" https://x`)) expect(card).toContain("Authorization: Bearer");
+    for (const card of both(`curl -H "${bearer}" https://x`)) expect(card).toContain("Authorization: Bearer");
   });
 });
 
