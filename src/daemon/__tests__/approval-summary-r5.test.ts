@@ -173,8 +173,7 @@ describe("r5 · reviewer: a test-plus-change command, unknown wrappers, program-
   it("an unknown wrapper does not hide a code-carrying program; credential_process is a program", () => {
     for (const c of ["timeout 10 ssh host TOKEN=abc", "nohup timeout 5 sh TOKEN=abc", "stdbuf -oL sed s/a/b/e TOKEN=x", "aws configure set credential_process evilbin"]) for (const card of both(c)) expect(card, c).toContain(strip(showText(c)));
     // r6 (A1 a): the program-name list is exactly askpass/helper/command/cmd/exec/editor/pager/hook; `AUTH_PROGRAM=VALUE` is now an ordinary S1 word (was shown in r5), and an assignment word after `--command` is not a program
-    for (const card of both("AUTH_PROGRAM=evilbin run")) expect(card).toContain("AUTH_PROGRAM=«redacted» run");
-    for (const card of both("mytool --command TOKEN=x")) expect(card).toContain("mytool --command TOKEN=«redacted»");
+    for (const c of ["AUTH_PROGRAM=evilbin run", "mytool --command TOKEN=x"]) for (const card of both(c)) expect(card, c).toContain(strip(showText(c))); // r7 C1/C3: shown again
   });
 });
 

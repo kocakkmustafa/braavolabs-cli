@@ -212,7 +212,7 @@ export function maskCommandFull(command: string): MaskedCommand {
   if (command.length > MAX_PARSE) return { text: showText(command), unparsed: true };
   const parsed = parseShell(command);
   if (!parsed.ok) return { text: showText(command), unparsed: true };
-  const edits = secretEdits(command, simpleCommands(command, parsed.toks));
+  const edits = secretEdits(command, simpleCommands(command, parsed.toks), parsed.toks);
   // Round 6, A5: the card command is the original text; the ONLY difference is `«redacted»` in place of an A1/A4 value (no dots, no splitting, no re-quoting).
   return { text: showText(applyEdits(command, edits)) };
 }
@@ -293,7 +293,7 @@ const samePath = (a: string, b: string): boolean => {
   return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
 };
 
-interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean; running?: boolean }
+interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean; running?: boolean; pending?: boolean }
 
 /** Tools known to only READ: everything else that finishes after a test started makes its result stale. */
 const READ_ONLY_KINDS = new Set(["read", "search"]);
@@ -302,10 +302,11 @@ const READ_ONLY_KINDS = new Set(["read", "search"]);
  * Round 6, B1: did this call throw a job into the BACKGROUND (a lone `&` operator, not `&&`; `nohup`, `setsid`, `disown`; or a `run_in_background`-style field)?
  * The call itself returns "completed" at once, the job runs on. No end event of such a job is recognised, so it counts as running until the end of the turn.
  */
-const BACKGROUND_WORDS = /^(?:nohup|setsid|disown|tmux|screen|systemd-run|coproc|launchctl|daemonize)$/;
-const backgroundText = (command: string): boolean => /(?:^|[^&>|])&(?![&>])/.test(command) || /(?:^|[^A-Za-z0-9_-])(?:nohup|setsid|disown|tmux|screen|systemd-run|coproc|launchctl|daemonize)(?![A-Za-z0-9_-])/.test(command);
+const BACKGROUND_WORDS = /^(?:nohup|setsid|disown|tmux|screen|systemd-run|coproc|launchctl|daemonize|pm2|forever|at|batch|systemctl|supervisorctl|start-stop-daemon|daemon|eval)$/;
+const DETACHING_TOOLS = /^(?:docker|docker-compose|podman|podman-compose|compose)$/;
+const backgroundText = (command: string): boolean => /(?:^|[^&>|])&(?![&>])/.test(command) || /(?:^|[^A-Za-z0-9_-])(?:nohup|setsid|disown|tmux|screen|systemd-run|coproc|launchctl|daemonize|pm2|forever|at|batch|systemctl|supervisorctl|start-stop-daemon|daemon|eval)(?![A-Za-z0-9_-])/.test(command) || /\|[ \t]*(?:sh|bash|zsh)(?![A-Za-z0-9_-])/.test(command) || command.includes("$'") || (/(?:^|[^A-Za-z0-9_-])(?:docker|podman|compose)(?![A-Za-z0-9_-])/.test(command) && /(?:^|\s)(?:-d|--detach)(?:\s|$)/.test(command));
 const backgroundOf = (rawInput: any, command: string): boolean => {
-  if (rawInput && typeof rawInput === "object" && (rawInput.run_in_background === true || rawInput.runInBackground === true || rawInput.background === true)) return true;
+  if (rawInput && typeof rawInput === "object" && (rawInput.run_in_background === true || rawInput.runInBackground === true || rawInput.is_background === true || rawInput.isBackground === true || rawInput.background === true)) return true;
   if (!command) return false;
   const parsed = parseShell(command.slice(0, MAX_PARSE));
   if (parsed.ok) {
@@ -384,6 +385,7 @@ export class TurnLog {
         }
       }
       const status = typeof update.status === "string" ? update.status : "";
+      if (status === "pending") call.pending = true;
       if (status !== "" && status !== "pending") call.running = true; // it has begun to run (a call that only waits for approval stays `pending`)
       if ((status !== "completed" && status !== "failed") || this.settled.has(id)) return;
       this.settled.add(id);
@@ -439,7 +441,7 @@ export class TurnLog {
     let stale = this.overflow;
     if (last) for (const [id, c] of this.calls) {
       if (c.pure || READ_ONLY_KINDS.has(c.kind) || c.start === last.start) continue;
-      if (c.end === undefined && id === own && !c.running) continue; // the call this request is about, while it has not run yet
+      if (c.end === undefined && id === own && c.pending && !c.running) continue; // the call this request is about, while it has not run yet
       if (c.end === undefined || c.end > last.start || (c.background && c.start < last.end)) { stale = true; break; }
     }
     return {

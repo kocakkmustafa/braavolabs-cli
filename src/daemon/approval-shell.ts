@@ -188,14 +188,13 @@ export function commandOf(src: string, c: Simple): { index: number; name: string
 export const MASK = "«redacted»";
 export type Edit = [number, number, string];
 
-/** Words that make a name look like a secret's name (one constant). */
-export const SECRET_NAME_WORDS = ["token", "secret", "password", "passwd", "pwd", "apikey", "api_key", "key", "auth", "credential", "bearer", "cookie", "session"];
-/** A name that names a PROGRAM to run: its value is code, never a secret. */
-export const PROGRAM_NAME_WORDS = ["askpass", "helper", "command", "cmd", "exec", "editor", "pager", "hook"];
+/** Parts (split at `_` and `-`) that make a name a secret's name: ONE PART must be one of them (`KEYBOARD`, `TOKENIZE`, `NOTTOKEN` are not). */
+export const SECRET_NAME_PARTS: ReadonlySet<string> = new Set(["token", "secret", "password", "passwd", "pwd", "apikey", "key", "auth", "credential", "bearer", "cookie", "session", "passphrase", "pass", "sshpass"]);
+/** A part that makes a name NEVER masked (S1 and S2): the value is a program, a place or a target, not a secret. */
+export const EXCLUDED_NAME_PARTS: ReadonlySet<string> = new Set(["program", "provider", "process", "script", "plugin", "command", "cmd", "helper", "askpass", "exec", "hook", "path", "file", "dir", "url", "uri", "host", "endpoint", "editor", "pager"]);
 const secretName = (name: string): boolean => {
-  const n = name.toLowerCase();
-  const flat = n.replace(/[-_]/g, "");
-  return SECRET_NAME_WORDS.some(w => n.includes(w) || flat.includes(w.replace(/_/g, ""))) && !PROGRAM_NAME_WORDS.some(w => n.includes(w));
+  const parts = name.toLowerCase().split(/[_-]+/).filter(Boolean);
+  return parts.some(x => SECRET_NAME_PARTS.has(x)) && !parts.some(x => EXCLUDED_NAME_PARTS.has(x));
 };
 /** A value that is certainly harmless to hide: plain characters only (no `%`), not an option, not a path. */
 const VALUE_CHARS = /^[A-Za-z0-9_.+/=:@~-]+$/;
@@ -203,32 +202,61 @@ export function maskableValue(v: string): boolean {
   return v !== "" && VALUE_CHARS.test(v) && !v.startsWith("-") && !/^(?:\/|\.\/|\.\.\/|~)/.test(v);
 }
 
-/** Programs that run their arguments (or a script) as CODE. By NAME: any word of a simple command (quotes and path prefix taken off) that is listed switches masking off for that command. */
-export const CODE_PROGRAMS: ReadonlySet<string> = new Set(["eval", "sh", "bash", "zsh", "dash", "ksh", "fish", "su", "ssh", "sshpass", "xargs", "watch", "parallel", "docker", "podman", "kubectl", "nsenter", "chroot", "find", "git", "make", "awk", "gawk", "sed", "node", "deno", "bun", "perl", "ruby", "php", "lua", "Rscript", "osascript", "pwsh", "powershell", "tclsh", "expect"].map(s => s.toLowerCase()));
-const codeProgram = (base: string): boolean => CODE_PROGRAMS.has(base) || /^python[0-9.]*$/.test(base);
+/** Programs that run their arguments (or a script) as CODE. By NAME: any word of a simple command (quotes, escapes and path prefix taken off; a trailing version dropped: `perl5.36`, `python3.12`) that is listed switches masking off for that command. */
+export const CODE_PROGRAMS: ReadonlySet<string> = new Set(["eval", "env", "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "su", "ssh", "sshpass", "xargs", "watch", "parallel", "docker", "podman", "kubectl", "nsenter", "chroot", "find", "git", "make", "gmake", "awk", "gawk", "sed", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "pypy", "python", "Rscript", "osascript", "pwsh", "powershell", "tclsh", "expect"].map(s => s.toLowerCase()));
+const codeProgram = (base: string): boolean => CODE_PROGRAMS.has(base) || CODE_PROGRAMS.has(base.replace(/[0-9.]+$/, ""));
 export function carriesCode(src: string, c: Simple): boolean {
   return c.args.some(w => codeProgram(baseOf(src.slice(w.start, w.end))));
 }
 
-const S1 = /^(["']?)([A-Za-z_][A-Za-z0-9_]*)=(["']?)([^"'\\$`]*)\3\1$/;
+/** S1 applies only when the shell that RUNS the command is a sh-family shell (`$SHELL` of the daemon, which starts the agent); csh/tcsh/fish, an unknown or an unset shell: never. */
+export function shellMasksAssignments(shell: string | undefined = process.env.SHELL): boolean {
+  return !!shell && /^(?:sh|bash|zsh|dash|ksh)$/.test(shell.replace(/^.*\//, ""));
+}
+
 const S2 = /^(["']?)(--[A-Za-z][A-Za-z0-9-]*)=(["']?)([^"'\\$`]*)\3\1$/;
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=([A-Za-z0-9_.+/=:@~-]*)$/; // unquoted, no backslash, no `$`, no backtick
+const STRUCTURE_WORDS = new Set(["export", "readonly", "local", "declare", "typeset"]);
 const ADDRESS = /^["']?https?:\/\//i;
 
-/** The mask edits for secrets: every edit lies inside ONE word that has no substitution, in a simple command that carries no code. */
-export function secretEdits(src: string, cmds: Simple[]): Edit[] {
+/** The leading assignment sequence of the string: [word, name, value] of each `AD=DEĞER` word from the very start, only blanks between (an optional bare `export`/`readonly`/`local`/`declare`/`typeset` first). */
+function leadingAssignments(src: string, toks: Tok[]): Array<{ w: Word; name: string; value: string }> {
+  const out: Array<{ w: Word; name: string; value: string }> = [];
+  let k = 0, prevEnd = 0;
+  const gapOk = (start: number): boolean => /^[ \t]*$/.test(src.slice(prevEnd, start));
+  const first = toks[0];
+  if (first && first.type === "word" && gapOk(first.start) && STRUCTURE_WORDS.has(src.slice(first.start, first.end))) { prevEnd = first.end; k = 1; }
+  for (; k < toks.length; k++) {
+    const tk = toks[k];
+    if (tk.type !== "word" || !gapOk(tk.start) || tk.hasSubst) break;
+    const m = ASSIGNMENT.exec(src.slice(tk.start, tk.end));
+    if (!m) break;
+    out.push({ w: tk, name: m[1], value: m[2] });
+    prevEnd = tk.end;
+  }
+  return out;
+}
+
+/** The mask edits for secrets (round 7): `AD=DEĞER` ONLY in the leading assignment sequence of the string and only under a sh-family shell; `--flag=DEĞER` (not the first word, not after a bare `--`); the secret query value of a whole http(s) address. Never in a simple command that carries code. */
+export function secretEdits(src: string, cmds: Simple[], toks: Tok[] = [], shell: string | undefined = process.env.SHELL): Edit[] {
   const out: Edit[] = [];
+  const codeCmds = new Set<Simple>(cmds.filter(c => carriesCode(src, c)));
+  if (toks.length && shellMasksAssignments(shell) && !(cmds[0] && codeCmds.has(cmds[0]))) {
+    for (const { w, name, value } of leadingAssignments(src, toks)) {
+      if (secretName(name) && maskableValue(value) && !w.isCommandName) { const at = w.start + name.length + 1; out.push([at, at + value.length, MASK]); }
+    }
+  }
+  const firstWord = cmds[0]?.args[0];
+  let bareDashes = false;
   for (const c of cmds) {
-    if (carriesCode(src, c)) continue;
     for (const w of c.args) {
-      if (w.hasSubst || w.isCommandName) continue;
       const raw = src.slice(w.start, w.end);
-      const m = S1.exec(raw) ?? S2.exec(raw);
+      if (raw === "--") { bareDashes = true; continue; }
+      if (codeCmds.has(c) || w.hasSubst || w.isCommandName) continue;
+      const m = S2.exec(raw);
       if (m) {
-        const [, q1, name, q2, value] = m;
-        if (secretName(name) && maskableValue(value)) {
-          const at = w.start + q1.length + name.length + 1 + q2.length;
-          out.push([at, at + value.length, MASK]);
-        }
+        const [, q1, flag, q2, value] = m;
+        if (w !== firstWord && !bareDashes && secretName(flag) && maskableValue(value)) { const at = w.start + q1.length + flag.length + 1 + q2.length; out.push([at, at + value.length, MASK]); }
         continue;
       }
       if (ADDRESS.test(raw) && !/[\\$`]/.test(raw)) {

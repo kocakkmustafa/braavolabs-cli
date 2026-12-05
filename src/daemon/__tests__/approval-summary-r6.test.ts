@@ -18,7 +18,8 @@ describe("r6 · A1/A3: two exact forms, the next word is never a value", () => {
     expect(full("GITHUB_TOKEN=abc123 run")).toBe(`GITHUB_TOKEN=${M} run`);
     expect(full("curl --api-key=abc123 https://x")).toBe(`curl --api-key=${M} https://x`);
     expect(full("run --password='abc123'")).toBe(`run --password='${M}'`);
-    expect(full("PGPASSWORD=a.b+c/d=e:f@g~h-i run")).toBe(`PGPASSWORD=${M} run`);
+    expect(full("DB_PASSWORD=a.b+c/d=e:f@g~h-i run")).toBe(`DB_PASSWORD=${M} run`);
+    expect(full("PGPASSWORD=abc run")).toBe("PGPASSWORD=abc run"); // r7 C3: `PGPASSWORD` is ONE part that is not a secret word: shown
   });
   it("A3: a separate word is never masked (--token VALUE, -p VALUE, -u user:pass, AD= prog, --flag= prog)", () => {
     for (const c of ["curl --token abc123 https://x", "mysql -p abc123", `curl -${"u"} me:${"abc123"} https://x`, "TOKEN= wipe ~", "run --token= wipe ~", "timeout 5 env TOKEN= wipe ~", "sudo --user root TOKEN= wipe ~", "stdbuf -oL env PASSWORD= wipe ~"]) expect(full(c), c).toBe(showText(c));
