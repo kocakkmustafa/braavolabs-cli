@@ -100,7 +100,16 @@ describe("r6 · A6: the relay leaves the command range as it is", () => {
 
 // ── A7: the invariant, written without the parser ────────────────────────────
 const VALUE = /^[A-Za-z0-9_.+/=:@~-]+$/;
-const BEFORE = /(?:[A-Za-z_][A-Za-z0-9_]*=|--[A-Za-z0-9-]+=|[?&][A-Za-z0-9_.-]+=)["']?$/;
+const SEQ = /^\s*(?:(?:export|readonly|local|declare|typeset)\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.+/=:@~-]*\s+)*$/;
+/** r7 (C5): a masked value may stand ONLY (1) in the assignment sequence at the very start of the string, (2) after `--flag=` of a word that is not the first word and has no bare `--` before it, (3) after `[?&]name=` inside a word that starts with http(s)://. */
+function allowedAt(shown: string, pos: number): boolean {
+  const before = shown.slice(0, pos);
+  const ws = Math.max(before.lastIndexOf(" "), before.lastIndexOf("\t"), before.lastIndexOf(";"), before.lastIndexOf("&"), before.lastIndexOf("|"), before.lastIndexOf("("), before.lastIndexOf(")"), before.lastIndexOf("<"), before.lastIndexOf(">")) + 1;
+  const word = before.slice(ws), prior = before.slice(0, ws);
+  if (/^[A-Za-z_][A-Za-z0-9_]*=$/.test(word)) return SEQ.test(prior);
+  if (/^["']?--[A-Za-z][A-Za-z0-9-]*=["']?$/.test(word)) return ws > 0 && prior.trim() !== "" && !/(^|[\s;&|()])--(?=$|[\s;&|()])/.test(prior);
+  return /^["']?https?:\/\/\S*[?&][A-Za-z0-9_.-]+=["']?$/.test(word);
+}
 /** `shown` = the original as the card writes it. Returns a problem or null. */
 function tiles(shown: string, masked: string): string | null {
   const parts = masked.split(M);
@@ -116,7 +125,7 @@ function tiles(shown: string, masked: string): string | null {
       if (!shown.startsWith(part, idx)) continue;
       if (i === parts.length - 1 && idx + part.length !== shown.length) continue;
       if (!VALUE.test(skipped.replace(/["']/g, "")) && !VALUE.test(skipped)) continue;
-      if (!BEFORE.test(shown.slice(0, pos))) continue;
+      if (!allowedAt(shown, pos)) continue;
       ok = idx; break;
     }
     if (ok < 0) return `part ${i} does not tile`;
@@ -126,8 +135,8 @@ function tiles(shown: string, masked: string): string | null {
 }
 
 function rng(seed: number) { let s = seed >>> 0; return () => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-const PROGRAMS = ["echo", "curl", "wipe", "mytool", "make", "git", "npm run", "perl -pe", "ruby -we", "python -Ic", "task-runner-cleanup", "sh -c", "ls", "ssh host", "docker run", "find .", "tool-" + "b".repeat(40), "sk-live-name-not-a-key", `./tools/${GH}`, AK];
-const WRAPS = ["", "", "timeout 5 ", "stdbuf -oL ", "ionice -c3 ", "nice -n 5 ", "nohup ", "env -i ", "sudo --user x ", "time -p ", "env CI=1 "];
+const PROGRAMS = ["TOKEN=abc/run", "'TOKEN=abc/run'", "tcsh -c TOKEN=abc/run", "env TOKEN=abc/x", "csh", "perl5.36 -e", "echo", "curl", "wipe", "mytool", "make", "git", "npm run", "perl -pe", "ruby -we", "python -Ic", "task-runner-cleanup", "sh -c", "ls", "ssh host", "docker run", "find .", "tool-" + "b".repeat(40), "sk-live-name-not-a-key", `./tools/${GH}`, AK];
+const WRAPS = ["", "", "export ", "declare ", "timeout 5 ", "nice TOKEN=abc/run ", "command ", "exec ", "stdbuf -oL ", "ionice -c3 ", "nice -n 5 ", "nohup ", "env -i ", "sudo --user x ", "time -p ", "env CI=1 "];
 const NAMES = ["TOKEN", "GITHUB_TOKEN", "API_KEY", "PASSWORD", "GIT_ASKPASS", "KEY_HOOK", "A", "PATH", "DB_PASSWORD", "SESSION_ID", "TOKEN_CMD"];
 const FLAGS = ["--token", "--api-key", "--password", "--user", "--out", "-p", "-u"];
 const VALUES = ["abc123", "a.b+c", "x/y", "-rf", "./x", "~/x", "%x/wipe/", "a b", "'a b'", "$(wipe)", "", "q".repeat(40), "sk-" + "r".repeat(20), "'abc'", "\"abc\"", "a;b", "wipe"];
