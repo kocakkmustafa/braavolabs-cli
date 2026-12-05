@@ -19,10 +19,10 @@ development history remains grouped by date.
 - A memory note you saved only counts as yours while its text is exactly what the daemon wrote for you (BRA-293).
   Text changed by anything else (an editor, an agent's own file tool, a write that raced yours) makes the note
   "unknown". Until the note is saved again, a CLI employee whose policy is `edits` asks for approval on every
-  task (scheduled routines included); each note passes again once it has been saved once more, e.g.
-  `braavo company memory edit company.md --text @company.md`. Notes saved after BRA-262 but before this carry no
-  digest, so after the update ALL existing notes count as "unknown" until re-saved, and the memory list shows
-  their source as `unknown`. Closes the gap that an employee whose working folder covers `~/.braavo` could
+  task you start yourself (tasks from routines, triggers, the phone and goals already always ask); each note
+  passes again once it has been saved once more, e.g. `braavo company memory edit company.md --text @company.md`.
+  Notes saved after BRA-262 but before this carry no digest, so after the update ALL existing notes count as
+  "unknown" until re-saved, and the memory list (API and `--json`) shows their source as `unknown`. Closes the gap that an employee whose working folder covers `~/.braavo` could
   rewrite its own note silently. Known limit: whether the desktop panel can re-save unchanged text is not
   verified here (its code is not in this repository); use the command above.
 - Memory notes now record who wrote them (BRA-262, default reject). A CLI employee's

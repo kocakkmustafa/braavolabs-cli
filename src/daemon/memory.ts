@@ -207,11 +207,14 @@ export class CompanyMemory {
     const order = (s: string) => (s === "company" ? 0 : s.startsWith("department:") ? 1 : 2);
     return this.walk(dir).map(full => {
       const path = relative(dir, full).split(sep).join("/");
-      const st = statSync(full);
       // One note that cannot be read (permissions, a race with a delete) is listed as "unknown"; it never fails the whole list (BRA-293 review).
-      let origin = UNKNOWN_ORIGIN;
-      try { origin = this.effectiveOrigin(companyId, path, readFileSync(full, "utf8")) ?? UNKNOWN_ORIGIN; } catch { /* unknown */ }
-      return { path, scope: scopeOf(path)!, bytes: st.size, updatedAt: st.mtime.toISOString(), origin };
+      let bytes = 0, updatedAt = new Date(0).toISOString(), origin = UNKNOWN_ORIGIN;
+      try {
+        const st = statSync(full);
+        bytes = st.size; updatedAt = st.mtime.toISOString();
+        origin = this.effectiveOrigin(companyId, path, readFileSync(full, "utf8")) ?? UNKNOWN_ORIGIN;
+      } catch { /* unknown */ }
+      return { path, scope: scopeOf(path)!, bytes, updatedAt, origin };
     }).sort((a, b) => order(a.scope) - order(b.scope) || a.path.localeCompare(b.path));
   }
 
