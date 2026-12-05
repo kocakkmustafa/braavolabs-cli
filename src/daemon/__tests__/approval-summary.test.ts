@@ -628,6 +628,38 @@ describe("round 4 · A: structure-keeping masking", () => {
     expect(m("echo \\u202e").text).toContain("\\\\u202e");
     expect(m("echo ‮").text).toContain("\\u202e");
   });
+  it("reviewer r4: a wrapper's option values do not turn the real command into an argument (rm stays visible)", () => {
+    expect(m("sudo -u root --token rm -r zz").text).toContain(" rm -r zz");
+    expect(m("nice -n 5 --token rm -r zz").text).toContain(" rm -r zz");
+    expect(m("env -u HOME --token rm -r zz").text).toContain(" rm -r zz");
+  });
+  it("reviewer r4: the command after a shell keyword (do, then, else, {, !) is a command: its secrets are masked, its name never", () => {
+    const s = ["sec", "ret88"].join("");
+    for (const c of [`for i in 1; do curl -u a:${s} http://x; done`, `if true; then mysql -p${s}; fi`, `{ curl -u a:${s} http://h; }`, `while true; do mysql -p ${s}; done`, `! curl --token ${s}`]) expect(m(c).text, c).not.toContain(s);
+    expect(m("if true; then --token ok; fi").text).toContain("then");
+  });
+  it("reviewer r4: the card keeps the stale line and both warnings; if it must shrink, the command shrinks (visibly), in every language", () => {
+    const longCommand = `${"x".repeat(60)} … [250 characters not shown] … ${"y".repeat(30)}`;
+    const summary: ApprovalSummary = {
+      request: { kind: "command", command: longCommand, unparsed: true, truncated: true },
+      applied: { files: 12, added: 1234, removed: 567, paths: [], more: 0 },
+      test: { state: "ran", run: { status: "passed", runner: "vitest", command: "npx vitest run src/some/long/folder/name.test.ts", passed: 123, failed: 0 }, stale: true },
+    };
+    for (const locale of ["en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "id", "ko", "pl", "hi", "zh-Hans"]) {
+      setLocale(locale);
+      const text = renderApprovalSummary(summary);
+      expect(text.length, locale).toBeLessThanOrEqual(500);
+      expect(text, locale).toContain(t("Not run since the last change."));
+      expect(text, locale).toContain(t("Warning: the command is not shown in full."));
+      expect(text, locale).toContain(t("As reported by the agent."));
+    }
+  });
+  it("reviewer r4: an error count is a failure (pytest '3 passed, 1 error' is never 'passed')", () => {
+    expect(parseTestCounts("=== 3 passed, 1 error in 0.2s ===", "pytest")).toEqual({ passed: 3, failed: 1 });
+    const log = new TurnLog();
+    log.observe(testCall("t1", "pytest")); log.observe(done("t1", "=== 3 passed, 1 error in 0.2s ==="));
+    expect(renderApprovalSummary(log.summaryFor({ kind: "other", toolCallId: "q", title: "x" }))).toMatch(/last run failed/);
+  });
   it("hostile input stays fast and never throws (100 000 characters each)", () => {
     const big = (s: string) => s.repeat(Math.ceil(100_000 / s.length)).slice(0, 100_000);
     const started = Date.now();
