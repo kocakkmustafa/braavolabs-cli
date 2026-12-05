@@ -137,18 +137,36 @@ export function simpleCommands(src: string, toks: Tok[]): Simple[] {
 
 const baseOf = (raw: string): string => raw.replace(/^["']|["']$/g, "").toLowerCase().replace(/^.*\//, "");
 
-/** The command name of each simple command (after assignments and wrappers such as `env`, `sudo`, `time`) is flagged: no rule masks it. */
+const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"]);
+/** Options of the wrappers that take a VALUE (`sudo -u root cmd`, `nice -n 5 cmd`): the value is not the command. */
+const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
+  sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"]),
+  doas: new Set(["-u", "-C"]),
+  nice: new Set(["-n"]),
+  env: new Set(["-u", "-C", "-S"]),
+  time: new Set(["-f", "-o"]),
+};
+const NO_OPTIONS: ReadonlySet<string> = new Set();
+
+/** The command name of each simple command (after shell keywords, assignments and wrappers such as `env`, `sudo`, `time`) is flagged: no rule masks it. */
 function markCommandNames(src: string, cmds: Simple[]): void {
   for (const c of cmds) {
+    const n = c.args.length;
+    const raw = (i: number): string => src.slice(c.args[i].start, c.args[i].end);
     let k = 0;
-    while (k < c.args.length && isAssignment(src.slice(c.args[k].start, c.args[k].end))) k++;
-    for (let guard = 0; k < c.args.length && guard < 5; guard++) {
+    while (k < n && KEYWORDS.has(raw(k))) { c.args[k].isCommandName = true; k++; }
+    while (k < n && isAssignment(raw(k))) k++;
+    for (let guard = 0; k < n && guard < 5; guard++) {
       c.args[k].isCommandName = true;
-      if (!WRAPPERS.has(baseOf(src.slice(c.args[k].start, c.args[k].end)))) break;
+      const base = baseOf(raw(k));
+      if (!WRAPPERS.has(base)) break;
       k++;
-      while (k < c.args.length) {
-        const raw = src.slice(c.args[k].start, c.args[k].end);
-        if (raw.startsWith("-") || isAssignment(raw)) k++; else break;
+      const takesValue = WRAPPER_VALUE_OPTIONS[base] ?? NO_OPTIONS;
+      while (k < n) {
+        const r = raw(k);
+        if (r.startsWith("-")) k += takesValue.has(r) ? 2 : 1;
+        else if (isAssignment(r)) k++;
+        else break;
       }
     }
   }

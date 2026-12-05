@@ -170,7 +170,10 @@ export function parseTestCounts(output: string, runner = ""): { passed?: number;
     if (!all.length) return undefined;
     return runner === "cargo" ? all.reduce((x, y) => x + y, 0) : all[all.length - 1];
   };
-  const passed = pick("passed"), failed = pick("failed");
+  const passed = pick("passed"), errors = pick("errors?");
+  // An error (a collection error, an unhandled error) is a failure: "3 passed, 1 error" is never a pass.
+  const failedOnly = pick("failed");
+  const failed = failedOnly === undefined && errors === undefined ? undefined : (failedOnly ?? 0) + (errors ?? 0);
   return { ...(passed === undefined ? {} : { passed }), ...(failed === undefined ? {} : { failed }) };
 }
 
@@ -441,32 +444,49 @@ const shortPath = (p: string): string => {
 };
 const MAX_CARD_FILES = 3;
 
-/** The fixed-shape card text, in the daemon's language, at most 500 characters; the "as reported by the agent" label is never cut. */
+const middleCut = (text: string, remove: number): string => {
+  const keep = Math.max(16, text.length - remove - 1);
+  if (keep >= text.length) return text;
+  const head = Math.ceil(keep / 2);
+  return `${text.slice(0, head)}…${text.slice(text.length - (keep - head))}`;
+};
+
+/**
+ * The fixed-shape card text, in the daemon's language, at most 500 characters; the "as reported by the agent" label is never cut.
+ * When the parts do not fit, the "files changed so far" line goes first, then the COMMAND shrinks in the middle (with a visible `…`):
+ * the warnings and the test line (with its "not run since the last change") stay.
+ */
 export function renderApprovalSummary(s: ApprovalSummary): string {
-  const parts: string[] = [];
-  const r = s.request;
-  if (r?.kind === "files") {
-    const shown = r.files.slice(0, MAX_CARD_FILES).map(f => f.created
-      ? `${shortPath(f.path)} (${t("new file")}, +${f.added})`
-      : `${shortPath(f.path)} (+${f.added} −${f.removed})`);
-    const rest = r.files.length - shown.length + r.more;
-    parts.push(t("This request: {0}.", shown.join(", ") + (rest > 0 ? ` ${t("and {0} more", rest)}` : "")));
-    if (r.files.some(f => f.unmatched)) parts.push(t("Warning: a file in this preview is not among the paths this request names."));
-  } else if (r?.kind === "command") {
-    parts.push(t("This request runs: {0}.", r.command)); // already in visible form
-    if (r.unparsed) parts.push(t("Warning: the command could not be parsed, so nothing in it was masked."));
-    if (r.truncated) parts.push(t("Warning: the command is not shown in full."));
-  }
-  else if (r?.kind === "no-preview") parts.push(t("This request: the agent sent no preview."));
-  if (s.applied.files > 0) parts.push(t("So far this turn, files changed: {0} (+{1} −{2}).", s.applied.files, s.applied.added, s.applied.removed));
-  if (s.test.state === "none") parts.push(t("Test: no test run seen in this turn."));
-  else {
-    const { run, stale } = s.test;
-    const what = run.command ?? visible(run.runner); // the command that ran, next to the claim: a subset run is visible
-    const detail = run.passed !== undefined || run.failed !== undefined ? `${what}, ${t("{0} failed, {1} passed", run.failed ?? 0, run.passed ?? 0)}` : what;
-    parts.push(t(run.status === "passed" ? "Test: last run passed ({0})." : run.status === "failed" ? "Test: last run failed ({0})." : "Test: last run, result unknown ({0}).", detail));
-    if (stale) parts.push(t("Not run since the last change."));
-  }
   const label = t("As reported by the agent.");
-  return `${parts.join(" ").slice(0, SUMMARY_CHARS - label.length - 1)} ${label}`;
+  const cap = SUMMARY_CHARS - label.length - 1;
+  const build = (shrink: number, withApplied: boolean): string => {
+    const parts: string[] = [];
+    const r = s.request;
+    if (r?.kind === "files") {
+      const shown = r.files.slice(0, MAX_CARD_FILES).map(f => f.created
+        ? `${shortPath(f.path)} (${t("new file")}, +${f.added})`
+        : `${shortPath(f.path)} (+${f.added} −${f.removed})`);
+      const rest = r.files.length - shown.length + r.more;
+      parts.push(t("This request: {0}.", shown.join(", ") + (rest > 0 ? ` ${t("and {0} more", rest)}` : "")));
+      if (r.files.some(f => f.unmatched)) parts.push(t("Warning: a file in this preview is not among the paths this request names."));
+    } else if (r?.kind === "command") {
+      parts.push(t("This request runs: {0}.", shrink > 0 ? middleCut(r.command, shrink) : r.command)); // already in visible form
+      if (r.unparsed) parts.push(t("Warning: the command could not be parsed, so nothing in it was masked."));
+      if (r.truncated || shrink > 0) parts.push(t("Warning: the command is not shown in full."));
+    } else if (r?.kind === "no-preview") parts.push(t("This request: the agent sent no preview."));
+    if (withApplied && s.applied.files > 0) parts.push(t("So far this turn, files changed: {0} (+{1} −{2}).", s.applied.files, s.applied.added, s.applied.removed));
+    if (s.test.state === "none") parts.push(t("Test: no test run seen in this turn."));
+    else {
+      const { run, stale } = s.test;
+      const what = run.command ?? visible(run.runner); // the command that ran, next to the claim: a subset run is visible
+      const detail = run.passed !== undefined || run.failed !== undefined ? `${what}, ${t("{0} failed, {1} passed", run.failed ?? 0, run.passed ?? 0)}` : what;
+      parts.push(t(run.status === "passed" ? "Test: last run passed ({0})." : run.status === "failed" ? "Test: last run failed ({0})." : "Test: last run, result unknown ({0}).", detail));
+      if (stale) parts.push(t("Not run since the last change."));
+    }
+    return parts.join(" ");
+  };
+  let text = build(0, true);
+  if (text.length > cap) text = build(0, false);
+  if (text.length > cap) text = build(text.length - cap + 4, false); // +4: the extra warning line may be added
+  return `${text.slice(0, cap)} ${label}`;
 }
