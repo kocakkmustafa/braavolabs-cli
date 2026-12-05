@@ -10,6 +10,8 @@ export interface ApprovalInfo {
   id: string; companyId: string; agentId: string; agentName: string; tool: string; title: string; paths: string[];
   /** sha256 of the exact request (tool, title, paths, tool call id): what a decision is bound to. */
   actionHash: string; timeoutMs: number; workdir: string | null;
+  /** What the agent reported about the change and the tests (BRA-236): display data, never part of `actionHash`. */
+  summary?: import("./approval-summary").ApprovalSummary;
 }
 export type ApprovalStatus = "allowed" | "rejected" | "expired";
 export interface ApprovalObserver {
@@ -70,9 +72,11 @@ export class ApprovalCenter {
     // BRA-231: after a Stop nothing may ask a person (or the phone) for anything: refuse at once, leave no pending row.
     if (this.store.stoppedAt()) return Promise.resolve({ decision: "reject", by: "stop" });
     const actionHash = approvalActionHash(req);
-    const id = this.store.createApproval({ companyId: agent.company_id, agentId: agent.id, taskId, title: req.title, tool: req.tool, paths: req.paths, actionHash });
+    let summaryJson: string | null = null;
+    try { summaryJson = req.summary ? JSON.stringify(req.summary) : null; } catch { /* only information: asked without it */ }
+    const id = this.store.createApproval({ companyId: agent.company_id, agentId: agent.id, taskId, title: req.title, tool: req.tool, paths: req.paths, actionHash, summary: summaryJson });
     const timeoutMs = this.o.timeoutMs ?? 10 * 60_000;
-    const info: ApprovalInfo = { id, companyId: agent.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths, actionHash, timeoutMs, workdir: agent.workdir };
+    const info: ApprovalInfo = { id, companyId: agent.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths, actionHash, timeoutMs, workdir: agent.workdir, ...(summaryJson ? { summary: req.summary } : {}) };
     this.pending.set(id, info);
     this.store.activity({ companyId: agent.company_id, actor: agent.id, verb: "approval-requested", objectType: "approval", objectId: id, summary: `${agent.name}: ${req.tool} · ${req.title}`.slice(0, 200) });
     // The waiter exists before anyone hears of the approval, so even an instant answer lands.

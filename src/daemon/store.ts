@@ -136,6 +136,8 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE memory_origin (
      company_id TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE, path TEXT NOT NULL, origin TEXT NOT NULL, updated_at TEXT NOT NULL,
      PRIMARY KEY (company_id, path));`,
+  // 15: the approval card's change/test summary (BRA-236 phase 1). Additive: JSON of counts and paths, NULL for older rows.
+  `ALTER TABLE approval ADD COLUMN summary TEXT;`,
 ];
 
 export interface TaskRow {
@@ -158,6 +160,8 @@ export interface GoalRow {
 export interface ApprovalRow {
   id: string; company_id: string; agent_id: string | null; task_id: string | null; title: string; tool: string; paths: string;
   status: string; created_at: string; decided_at: string | null; decided_by: string | null; action_hash: string | null;
+  /** JSON `ApprovalSummary` (BRA-236), null for rows from before it or without one. */
+  summary: string | null;
 }
 
 export interface CompanyRow { id: string; name: string; mission: string; status: string; monthly_budget_usd: number | null; created_at: string; updated_at: string }
@@ -334,10 +338,10 @@ export class DaemonStore {
     return (this.db.prepare("SELECT seq, at, kind, data FROM task_event WHERE task_id = ? AND seq > ? ORDER BY seq").all(taskId, afterSeq) as Array<{ seq: number; at: string; kind: string; data: string }>)
       .map(r => ({ seq: r.seq, at: r.at, kind: r.kind, data: JSON.parse(r.data) }));
   }
-  createApproval(a: { companyId: string; agentId: string; taskId: string | null; title: string; tool: string; paths: string[]; actionHash?: string }): string {
+  createApproval(a: { companyId: string; agentId: string; taskId: string | null; title: string; tool: string; paths: string[]; actionHash?: string; summary?: string | null }): string {
     const id = `ap_${randomUUID()}`;
-    this.db.prepare("INSERT INTO approval(id, company_id, agent_id, task_id, title, tool, paths, status, created_at, action_hash) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)")
-      .run(id, a.companyId, a.agentId, a.taskId, a.title.slice(0, 300), a.tool.slice(0, 40), JSON.stringify(a.paths.slice(0, 20)), this.now(), a.actionHash ?? null);
+    this.db.prepare("INSERT INTO approval(id, company_id, agent_id, task_id, title, tool, paths, status, created_at, action_hash, summary) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)")
+      .run(id, a.companyId, a.agentId, a.taskId, a.title.slice(0, 300), a.tool.slice(0, 40), JSON.stringify(a.paths.slice(0, 20)), this.now(), a.actionHash ?? null, a.summary ?? null);
     return id;
   }
   decideApproval(id: string, status: "allowed" | "rejected" | "expired", by: string): boolean {
