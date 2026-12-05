@@ -151,12 +151,17 @@ export class Daemon {
 
   /** One scheduler pass; returns the actions taken (exposed for tests and `routine run-now`). */
   async tick(): Promise<TickAction[]> {
+    // BRA-231: nothing is scheduled while the stop gate is closed. After a resume each routine's own catch-up rule applies.
+    if (this.o.store.stoppedAt()) return [];
     const routines = this.o.store.listRoutines().map(r => ({
       id: r.id, rrule: r.rrule, timezone: r.timezone, catchUp: (r.catch_up === "skip" ? "skip" : "once") as "once" | "skip",
       nextFireAt: r.next_fire_at ?? r.created_at, enabled: r.enabled === 1, running: this.running.has(r.id),
     }));
     const actions = planTick(routines, this.now());
     for (const action of actions) {
+      // A Stop that arrives while an earlier routine runs: the rest are neither started nor recorded as fired, so they keep
+      // their schedule and catch up after a resume.
+      if (this.o.store.stoppedAt()) break;
       if (action.kind === "skip") {
         this.o.store.recordExecution({ routineId: action.routineId, scheduledFor: action.scheduledFor, outcome: action.outcome, nextFireAt: action.nextFireAt, fired: false });
         continue;
@@ -192,6 +197,7 @@ export class Daemon {
   async runNow(routineId: string): Promise<{ outcome: string; note?: string }> {
     const routine = this.o.store.getRoutine(routineId);
     if (!routine) throw new HttpError(404, "routine not found");
+    if (this.o.store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
     if (this.running.has(routineId)) throw new HttpError(409, "routine is already running");
     return this.execute(routineId, this.now().toISOString(), false, routine.next_fire_at ?? routine.created_at);
   }
@@ -200,6 +206,10 @@ export class Daemon {
     this.running.add(routineId);
     try {
       const result = this.o.runRoutine ? await this.o.runRoutine(routineId, { scheduledFor, catchUp }) : { outcome: "ran" };
+      // BRA-231: a run the gate refused ("skipped") or that Stop cut ("stopped") did not happen: no execution is recorded and
+      // the schedule is not advanced, so after a resume the routine is still due (its catch-up rule applies).
+      // "stopped" is never recorded, even when the gate is already open again (a fast Stop → Resume); "skipped" only while it is closed.
+      if (result.outcome === "stopped" || (result.outcome === "skipped" && this.o.store.stoppedAt())) return result;
       this.o.store.recordExecution({ routineId, scheduledFor, outcome: result.outcome, note: result.note, nextFireAt, fired: true });
       const event: DaemonEvent = { type: "routine.executed", routineId, outcome: result.outcome, scheduledFor, catchUp };
       this.emit(event);
@@ -252,6 +262,8 @@ export class Daemon {
           // Hard Stop (BRA-231): close the persistent gate, abort every run, reject every waiting approval. Idempotent.
           const result = stopEverything({ store, runs: this.o.runs ?? new RunRegistry(), approvals: this.o.approvals }, "local");
           for (const co of store.listCompanies()) this.emit({ type: "company.changed", companyId: co.id });
+          // The work was stopped, but a gate that could not be saved is an ERROR for the caller: new work is NOT blocked (review r2 D1).
+          if (result.gateError) throw new HttpError(503, `stop gate could not be saved (${result.gateError}); ${result.runs} running and ${result.approvals} approvals were stopped, but new work is NOT blocked. Run stop again.`);
           return this.json(res, 200, result);
         }
         case "POST /resume":
@@ -420,6 +432,7 @@ export class Daemon {
           const goal = store.getGoal(id);
           if (!goal) throw new HttpError(404, "goal not found");
           if (!this.o.runGoal) throw new HttpError(404, "goals are not enabled on this daemon");
+          if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
           if (this.goalBusy) throw new HttpError(409, "another goal is running; try again when it finishes");
           if (goal.status === "DONE" || goal.status === "RUNNING") throw new HttpError(409, `goal is ${goal.status}`);
           // A goal takes many steps: it runs in the background and reports through goal.changed events.

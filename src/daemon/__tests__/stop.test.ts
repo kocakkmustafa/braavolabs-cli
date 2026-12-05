@@ -364,6 +364,21 @@ describe("HTTP: stop, resume, and cancelling a RUNNING task", () => {
     expect(runs.size).toBe(0);
   }, 20_000);
 
+  it("negative (review r2 D1): if the gate cannot be written POST /v1/stop answers an ERROR (503) that says new work is NOT blocked, while the running task is still stopped", async () => {
+    const { store, runs, newTask, call } = await api();
+    const task = newTask();
+    const running = call("POST", `/v1/tasks/${task.id}/run`);
+    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    vi.spyOn(store, "setStopped").mockImplementation(() => { throw new Error("database is locked"); });
+    const stop = await call("POST", "/v1/stop", {});
+    expect(stop.status).toBe(503);
+    expect(JSON.stringify(stop.body)).toMatch(/NOT blocked/);
+    expect(JSON.stringify(stop.body)).toMatch(/1 running/);
+    await running;
+    expect(store.getTask(task.id)!.status).toBe("CANCELLED"); // the work was stopped anyway
+    expect(store.stoppedAt()).toBeNull();
+  }, 20_000);
+
   it("negative (review D3): with the gate closed 'run this task' answers 409 'stopped', not a success-looking 200", async () => {
     process.env.FAKE_ACP_SCENARIO = "silent";
     const { store, newTask, call } = await api();

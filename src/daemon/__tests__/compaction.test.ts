@@ -6,6 +6,7 @@ import { DaemonStore } from "../store";
 import { CompanyMemory } from "../memory";
 import { ChatService } from "../chat";
 import { runRoutine } from "../runner";
+import { RunRegistry, stopEverything } from "../runs";
 import {
   compactIfNeeded, consolidateMemory, CONSOLIDATE_RRULE, ensureConsolidationRoutine, historyFor, journalEntries, unsummarised,
 } from "../compaction";
@@ -114,6 +115,42 @@ describe("nightly memory consolidation (4.4)", () => {
     expect(archive).not.toContain("Task 9\n");
     expect(memory.read(co.id, "agents/ceo/notes.md")).toBe(`${journal(3)}\n`);
     expect(memory.search(co.id, "thing").length).toBeGreaterThan(0);
+  });
+
+  it("negative (Codex P2 r2 Ş4): Stop cancels the summary — no journal is rewritten, nothing is archived, no other agent is touched; the next run does the whole job", async () => {
+    const { store, memory, co } = setup();
+    memory.write(co.id, "agents/content-social/notes.md", journal(20));
+    memory.write(co.id, "agents/ceo/notes.md", journal(20));
+    const before = { writer: memory.read(co.id, "agents/content-social/notes.md"), ceo: memory.read(co.id, "agents/ceo/notes.md") };
+    const stop = new AbortController();
+    const summarize = vi.fn(async () => { stop.abort(); throw new Error("aborted"); });   // Stop arrives while the first summary is asked
+    const report = await consolidateMemory(store, memory, co.id, { summarize, signal: stop.signal, now: () => "2026-11-03T03:30:00.000Z" });
+    expect(report).toEqual({ agents: 0, archived: 0, summarized: 0 });
+    expect(summarize).toHaveBeenCalledTimes(1);                                          // the second agent is not even tried
+    expect(memory.read(co.id, "agents/content-social/notes.md")).toBe(before.writer);
+    expect(memory.read(co.id, "agents/ceo/notes.md")).toBe(before.ceo);
+    expect(memory.read(co.id, "agents/content-social/archive/2026-11.md")).toBeFalsy();
+    const again = await consolidateMemory(store, memory, co.id, { summarize: async () => "- Shipped 8 posts", now: () => "2026-11-04T03:30:00.000Z" });
+    expect(again).toEqual({ agents: 2, archived: 16, summarized: 2 });                   // the cancelled summary is made now
+  });
+
+  it("negative (Codex P2 r5, runner wiring): Stop pressed while the nightly routine's summary is asked — the routine reports 'stopped' and the journals are untouched", async () => {
+    const { store, memory, co, ceo } = setup();
+    memory.write(co.id, "agents/content-social/notes.md", journal(20));
+    const before = memory.read(co.id, "agents/content-social/notes.md");
+    const id = ensureConsolidationRoutine(store, co.id, new Date("2026-11-02T12:00:00Z"))!;
+    const runs = new RunRegistry(() => store.stoppedAt() !== null);
+    const hang = vi.fn(async (_u: unknown, init?: { signal?: AbortSignal }) => new Response(new ReadableStream({
+      start(c) { init?.signal?.addEventListener("abort", () => c.error(new Error("aborted"))); },
+    }), { status: 200 }));
+    const running = runRoutine(store, id, { keys: { get: () => KEY }, fetchImpl: hang as never, memory, runs });
+    for (let i = 0; i < 200 && hang.mock.calls.length === 0; i++) await new Promise(r => setTimeout(r, 25));
+    expect(hang).toHaveBeenCalledTimes(1);
+    stopEverything({ store, runs }, "phone");
+    expect(await running).toMatchObject({ outcome: "stopped" });
+    expect(memory.read(co.id, "agents/content-social/notes.md")).toBe(before);
+    expect(memory.read(co.id, "agents/content-social/archive/2026-12.md")).toBeFalsy();
+    expect(ceo.id).toBeTruthy();
   });
 
   it("archives without a model, and runs as the company's nightly routine", async () => {

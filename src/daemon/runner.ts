@@ -45,6 +45,8 @@ export interface RunnerDeps extends ProviderDeps {
   worker?: import("./workers").WorkerDeps;
   /** Hard Stop (BRA-231): runs register here and are aborted by Stop. */
   runs?: import("./runs").RunRegistry;
+  /** Set by `runRoutine` for the inner run: aborted by Stop, joined with the time limit on every model call. */
+  signal?: AbortSignal;
   /** Skills (plan 5.3): an agent's task runs with its skills' instructions. */
   skills?: { promptFor(names: string[]): string };
   /** RSS preflight: browser URL policy (default ~/.braavo/browser.json) and fetch internals (tests). */
@@ -86,18 +88,39 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
   if (!deps.memory) return { outcome: "skipped-preflight-unsupported", note: "company memory is not enabled" };
   const call = noModel ? null : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, deps);
   const summarize = call?.ok ? async (_owner: AgentRow, text: string) => {
-    const r = await collectStream(call.stream({ system: CONSOLIDATE_SYSTEM, messages: [{ role: "user", content: text.slice(-60_000) }] }, AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS)));
+    const r = await collectStream(call.stream({ system: CONSOLIDATE_SYSTEM, messages: [{ role: "user", content: text.slice(-60_000) }] }, inferenceSignal(deps)));
     store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
     return r.text;
   } : undefined;
-  const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize });
+  const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize, signal: deps.signal });
   const how = summarize ? `${report.summarized} summarised` : `archived only${noModel ? ` (${noModel.split(":")[0]})` : call && !call.ok ? " (no usable model)" : ""}`;
   return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}` };
 }
 
 const CONSOLIDATE_SYSTEM = "You keep an agent's work journal short. Summarise the journal entries you are given into at most 12 bullets: what was done, decisions, facts worth keeping, open threads. Same language as the entries.";
 
+/** The model-call time limit, joined with Stop's signal when this run is registered. */
+const inferenceSignal = (deps: RunnerDeps): AbortSignal => {
+  const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
+  return deps.signal ? AbortSignal.any([timeout, deps.signal]) : timeout;
+};
+
+/**
+ * Hard Stop (BRA-231): a routine run registers like a task. With the gate closed it does nothing ("skipped"); a Stop during
+ * the run cancels its model call and the run reports "stopped".
+ */
 export async function runRoutine(store: DaemonStore, routineId: string, deps: RunnerDeps): Promise<RunResult> {
+  const gate = deps.runs?.register("routine");
+  if (gate?.signal.aborted) { gate.end(); return { outcome: "skipped", note: "stopped by the user; resume to run" }; }
+  try {
+    const result = await runRoutineBody(store, routineId, gate ? { ...deps, signal: gate.signal } : deps);
+    return gate?.signal.aborted ? { outcome: "stopped", note: "stopped by the user" } : result;
+  } finally {
+    gate?.end();
+  }
+}
+
+async function runRoutineBody(store: DaemonStore, routineId: string, deps: RunnerDeps): Promise<RunResult> {
   const routine = store.getRoutine(routineId);
   if (!routine) return { outcome: "failed", note: "routine not found" };
   const agent = store.getAgent(routine.agent_id);
@@ -121,7 +144,7 @@ export async function runRoutine(store: DaemonStore, routineId: string, deps: Ru
   if (!call.ok) return { outcome: "failed", note: call.message };
   const provider = agent.provider;
 
-  const signal = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
+  const signal = inferenceSignal(deps);
   let result: Awaited<ReturnType<typeof collectStream>>;
   try {
     result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: routine.prompt }] }, signal));
@@ -191,12 +214,14 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   let summary: string | undefined; let note: string | undefined;
   if (call.ok) {
     try {
-      const r = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS)));
+      const r = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, inferenceSignal(deps)));
       summary = r.text.trim() || undefined;
       store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
       checkBudgets(store, routine.company_id, agent.id, new Date().toISOString(), deps.notify);
     } catch (error) { note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.apiKey, 120)}`; }
   } else note = `no summary: ${call.message}`;
+  // Stop (BRA-231): a cut summary is not a failed summary. Nothing is written or announced, and the seen list stays, so the posts are offered again after a resume.
+  if (deps.signal?.aborted) return { outcome: "stopped", note: "stopped by the user" };
   // Fallback text is written to company memory: feed text is one short line, links only if http(s), fenced as untrusted.
   const line = (t: string, n: number) => t.replace(/\s+/g, " ").trim().slice(0, n);
   const okLink = (l: string) => { try { return /^https?:$/.test(new URL(l).protocol) ? line(l, 300) : ""; } catch { return ""; } };
@@ -224,10 +249,11 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   const monitorStore = makeMonitorStore(join(deps.monitorRoot ?? join(CONFIG_DIR, "monitor", "routines"), routine.id.replace(/[^A-Za-z0-9_-]/g, "")));
 
   const outcomes: CheckOutcome[] = []; const failed: string[] = []; const defs = new Map<string, MonitorDef>();
+  const snapshots = new Map<string, ReturnType<typeof monitorStore.readState>>(); // page state before this run, to put back if Stop cuts the summary
   for (const url of urls) {
     const def: MonitorDef = { id: pageId(url), url, notify, everyMinutes: 15, createdAt: routine.created_at };
     defs.set(url, def);
-    try { outcomes.push(await checkMonitor(def, { store: monitorStore, fetchImpl: deps.fetchImpl as never })); }
+    try { snapshots.set(url, monitorStore.readState(def.id)); outcomes.push(await checkMonitor(def, { store: monitorStore, fetchImpl: deps.fetchImpl as never })); }
     catch { failed.push(url); }
   }
   // A change must survive an immediate second fetch: pages that rotate prices per request
@@ -248,11 +274,13 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
     if (store.facts(routine.company_id, "price", o.url).some(f => f.valid_to !== null && f.valid_to >= since && priceKey(f.value.split(", ")) === key)) recurring.add(o.url);
   }
   // FK-13: every page's price set over time (baseline and confirmed changes), for the panel's history.
-  for (const o of outcomes) if (!unstable.has(o.url) && (o.prices.length || o.previousPrices.length)) store.recordFact({ companyId: routine.company_id, subject: o.url, predicate: "price", value: o.prices.join(", ") || "—", at: o.at, source: routine.id });
+  // The facts go with the snapshots: written here when the run ends without a summary step, otherwise only after the Stop check below
+  // (a Stop-cancelled change must leave no fact, or a later real change looks "recurring" and is never reported).
+  const writeFacts = () => { for (const o of outcomes) if (!unstable.has(o.url) && (o.prices.length || o.previousPrices.length)) store.recordFact({ companyId: routine.company_id, subject: o.url, predicate: "price", value: o.prices.join(", ") || "—", at: o.at, source: routine.id }); };
   const changed = outcomes.filter(o => o.kind === "changed" && !unstable.has(o.url) && !recurring.has(o.url));
   const baseline = outcomes.filter(o => o.kind === "first").length;
   const counts = [`${urls.length} pages`, baseline ? `${baseline} baseline` : undefined, unstable.size ? `${unstable.size} unstable` : undefined, recurring.size ? `${recurring.size} recurring` : undefined, failed.length ? `${failed.length} failed` : undefined].filter(Boolean).join(" · ");
-  if (!changed.length) return { outcome: failed.length === urls.length ? "failed" : "no-change", note: counts };
+  if (!changed.length) { writeFacts(); return { outcome: failed.length === urls.length ? "failed" : "no-change", note: counts }; }
 
   // A change: let the agent summarise it, page text as untrusted data.
   let summary: string | undefined; let note: string | undefined; let conversationId: string | undefined;
@@ -264,7 +292,7 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   const prompt = [routine.prompt, "", ...changed.map(o => summaryPrompt(defs.get(o.url)!, o))].join("\n");
   if (call.ok) {
     try {
-      const signal = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
+      const signal = inferenceSignal(deps);
       const result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, signal));
       summary = result.text.trim() || undefined;
       conversationId = store.createConversation({ companyId: routine.company_id, agentId: agent.id, title: routine.name, provider: agent.provider, model: agent.model });
@@ -276,6 +304,12 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
       note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.apiKey, 120)}`;
     }
   } else note = `no summary: ${call.message}`;
+  // Stop (BRA-231): nothing is written or announced, and the page snapshots go back to what they were, so the change is still a change after a resume.
+  if (deps.signal?.aborted) {
+    for (const [url, before] of snapshots) if (before.state) monitorStore.writeState(defs.get(url)!.id, before.state, before.text ?? "");
+    return { outcome: "stopped", note: "stopped by the user" };
+  }
+  writeFacts();
 
   const at = new Date().toISOString();
   appendFinding(deps.memory?.root ?? deps.memoryRoot ?? join(CONFIG_DIR, "memory"), routine.company_id, agent.role, { at, title: routine.name, pages: changed, summary });

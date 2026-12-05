@@ -119,6 +119,8 @@ export function watchableFolder(path: string): string | null {
 export interface TriggerEvent { title: string; body: string; key: string; reply?: SlackReply }
 
 export interface TriggerDeps {
+  /** Hard Stop (BRA-231): while true, polled triggers (rss, web, github) are not fetched and their state does not move. */
+  isStopped?: () => boolean;
   policy: () => BrowserPolicy;
   browse?: BrowseDeps;
   notify?: (title: string, body: string) => void;
@@ -202,6 +204,8 @@ export class TriggerEngine {
     if (!t || !t.enabled || t.kind === "files" || this.running.has(id)) return { fired: 0 };
     if (t.kind === "github" && (JSON.parse(t.config) as TriggerConfig).mode === "webhook") return { fired: 0, note: "webhook trigger: GitHub sends events as they happen" };
     if (t.kind === "slack") return { fired: 0, note: `Slack: ${this.deps.slack?.status() ?? "off"}` };
+    // Stopped: no network, and the trigger's state stays where it was, so what happened meanwhile is picked up after a resume.
+    if (this.deps.isStopped?.()) return { fired: 0, note: "stopped by the user; polling resumes after: braavo company resume" };
     this.running.add(id);
     try {
       const cfg = JSON.parse(t.config) as TriggerConfig;
@@ -231,6 +235,8 @@ export class TriggerEngine {
         }
         state.hash = hash; state.text = text.slice(0, 20_000);
       }
+      // Stop pressed while the poll was in flight: the state stays where it was and nothing opens, so the events are picked up after a resume.
+      if (this.deps.isStopped?.()) return { fired: 0, note: "stopped by the user; polling resumes after: braavo company resume" };
       this.store.updateTrigger(id, { state: JSON.stringify(state), note: null });
       return { fired: this.fire(t, events) };
     } catch (error) {

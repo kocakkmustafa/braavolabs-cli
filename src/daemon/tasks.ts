@@ -56,7 +56,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     if (!run) return p;
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(stoppedError());
-      if (run.signal.aborted) return onAbort();
+      if (run.signal.aborted) { p.catch(() => { /* already stopped: a later failure of this read is nobody's business (no unhandled rejection) */ }); return onAbort(); }
       run.signal.addEventListener("abort", onAbort, { once: true });
       p.then(resolve, reject).finally(() => run.signal.removeEventListener("abort", onAbort));
     });

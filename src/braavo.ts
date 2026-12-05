@@ -1763,13 +1763,12 @@ async function main(): Promise<void> {
       // The gate is daemon-wide, so this runs BEFORE pickCompany(): with several companies a stop must not ask for --company.
       if (sub === "stop" || sub === "resume") {
         // The gate is daemon-wide: a --company that was silently ignored would let the user think one company is spared.
-        if (flag(flags, "company")) die(t("Stop and resume apply to every company; remove --company."));
-        const r = await call<{ stopped: boolean; runs?: number; approvals?: number; gateError?: string }>("POST", sub === "stop" ? "/stop" : "/resume", {});
+        // Any form counts, also a bare `--company` with no value (which `flag()` reads as undefined).
+        if (flags.company !== undefined) die(t("Stop and resume apply to every company; remove --company."));
+        // A gate that could not be saved comes back as an error (HTTP 503) whose message says new work is NOT blocked.
+        const r = await call<{ stopped: boolean; runs?: number; approvals?: number }>("POST", sub === "stop" ? "/stop" : "/resume", {});
         emit(flags, r, () => (sub === "stop"
-          ? [
-            t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0),
-            ...(r.gateError ? [t("Warning: the stop gate could not be saved ({0}); new work is NOT blocked. Run stop again.", r.gateError)] : []),
-          ].join("\n")
+          ? t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0)
           : t("Resumed: work may start again.")));
         return;
       }
@@ -2368,7 +2367,7 @@ async function main(): Promise<void> {
         const { runGoal } = await import("./daemon/ledger");
         const runTaskNow = (taskId: string) => runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });
         const goals = (goalId: string) => runGoal(store, goalId, {
-          keys, memory, notify, runTask: runTaskNow, skills: id => store.agentSkills(id),
+          keys, memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
           onChange: id => { const g = store.getGoal(id); if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id }); },
         });
         // Plan 5.4: rss / web-change / folder triggers open tasks (staggered polls, folder watches).
@@ -2394,7 +2393,7 @@ async function main(): Promise<void> {
           stop: () => { slackSocket?.stop(); slackSocket = undefined; },
           status: () => (slackSocket ? `${slackSocket.status}${slackSocket.note ? ` (${slackSocket.note})` : ""}` : "off"),
         };
-        const triggers = new TriggerEngine(store, { policy: browser.policy, notify, github, slack, onTask: (taskId, companyId) => daemon?.emit({ type: "task.changed", taskId, companyId }) });
+        const triggers = new TriggerEngine(store, { policy: browser.policy, isStopped: () => store.stoppedAt() !== null, notify, github, slack, onTask: (taskId, companyId) => daemon?.emit({ type: "task.changed", taskId, companyId }) });
         // A Slack-triggered task's answer goes back to its thread only after the user approves it.
         const replyToSlack = (taskId: string) => sl.replyAfterTask(taskId, {
           store, replyFor: id => triggers.slackReplyFor(id), ask: (agent, id, req) => approvals.ask(agent, id, req),
@@ -2402,7 +2401,7 @@ async function main(): Promise<void> {
         });
         daemon = new Daemon({
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
-          runRoutine: routineId => runRoutine(store, routineId, { keys, notify, memory, skills }),
+          runRoutine: routineId => runRoutine(store, routineId, { keys, notify, memory, skills, runs }),
           runTask: async taskId => {
             const result = await runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });
             void replyToSlack(taskId).catch(() => undefined);
