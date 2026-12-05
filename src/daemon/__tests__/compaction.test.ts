@@ -116,6 +116,23 @@ describe("nightly memory consolidation (4.4)", () => {
     expect(memory.search(co.id, "thing").length).toBeGreaterThan(0);
   });
 
+  it("negative (Codex P2 r2 Ş4): Stop cancels the summary — no journal is rewritten, nothing is archived, no other agent is touched; the next run does the whole job", async () => {
+    const { store, memory, co } = setup();
+    memory.write(co.id, "agents/content-social/notes.md", journal(20));
+    memory.write(co.id, "agents/ceo/notes.md", journal(20));
+    const before = { writer: memory.read(co.id, "agents/content-social/notes.md"), ceo: memory.read(co.id, "agents/ceo/notes.md") };
+    const stop = new AbortController();
+    const summarize = vi.fn(async () => { stop.abort(); throw new Error("aborted"); });   // Stop arrives while the first summary is asked
+    const report = await consolidateMemory(store, memory, co.id, { summarize, signal: stop.signal, now: () => "2026-11-03T03:30:00.000Z" });
+    expect(report).toEqual({ agents: 0, archived: 0, summarized: 0 });
+    expect(summarize).toHaveBeenCalledTimes(1);                                          // the second agent is not even tried
+    expect(memory.read(co.id, "agents/content-social/notes.md")).toBe(before.writer);
+    expect(memory.read(co.id, "agents/ceo/notes.md")).toBe(before.ceo);
+    expect(memory.read(co.id, "agents/content-social/archive/2026-11.md")).toBeFalsy();
+    const again = await consolidateMemory(store, memory, co.id, { summarize: async () => "- Shipped 8 posts", now: () => "2026-11-04T03:30:00.000Z" });
+    expect(again).toEqual({ agents: 2, archived: 16, summarized: 2 });                   // the cancelled summary is made now
+  });
+
   it("archives without a model, and runs as the company's nightly routine", async () => {
     const { store, memory, co, ceo } = setup();
     memory.write(co.id, "agents/content-social/notes.md", journal(15));
