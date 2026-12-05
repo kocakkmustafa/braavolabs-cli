@@ -136,7 +136,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   };
   function save(g: GoalRow, l: Ledger, status: string, note: string | null, result?: string | null): GoalRunResult {
     store.updateGoal(g.id, { status, ledger: JSON.stringify(l), note, ...(result !== undefined ? { result } : {}), replans: l.progress.filter(p => p.next === "replan").length });
-    try { deps.memory?.write(g.company_id, `notes/goal-${g.id.replace(/^gl_/, "").slice(0, 8)}.md`, ledgerMarkdown({ id: g.id, title: g.title, status }, l, result), manager?.id ?? "manager"); } catch { /* memory is a mirror */ }
+    try { deps.memory?.write(g.company_id, `notes/goal-${g.id.replace(/^gl_/, "").slice(0, 8)}.md`, ledgerMarkdown({ id: g.id, title: g.title, status }, l, result), manager?.id ?? "manager", "goal"); } catch { /* memory is a mirror */ }
     deps.onChange?.(g.id);
     return { status, ...(note ? { note } : {}) };
   }

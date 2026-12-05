@@ -7,6 +7,17 @@ development history remains grouped by date.
 
 ## Unreleased
 
+### Security
+- Memory notes now record who wrote them (BRA-262, default reject). A CLI employee's
+  `edits` policy is lowered to asking while the notes it starts with (company,
+  department, its core note) include text that did not come from you typing it:
+  text written through MCP, by a goal, over the phone relay or by a model, or a
+  note written before this version (its origin is unknown). Saving a note again
+  from the desktop app or `braavo` replaces the text and makes it yours again; a
+  later outside append makes it untrusted again. The activity feed shows
+  `edits-lowered` when this happens. Notes edited by hand in an editor keep the
+  origin they had.
+
 ### Changed
 - A CLI employee's `edits` approval policy (automatic edits inside its folder) now
   applies only to work you typed yourself (a task you create, a chat). Work from

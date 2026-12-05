@@ -140,13 +140,13 @@ export async function consolidateMemory(
       try { summary = (await o.summarize(agent, older.join("\n\n"))).trim().slice(0, 4_000); } catch { summary = ""; }
       if (o.signal?.aborted) break;
     }
-    memory.append(companyId, archivePath, `\n${older.join("\n\n")}\n`, "consolidation");
+    memory.append(companyId, archivePath, `\n${older.join("\n\n")}\n`, "consolidation", "agent");
     const preamble = [
       head && !/^## Consolidated/m.test(head) ? head : "",
       summary ? `## Consolidated through ${now.slice(0, 10)}\n\n${summary}` : "",
       `_Older entries: ${archivePath.split("/").slice(-2).join("/")}_`,
     ].filter(Boolean).join("\n\n");
-    memory.write(companyId, notes, `${preamble}\n\n${recent.join("\n\n")}\n`, "consolidation");
+    memory.write(companyId, notes, `${preamble}\n\n${recent.join("\n\n")}\n`, "consolidation", "agent");
     report.agents += 1; report.archived += older.length; if (summary) report.summarized += 1;
   }
   return report;
