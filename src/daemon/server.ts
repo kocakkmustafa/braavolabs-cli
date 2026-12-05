@@ -69,6 +69,8 @@ export interface DaemonOptions {
   approvals?: ApprovalCenter;
   /** Hard Stop (BRA-231): the registry the runs register in; the same instance must be given to `runTask`. */
   runs?: RunRegistry;
+  /** Hard Stop (BRA-231): told after every `POST /stop` (the phone gets an audit line). A failing hook never breaks Stop. */
+  onStop?: (result: import("./runs").StopResult) => void;
   /** Skills (plan 5.3); skill routes answer 404 without it. */
   skills?: SkillRegistry;
 }
@@ -262,6 +264,7 @@ export class Daemon {
           // Hard Stop (BRA-231): close the persistent gate, abort every run, reject every waiting approval. Idempotent.
           const result = stopEverything({ store, runs: this.o.runs ?? new RunRegistry(), approvals: this.o.approvals }, "local");
           for (const co of store.listCompanies()) this.emit({ type: "company.changed", companyId: co.id });
+          try { this.o.onStop?.(result); } catch { /* a mirror failure must not turn a Stop into an error */ }
           // The work was stopped, but a gate that could not be saved is an ERROR for the caller: new work is NOT blocked (review r2 D1).
           if (result.gateError) throw new HttpError(503, `stop gate could not be saved (${result.gateError}); ${result.runs} running and ${result.approvals} approvals were stopped, but new work is NOT blocked. Run stop again.`);
           return this.json(res, 200, result);

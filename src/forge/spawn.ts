@@ -189,6 +189,8 @@ export interface BridgedWritable {
 /** Extended child-process surface `spawnVendorBridged` needs: stdout/stderr to
  * TEE, stdin to inject steer messages into, kill() for a companion kill. */
 export interface BridgedChildLike {
+  /** Present on a real child: with `detached` it is also the process group id (BRA-231: a Stop signals `-pid`). */
+  pid?: number;
   stdout: BridgedStream;
   stderr: BridgedStream;
   stdin: BridgedWritable;
@@ -200,8 +202,38 @@ export interface BridgedChildLike {
 export type SpawnImplBridged = (
   cmd: string,
   args: string[],
-  opts: { stdio: "pipe"; cwd: string },
+  opts: { stdio: "pipe"; cwd: string; detached?: boolean },
 ) => BridgedChildLike;
+
+/** How a Stop ends a bridged session (BRA-231): signal the child's whole process group, then SIGKILL it after the grace. */
+export interface KillOptions {
+  /** Signals one process (negative pid = its group). Injectable for tests; default `process.kill`. */
+  killImpl?: (pid: number, signal: NodeJS.Signals) => void;
+  /** SIGTERM → SIGKILL grace in ms (default 2500, as for CLI employees). */
+  killGraceMs?: number;
+}
+
+const DEFAULT_KILL_GRACE_MS = 2_500;
+/** A second Ctrl-C / signal within this window escalates to SIGKILL; later ones start over as a plain signal. */
+const DOUBLE_PRESS_WINDOW_MS = 5_000;
+const defaultKill = (pid: number, signal: NodeJS.Signals) => { process.kill(pid, signal); };
+
+/** Process groups exist on POSIX only; on Windows a negative pid is an error, so the child is signalled alone (same rule as `daemon/acp.ts`). */
+const hasProcessGroups = () => process.platform !== "win32";
+
+/**
+ * Send `signal` to the child's process group when it has a pid (it leads its own group), else to the child alone.
+ * A group signal that fails (Windows, or a refusal) falls back to the child itself; a group that is already gone is not an error.
+ */
+function signalChild(child: BridgedChildLike, signal: NodeJS.Signals, killImpl: NonNullable<KillOptions["killImpl"]>): void {
+  try {
+    if (hasProcessGroups() && typeof child.pid === "number" && child.pid > 0) killImpl(-child.pid, signal);
+    else child.kill(signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return; // the group is gone: nothing left to signal
+    try { child.kill(signal); } catch { /* already gone */ }
+  }
+}
 
 /**
  * A mutable box the spawned child is stashed into once it exists, shared
@@ -249,7 +281,9 @@ export function makeSpawnBridgeHandlers(
   },
   /** BRA-228: the phone is told too (a redacted audit line), so an ignored approval is never silent there. */
   tellPhone?: (text: string) => void,
+  kill: KillOptions = {},
 ): BridgeHandlers {
+  const killImpl = kill.killImpl ?? defaultKill;
   const ignored = (kind: "approve" | "reject", actionId: string) => {
     onIgnored(kind, actionId);
     try { tellPhone?.(t("Companion command {0} ignored: braavo spawn has no local approval gate (actionId {1}).", kind, actionId)); } catch { /* best effort */ }
@@ -272,7 +306,20 @@ export function makeSpawnBridgeHandlers(
       ignored("reject", actionId);
     },
     async onKill() {
-      ref.current?.kill("SIGTERM");
+      // BRA-231 hard Stop: SIGTERM to the whole group now, SIGKILL of the group after the grace. A leader that left on
+      // SIGTERM may have left a grandchild behind, so the group is swept even then; the phone is told "forced" only
+      // when the session itself was still alive.
+      const child = ref.current;
+      if (!child) return;
+      signalChild(child, "SIGTERM", killImpl);
+      try { tellPhone?.(t("Stopped from the phone: the session is being ended.")); } catch { /* best effort */ }
+      const timer = setTimeout(() => {
+        // A leader that already left had its group swept at exit (spawnVendorBridged): signalling the pid again could hit a reused one.
+        if (ref.current !== child) return;
+        signalChild(child, "SIGKILL", killImpl);
+        try { tellPhone?.(t("The session did not end on its own and was ended by force.")); } catch { /* best effort */ }
+      }, kill.killGraceMs ?? DEFAULT_KILL_GRACE_MS);
+      timer.unref?.();
     },
   };
 }
@@ -290,6 +337,8 @@ export interface SpawnVendorBridgedOptions {
   /** Injectable for tests; defaults to a real `child_process.spawn` with
    * `stdio:"pipe"` (required for the TEE — unlike spawnVendor's "inherit"). */
   spawnImpl?: SpawnImplBridged;
+  /** Injectable for tests: how a terminal signal is forwarded to the child's group (default `process.kill`). */
+  killImpl?: KillOptions["killImpl"];
 }
 
 /**
@@ -321,8 +370,35 @@ export function spawnVendorBridged(
   const { bridge, childRef } = o;
 
   return new Promise((resolve, reject) => {
-    const child = spawnImpl(binPath, args, { stdio: "pipe", cwd });
+    // BRA-231: the child leads its own process group so a Stop can end it AND everything it started (a group signal
+    // can then never hit braavo itself). It left braavo's terminal group, so Ctrl-C / hangup are forwarded below.
+    // Windows has no process groups (and `detached` there means a separate console), so the child stays attached and is signalled alone.
+    const child = spawnImpl(binPath, args, { stdio: "pipe", cwd, detached: hasProcessGroups() });
     childRef.current = child;
+    const killImpl = o.killImpl ?? defaultKill;
+    const forwarded: Array<[NodeJS.Signals, () => void]> = [];
+    const signals: NodeJS.Signals[] = hasProcessGroups() ? ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+    for (const sig of signals) {
+      let seen = 0; let last = 0;
+      const forward = () => {
+        // A second press within a few seconds ends it for good; one an hour later is a plain signal again.
+        const at = Date.now();
+        seen = at - last > DOUBLE_PRESS_WINDOW_MS ? 1 : seen + 1; last = at;
+        signalChild(child, seen > 1 ? "SIGKILL" : sig, killImpl);
+      };
+      process.on(sig, forward);
+      forwarded.push([sig, forward]);
+    }
+    // braavo leaving by any other road (process.exit, an uncaught error) must not orphan the vendor CLI: the group is swept
+    // synchronously. SIGKILL of braavo itself cannot be caught — the vendor CLI may then outlive it (documented limit).
+    let childGone = false;
+    const sweepOnExit = () => { if (!childGone) signalChild(child, "SIGKILL", killImpl); };
+    process.on("exit", sweepOnExit);
+    const unforward = () => {
+      for (const [sig, fn] of forwarded) process.off(sig, fn);
+      forwarded.length = 0;
+      childGone = true; process.off("exit", sweepOnExit);
+    };
 
     // Each stream gets its OWN StringDecoder so a multibyte UTF-8 char split
     // across chunk boundaries isn't corrupted (the decoder holds the partial
@@ -353,6 +429,7 @@ export function spawnVendorBridged(
 
     child.on("error", (err) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
+      unforward();
       void bridge.stop().catch(() => {});
       reject(err);
     });
@@ -362,6 +439,10 @@ export function spawnVendorBridged(
     // call is needed here.
     child.on("exit", (code) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
+      // The leader is gone, but something it started may not be (it ignored SIGTERM): sweep the group NOW. braavo exits as soon as
+      // the promise resolves, so a timer would never fire. A group with no members left answers ESRCH, which is swallowed.
+      if (hasProcessGroups()) signalChild(child, "SIGKILL", killImpl);
+      unforward();
       void (async () => {
         try {
           await bridge.stop();

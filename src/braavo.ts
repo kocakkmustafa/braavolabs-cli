@@ -2401,6 +2401,8 @@ async function main(): Promise<void> {
         });
         daemon = new Daemon({
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
+          // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
+          onStop: r => relayAudit?.(t("Stopped on this computer: {0} running, {1} approvals cancelled.", r.runs, r.approvals)),
           runRoutine: routineId => runRoutine(store, routineId, { keys, notify, memory, skills, runs }),
           runTask: async taskId => {
             const result = await runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });

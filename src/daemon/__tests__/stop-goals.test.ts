@@ -311,6 +311,25 @@ describe("routines", () => {
   });
 });
 
+describe("the phone is told about a Stop", () => {
+  it("negative: POST /v1/stop calls onStop with the counts (the phone line); a failing hook never breaks Stop; the gate is closed either way", async () => {
+    const { store, runs } = setup();
+    const onStop = vi.fn(() => { throw new Error("relay down"); });
+    const daemon = new Daemon({ store, token: "t".repeat(43), version: "test", runs, onStop });
+    const port = await daemon.listen(0); closers.push(() => daemon.close());
+    const run = runs.register("task", "t_1");
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "POST", path: "/v1/stop", headers: { Authorization: `Bearer ${"t".repeat(43)}`, "Content-Type": "application/json" } }, res => { res.resume(); res.on("end", () => resolve(res.statusCode!)); });
+      req.on("error", reject); req.end("{}");
+    });
+    expect(status).toBe(200);
+    expect(onStop).toHaveBeenCalledWith(expect.objectContaining({ stopped: true, runs: 1, approvals: 0 }));
+    expect(run.signal.aborted).toBe(true);
+    expect(store.stoppedAt()).not.toBeNull();
+    run.end();
+  });
+});
+
 describe("triggers", () => {
   const rss = (items: Array<[string, string]>) => `<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title>${items.map(([id, title]) =>
     `<item><title><![CDATA[${title}]]></title><link>https://blog.example/${id}</link><guid>${id}</guid><description>About ${title}</description></item>`).join("")}</channel></rss>`;
