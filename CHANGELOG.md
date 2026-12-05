@@ -7,6 +7,13 @@ development history remains grouped by date.
 
 ## Unreleased
 
+### Changed
+- A CLI employee's `edits` approval policy (automatic edits inside its folder) now
+  applies only to work you typed yourself (a task you create, a chat). Work from
+  any other source (goals, MCP clients, triggers, routines, the phone, anything
+  new or unknown) always asks before an edit (BRA-247, default reject). Before,
+  only trigger tasks were lowered to asking.
+
 ### Added
 - Stop reaches goals, routines and trigger polls too, and a phone Stop of `braavo spawn --bridge`
   ends the whole process tree (BRA-231, parts 2 and 2b). While stopped the scheduler fires

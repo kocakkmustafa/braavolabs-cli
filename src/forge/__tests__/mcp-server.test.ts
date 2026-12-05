@@ -78,6 +78,8 @@ describe("braavo mcp serve (5.2)", () => {
     expect(created.isError).toBeUndefined();
     expect(created.structuredContent).toMatchObject({ outcome: "done", task: { status: "DONE", result: "Drafted.", assignee_agent_id: writer.id } });
     expect((await tool("list_tasks", { status: "DONE" })).structuredContent.tasks).toHaveLength(1);
+    // BRA-247: work an MCP client hands over is not the user's own hand: its origin is "mcp", so an employee's `edits` policy never applies to it.
+    expect(store.getTask(created.structuredContent.task.id)!.origin).toBe("mcp");
 
     const written = await tool("write_memory", { path: "agents/content-social/core.md", content: "Sign every post as YULA Lab." });
     expect(written.structuredContent.doc).toMatchObject({ path: "agents/content-social/core.md" });

@@ -210,7 +210,8 @@ export class Daemon {
       const result = this.o.runRoutine ? await this.o.runRoutine(routineId, { scheduledFor, catchUp }) : { outcome: "ran" };
       // BRA-231: a run the gate refused ("skipped") or that Stop cut ("stopped") did not happen: no execution is recorded and
       // the schedule is not advanced, so after a resume the routine is still due (its catch-up rule applies).
-      if (this.o.store.stoppedAt() && (result.outcome === "skipped" || result.outcome === "stopped")) return result;
+      // "stopped" is never recorded, even when the gate is already open again (a fast Stop → Resume); "skipped" only while it is closed.
+      if (result.outcome === "stopped" || (result.outcome === "skipped" && this.o.store.stoppedAt())) return result;
       this.o.store.recordExecution({ routineId, scheduledFor, outcome: result.outcome, note: result.note, nextFireAt, fired: true });
       const event: DaemonEvent = { type: "routine.executed", routineId, outcome: result.outcome, scheduledFor, catchUp };
       this.emit(event);
@@ -511,7 +512,7 @@ export class Daemon {
           if (!Number.isInteger(priority) || priority < -10 || priority > 10) throw new HttpError(400, "priority must be an integer from -10 to 10");
           const task = store.createTask({
             companyId: id, title: str(body.title, "title", 300), body: typeof body.body === "string" ? body.body.slice(0, 20_000) : undefined,
-            assigneeAgentId: assignee?.id ?? null, createdBy: "user", priority, origin: body.origin === "chat" ? "chat" : "manual",
+            assigneeAgentId: assignee?.id ?? null, createdBy: "user", priority, origin: req.headers["x-braavo-client"] === "mcp" || body.origin === "mcp" ? "mcp" : body.origin === "chat" ? "chat" : "manual", // the MCP tag wins: an older `braavo mcp serve` sends the header but no origin
           });
           store.activity({ companyId: id, actor: "user", verb: "task-created", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
           this.emit({ type: "task.changed", taskId: task.id, companyId: id });

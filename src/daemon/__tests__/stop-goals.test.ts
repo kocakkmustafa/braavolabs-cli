@@ -107,6 +107,7 @@ describe("goals", () => {
     expect(titles).toEqual(["Draft the page"]);
     expect(JSON.parse(store.getGoal(goal.id)!.ledger!).progress).toHaveLength(1);   // the finished step is in the ledger
     store.clearStopped();
+    fetchImpl.mockResolvedValueOnce(sse(verdict(false, "continue")));         // the check of step 1, asked again on resume: go on
     fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));   // fresh body per call
     const runB = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "published" }); return { outcome: "done" }; });
     const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
@@ -114,6 +115,51 @@ describe("goals", () => {
     expect(runB).toHaveBeenCalledTimes(1);
     expect(titles).toEqual(["Draft the page", "Publish the draft"]);          // step 1 once, step 2 once
     expect(JSON.parse(store.getGoal(goal.id)!.ledger!).progress.map((p: { step: number }) => p.step)).toEqual([1, 2]);
+  }, 20_000);
+
+  it("negative (Codex P2 r5): Stop cuts the progress check — after resume the check is asked AGAIN before any step; a 'finish' verdict then ends the goal without running the next step", async () => {
+    const { store, goal, runs } = setup();
+    const fetchImpl = vi.fn();
+    fetchImpl.mockResolvedValueOnce(sse(plan(["Writer", "Draft the page"], ["Writer", "Publish the draft"])));
+    const state = { aborted: false };
+    fetchImpl.mockImplementationOnce(hang(state));                           // the progress check of step 1 hangs until Stop
+    const titles: string[] = [];
+    const runA = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "page drafted" }); return { outcome: "done" }; });
+    const first = runGoal(store, goal.id, goalDeps(fetchImpl, runA, runs));
+    expect(await waitUntil(() => fetchImpl.mock.calls.length === 2)).toBe(true);
+    stopEverything({ store, runs }, "phone");
+    expect((await first).status).toBe("WAITING");
+    expect(JSON.parse(store.getGoal(goal.id)!.ledger!).progress).toHaveLength(1);   // the step is kept, the check is pending
+    store.clearStopped();
+    fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));   // the check asked again says: finished
+    const runB = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "published" }); return { outcome: "done" }; });
+    const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
+    expect(again.status).toBe("DONE");
+    expect(runB).not.toHaveBeenCalled();                                      // the manager decided to finish: step 2 never runs
+    expect(titles).toEqual(["Draft the page"]);
+    const progress = JSON.parse(store.getGoal(goal.id)!.ledger!).progress;
+    expect(progress).toHaveLength(1);
+    expect(progress[0].done).toBe(true);                                      // the assessment is on the SAME entry, the step is not duplicated
+  }, 20_000);
+
+  it("negative (Codex P2 r5): the progress check cut by Stop says 'no progress' when asked again — it is recorded on the same step and counts for the stall counter", async () => {
+    const { store, goal, runs } = setup();
+    const fetchImpl = vi.fn();
+    fetchImpl.mockResolvedValueOnce(sse(plan(["Writer", "Draft the page"], ["Writer", "Publish the draft"])));
+    fetchImpl.mockImplementationOnce(hang({ aborted: false }));
+    const runA = vi.fn(async (taskId: string) => { store.updateTask(taskId, { status: "DONE", result: "page drafted" }); return { outcome: "done" }; });
+    const first = runGoal(store, goal.id, goalDeps(fetchImpl, runA, runs));
+    expect(await waitUntil(() => fetchImpl.mock.calls.length === 2)).toBe(true);
+    stopEverything({ store, runs }, "phone");
+    await first;
+    store.clearStopped();
+    fetchImpl.mockResolvedValueOnce(sse("```json\n" + JSON.stringify({ done: false, progressing: false, next: "continue", reason: "stuck" }) + "\n```"));
+    fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));
+    const runB = vi.fn(async (taskId: string) => { store.updateTask(taskId, { status: "DONE", result: "ok" }); return { outcome: "done" }; });
+    await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
+    const ledger = JSON.parse(store.getGoal(goal.id)!.ledger!);
+    expect(ledger.progress[0].progressing).toBe(false);                        // the retried check is recorded on step 1
+    expect(ledger.progress[0].reason).toBe("stuck");
   }, 20_000);
 
   it("negative (r2 low): Stop during the RE-PLAN call — after resume the manager's 'replan' decision is carried out BEFORE any step (the old plan's next step does not run)", async () => {
@@ -243,6 +289,25 @@ describe("routines", () => {
     store.clearStopped();
     await daemon.tick();
     expect(runRoutineSpy).toHaveBeenCalled();
+  });
+
+  it("negative (r3 Ş3): Stop → Resume pressed fast, while the routine is still closing — the run reports 'stopped' with the gate already open again, and its firing is still NOT recorded", async () => {
+    const { store, rt, runs } = routineSetup();
+    const due = rt.next_fire_at;
+    let calls = 0;
+    const runRoutineSpy = vi.fn(async () => {
+      calls += 1;
+      if (calls > 1) return { outcome: "ran" };
+      stopEverything({ store, runs }, "phone"); store.clearStopped();   // the user stops and resumes before the run has closed
+      return { outcome: "stopped" };
+    });
+    const daemon = new Daemon({ store, token: "t".repeat(43), version: "test", runs, runRoutine: runRoutineSpy, now: () => new Date(Date.now() + 60_000) });
+    await daemon.listen(0); closers.push(() => daemon.close());
+    await daemon.tick();
+    expect(runRoutineSpy).toHaveBeenCalledTimes(1);
+    expect(store.getRoutine(rt.id)!.next_fire_at).toBe(due);              // the schedule did not advance
+    await daemon.tick();
+    expect(runRoutineSpy).toHaveBeenCalledTimes(2);                        // still due: it fires on the next tick
   });
 });
 

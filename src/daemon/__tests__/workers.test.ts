@@ -8,7 +8,7 @@ import { Daemon } from "../server";
 import { runTask } from "../tasks";
 import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
-import { ApprovalCenter, type WorkerDeps } from "../workers";
+import { ApprovalCenter, effectivePolicy, type WorkerDeps } from "../workers";
 
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
 const closers: Array<() => Promise<void> | void> = [];
@@ -114,6 +114,32 @@ describe("CLI employee tasks over ACP", () => {
     const edit = store.taskEvents(task.id).find(e => e.kind === "permission" && (e.data as { tool: string }).tool === "edit")!.data;
     expect(edit).toMatchObject({ decision: "reject", by: "timeout" });
     expect(asked[0]).toBe("edit");
+  });
+
+  it("BRA-247: 'edits' is honoured only for an allow-listed origin; anything else (phone, routine, relay, unknown, odd spelling) asks", () => {
+    for (const origin of ["manual", "chat"]) expect(effectivePolicy(origin, "edits")).toBe("edits");
+    // goal: the step instruction is written by a model and can carry web content read unprompted in an earlier step; mcp: another program's request
+    for (const origin of ["goal", "mcp", "trigger", "phone", "relay", "routine", "heartbeat", "delegate", "mobile", "Manual", "manual ", "goal\n", "", null, undefined]) {
+      expect(effectivePolicy(origin as string, "edits")).toBe("ask");
+    }
+    // the other policies are never widened by the origin
+    for (const origin of ["manual", "phone", null]) {
+      expect(effectivePolicy(origin, "ask")).toBe("ask");
+      expect(effectivePolicy(origin, "readonly")).toBe("readonly");
+    }
+    for (const junk of ["", "EDITS", "allow", "all", null, undefined]) expect(effectivePolicy("manual", junk as string)).toBe("ask"); // unknown policy: ask
+  });
+
+  it.each(["goal", "mcp", "phone", "routine", "relay", "some-future-origin"])("negative (BRA-247): a task with origin '%s' never auto-edits under 'edits'; the edit waits for a person and times out to a reject", async origin => {
+    const { store, co, worker } = setup("edits");
+    const task = store.createTask({ companyId: co.id, title: "Run from the phone", assigneeAgentId: worker.id, createdBy: "user", origin });
+    const asked: string[] = [];
+    const approvals: ApprovalCenter = new ApprovalCenter(store, { timeoutMs: 200, onRequest: id => asked.push(store.getApproval(id)!.tool) });
+    await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) });
+    const edit = store.taskEvents(task.id).find(e => e.kind === "permission" && (e.data as { tool: string }).tool === "edit")!.data;
+    expect(edit).toMatchObject({ decision: "reject", by: "timeout" });
+    expect(asked[0]).toBe("edit");
+    expect(store.taskEvents(task.id).some(e => e.kind === "diff")).toBe(false); // nothing was written
   });
 
   it("asks for edits under the default policy and applies the user's allow", async () => {
@@ -229,6 +255,23 @@ describe("CLI employees over the loopback API", () => {
     const panel = (await call("GET", `/v1/companies/${co.id}/panel`)).body;
     expect(panel.agents.find((a: any) => a.id === hired.body.agent.id)).toMatchObject({ engine: "codex", approvalPolicy: "edits", workdir });
 
+    // BRA-247: the origin a client names is kept for "chat" and "mcp"; a plain request is the user's own ("manual")
+    for (const [sent, kept] of [[undefined, "manual"], ["chat", "chat"], ["mcp", "mcp"]] as const) {
+      const made = await call("POST", `/v1/companies/${co.id}/tasks`, { title: "o", assignee: hired.body.agent.id, ...(sent ? { origin: sent } : {}) });
+      expect(store.getTask(made.body.task.id)!.origin).toBe(kept);
+    }
+    // An older `braavo mcp serve` sends no origin but always tags its requests `X-Braavo-Client: mcp`: that tag alone makes the task "mcp",
+    // and it wins over a body that claims "chat" or nothing (the more restrictive source).
+    const asMcp = (body: unknown) => new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "POST", path: `/v1/companies/${co.id}/tasks`, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Braavo-Client": "mcp" } }, res => {
+        let data = ""; res.on("data", c => (data += c)); res.on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(data) }));
+      });
+      req.on("error", reject); req.end(JSON.stringify(body));
+    });
+    for (const extra of [{}, { origin: "chat" }, { origin: "manual" }]) {
+      const made = await asMcp({ title: "o", assignee: hired.body.agent.id, ...extra });
+      expect(store.getTask(made.body.task.id)!.origin).toBe("mcp");
+    }
     const task = store.createTask({ companyId: co.id, title: "x", assigneeAgentId: hired.body.agent.id, createdBy: "user" });
     store.addTaskEvent(task.id, "tool_call", { kind: "tool_call", title: "Read" });
     expect((await call("GET", `/v1/tasks/${task.id}/events`)).body.events).toMatchObject([{ seq: 1, kind: "tool_call", data: { title: "Read" } }]);

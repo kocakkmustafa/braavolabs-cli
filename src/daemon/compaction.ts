@@ -119,11 +119,12 @@ export interface ConsolidateReport { agents: number; archived: number; summarize
  */
 export async function consolidateMemory(
   store: DaemonStore, memory: CompanyMemory, companyId: string,
-  o: { summarize?: (agent: AgentRow, text: string) => Promise<string>; now?: () => string } = {},
+  o: { summarize?: (agent: AgentRow, text: string) => Promise<string>; now?: () => string; signal?: AbortSignal } = {},
 ): Promise<ConsolidateReport> {
   const now = o.now?.() ?? new Date().toISOString();
   const report: ConsolidateReport = { agents: 0, archived: 0, summarized: 0 };
   for (const agent of store.listAgents(companyId)) {
+    if (o.signal?.aborted) break; // Hard Stop (BRA-231): no other agent is touched
     const { notes } = memory.agentPaths(agent);
     const text = memory.read(companyId, notes);
     if (!text) continue;
@@ -133,11 +134,13 @@ export async function consolidateMemory(
     const older = entries.slice(0, entries.length - keep);
     const recent = entries.slice(entries.length - keep);
     const archivePath = notes.replace(/notes\.md$/, `archive/${now.slice(0, 7)}.md`);
-    memory.append(companyId, archivePath, `\n${older.join("\n\n")}\n`, "consolidation");
+    // The summary is asked BEFORE anything is written: a Stop that cancels it leaves the journal and the archive exactly as they were, so the next run does the whole job.
     let summary = "";
     if (o.summarize) {
       try { summary = (await o.summarize(agent, older.join("\n\n"))).trim().slice(0, 4_000); } catch { summary = ""; }
+      if (o.signal?.aborted) break;
     }
+    memory.append(companyId, archivePath, `\n${older.join("\n\n")}\n`, "consolidation");
     const preamble = [
       head && !/^## Consolidated/m.test(head) ? head : "",
       summary ? `## Consolidated through ${now.slice(0, 10)}\n\n${summary}` : "",

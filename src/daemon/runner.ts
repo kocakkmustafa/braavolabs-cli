@@ -92,7 +92,7 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
     store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
     return r.text;
   } : undefined;
-  const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize });
+  const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize, signal: deps.signal });
   const how = summarize ? `${report.summarized} summarised` : `archived only${noModel ? ` (${noModel.split(":")[0]})` : call && !call.ok ? " (no usable model)" : ""}`;
   return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}` };
 }
@@ -253,8 +253,7 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   for (const url of urls) {
     const def: MonitorDef = { id: pageId(url), url, notify, everyMinutes: 15, createdAt: routine.created_at };
     defs.set(url, def);
-    snapshots.set(url, monitorStore.readState(def.id));
-    try { outcomes.push(await checkMonitor(def, { store: monitorStore, fetchImpl: deps.fetchImpl as never })); }
+    try { snapshots.set(url, monitorStore.readState(def.id)); outcomes.push(await checkMonitor(def, { store: monitorStore, fetchImpl: deps.fetchImpl as never })); }
     catch { failed.push(url); }
   }
   // A change must survive an immediate second fetch: pages that rotate prices per request
@@ -275,11 +274,13 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
     if (store.facts(routine.company_id, "price", o.url).some(f => f.valid_to !== null && f.valid_to >= since && priceKey(f.value.split(", ")) === key)) recurring.add(o.url);
   }
   // FK-13: every page's price set over time (baseline and confirmed changes), for the panel's history.
-  for (const o of outcomes) if (!unstable.has(o.url) && (o.prices.length || o.previousPrices.length)) store.recordFact({ companyId: routine.company_id, subject: o.url, predicate: "price", value: o.prices.join(", ") || "—", at: o.at, source: routine.id });
+  // The facts go with the snapshots: written here when the run ends without a summary step, otherwise only after the Stop check below
+  // (a Stop-cancelled change must leave no fact, or a later real change looks "recurring" and is never reported).
+  const writeFacts = () => { for (const o of outcomes) if (!unstable.has(o.url) && (o.prices.length || o.previousPrices.length)) store.recordFact({ companyId: routine.company_id, subject: o.url, predicate: "price", value: o.prices.join(", ") || "—", at: o.at, source: routine.id }); };
   const changed = outcomes.filter(o => o.kind === "changed" && !unstable.has(o.url) && !recurring.has(o.url));
   const baseline = outcomes.filter(o => o.kind === "first").length;
   const counts = [`${urls.length} pages`, baseline ? `${baseline} baseline` : undefined, unstable.size ? `${unstable.size} unstable` : undefined, recurring.size ? `${recurring.size} recurring` : undefined, failed.length ? `${failed.length} failed` : undefined].filter(Boolean).join(" · ");
-  if (!changed.length) return { outcome: failed.length === urls.length ? "failed" : "no-change", note: counts };
+  if (!changed.length) { writeFacts(); return { outcome: failed.length === urls.length ? "failed" : "no-change", note: counts }; }
 
   // A change: let the agent summarise it, page text as untrusted data.
   let summary: string | undefined; let note: string | undefined; let conversationId: string | undefined;
@@ -308,6 +309,7 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
     for (const [url, before] of snapshots) if (before.state) monitorStore.writeState(defs.get(url)!.id, before.state, before.text ?? "");
     return { outcome: "stopped", note: "stopped by the user" };
   }
+  writeFacts();
 
   const at = new Date().toISOString();
   appendFinding(deps.memory?.root ?? deps.memoryRoot ?? join(CONFIG_DIR, "memory"), routine.company_id, agent.role, { at, title: routine.name, pages: changed, summary });
