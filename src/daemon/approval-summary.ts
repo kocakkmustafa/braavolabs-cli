@@ -69,7 +69,7 @@ const baseName = (token: string): string => token.slice(token.lastIndexOf("/") +
 /** A runner is a bare name or one under `node_modules/.bin/`: `/tmp/x/vitest` or `./evil/jest` is some other program (BRA-236 review ORTA-2). */
 const trustedRunnerPath = (token: string): boolean => !token.includes("/") || /(^|\/)(?:node_modules\/\.bin|vendor\/bin)\/[^/]+$/.test(token);
 /** Flags that print help, a version or a list instead of running the tests. */
-const NOT_A_RUN = /^(?:-h|--help|-v|-V|--version|--collect-only|--co|--listTests|--list-tests|--list|-list|--no-run|--showConfig)$/;
+const NOT_A_RUN = /^(?:-h|--help|--version|--collect-only|--co|--listTests|--list-tests|--list|-list|--no-run|--showConfig)$/;
 /** After the runner only these may follow (output filters): anything else could print a count of its own. */
 const FILTERS = new Set(["tail", "head", "tee", "cat"]);
 
@@ -85,6 +85,7 @@ function segmentRunner(segment: string): string | null {
     else if (head === "bundle" && tok[1] === "exec") tok = tok.slice(2);
     else if (/^python[0-9.]*$/.test(head) && tok[1] === "-m") tok = tok.slice(2);
     else if (PM.has(head)) {
+      if (tok.slice(1).some(x => NOT_A_RUN.test(x))) return null;
       if (tok[1] === "test" || (tok[1] === "run" && tok[2] === "test")) return `${head} test`;
       if (tok[1] === "exec" || tok[1] === "dlx") tok = tok.slice(2);
       else if (head !== "npm") tok = tok.slice(1); // pnpm/yarn/bun run a bin directly: `pnpm vitest`
@@ -110,7 +111,7 @@ function segmentRunner(segment: string): string | null {
  * command, a config file, `pnpm add -D vitest` or `echo 'go test later'` are not test runs). Names only, never the command.
  */
 export function detectRunner(command: string): string | null {
-  const segments = command.slice(0, MAX_COMMAND_INPUT).split(/&&|\|\||[;|\n]/).map(x => x.trim()).filter(Boolean);
+  const segments = command.slice(0, MAX_COMMAND_INPUT).replace(/[0-9]*>&[0-9]*|&>/g, " ").split(/&&|\|\||[;|\n&]/).map(x => x.trim()).filter(Boolean);
   for (let i = 0; i < segments.length; i++) {
     const runner = segmentRunner(segments[i]);
     // Everything after the runner must be an output filter: `vitest --version; echo '120 passed'` is not a test run.
@@ -147,7 +148,7 @@ const SECRET_RULES: Array<[RegExp, string]> = [
   [/(--?(?:password|passwd|passphrase|pass|pwd|token|secret|api-?key|access-?token|auth)\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`], // --password value
   [/(\s-p)(?=[^\s-])(?:"[^"]*"|'[^']*'|[^\s"']+)/g, `$1${MASK}`], // mysql -pSecret, -p'a secret'
   // `-p abc` / `-a abc` as a separate argument: only after tools where it IS the password (`mkdir -p dir`, `cp -p` stay readable).
-  [/(\b(?:docker\s+login|mysql\w{0,10}|mariadb|sshpass|redis-cli|mongosh?|psql)\b[^|;&\n]{0,200}?\s-[pa]\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`],
+  [/(\b(?:docker\s+login|mysql\w{0,10}|mariadb|sshpass|redis-cli|mongosh?)\b[^|;&\n]{0,200}?\s-[pa]\s+)("[^"]*"|'[^']*'|[^\s"']+)/g, `$1${MASK}`],
   // `npm config set //r/:_authToken abc`, `aws configure set aws_secret_access_key abc`: the value follows the name after a space.
   [/(\bset\s+[^\s"']{0,80}(?:token|secret|passw(?:or)?d|passphrase|key|auth)[^\s"']{0,40}\s+)("[^"]*"|'[^']*'|[^\s"']+)/gi, `$1${MASK}`],
   [/((?:set-)?cookie["']?\s*:\s*)[^"'\n]{1,500}/gi, `$1${MASK}`], // Cookie: a=b; c=d

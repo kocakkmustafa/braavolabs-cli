@@ -387,6 +387,21 @@ describe("review fixes (#47 round 2: ORTA 1-4)", () => {
     expect(maskCommand(`curl -b "sid=${v}" https://x.test`)).not.toContain(v);
     expect(maskCommand(`curl --cookie sid=${v} https://x.test`)).not.toContain(v);
   });
+  it("reviewer: -P (port) does not hide the real -p password", () => {
+    const pw = ["hunter", "2xyz"].join("");
+    const out = maskCommand(`mysql -h x -P 3306 -p ${pw}`);
+    expect(out).not.toContain(pw);
+    expect(out).toContain("-P 3306");
+    expect(maskCommand("psql -a -f x.sql")).toBe("psql -a -f x.sql");
+  });
+  it("reviewer: verbose -v keeps real runs; help after a package manager and a background & are not runs", () => {
+    for (const c of ["pytest -v", "pytest tests/ -v -k foo", "go test -v ./...", "dotnet test -v n"]) expect(detectRunner(c), c).not.toBeNull();
+    expect(detectRunner("pnpm test --help")).toBeNull();
+    expect(detectRunner("npm test --version")).toBeNull();
+    expect(detectRunner("pytest & echo '3 passed'")).toBeNull();
+    expect(detectRunner("pytest -x 2>&1 | tee o.log")).toBe("pytest");
+    expect(detectRunner("pytest &> o.log")).toBe("pytest");
+  });
   it("ORTA-4: harmless -p / -b stay readable", () => {
     expect(maskCommand("mkdir -p build/out")).toBe("mkdir -p build/out");
     expect(maskCommand("git checkout -b feature-x")).toBe("git checkout -b feature-x");
