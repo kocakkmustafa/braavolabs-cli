@@ -606,7 +606,7 @@ describe("round 4 · A: structure-keeping masking", () => {
       const parts = path.split("/");
       expect(card, path).toContain(parts[parts.length - 1]);
       expect((card.match(/\.\.(?=\/)/g) ?? []).length, path).toBeGreaterThanOrEqual(path.split("/").filter(x => x === "..").length);
-      expect(redact(card), path).toContain(parts[parts.length - 1]);
+      // r11 (N4): no pieces any more; the phone copy goes through the bridge's own filter and may hide a long part (BRA-339): nothing is promised for it here
     }
   });
   it("A7: a real control character and the same text typed as plain characters look different", () => {

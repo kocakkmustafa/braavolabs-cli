@@ -189,20 +189,6 @@ export function parseTestCounts(output: string, runner = ""): { passed?: number;
 /** `scheme://[userinfo@]HOST`: the host is what a reader must see. */
 const HOST = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/(?:[^\s/@"']*@)?)([^\s/:?#"'@]{1,253})/gi;
 
-/** For file PATHS only (never a command, round 6 A5): a run of 32+ path characters is what the relay's own redaction blanks; it is shown in pieces joined by `·` so every letter stays readable. */
-const pieces = (text: string): string => text.replace(/[A-Za-z0-9+/=._-]{32,}/g, run => {
-  const out: string[] = [];
-  for (let pos = 0; run.length - pos > 28;) {
-    const window = run.slice(pos, pos + 28);
-    const slash = window.lastIndexOf("/"), dot = window.lastIndexOf(".");
-    const cut = slash > 0 ? slash + 1 : dot > 0 ? dot + 1 : 28;
-    out.push(run.slice(pos, pos + cut));
-    pos += cut;
-  }
-  out.push(run.slice(out.join("").length));
-  return out.join("·");
-});
-
 export interface MaskedCommand { text: string; truncated?: true }
 
 /** An argv array as one text: the items joined by a blank; an item that is empty or holds a blank or a quote is put in single quotes, so two different arrays never read the same. */
@@ -313,34 +299,38 @@ interface Call { tooLong?: boolean; total?: number; kind: string; title: string;
 const READ_ONLY_KINDS = new Set(["read", "search"]);
 
 /**
- * Rounds 9 and 10: did this call throw a job into the BACKGROUND? The call itself returns "completed" at once, the job runs on, and no end event of
+ * Rounds 9, 10 and 11: did this call throw a job into the BACKGROUND? The call itself returns "completed" at once, the job runs on, and no end event of
  * such a job is recognised, so it counts as running until the end of the turn. The safe side wins: in doubt "unknown"; a false alarm is accepted, an escape is not.
  * The command text is prepared first: a backslash + line end is removed (line continuation), then every quote and backslash is removed (`no"hu"p`, `no\hup`, `'nohup'` all
- * become `nohup`), then it is split into words at blanks, `; & | ( ) $`, a backtick and `=`. A word counts by itself AND by its last path part (`/usr/bin/nohup`,
- * `./node_modules/.bin/pm2`). A tool word and its flag or sub-command may stand ANYWHERE in the command (no "same simple command"). A lone `&` (not `&&`) counts too.
- * Known false alarms: `ls src/daemon`, `cat ./at`, `echo "nohup"`, `git commit -m "at batch"`, `docker ps; grep -d skip x`, a quoted `&` in an address.
- * Known escapes (background jobs these rules do not see) are listed in the fixture table of approval-summary-r10.test.ts.
+ * become `nohup`), then it is split into words at blanks, `; & | ( ) $ < > { } ,`, a backtick and `=` (a redirection ends a word: `nohup>log x`; a brace list makes words: `{nohup,sleep} 9`).
+ * A word counts by itself AND by its last path part (`/usr/bin/nohup`), compared in LOWER case (macOS file systems ignore case: `NOHUP x` runs `nohup`); tool names, sub-commands and
+ * long flags (`--detach`, `--background`) too. The single-letter flag sets (`-d`, `-b`, `-f`) are read from the raw text and stay case-SENSITIVE (`ssh -F file` and `docker -D` are no
+ * background jobs). A tool word and its flag or sub-command may stand ANYWHERE in the command (no "same simple command"). A lone `&` (not `&&`) counts too.
+ * The first word after `|` or `|&` (own name or last path part) in a shell set counts, and so does the word `eval` (it builds a command from text).
+ * Known false alarms: `ls src/daemon`, `cat ./at`, `echo "nohup"`, `git commit -m "start service"`, `eval "$(ssh-agent)"`, `docker ps; grep -d skip x`, a quoted `&` in an address.
+ * Known escapes (background jobs these rules do not see) are the fixture tables of approval-summary-r10.test.ts and approval-summary-r11.test.ts.
  */
-const BACKGROUND_WORDS = new Set(["nohup", "setsid", "disown", "at", "batch", "daemon", "daemonize", "start-stop-daemon", "systemd-run", "pm2", "forever", "crontab", "coproc", "supervisorctl", "bg"]);
-/** Matched whatever the case (PowerShell). */
-const BACKGROUND_WORDS_CI = new Set(["start-process", "start-job"]);
+const BACKGROUND_WORDS = new Set(["nohup", "setsid", "disown", "at", "batch", "daemon", "daemonize", "start-stop-daemon", "systemd-run", "pm2", "forever", "crontab", "coproc", "supervisorctl", "bg", "start-process", "start-job", "eval"]);
+const PIPE_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "pwsh", "powershell"]);
 const SERVICE_TOOLS = new Set(["systemctl", "launchctl"]);
 const SERVICE_START = new Set(["start", "restart", "enable", "load", "bootstrap", "kickstart", "submit"]);
 const CONTAINER_TOOLS = new Set(["docker", "podman", "compose", "docker-compose", "podman-compose"]);
-const WORD_BOUNDARY = /[\s;&|()$`=]+/;
+const WORD_BOUNDARY = /[\s;&|()$`=<>{},]+/;
+const lastPart = (w: string): string => w.replace(/^.*\//, "");
 const lonelyAmp = (command: string): boolean => /(?:^|[^&>|])&(?![&>])/.test(command);
-const pipeIntoShell = (command: string): boolean => /\|[ \t]*(?:sh|bash|zsh)(?![A-Za-z0-9_-])/.test(command) || command.includes("$'");
 const backgroundOf = (rawInput: any, command: string): boolean => {
   if (rawInput && typeof rawInput === "object" && (rawInput.run_in_background === true || rawInput.runInBackground === true || rawInput.is_background === true || rawInput.isBackground === true || rawInput.background === true)) return true;
   if (!command) return false;
-  if (lonelyAmp(command) || pipeIntoShell(command)) return true;
-  const raw = command.replace(/\\\r?\n/g, "").replace(/['"\\]/g, "").split(WORD_BOUNDARY).filter(Boolean);
+  if (lonelyAmp(command) || command.includes("$'")) return true;
+  const prepared = command.replace(/\\\r?\n/g, "").replace(/['"\\]/g, "");
+  for (const m of prepared.toLowerCase().matchAll(/\|&?\s*([^\s;&|()$`=<>{},]+)/g)) if (PIPE_SHELLS.has(m[1]) || PIPE_SHELLS.has(lastPart(m[1]))) return true;
+  const raw = prepared.split(WORD_BOUNDARY).filter(Boolean);
   const words = new Set<string>();
-  for (const w of raw) { words.add(w); words.add(w.replace(/^.*\//, "")); }
+  for (const w of raw) { const l = w.toLowerCase(); words.add(l); words.add(lastPart(l)); }
   const has = (...names: string[]): boolean => names.some(n => words.has(n));
   const hasIn = (set: ReadonlySet<string>): boolean => [...words].some(w => set.has(w));
-  const flag = (re: RegExp): boolean => raw.some(w => re.test(w));
-  for (const w of words) if (BACKGROUND_WORDS.has(w) || BACKGROUND_WORDS_CI.has(w.toLowerCase())) return true;
+  const flag = (re: RegExp): boolean => raw.some(w => re.test(w)); // single-letter sets: raw text, case-sensitive
+  for (const w of words) if (BACKGROUND_WORDS.has(w)) return true;
   if (hasIn(SERVICE_TOOLS) && hasIn(SERVICE_START)) return true;
   if (has("tmux", "screen") && flag(/^-[A-Za-z]*d[A-Za-z]*$/)) return true;
   if (has("tmux") && has("send-keys")) return true;
@@ -487,24 +477,21 @@ export class TurnLog {
   }
 }
 
-/**
- * Long paths keep their tail (the file name matters most) and stay under 32 characters of path characters in a row:
- * the relay masks any longer run as a secret token, which would blank the very file name this line is for.
- */
+/** A path as the card writes it: as it is (round 11: no pieces, no re-writing; the phone copy goes through the bridge's own filter). A long one keeps its tail with a visible `…`. */
 const shortPath = (p: string): string => {
   const v = visible(p).replace(/"/g, "\\u0022"); // a quote in a path must not end the quoted name: one file never looks like two
   if (v.length <= 31) return `"${v}"`;
   const segments = v.split("/");
   if (!segments.includes("..")) return `"…${v.slice(-30)}"`;
   // A path that climbs with `..` keeps its first part, EVERY `..`, the folder after the last `..` and the last part (the file name):
-  // the cut is in the middle, and a run of 32+ characters is shown in pieces so the relay's redaction does not blank it (BRA-236 round 4, A6).
+  // the cut is in the middle (a visible `…`); no part is rewritten.
   const lastDots = segments.lastIndexOf("..");
   const parts: string[] = [];
   segments.forEach((s, i) => {
     if (i === 0 || i === segments.length - 1 || s === ".." || i === lastDots + 1) parts.push(s);
     else if (parts[parts.length - 1] !== "…") parts.push("…");
   });
-  return `"${pieces(parts.join("/"))}"`;
+  return `"${parts.join("/")}"`;
 };
 const MAX_CARD_FILES = 3;
 

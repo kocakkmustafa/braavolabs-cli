@@ -173,7 +173,7 @@
   {"i":"ls /var/at/jobs","e":"clean","k":"clean"},
   {"i":"cat my-at","e":"clean","k":"clean"},
   {"i":"grep pm2 package.json","e":"unknown","k":"falsealarm"},
-  {"i":"echo $DAEMON","e":"clean","k":"clean"},
+  {"i":"echo $DAEMON","e":"unknown","k":"falsealarm"},
   {"i":"x=at; echo $x","e":"unknown","k":"falsealarm"},
   {"i":"cat src/batch/x.ts","e":"clean","k":"clean"},
   {"i":"git diff --stat","e":"clean","k":"clean"},
