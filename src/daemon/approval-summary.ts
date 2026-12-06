@@ -306,7 +306,7 @@ const READ_ONLY_KINDS = new Set(["read", "search"]);
  * A word counts by itself AND by its last path part (`/usr/bin/nohup`), compared in LOWER case (macOS file systems ignore case: `NOHUP x` runs `nohup`); tool names, sub-commands and
  * long flags (`--detach`, `--background`) too. The single-letter flag sets (`-d`, `-b`, `-f`) are read from the raw text and stay case-SENSITIVE (`ssh -F file` and `docker -D` are no
  * background jobs). A tool word and its flag or sub-command may stand ANYWHERE in the command (no "same simple command"). A lone `&` (not `&&`) counts too.
- * The first word after `|` or `|&` (own name or last path part) in a shell set counts, and so does the word `eval` (it builds a command from text).
+ * The first word after `|` or `|&` (blanks, `(` and `{` skipped; own name or last path part) in a shell set counts, and so does the word `eval` (it builds a command from text).
  * Known false alarms: `ls src/daemon`, `cat ./at`, `echo "nohup"`, `git commit -m "start service"`, `eval "$(ssh-agent)"`, `docker ps; grep -d skip x`, a quoted `&` in an address.
  * Known escapes (background jobs these rules do not see) are the fixture tables of approval-summary-r10.test.ts and approval-summary-r11.test.ts.
  */
@@ -323,7 +323,7 @@ const backgroundOf = (rawInput: any, command: string): boolean => {
   if (!command) return false;
   if (lonelyAmp(command) || command.includes("$'")) return true;
   const prepared = command.replace(/\\\r?\n/g, "").replace(/['"\\]/g, "");
-  for (const m of prepared.toLowerCase().matchAll(/\|&?\s*([^\s;&|()$`=<>{},]+)/g)) if (PIPE_SHELLS.has(m[1]) || PIPE_SHELLS.has(lastPart(m[1]))) return true;
+  for (const m of prepared.toLowerCase().matchAll(/\|&?[\s({]*([^\s;&|()$`=<>{},]+)/g)) if (PIPE_SHELLS.has(m[1]) || PIPE_SHELLS.has(lastPart(m[1]))) return true;
   const raw = prepared.split(WORD_BOUNDARY).filter(Boolean);
   const words = new Set<string>();
   for (const w of raw) { const l = w.toLowerCase(); words.add(l); words.add(lastPart(l)); }
