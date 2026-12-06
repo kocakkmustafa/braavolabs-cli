@@ -1,5 +1,5 @@
 import { t } from "../forge/locale";
-import { applyEdits, parseShell, secretEdits, simpleCommands } from "./approval-shell";
+import { applyEdits, parseShell, secretEdits, simpleCommands, type CommandForm } from "./approval-shell";
 
 export { parseShell };
 
@@ -208,11 +208,11 @@ const pieces = (text: string): string => text.replace(/[A-Za-z0-9+/=._-]{32,}/g,
 export interface MaskedCommand { text: string; unparsed?: true; truncated?: true }
 
 /** The whole command as the card writes it, nothing cut and nothing added. A command that does not parse cleanly is shown raw and unmasked (`unparsed`). */
-export function maskCommandFull(command: string): MaskedCommand {
+export function maskCommandFull(command: string, form?: CommandForm): MaskedCommand {
   if (command.length > MAX_PARSE) return { text: showText(command), unparsed: true };
   const parsed = parseShell(command);
   if (!parsed.ok) return { text: showText(command), unparsed: true };
-  const edits = secretEdits(command, simpleCommands(command, parsed.toks), parsed.toks);
+  const edits = secretEdits(command, simpleCommands(command, parsed.toks), parsed.toks, { argv: form });
   // Round 6, A5: the card command is the original text; the ONLY difference is `«redacted»` in place of an A1/A4 value (no dots, no splitting, no re-quoting).
   return { text: showText(applyEdits(command, edits)) };
 }
@@ -249,11 +249,11 @@ function clip(text: string, limit: number, head: number, tail: number): { text: 
  * A command as the card may show it: secrets masked inside single words (never over a separator, a quote or a substitution),
  * control and format characters made visible, long paths and hosts kept readable, and a limit that never drops text silently.
  */
-export function maskCommandDetail(command: string, limit = COMMAND_CHARS, head = 48, tail = 24): MaskedCommand {
+export function maskCommandDetail(command: string, limit = COMMAND_CHARS, head = 48, tail = 24, form?: CommandForm): MaskedCommand {
   const huge = command.length > MAX_PARSE;
   const full: MaskedCommand = huge
     ? { text: `${showText(command.slice(0, 4000))}${gapMark(command.length - 8000)}${showText(command.slice(-4000))}`, unparsed: true }
-    : maskCommandFull(command);
+    : maskCommandFull(command, form);
   const shown = clip(full.text, limit, head, tail);
   return { text: shown.text, ...(full.unparsed ? { unparsed: true as const } : {}), ...(shown.cut || huge ? { truncated: true as const } : {}) };
 }
@@ -270,6 +270,8 @@ const commandOf = (raw: any): string => {
   if (Array.isArray(c)) return c.filter(x => typeof x === "string").join(" ");
   return "";
 };
+/** Round 8, D2: the agent's `rawInput.command` is an ARRAY (argv) or a STRING (shell text); this is where the card learns which. Undefined = string (or none). */
+const argvOf = (raw: any): string[] | undefined => (Array.isArray(raw?.command) ? raw.command.filter((x: unknown): x is string => typeof x === "string") : undefined);
 const diffsOf = (content: unknown): FileChange[] => {
   const out: FileChange[] = [];
   for (const c of Array.isArray(content) ? content : []) {
@@ -293,7 +295,7 @@ const samePath = (a: string, b: string): boolean => {
   return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
 };
 
-interface Call { kind: string; title: string; command: string; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean; running?: boolean; pending?: boolean }
+interface Call { kind: string; title: string; command: string; argv?: string[]; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean; running?: boolean; pending?: boolean }
 
 /** Tools known to only READ: everything else that finishes after a test started makes its result stale. */
 const READ_ONLY_KINDS = new Set(["read", "search"]);
@@ -302,19 +304,44 @@ const READ_ONLY_KINDS = new Set(["read", "search"]);
  * Round 6, B1: did this call throw a job into the BACKGROUND (a lone `&` operator, not `&&`; `nohup`, `setsid`, `disown`; or a `run_in_background`-style field)?
  * The call itself returns "completed" at once, the job runs on. No end event of such a job is recognised, so it counts as running until the end of the turn.
  */
-const BACKGROUND_WORDS = /^(?:nohup|setsid|disown|tmux|screen|systemd-run|coproc|launchctl|daemonize|pm2|forever|at|batch|systemctl|supervisorctl|start-stop-daemon|daemon|eval)$/;
-const DETACHING_TOOLS = /^(?:docker|docker-compose|podman|podman-compose|compose)$/;
-const backgroundText = (command: string): boolean => /(?:^|[^&>|])&(?![&>])/.test(command) || /(?:^|[^A-Za-z0-9_-])(?:nohup|setsid|disown|tmux|screen|systemd-run|coproc|launchctl|daemonize|pm2|forever|at|batch|systemctl|supervisorctl|start-stop-daemon|daemon|eval)(?![A-Za-z0-9_-])/.test(command) || /\|[ \t]*(?:sh|bash|zsh)(?![A-Za-z0-9_-])/.test(command) || command.includes("$'") || (/(?:^|[^A-Za-z0-9_-])(?:docker|podman|compose)(?![A-Za-z0-9_-])/.test(command) && /(?:^|\s)(?:-d|--detach)(?:\s|$)/.test(command));
-const backgroundOf = (rawInput: any, command: string): boolean => {
+const BACKGROUND_PROGRAMS = new Set(["nohup", "setsid", "disown", "tmux", "screen", "systemd-run", "coproc", "launchctl", "daemonize", "pm2", "forever", "at", "batch", "systemctl", "supervisorctl", "start-stop-daemon", "daemon", "eval"]);
+const BACKGROUND_WORD_RE = new RegExp(`(?:^|[^A-Za-z0-9_-])(?:${[...BACKGROUND_PROGRAMS].join("|")})(?![A-Za-z0-9_-])`);
+const DETACHING_TOOLS = new Set(["docker", "docker-compose", "podman", "podman-compose", "compose"]);
+const SERVICE_START = /^(?:start|restart|enable|load|bootstrap|kickstart)$/;
+const SHELL_PROGRAMS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+const lonelyAmp = (command: string): boolean => /(?:^|[^&>|])&(?![&>])/.test(command);
+const pipeIntoShell = (command: string): boolean => /\|[ \t]*(?:sh|bash|zsh)(?![A-Za-z0-9_-])/.test(command) || command.includes("$'");
+/** A command that does NOT parse: when in doubt, it is a background job (any word, anywhere). */
+const backgroundLoose = (command: string): boolean => lonelyAmp(command) || BACKGROUND_WORD_RE.test(command) || pipeIntoShell(command) || (/(?:^|[^A-Za-z0-9_-])(?:docker|podman|compose)(?![A-Za-z0-9_-])/.test(command) && /(?:^|\s)(?:-d|--detach)(?:\s|$)/.test(command));
+const unquote = (w: string): string => w.replace(/\\(.)/gs, "$1").replace(/["']/g, "");
+/** Round 8, D7: a background word counts only as the PROGRAM of a simple command (leading assignments and wrappers such as `sudo` skipped); a path part, an argument or quoted text does not. */
+function backgroundProgram(command: string, parsed: ReturnType<typeof parseShell>, depth: number): boolean {
+  for (const c of simpleCommands(command, parsed.toks)) {
+    const raws = c.args.map(w => command.slice(w.start, w.end));
+    for (let i = 0; i < c.args.length; i++) {
+      if (!c.args[i].isCommandName) continue; // flagged: shell keywords, wrappers and the command name itself
+      const n = unquote(raws[i]).replace(/^.*\//, "");
+      const rest = raws.slice(i + 1).map(unquote);
+      if (n === "systemctl" || n === "launchctl") { if (rest.some(r => SERVICE_START.test(r))) return true; }
+      else if (n === "tmux" || n === "screen") { if (rest.some(r => /^-[A-Za-z]*d[A-Za-z]*$/.test(r))) return true; }
+      else if (BACKGROUND_PROGRAMS.has(n)) return true;
+      else if (DETACHING_TOOLS.has(n)) { if (rest.some(r => r === "-d" || r === "--detach")) return true; }
+      else if (SHELL_PROGRAMS.has(n) && depth < 3) { // `sh -c 'nohup x'`: the script text is read as a command of its own
+        const at = rest.findIndex(r => /^-[A-Za-z]*c[A-Za-z]*$/.test(r));
+        if (at >= 0 && rest[at + 1] !== undefined && backgroundOf(null, rest[at + 1], depth + 1)) return true;
+      }
+    }
+  }
+  return false;
+}
+const backgroundOf = (rawInput: any, command: string, depth = 0): boolean => {
   if (rawInput && typeof rawInput === "object" && (rawInput.run_in_background === true || rawInput.runInBackground === true || rawInput.is_background === true || rawInput.isBackground === true || rawInput.background === true)) return true;
   if (!command) return false;
   const parsed = parseShell(command.slice(0, MAX_PARSE));
-  if (parsed.ok) {
-    if (parsed.toks.some(tok => tok.type === "op" && tok.text === "&")) return true;
-    if (parsed.toks.some(tok => tok.type === "word" && BACKGROUND_WORDS.test(command.slice(tok.start, tok.end).replace(/\\(.)/gs, "$1").replace(/["']/g, "").replace(/^.*\//, "")))) return true;
-    return backgroundText(command); // a lone `&` or a background word INSIDE a quoted string (`sh -c 'sleep 9 &'`)
-  }
-  return backgroundText(command); // unparsed: when in doubt, it is a background job
+  if (!parsed.ok) return backgroundLoose(command);
+  if (parsed.toks.some(tok => tok.type === "op" && tok.text === "&")) return true;
+  if (backgroundProgram(command, parsed, depth)) return true;
+  return lonelyAmp(command) || pipeIntoShell(command); // a lone `&` INSIDE a quoted string (`sh -c 'sleep 9 &'`), a pipe into a shell, `$'…'`: no WORD scan of quoted text
 };
 
 /** The exit code a tool update reports (ACP agents differ in where they put it); null when it reports none. */
@@ -361,7 +388,7 @@ export class TurnLog {
       if (typeof update.kind === "string") call.kind = update.kind.slice(0, 40);
       if (typeof update.title === "string") call.title = update.title.slice(0, 300);
       const command = commandOf(update.rawInput);
-      if (command) call.command = command.slice(0, MAX_COMMAND_INPUT);
+      if (command) { call.command = command.slice(0, MAX_COMMAND_INPUT); call.argv = argvOf(update.rawInput); }
       if (!READ_ONLY_KINDS.has(call.kind) && backgroundOf(update.rawInput, command)) call.background = true;
       const diffs = diffsOf(update.content);
       if (diffs.length) call.diffs = diffs.slice(0, MAX_FILES); // a resent diff REPLACES the earlier one: never counted twice
@@ -406,8 +433,9 @@ export class TurnLog {
           : c && (c.passed ?? 0) > 0 && exitOk ? "passed" : "unknown";
         const withoutUrls = call.command.replace(/\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s"']*/gi, "");
         const urls = (call.command.match(/\b[a-z][a-z0-9+.-]{0,20}:\/\//gi) ?? []).length;
-        const brief = maskCommandDetail(withoutUrls.replace(/[ \t]{2,}/g, " "), 48, 30, 12).text + (urls ? ` ‹URL×${urls}›` : "");
-        const run: TestRun = { status: status2, runner, command: maskCommandDetail(call.command, 48, 30, 12).text, brief, ...(c ? { passed: c.passed ?? 0, failed: c.failed ?? 0 } : {}) };
+        const form: CommandForm = call.argv ? (call.argv.join(" ") === call.command ? call.argv : "opaque") : undefined; // the brief is a rewritten text: its items are no longer known
+        const brief = maskCommandDetail(withoutUrls.replace(/[ \t]{2,}/g, " "), 48, 30, 12, call.argv ? "opaque" : undefined).text + (urls ? ` ‹URL×${urls}›` : "");
+        const run: TestRun = { status: status2, runner, command: maskCommandDetail(call.command, 48, 30, 12, form).text, brief, ...(c ? { passed: c.passed ?? 0, failed: c.failed ?? 0 } : {}) };
         this.lastTest = { run, start: call.start, end: call.end ?? this.tick };
       }
     } catch { /* a malformed update is skipped */ }
@@ -424,7 +452,7 @@ export class TurnLog {
       const files = diffsOf(toolCall?.content).map(f => (!named.some(p => samePath(p, f.path)) ? { ...f, unmatched: true as const } : f));
       if (kind === "execute") { // a diff on a command is not what runs
         if (!command) request = { kind: "no-preview" };
-        else { const d = maskCommandDetail(command); request = { kind: "command", command: d.text, ...(d.unparsed ? { unparsed: true as const } : {}), ...(d.truncated ? { truncated: true as const } : {}) }; }
+        else { const d = maskCommandDetail(command, COMMAND_CHARS, 48, 24, argvOf(toolCall?.rawInput)); request = { kind: "command", command: d.text, ...(d.unparsed ? { unparsed: true as const } : {}), ...(d.truncated ? { truncated: true as const } : {}) }; }
       }
       else if (kind === "read" || kind === "fetch" || kind === "search") request = null; // one-tap kinds: a diff on them is not an edit, never shown as one
       else if (files.length) request = { kind: "files", files: files.slice(0, MAX_FILES), more: Math.max(0, files.length - MAX_FILES) };

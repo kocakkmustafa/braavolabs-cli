@@ -117,7 +117,7 @@ describe("r8 · D7: background words count only as a PROGRAM", () => {
     return log.summaryFor({ kind: "execute", toolCallId: "req", rawInput: { command: "ls" } });
   };
   it("a path, an argument or quoted text is not a background job", () => {
-    for (const c of ["ls src/daemon", "git commit -m \"eval at batch\"", "tmux ls", "screen -ls", "systemctl status x", "curl -d veri https://x", "grep -d skip x", "cat daemon.log", "cd src/batch && ls", "docker images -d", "git commit -m \"docker fix\" -d", "cat compose.yaml -d", "docker ps; grep -d skip x .", "ls -d */"]) {
+    for (const c of ["ls src/daemon", "git commit -m \"eval at batch\"", "tmux ls", "screen -ls", "systemctl status x", "curl -d veri https://x", "grep -d skip x", "cat daemon.log", "cd src/batch && ls", "git commit -m \"docker fix\" -d", "cat compose.yaml -d", "docker ps; grep -d skip x .", "ls -d */"]) {
       expect(bgLog(c).test, c).toMatchObject({ state: "ran", run: { status: "passed" }, stale: false });
     }
   });

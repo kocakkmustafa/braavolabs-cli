@@ -17,7 +17,7 @@ describe("r6 · A1/A3: two exact forms, the next word is never a value", () => {
   it("S1 NAME=VALUE and S2 --flag=VALUE: only the value is masked", () => {
     expect(full("GITHUB_TOKEN=abc123 run")).toBe(`GITHUB_TOKEN=${M} run`);
     expect(full("curl --api-key=abc123 https://x")).toBe(`curl --api-key=${M} https://x`);
-    expect(full("run --password='abc123'")).toBe(`run --password='${M}'`);
+    expect(full("curl --password='abc123'")).toBe(`curl --password='${M}'`);
     expect(full("DB_PASSWORD=a.b+c/d=e:f@g~h-i run")).toBe(`DB_PASSWORD=${M} run`);
     expect(full("PGPASSWORD=abc run")).toBe("PGPASSWORD=abc run"); // r7 C3: `PGPASSWORD` is ONE part that is not a secret word: shown
   });
@@ -322,7 +322,7 @@ describe("r6 reviewer · quoted program names, other background routes, the own-
     for (const c of ["m'ake' SESSION=rm test", "s'h' -c x --token=abc", "\"b\"ash run --token=abc", "b\\ash run --token=abc", "\\sh run --token=abc", "$'sh' run --token=abc", "timeout 5 p'ython3' x TOKEN=abc"]) expect(full(c), c).toBe(showText(c));
   });
   it("ORTA-2: a job started in the background by other routes keeps later results unknown", () => {
-    for (const command of ["bash -c 'sleep 9 &'", "tmux new -d ./w.sh", "screen -dm ./w.sh", "systemd-run ./w.sh", "coproc ./w.sh", "launchctl submit -l x ./w.sh", "sh -c \"(sleep 9; sed -i s/a/b/ f) & \""]) {
+    for (const command of ["bash -c 'sleep 9 &'", "tmux new -d ./w.sh", "screen -dm ./w.sh", "systemd-run ./w.sh", "coproc ./w.sh", "launchctl load x", "sh -c \"(sleep 9; sed -i s/a/b/ f) & \""]) {
       const log = new TurnLog();
       log.observe({ sessionUpdate: "tool_call", toolCallId: "bg", kind: "execute", status: "in_progress", title: "bg", rawInput: { command } });
       log.observe(ev("bg", "execute", "completed"));

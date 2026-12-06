@@ -51,7 +51,7 @@ describe("r5 · A: only the certainly harmless form is masked (allow-list)", () 
     }
     // r6 A3: the separate word is shown; only `--token=VALUE` is masked
     for (const card of both("mytool --token Zs3cretValue")) expect(card).toContain("mytool --token Zs3cretValue");
-    for (const card of both("mytool --token=Zs3cretValue")) { expect(card).not.toContain("Zs3cretValue"); expect(card).toContain("mytool --token=«redacted»"); }
+    for (const card of both("curl --token=Zs3cretValue")) { expect(card).not.toContain("Zs3cretValue"); expect(card).toContain("curl --token=«redacted»"); }
   });
   it("A4: a redirect target and a command name are shown whatever their length", () => {
     const target = `${"a".repeat(40)}.sh`;

@@ -49,7 +49,7 @@ describe("r7 · C2: S2 never as the first word or after a bare --", () => {
     same("--token=abc prog");
     same("tool -- --token=abc");
     same("tool x -- --password=abc");
-    expect(full("tool --token=abc x")).toBe(`tool --token=${M} x`);
+    expect(full("curl --token=abc x")).toBe(`curl --token=${M} x`);
   });
 });
 
@@ -57,7 +57,7 @@ describe("r7 · C3: the name matches by PART", () => {
   it("a part must be a secret word", () => {
     for (const c of ["KEYBOARD=us prog", "TOKENIZE=abc prog", "NOTTOKEN=abc prog", "MONKEY=abc prog", "tool --keyboard=us", "tool --tokenize=abc"]) same(c);
     for (const n of ["PASSPHRASE", "PASS", "SSHPASS", "GITHUB_TOKEN", "DB_PASSWORD", "API_KEY", "APIKEY", "SESSION_ID"]) expect(full(`${n}=abc prog`), n).toBe(`${n}=${M} prog`);
-    for (const f of ["--passphrase", "--pass", "--api-key", "--client-secret"]) expect(full(`tool ${f}=abc`), f).toBe(`tool ${f}=${M}`);
+    for (const f of ["--passphrase", "--pass", "--api-key", "--client-secret"]) expect(full(`curl ${f}=abc`), f).toBe(`curl ${f}=${M}`);
   });
   it("an excluded part is NEVER masked (S1 and S2)", () => {
     for (const n of ["PROGRAM", "PROVIDER", "PROCESS", "SCRIPT", "PLUGIN", "COMMAND", "CMD", "HELPER", "ASKPASS", "EXEC", "HOOK", "PATH", "FILE", "DIR", "URL", "URI", "HOST", "ENDPOINT"]) {
