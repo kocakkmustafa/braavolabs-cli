@@ -8,5 +8,5 @@ Tek `braavo` komutu: çok-modelli council (ask/cascade/savings, BYOK) + pipeline
 ## Bilinmesi gerekenler
 - **İç modül dizini hâlâ `src/forge/`** — KASITLI (rebrand 2026-07-18'de kullanıcı-görünür yüzeyler değişti, iç adlandırma korundu). Bu mevcut iç adlandırmadır; kullanıcı-görünür markayla karıştırılmaz.
 - Mevcut CLI az bağımlılıklı tasarıma sahiptir; gerekli teknik değişimin yöntemi modele aittir.
-- npm-publish / native-signing adımları kurucu-kapılıdır.
-- Ana dal `main`; push öncesi kurucuya sor.
+- npm-publish ve native-signing adımları yalnız açık görev emriyle yapılır; hangi işlerin söz istediği ortak girişte (Anayasa §3) yazılıdır, bu dosya yeni kapı eklemez.
+- Ana dal `main`; değişiklik PR akışıyla gider, birleştirme ortak girişteki ve yönetimdeki kurallara göre yapılır.
