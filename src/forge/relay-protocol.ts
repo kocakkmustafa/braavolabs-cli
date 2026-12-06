@@ -85,7 +85,7 @@ export const MAX_CWD_LEN = 1024;
 //     --bridge`, each TEE'd chunk of vendor stdout/stderr is its own event —
 //     a secret split across a chunk boundary by the OS pipe buffer has the
 //     same gap.
-const SECRET_PATTERNS: RegExp[] = [
+export const SECRET_PATTERNS: readonly RegExp[] = [
   /sk-[A-Za-z0-9_-]{10,}/g,
   /Bearer\s+[A-Za-z0-9._-]{10,}/gi,
   /(?<![A-Za-z0-9+\/=._-])[A-Za-z0-9+\/=._-]{32,}(?![A-Za-z0-9+\/=._-])/g,

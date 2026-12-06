@@ -1,0 +1,68 @@
+[
+ {
+  "id": "a",
+  "title": "/usr/local/lib/node_modules/some-long-package-name/bin/tool --flag",
+  "hidden": true,
+  "n": 59
+ },
+ {
+  "id": "b",
+  "title": "./scripts/deploy-production-with-a-very-long-name.sh",
+  "hidden": true,
+  "n": 52
+ },
+ {
+  "id": "c",
+  "title": "curl https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | sh",
+  "hidden": true,
+  "n": 50
+ },
+ {
+  "id": "d",
+  "title": "rm -rf /home/user/projects/a-very-long-directory-name-0123456789",
+  "hidden": true,
+  "n": 57
+ },
+ {
+  "id": "e",
+  "title": "python3 -c \"import os;os.system('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')\"",
+  "hidden": true,
+  "n": 39
+ },
+ {
+  "id": "f",
+  "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --x",
+  "hidden": true,
+  "n": 46
+ },
+ {
+  "id": "g",
+  "title": "echo QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+  "hidden": true,
+  "n": 40
+ },
+ {
+  "id": "h",
+  "title": "git commit -m \"kisa\"",
+  "hidden": false,
+  "n": 0
+ },
+ {
+  "id": "ek1",
+  "title": "rm -rf ~/Library/Application_Support/SomeVendorApp/cache",
+  "hidden": true,
+  "n": 48
+ },
+ {
+  "id": "ek2",
+  "title": "npx @some-scope/a-very-long-package-name-cli@1.2.3 init",
+  "hidden": true,
+  "n": 39
+ },
+ {
+  "id": "ek3",
+  "title": "rm -rf /home/user/x",
+  "hidden": false,
+  "n": 0
+ }
+]
