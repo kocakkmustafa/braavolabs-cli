@@ -11,6 +11,15 @@ import { Daemon } from "../server";
 import { runTask } from "../tasks";
 import { agentSlug, chunks, CompanyMemory, departmentOf, scopeOf, withMemory } from "../memory";
 
+// BRA-293 r2: a deterministic way to put an outside write into the gap right after OUR file write (no sleep, no real race):
+// the real write happens first, then the hook (one-shot) runs. Everything else in this file sees the plain filesystem.
+const fsHook = vi.hoisted(() => ({ after: null as null | (() => void) }));
+vi.mock("node:fs", async (orig) => {
+  const real = await orig<typeof import("node:fs")>();
+  const wrap = <F extends (...a: never[]) => unknown>(f: F) => ((...a: Parameters<F>) => { const r = f(...a); const h = fsHook.after; fsHook.after = null; h?.(); return r; }) as F;
+  return { ...real, writeFileSync: wrap(real.writeFileSync), appendFileSync: wrap(real.appendFileSync) };
+});
+
 const KEY = "gsk_test_0123456789abcdef";
 const NOW = "2026-11-02T10:00:00.000Z";
 const closers: Array<() => Promise<void> | void> = [];
@@ -288,7 +297,7 @@ describe("BRA-262: origin of a memory note decides whether the snapshot is trust
     vi.spyOn(memory as unknown as { setOrigin(c: string, p: string, o: string): void }, "setOrigin").mockImplementation((c, p, o) => { calls += 1; if (calls === 2) throw new Error("killed here"); real2(c, p, o); });
     expect(() => memory.write(co.id, path, "user text v2", "user", "user")).toThrow(/killed/);
     vi.restoreAllMocks();
-    expect(memory.originOf(co.id, path)).toBe("unknown");
+    expect(memory.list(co.id).find(d => d.path === path)?.origin).toBe("unknown"); // the digest-aware view (the old `originOf` ignored the digest and is gone)
     expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
     // and the same for an append
     memory.write(co.id, path, "user text v3");
@@ -395,6 +404,29 @@ describe("BRA-293: a note whose text changed outside the daemon is no longer the
     memory.append(co.id, PATH, "more", "user", "user");
     vi.restoreAllMocks();
     expect(memory.snapshotTrust(writer.id).trusted).toBe(false);
+  });
+
+  it("r2: an outside write that lands right after OUR file write is never the user's, whatever the digest of what we wrote (write and append)", () => {
+    const { memory, root, co, writer } = setup();
+    const file = fileOf(root, co.id);
+    const outside = "written by an agent at this very moment\n";
+    memory.write(co.id, PATH, "user text v1");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    // write: the digest must be of the text WE wrote, never of what the file holds after the promotion started
+    fsHook.after = () => writeFileSync(file, outside);
+    memory.write(co.id, PATH, "user text v2", "user", "user");
+    expect(readFileSync(file, "utf8")).toBe(outside);
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: [PATH] });
+    expect(memory.list(co.id).find(d => d.path === PATH)?.origin).toBe("unknown");
+    // append: the digest must be of the text we EXPECT (before + added), never of the file as it is now
+    memory.write(co.id, PATH, "user text v3");
+    expect(memory.snapshotTrust(writer.id).trusted).toBe(true);
+    fsHook.after = () => writeFileSync(file, outside);
+    memory.append(co.id, PATH, "more", "user", "user");
+    expect(readFileSync(file, "utf8")).toBe(outside);
+    expect(memory.snapshotTrust(writer.id)).toEqual({ trusted: false, untrusted: [PATH] });
+    expect(memory.list(co.id).find(d => d.path === PATH)?.origin).toBe("unknown");
+    expect(fsHook.after).toBeNull();
   });
 
   it("an untrusted origin stays untrusted even when a matching digest is recorded for it", () => {

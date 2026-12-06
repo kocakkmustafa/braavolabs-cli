@@ -119,12 +119,6 @@ export class CompanyMemory {
     return existsSync(full) ? readFileSync(full, "utf8") : null;
   }
 
-  /** The recorded origin of a note, or null when none was recorded. */
-  originOf(companyId: string, path: string): string | null {
-    const row = this.store.db.prepare("SELECT origin FROM memory_origin WHERE company_id = ? AND path = ?").get(companyId, path) as { origin: string } | undefined;
-    return row?.origin ?? null;
-  }
-
   /** `sha` is the digest of the exact text this origin vouches for (BRA-293); without one the row cannot vouch for any text. */
   private setOrigin(companyId: string, path: string, origin: string, sha?: string): void {
     this.store.db.prepare(`INSERT INTO memory_origin(company_id, path, origin, updated_at, content_sha) VALUES (?, ?, ?, ?, ?)
