@@ -49,9 +49,9 @@ describe("r5 · A: only the certainly harmless form is masked (allow-list)", () 
     for (const c of ["mytool --token 'a b'", "mytool --token a\\ b", "mytool --token ./evil", "mytool --token ~/x", "mytool --token /tmp/x", "mytool TOKEN=./evil run", "mytool --token=/tmp/x"]) {
       for (const card of both(c)) expect(card, c).toContain(strip(showText(c)));
     }
-    // r6 A3: the separate word is shown; only `--token=VALUE` is masked
+    // r9: nothing is masked: `--token=VALUE` is shown as written too
     for (const card of both("mytool --token Zs3cretValue")) expect(card).toContain("mytool --token Zs3cretValue");
-    for (const card of both("curl --token=Zs3cretValue")) { expect(card).not.toContain("Zs3cretValue"); expect(card).toContain("curl --token=«redacted»"); }
+    for (const card of both("curl --token=Zs3cretValue")) expect(card).toContain("curl --token=Zs3cretValue");
   });
   it("A4: a redirect target and a command name are shown whatever their length", () => {
     const target = `${"a".repeat(40)}.sh`;
@@ -60,22 +60,18 @@ describe("r5 · A: only the certainly harmless form is masked (allow-list)", () 
     const name = `tool-${"b".repeat(45)}`;
     for (const card of both(`${name} --fast`)) expect(card).toContain(`${name} --fast`);
   });
-  it("A6: a token in a quoted address query is masked again, the address and the other parameters stay", () => {
-    for (const card of both(`curl "https://h/?token=Zs3cretValue&x=1"`)) { expect(card).not.toContain("Zs3cretValue"); expect(card).toContain(`"https://h/?token=«redacted»&x=1"`); }
-    for (const card of both(`curl 'https://h/?api_key=Zs3cretValue'`)) { expect(card).not.toContain("Zs3cretValue"); expect(card).toContain("https://h/?api_key=«redacted»"); }
+  it("A6 (r9): a token in a quoted address query is shown as written, with the address and the other parameters", () => {
+    for (const card of both(`curl "https://h/?token=Zs3cretValue&x=1"`)) expect(card).toContain(`"https://h/?token=Zs3cretValue&x=1"`);
+    for (const card of both(`curl 'https://h/?api_key=Zs3cretValue'`)) expect(card).toContain("https://h/?api_key=Zs3cretValue");
   });
   it("known limits (BRA-323): a secret that is not one plain word, and a secret of a code-carrying program, is shown: hiding what runs is worse", () => {
     for (const c of ["DB_PASSWORD='p4ss word!' ./run.sh", "docker login -u me -p Zs3cretValue", "mysql -pZs3cretValue -e 'select 1'"]) for (const card of both(c)) expect(card, c).toContain(strip(showText(c)));
     for (const card of both("curl -H 'Cookie: a=Zs3cretOne; b=Zs3cretTwo' https://x")) { expect(card).toContain("Zs3cretOne"); expect(card).toContain("Zs3cretTwo"); } // r6: a header is shown as written
   });
-  it("regression ban: the simple forms stay masked", () => {
+  it("r9: no form is masked: the simple forms are shown as written too (masking is BRA-337)", () => {
     const s = "Zs3cretValue";
     const bearer = ["Authorization", `Bearer ${s}`].join(": "); // built from parts: the fixture must not look like a real header
-    // r6: only NAME=VALUE and --flag=VALUE stay masked; the other forms of this list are shown as written (A3, A5)
-    for (const c of [`PASSWORD=${s} run`, `export API_KEY=${s}`, `curl --token=${s}`]) {
-      for (const card of both(c)) expect(card, c).not.toContain(s);
-    }
-    for (const c of [`curl --token ${s}`, `mysql -p ${s}`, `curl -H "${bearer}" https://x`, `curl -H 'Cookie: a=${s}' https://x`, `curl https://user:${s}@host/x`, `mysql -p${s} db`]) {
+    for (const c of [`PASSWORD=${s} run`, `export API_KEY=${s}`, `curl --token=${s}`, `curl --token ${s}`, `mysql -p ${s}`, `curl -H "${bearer}" https://x`, `curl -H 'Cookie: a=${s}' https://x`, `curl https://user:${s}@host/x`, `mysql -p${s} db`]) {
       for (const card of both(c)) expect(card, c).toContain(s);
     }
     for (const card of both(`curl -H "${bearer}" https://x`)) expect(card).toContain("Authorization: Bearer");
@@ -95,7 +91,7 @@ const finish = (id: string, text?: string, opts: { status?: string; exit?: numbe
 const cardOfLog = (log: TurnLog) => renderApprovalSummary(log.summaryFor({ kind: "other", toolCallId: "q", title: "x" }));
 
 describe("r5 · B: the card when it is full", () => {
-  it("B1: six URLs in the test command + a long unparsed approval command + a stale result: the approval command keeps its head and tail, the stale and warning lines stay whole, in every language", () => {
+  it("B1: six URLs in the test command + a long approval command + a stale result: the approval command keeps its head and tail, the stale and warning lines stay whole, in every language", () => {
     const envs = Array.from({ length: 6 }, (_, i) => `URL_${i}=https://host-${i}.example.com/${"p".repeat(40)}`).join(" ");
     const log = new TurnLog();
     log.observe(call("t", `${envs} npm test`)); log.observe(finish("t", "Tests 12 passed (12)", { exit: 0 }));
@@ -106,7 +102,6 @@ describe("r5 · B: the card when it is full", () => {
       const text = renderApprovalSummary(log.summaryFor({ kind: "execute", toolCallId: "r", title: "x", rawInput: { command: longCmd } }));
       expect(text.length, locale).toBeLessThanOrEqual(500);
       expect(text, locale).toContain(t("Not run since the last change."));
-      expect(text, locale).toContain(t("Warning: the command could not be parsed, so nothing in it was masked."));
       expect(text, locale).toContain(t("Warning: the command is not shown in full."));
       expect(text, locale).toContain("wipe-last-part");
       expect(text, locale).toContain(t("As reported by the agent."));

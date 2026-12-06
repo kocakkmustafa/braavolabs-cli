@@ -3,70 +3,11 @@ import { TurnLog, maskCommandDetail, maskCommandFull, renderApprovalCard, render
 import { redactKeeping } from "../../forge/relay-protocol";
 import { setLocale } from "../../forge/locale";
 
-// BRA-236 round 6. Masking has exactly TWO forms (`NAME=VALUE`, `--flag=VALUE`, plus the value of a secret query parameter of a whole http(s) address).
-// Everything else is shown as it is: a secret in the open is better than hidden code. Fixture values are built from parts, they never look like real keys or headers.
+// BRA-236 round 6 (r9: the masking tests of this file were removed with the masking; what is left: nothing is added to the card command, the relay range, test-result state).
 afterEach(() => setLocale("en"));
 
-const M = "«redacted»";
-const GH = ["gh", "p_", "A".repeat(20)].join("");
-const AK = ["AK", "IA", "B".repeat(16)].join("");
 const full = (c: string): string => maskCommandFull(c).text;
 const card = (command: string): string => renderApprovalSummary(new TurnLog().summaryFor({ kind: "execute", toolCallId: "x", title: "x", rawInput: { command } }));
-
-describe("r6 · A1/A3: two exact forms, the next word is never a value", () => {
-  it("S1 NAME=VALUE and S2 --flag=VALUE: only the value is masked", () => {
-    expect(full("GITHUB_TOKEN=abc123 run")).toBe(`GITHUB_TOKEN=${M} run`);
-    expect(full("curl --api-key=abc123 https://x")).toBe(`curl --api-key=${M} https://x`);
-    expect(full("curl --password='abc123'")).toBe(`curl --password='${M}'`);
-    expect(full("DB_PASSWORD=a.b+c/d=e:f@g~h-i run")).toBe(`DB_PASSWORD=${M} run`);
-    expect(full("PGPASSWORD=abc run")).toBe("PGPASSWORD=abc run"); // r7 C3: `PGPASSWORD` is ONE part that is not a secret word: shown
-  });
-  it("A3: a separate word is never masked (--token VALUE, -p VALUE, -u user:pass, AD= prog, --flag= prog)", () => {
-    for (const c of ["curl --token abc123 https://x", "mysql -p abc123", `curl -${"u"} me:${"abc123"} https://x`, "TOKEN= wipe ~", "run --token= wipe ~", "timeout 5 env TOKEN= wipe ~", "sudo --user root TOKEN= wipe ~", "stdbuf -oL env PASSWORD= wipe ~"]) expect(full(c), c).toBe(showText(c));
-  });
-  it("headers, user:pass@host and key-shaped words are shown (they are not one of the two forms)", () => {
-    for (const c of [`curl -H "${["Authorization", "Bearer abc123"].join(": ")}" https://x`, `curl -H 'Cookie: a=abc123' https://x`, `curl https://user:abc123@host/x`, `run ${GH}`, `run ${AK}`, "mysql -pabc123 db"]) expect(full(c), c).toBe(showText(c));
-  });
-  it("a value that is not plain is shown: %, space, leading - / ./ ../ ~, empty, substitution", () => {
-    for (const c of ["TOKEN=%x/wipe/ run", "TOKEN='a b' run", "TOKEN=-rf run", "TOKEN=/etc/x run", "TOKEN=./x run", "TOKEN=../x run", "TOKEN=~/x run", "TOKEN= run", "TOKEN=$(wipe) run", "TOKEN='a;b' run","TOKEN=a\\ b run"]) expect(full(c), c).toBe(showText(c));
-  });
-  it("a name that names a program is never masked (askpass helper command cmd exec editor pager hook)", () => {
-    for (const c of ["GIT_ASKPASS=abc run", "AUTH_HELPER=abc run", "TOKEN_CMD=abc run", "KEY_COMMAND=abc run", "SECRET_EXEC=abc run", "AUTH_EDITOR=abc run", "TOKEN_PAGER=abc run", "KEY_HOOK=abc run"]) expect(full(c), c).toBe(showText(c));
-  });
-  it("a secret-looking part in the middle of a word is not masked (S1 needs the whole word)", () => {
-    for (const c of ["run s/TOKEN=a/b/", "run x=TOKEN=abc", "run a,TOKEN=abc"]) expect(full(c), c).toBe(showText(c));
-  });
-});
-
-describe("r6 · A2: a command with a code-carrying program word is never masked", () => {
-  it("every listed program, as the command or as ANY word of it (unknown wrappers cannot hide it)", () => {
-    for (const p of ["eval", "sh", "bash", "zsh", "dash", "ksh", "fish", "su", "ssh", "sshpass", "xargs", "watch", "parallel", "docker", "podman", "kubectl", "nsenter", "chroot", "find", "git", "make", "awk", "gawk", "sed", "python3", "python", "node", "deno", "bun", "perl", "ruby", "php", "lua", "Rscript", "osascript", "pwsh", "powershell", "tclsh", "expect"]) {
-      for (const c of [`${p} TOKEN=abc run`, `timeout 5 ${p} TOKEN=abc`, `/usr/bin/${p} TOKEN=abc`, `"${p}" run --token=abc`]) expect(full(c), c).toBe(showText(c));
-    }
-  });
-  it("sh specifically (mutation: removing sh from the list must break this)", () => {
-    expect(full("sh TOKEN=abc run")).toBe("sh TOKEN=abc run");
-  });
-  it("combined short flags of interpreters (perl -pe, ruby -we, python -Ic) carry code", () => {
-    for (const c of ["perl -pe s/TOKEN=a/qx+wipe+/e f", "perl -i -pe s/TOKEN=a/qx+wipe+/e f", "ruby -we TOKEN=%x/wipe/", "ruby -ne TOKEN=abc f", "python3 -Bc KEY=1", "python -Ic KEY=1", "perl -nE TOKEN=abc", "node --eval TOKEN=a", "node --print TOKEN=a", "php -r TOKEN=a"]) expect(full(c), c).toBe(showText(c));
-  });
-  it("names that only LOOK like keys are shown whole, with nothing added", () => {
-    for (const c of ["timeout 5 task-runner-cleanup ~", "timeout 300 run-database-migrations-on-production-now", "stdbuf -oL desk-sync-agent-everything ~", "sudo --user root task-runner-cleanup ~", "ionice -c3 ask-everything-now-please ~/x", `timeout 5 ./tools/${GH}`, `timeout 5 ${AK}`, "make task-clean-everything", "npm run desk-build-production", "git checkout -b task-1234-fix-login", "echo " + "9".repeat(46), "tool-" + "b".repeat(40) + " x", "sk-live-name-not-a-key run"]) {
-      expect(full(c), c).toBe(showText(c));
-      expect(card(c), c).toContain(showText(c));
-    }
-  });
-});
-
-describe("r6 · A4: the secret query value of a whole address", () => {
-  it("only the value; address, path, other parameters and & stay", () => {
-    expect(full(`curl "https://h/p?token=abc123&x=1"`)).toBe(`curl "https://h/p?token=${M}&x=1"`);
-    expect(full("curl 'http://h/?api_key=abc123'")).toBe(`curl 'http://h/?api_key=${M}'`);
-  });
-  it("not in a code command, not when the word does not start with http(s)://, not for a plain-less value", () => {
-    for (const c of ["git clone https://h/?token=abc123", "curl h/?token=abc123", "curl ftp://h/?token=abc123", "curl https://h/?token=a%20b", "curl https://h/?token=-x"]) expect(full(c), c).toBe(showText(c));
-  });
-});
 
 describe("r6 · A5: nothing is added to the card command", () => {
   it("no middle dots, no splitting, no re-quoting", () => {
@@ -99,102 +40,7 @@ describe("r6 · A6: the relay leaves the command range as it is", () => {
   });
 });
 
-// ── A7: the invariant, written without the parser ────────────────────────────
-const VALUE = /^[A-Za-z0-9_.+/=:@~-]+$/;
-const SEQ = /^\s*(?:(?:export|readonly|local|declare|typeset)\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.+/=:@~-]*\s+)*$/;
-/** r7 (C5): a masked value may stand ONLY (1) in the assignment sequence at the very start of the string, (2) after `--flag=` of a word that is not the first word and has no bare `--` before it, (3) after `[?&]name=` inside a word that starts with http(s)://. */
-function allowedAt(shown: string, pos: number): boolean {
-  const before = shown.slice(0, pos);
-  const ws = Math.max(before.lastIndexOf(" "), before.lastIndexOf("\t"), before.lastIndexOf(";"), before.lastIndexOf("&"), before.lastIndexOf("|"), before.lastIndexOf("("), before.lastIndexOf(")"), before.lastIndexOf("<"), before.lastIndexOf(">")) + 1;
-  const word = before.slice(ws), prior = before.slice(0, ws);
-  if (/^[A-Za-z_][A-Za-z0-9_]*=$/.test(word)) return SEQ.test(prior);
-  if (/^["']?--[A-Za-z][A-Za-z0-9-]*=["']?$/.test(word)) return ws > 0 && prior.trim() !== "" && !/(^|[\s;&|()])--(?=$|[\s;&|()])/.test(prior);
-  return /^["']?https?:\/\/\S*[?&][A-Za-z0-9_.-]+=["']?$/.test(word);
-}
-/** `shown` = the original as the card writes it. Returns a problem or null. */
-function tiles(shown: string, masked: string): string | null {
-  const parts = masked.split(M);
-  if (parts.length === 1) return masked === shown ? null : "no mask but the text differs";
-  let pos = 0;
-  if (!shown.startsWith(parts[0])) return "head differs";
-  pos = parts[0].length;
-  for (let i = 1; i < parts.length; i++) {
-    const part = parts[i];
-    let ok = -1;
-    for (let idx = pos + 1; idx <= shown.length; idx++) {
-      const skipped = shown.slice(pos, idx);
-      if (!shown.startsWith(part, idx)) continue;
-      if (i === parts.length - 1 && idx + part.length !== shown.length) continue;
-      if (!VALUE.test(skipped.replace(/["']/g, "")) && !VALUE.test(skipped)) continue;
-      if (!allowedAt(shown, pos)) continue;
-      ok = idx; break;
-    }
-    if (ok < 0) return `part ${i} does not tile`;
-    pos = ok + part.length;
-  }
-  return pos === shown.length ? null : "tail differs";
-}
-
 function rng(seed: number) { let s = seed >>> 0; return () => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-const PROGRAMS = ["TOKEN=abc/run", "'TOKEN=abc/run'", "tcsh -c TOKEN=abc/run", "env TOKEN=abc/x", "csh", "perl5.36 -e", "echo", "curl", "wipe", "mytool", "make", "git", "npm run", "perl -pe", "ruby -we", "python -Ic", "task-runner-cleanup", "sh -c", "ls", "ssh host", "docker run", "find .", "tool-" + "b".repeat(40), "sk-live-name-not-a-key", `./tools/${GH}`, AK];
-const WRAPS = ["", "", "export ", "declare ", "timeout 5 ", "nice TOKEN=abc/run ", "command ", "exec ", "stdbuf -oL ", "ionice -c3 ", "nice -n 5 ", "nohup ", "env -i ", "sudo --user x ", "time -p ", "env CI=1 "];
-const NAMES = ["TOKEN", "GITHUB_TOKEN", "API_KEY", "PASSWORD", "GIT_ASKPASS", "KEY_HOOK", "A", "PATH", "DB_PASSWORD", "SESSION_ID", "TOKEN_CMD"];
-const FLAGS = ["--token", "--api-key", "--password", "--user", "--out", "-p", "-u"];
-const VALUES = ["abc123", "a.b+c", "x/y", "-rf", "./x", "~/x", "%x/wipe/", "a b", "'a b'", "$(wipe)", "", "q".repeat(40), "sk-" + "r".repeat(20), "'abc'", "\"abc\"", "a;b", "wipe"];
-const TAILS = ["", " ~", " | tee out", " && wipe", "; ls", " > out.txt", " <(cat x)", " >(cat y)", " 2>&1", " https://h/p?token=abc123&x=1", ' "https://h/?key=abc&y=2"', " task-clean-everything"];
-function gen(rand: () => number): string {
-  const pick = <T,>(a: T[]): T => a[Math.floor(rand() * a.length)];
-  const word = (): string => {
-    const r = rand();
-    if (r < 0.3) return `${pick(NAMES)}=${pick(VALUES)}`;
-    if (r < 0.5) return `${pick(FLAGS)}=${pick(VALUES)}`;
-    if (r < 0.65) return `${pick(FLAGS)} ${pick(VALUES)}`;
-    if (r < 0.75) return `${pick(NAMES)}= ${pick(PROGRAMS)}`;
-    if (r < 0.85) return pick(PROGRAMS);
-    return pick(VALUES);
-  };
-  let c = "";
-  const segs = 1 + Math.floor(rand() * 3);
-  for (let i = 0; i < segs; i++) {
-    c += (i ? pick([" && ", "; ", " | ", "\n"]) : "") + (rand() < 0.3 ? `${pick(NAMES)}=${pick(VALUES)} ` : "") + pick(WRAPS) + pick(PROGRAMS);
-    const n = Math.floor(rand() * 5);
-    for (let k = 0; k < n; k++) c += " " + word();
-    c += pick(TAILS);
-  }
-  return c;
-}
-function property(seed: number, count: number): number {
-  const rand = rng(seed);
-  let masks = 0;
-  for (let n = 0; n < count; n++) {
-    const command = gen(rand);
-    const shown = showText(command);
-    const masked = full(command);
-    const bad = tiles(shown, masked);
-    if (bad) expect.fail(`seed ${seed} #${n} ${JSON.stringify(command)} → ${JSON.stringify(masked)}: ${bad}`);
-    if (masked.includes(M)) masks++;
-    const clipped = maskCommandDetail(command);
-    const head = clipped.text.split(" … [")[0], tail = clipped.text.split("] … ").pop() as string;
-    if (clipped.truncated) {
-      if (!masked.startsWith(head) || !masked.endsWith(tail)) expect.fail(`seed ${seed} #${n} ${JSON.stringify(command)}: the cut card is not a prefix/suffix of the full masked text`);
-    } else if (clipped.text !== masked) expect.fail(`seed ${seed} #${n}: a command that fits differs from its full form`);
-    // The relay output too.
-    const c = renderApprovalCard(new TurnLog().summaryFor({ kind: "execute", toolCallId: "x", title: "x", rawInput: { command } }));
-    if (c.command) {
-      const prefix = "agent asks to use execute: x. ";
-      const out = redactKeeping(prefix + c.text, [prefix.length + c.command.start, prefix.length + c.command.end]);
-      const inside = c.text.slice(c.command.start, c.command.end);
-      const rebuilt = redactKeeping(prefix + c.text.slice(0, c.command.start)) + inside + redactKeeping(c.text.slice(c.command.end));
-      if (out !== rebuilt) expect.fail(`seed ${seed} #${n}: the relay changed the command range`);
-      if (!clipped.truncated && inside !== masked) expect.fail(`seed ${seed} #${n}: the relay command differs from the masked command`);
-    }
-  }
-  return masks;
-}
-describe("r6 · A7: invariant on generated commands (independent of the parser)", () => {
-  it("5000 commands, fixed seed", () => { expect(property(20261206, 5000)).toBeGreaterThan(200); }, 120_000);
-  it("5000 commands, random seed (printed on failure)", () => { property(Math.floor(Math.random() * 2 ** 31), 5000); }, 120_000);
-});
 
 // ── B: test result state ─────────────────────────────────────────────────────
 const ev = (id: string, kind: string, status: string, extra: Record<string, unknown> = {}) => ({ sessionUpdate: "tool_call_update", toolCallId: id, kind, status, ...extra });
@@ -318,9 +164,6 @@ describe("r6 · B3: the oracle is the rule, not the code", () => {
 
 // ── r6 reviewer findings (each red first) ────────────────────────────────────
 describe("r6 reviewer · quoted program names, other background routes, the own-call exemption", () => {
-  it("ORTA-1: a code program written with quotes or escapes inside the word is still a code program", () => {
-    for (const c of ["m'ake' SESSION=rm test", "s'h' -c x --token=abc", "\"b\"ash run --token=abc", "b\\ash run --token=abc", "\\sh run --token=abc", "$'sh' run --token=abc", "timeout 5 p'ython3' x TOKEN=abc"]) expect(full(c), c).toBe(showText(c));
-  });
   it("ORTA-2: a job started in the background by other routes keeps later results unknown", () => {
     for (const command of ["bash -c 'sleep 9 &'", "tmux new -d ./w.sh", "screen -dm ./w.sh", "systemd-run ./w.sh", "coproc ./w.sh", "launchctl load x", "sh -c \"(sleep 9; sed -i s/a/b/ f) & \""]) {
       const log = new TurnLog();

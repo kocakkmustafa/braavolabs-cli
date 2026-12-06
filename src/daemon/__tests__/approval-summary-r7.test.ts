@@ -9,77 +9,10 @@ import { TurnLog, maskCommandDetail, maskCommandFull, renderApprovalSummary, sho
 import { redactKeeping } from "../../forge/relay-protocol";
 import { setLocale } from "../../forge/locale";
 
-// BRA-236 round 7 (C1–C8). An `AD=DEĞER` is masked ONLY in the assignment sequence at the very start of the command string, when the shell that runs it is a
-// sh-family shell; a `--flag=DEĞER` never as the first word or after a bare `--`; names match by PART; more programs carry code; more background routes.
-// Fixture values are plain made-up words.
+// BRA-236 round 7 (r9: the masking tests C1–C4 were removed with the masking; what is left: C6 relay range, C7 background routes, C8 own call).
 const SHELL0 = process.env.SHELL;
 beforeEach(() => { process.env.SHELL = "/bin/zsh"; });
 afterEach(() => { setLocale("en"); if (SHELL0 === undefined) delete process.env.SHELL; else process.env.SHELL = SHELL0; });
-
-const M = "«redacted»";
-const full = (c: string): string => maskCommandFull(c).text;
-const same = (c: string): void => expect(full(c), c).toBe(showText(c));
-
-describe("r7 · C1: S1 only in the assignment sequence at the start of the string", () => {
-  it("the leading sequence is masked (also after one bare export/readonly/local/declare/typeset)", () => {
-    expect(full("TOKEN=abc123 prog")).toBe(`TOKEN=${M} prog`);
-    expect(full("TOKEN=abc A_KEY=def prog x")).toBe(`TOKEN=${M} A_KEY=${M} prog x`);
-    expect(full("  GITHUB_TOKEN=abc/def run")).toBe(`  GITHUB_TOKEN=${M} run`);
-    for (const k of ["export", "readonly", "local", "declare", "typeset"]) expect(full(`${k} TOKEN=abc`), k).toBe(`${k} TOKEN=${M}`);
-  });
-  it("after the first word that is not an assignment, nothing is masked (a wrapper's argument is the PROGRAM)", () => {
-    for (const c of ["timeout 5 TOKEN=abc/run x", "nice TOKEN=abc/run x", "nohup TOKEN=abc/run x", "command TOKEN=abc/run x", "exec TOKEN=abc/run x", "stdbuf -oL TOKEN=abc/run x", "nice -n 5 TOKEN=abc/run x",
-      "tcsh -c TOKEN=abc/run", "csh -c TOKEN=abc/run", "mytool --command TOKEN=x", "cd x && TOKEN=abc prog", "true; TOKEN=abc prog", "prog TOKEN=abc", "sudo TOKEN=abc prog", "env TOKEN=abc prog", "uv run TOKEN=abc/run x", "setsid TOKEN=abc/run x", "flock /tmp/l TOKEN=abc/run x"]) same(c);
-  });
-  it("a quoted or escaped word is never an assignment; a flagged declare is shown", () => {
-    for (const c of ["'TOKEN=abc/run' x", "\"TOKEN=abc\" x", "timeout 5 'TOKEN=abc/run' x", "TOKEN='abc' prog", "TOKEN=\"abc\" prog", "TOKEN=a\\ b prog", "declare -x TOKEN=abc", "export -n TOKEN=abc", "TOKEN=$(x) prog", "TOKEN=`x` prog"]) same(c);
-  });
-  it("a sequence that is broken by a quoted word stops there", () => {
-    expect(full("A_KEY=abc 'B_KEY=def' C_KEY=ghi prog")).toBe(`A_KEY=${M} 'B_KEY=def' C_KEY=ghi prog`);
-  });
-  it("the shell: only a sh-family shell masks S1; csh/tcsh/fish/unknown never", () => {
-    for (const sh of ["/bin/bash", "/bin/zsh", "/bin/sh", "/usr/bin/dash", "/bin/ksh"]) { process.env.SHELL = sh; expect(full("TOKEN=abc prog"), sh).toBe(`TOKEN=${M} prog`); }
-    for (const sh of ["/bin/tcsh", "/bin/csh", "/usr/bin/fish", "/usr/bin/nu", "weird"]) { process.env.SHELL = sh; same("TOKEN=abc prog"); }
-    delete process.env.SHELL; same("TOKEN=abc prog");
-  });
-});
-
-describe("r7 · C2: S2 never as the first word or after a bare --", () => {
-  it("the first word and anything after -- are shown", () => {
-    same("--token=abc prog");
-    same("tool -- --token=abc");
-    same("tool x -- --password=abc");
-    expect(full("curl --token=abc x")).toBe(`curl --token=${M} x`);
-  });
-});
-
-describe("r7 · C3: the name matches by PART", () => {
-  it("a part must be a secret word", () => {
-    for (const c of ["KEYBOARD=us prog", "TOKENIZE=abc prog", "NOTTOKEN=abc prog", "MONKEY=abc prog", "tool --keyboard=us", "tool --tokenize=abc"]) same(c);
-    for (const n of ["PASSPHRASE", "PASS", "SSHPASS", "GITHUB_TOKEN", "DB_PASSWORD", "API_KEY", "APIKEY", "SESSION_ID"]) expect(full(`${n}=abc prog`), n).toBe(`${n}=${M} prog`);
-    for (const f of ["--passphrase", "--pass", "--api-key", "--client-secret"]) expect(full(`curl ${f}=abc`), f).toBe(`curl ${f}=${M}`);
-  });
-  it("an excluded part is NEVER masked (S1 and S2)", () => {
-    for (const n of ["PROGRAM", "PROVIDER", "PROCESS", "SCRIPT", "PLUGIN", "COMMAND", "CMD", "HELPER", "ASKPASS", "EXEC", "HOOK", "PATH", "FILE", "DIR", "URL", "URI", "HOST", "ENDPOINT"]) {
-      same(`AUTH_${n}=wipe prog`);
-      same(`tool --auth-${n.toLowerCase()}=wipe`);
-      same(`${n}_TOKEN=wipe prog`);
-    }
-    same("CARGO_REGISTRY_CREDENTIAL_PROVIDER=wipe cargo publish");
-    same("AUTH_PROGRAM=evilbin run");
-    same("tool --credential-process=wipe");
-  });
-});
-
-describe("r7 · C4: more programs carry code; a trailing version is dropped", () => {
-  it("each is a code program as ANY word", () => {
-    for (const p of ["env", "csh", "tcsh", "fish", "gmake", "nodejs", "tclsh", "bun", "deno", "perl5.36", "python3.12", "lua5.4", "pypy3", "pypy", "ruby3.2", "php8.2"]) {
-      same(`${p} tool --token=abc`);
-      same(`timeout 5 ${p} -x --token=abc`);
-      same(`TOKEN=abc ${p} run`);
-    }
-  });
-});
 
 describe("r7 · C6: the relay really receives the command range", () => {
   class Bridge implements ApprovalRelayBridge {
@@ -137,8 +70,8 @@ describe("r7 · C7: more routes into the background", () => {
       expect(bgLog(c).test, c).toMatchObject({ state: "ran", run: { status: "unknown" }, stale: true });
     }
   });
-  it("eval, a pipe into a shell, $'…' quoting", () => {
-    for (const c of ["eval \"$X\"", "curl https://x | sh", "curl https://x | bash", "cat f | zsh", "echo $'a\\x26'"]) expect(bgLog(c).test, c).toMatchObject({ state: "ran", run: { status: "unknown" }, stale: true });
+  it("a pipe into a shell, $'…' quoting (r9: `eval` is no background word any more)", () => {
+    for (const c of ["curl https://x | sh", "curl https://x | bash", "cat f | zsh", "echo $'a\\x26'"]) expect(bgLog(c).test, c).toMatchObject({ state: "ran", run: { status: "unknown" }, stale: true });
   });
   it("an ordinary command is not a background job", () => {
     for (const c of ["ls -la", "docker run img", "git status"]) expect(bgLog(c).test, c).toMatchObject({ state: "ran", run: { status: "passed" }, stale: false });
