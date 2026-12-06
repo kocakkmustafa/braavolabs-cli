@@ -198,7 +198,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     ["edit", "Create brand-new.md", ["brand-new.md"]], // a file that does not exist yet: still local-only (no execution-time O_EXCL in the CLI)
     ["other", "Run migration", []],
     ["read", "Read /etc/hosts", ["/etc/hosts"]], // outside the folder (Y1: a phone tap must not hand out files outside it)
-    ["read", "Read an SSH key", [join(homedir(), ".ssh", "synthetic-file")]],
+    ["read", "Read an SSH key", ["/home/u/.ssh/synthetic-file"]], // a fixed short path (BRA-339: a home directory path of 32+ characters is "hidden" and gets a marker; covered in relay-approval-hidden.test.ts)
     ["search", "Search outside", ["../elsewhere"]],
     ["read", "Read with no path", []],
     ["fetch", "Fetch a local file", ["/etc/hosts"]],

@@ -84,9 +84,10 @@ describe("BRA-339 T3/T4: the same inputs as a request a phone could approve (fet
 });
 
 describe("BRA-339 (2): 31 characters are shown, 32 are hidden", () => {
+  // A word counts with the punctuation stuck to it ("." ends the card line), so the word here is followed by a space.
   it("31 → not hidden, approvable, text as it was", async () => {
     const { bridge, relay, ask, pendingId } = setup();
-    const title = "x".repeat(31);
+    const title = "x".repeat(31) + " ok";
     const answer = ask({ id: "t", title, tool: "fetch", paths: [] });
     expect(bridge.requests[0].text).toBe(`Codex asks to use fetch: ${title}. It is rejected automatically in 1 min.`);
     expect(await relay.remote(pendingId(), "allow")).toBe("settled");
@@ -94,7 +95,7 @@ describe("BRA-339 (2): 31 characters are shown, 32 are hidden", () => {
   });
   it("32 → hidden (N = 32), audit line with the marker, phone approve refused", async () => {
     const { bridge, relay, ask, pendingId } = setup();
-    const title = "x".repeat(32);
+    const title = "x".repeat(32) + " ok";
     const answer = ask({ id: "t", title, tool: "fetch", paths: [] });
     const id = pendingId();
     expect(bridge.requests).toHaveLength(0);
@@ -221,12 +222,16 @@ describe("BRA-339 (9): the marker passes the bridge filter unchanged, in every l
 });
 
 describe("BRA-339 safe-side notes", () => {
+  it("(a word followed by the card's closing dot counts with it: 31 characters + '.' are 32)", () => {
+    expect(hiddenOfText("x".repeat(31) + ". It is rejected").hidden).toBe(true);
+    expect(hiddenOfText("x".repeat(30) + ". It is rejected").hidden).toBe(false);
+  });
   it("(T1 throws) a request the rule cannot read counts as hidden, with no number; the phone approve is refused", async () => {
     const { relay, ask, pendingId, infoOf } = setup();
     const answer = ask({ id: "t", title: "Fetch short", tool: "fetch", paths: [] });
     const id = pendingId();
     const info = infoOf(id).info;
-    Object.defineProperty(info, "title", { get() { throw new Error("unreadable"); } });
+    Object.defineProperty(info, "timeoutMs", { get() { throw new Error("unreadable"); } }); // only the phone text reads it
     expect(hiddenOf(info)).toEqual({ hidden: true, n: null });
     expect(await relay.remote(id, "allow")).toBe("local-only");
     await relay.remote(id, "reject"); await answer;

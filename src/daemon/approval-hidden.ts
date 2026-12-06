@@ -1,13 +1,91 @@
-// BRA-339 (skeleton for the red tests: the real rule follows in the next commit).
+import { t } from "../forge/locale";
+import { SECRET_PATTERNS } from "../forge/relay-protocol";
+import { renderApprovalSummary } from "./approval-summary";
 import type { ApprovalInfo } from "./workers";
 
+/**
+ * BRA-339: "hidden" for a request that is about to be shown on the phone. One pure rule, computed from the RAW request (never from the
+ * text the phone ends up with): a request is hidden when (a) the bridge filter (`redact`, relay-protocol.ts) would change the text,
+ * (b) the relay server's filter (mirrored below) would match it, (c) the text is cut to a limit (the 600-character request line, the
+ * 4000-character line, the 300-character title and 500-character path clips upstream). `n` is the number of characters hidden
+ * (null = could not be counted). Anything that throws counts as hidden: the safe side is "approve on the computer".
+ */
 export const WHAT_LIMIT = 600;
 export const LINE_LIMIT = 4000;
+/** Room kept at the end of a phone line for the marker, so a cut can never remove it (the longest marker is 80 characters). */
 export const MARKER_RESERVE = 80;
-export const SERVER_REDACT_MIRROR: readonly RegExp[] = [];
-export interface Hidden { hidden: boolean; n: number | null }
+const BODY_LIMIT = LINE_LIMIT - MARKER_RESERVE - 1;
+/** Upstream clips (acp.ts `clip(title, 300)`, `clip(path, 500)`): a text that long may have been cut before it reached us. */
+const TITLE_CLIP = 300;
+const PATH_CLIP = 500;
 
-export function hiddenOfText(_text: string, _cut = 0, _upstreamCut = false, _server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden { return { hidden: false, n: 0 }; }
-export function hiddenOf(_info: ApprovalInfo): Hidden { return { hidden: false, n: 0 }; }
-export function markerText(_n: number | null): string { return ""; }
-export function withMarker(line: string, _h: Hidden): string { return line; }
+/**
+ * The relay server's own redaction patterns, MIRRORED by hand from platform/packages/api/src/modules/relay/protocol.ts:60-62
+ * (origin/main, 2026-12-06). When the server's list changes this one has to be updated; `relay-approval-hidden.test.ts` pins it.
+ * Today the bridge's own rule is a superset of these (see the test), so the mirror adds nothing yet: it is a guard.
+ */
+export const SERVER_REDACT_MIRROR: readonly RegExp[] = [
+  /sk-[A-Za-z0-9_-]{10,}/g,
+  /Bearer\s+[A-Za-z0-9._-]{10,}/gi,
+  /(?<![A-Za-z0-9._-])[A-Za-z0-9._-]{32,}(?![A-Za-z0-9._-])/g,
+];
+
+export interface Hidden { hidden: boolean; n: number | null }
+const SAFE: Hidden = { hidden: true, n: null };
+
+/** `cut` = characters already cut off before this text was built; `upstreamCut` = a clip upstream may have cut more (count unknown). */
+export function hiddenOfText(text: string, cut = 0, upstreamCut = false, server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden {
+  try {
+    let client = 0;
+    let filtered = text;
+    for (const p of SECRET_PATTERNS) filtered = filtered.replace(p, m => { client += m.length; return "«redacted»"; });
+    let serverN = 0;
+    for (const p of server) text.replace(p, m => { serverN += m.length; return m; });
+    const over = Math.max(0, text.length - BODY_LIMIT);
+    const cutTotal = cut + over;
+    if (!client && !serverN && !cutTotal && !upstreamCut) return { hidden: false, n: 0 };
+    if (upstreamCut) return SAFE; // a clip upstream cut an unknown number of characters
+    return { hidden: true, n: (client || serverN) + cutTotal };
+  } catch { return SAFE; }
+}
+
+/** What `approval-ref` is: `ap_` + the first 8 characters of the id (see relay-approval.ts). */
+export function approvalRef(id: string): string { return id.slice(0, 11); }
+
+export interface PhoneText {
+  /** The "title · paths" part after the 600-character cut, the characters that cut removed, and whether an upstream clip may have cut more. */
+  what: string; cut: number; upstreamCut: boolean;
+  /** The two lines the phone could be shown, before any marker: the "approve on your computer" audit line and the request card text. */
+  audit: string; dialog: string;
+}
+
+/** Builds the phone texts of a request from the raw request. May throw on an unreadable request (callers treat that as hidden). */
+export function phoneText(info: ApprovalInfo): PhoneText {
+  const full = `${info.title}${info.paths.length ? ` · ${info.paths.join(", ")}` : ""}`;
+  const what = full.slice(0, WHAT_LIMIT);
+  const upstreamCut = info.title.length >= TITLE_CLIP || info.paths.some(p => p.length >= PATH_CLIP);
+  // BRA-236: the agent's own report of the change and the tests, one short line; none → the old text exactly.
+  let extra = "";
+  try { if (info.summary) extra = ` ${renderApprovalSummary(info.summary)}`; } catch { extra = ""; }
+  const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
+  return {
+    what, cut: full.length - what.length, upstreamCut,
+    audit: t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)) + extra,
+    dialog: t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes) + extra,
+  };
+}
+
+/** The request's hidden verdict (card text form), from the raw request. Throws never: an unreadable request is hidden. */
+export function hiddenOf(info: ApprovalInfo, server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden {
+  try { const p = phoneText(info); return hiddenOfText(p.dialog, p.cut, p.upstreamCut, server); } catch { return SAFE; }
+}
+
+/** The line the phone reads at the end of a hidden request. No number when it could not be counted. */
+export function markerText(n: number | null): string {
+  return n === null ? t("[characters hidden; see it on your computer]") : t("[{0} characters hidden; see it on your computer]", n);
+}
+
+/** Appends the marker AFTER any cut: the body is kept to a length that always leaves room for it. A request that is not hidden is returned as it is. */
+export function withMarker(line: string, h: Hidden): string {
+  return h.hidden ? `${line.slice(0, BODY_LIMIT)} ${markerText(h.n)}` : line;
+}

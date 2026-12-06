@@ -1,6 +1,6 @@
 import { t } from "../forge/locale";
 import { insideFolder } from "./acp";
-import { renderApprovalSummary } from "./approval-summary";
+import { approvalRef, hiddenOf, hiddenOfText, phoneText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
 /**
@@ -58,7 +58,7 @@ export function remoteClass(info: Pick<ApprovalInfo, "tool" | "paths" | "workdir
  * short reference is not a secret, survives that rule untouched, and `DaemonStore.resolveApprovalRef` maps it
  * back to the one pending approval (ambiguous or decided: refused). Free-text redaction is NOT loosened.
  */
-export function approvalRef(id: string): string { return id.slice(0, 11); }
+export { approvalRef };
 
 /** Is this typed text a CLI employee's approval id (`ap_<uuid>`) or the short phone reference (`ap_` + 8 hex or more)? Used for the `braavo approve` hint. */
 export function looksLikeWorkerApproval(text: string): boolean { return /^ap_[0-9a-f]{8}[0-9a-f-]{0,28}$/i.test(text); }
@@ -82,21 +82,22 @@ export class RelayApprovals {
     const sessionId = this.bridge.getSessionId();
     if (!sessionId) return; // not on the relay: nobody can answer from the phone, the request times out to a reject
     const klass = remoteClass(info);
-    this.mirrored.set(info.id, { sessionId, info, local: !klass.remote });
-    const what = `${info.title}${info.paths.length ? ` · ${info.paths.join(", ")}` : ""}`.slice(0, 600);
-    // BRA-236: the agent's own report of the change and the tests (counts and paths), one short line; none → the old text exactly.
-    let extra = "";
-    // Round 10: the whole text goes through the bridge's own filter like every other text (no exempt range); the local card keeps the command as it is.
-    try { if (info.summary) extra = ` ${renderApprovalSummary(info.summary)}`; } catch { extra = ""; }
-    if (!klass.remote) {
-      // No card with an Allow button that can only fail: the phone is told where to approve it.
-      const line = t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)) + extra;
-      this.audit(line);
+    // BRA-339: a request whose phone text hides something (bridge filter, server filter, a cut) is told so and cannot be approved from the phone.
+    // The verdict is computed from the raw request; an unreadable request counts as hidden.
+    let text: PhoneText | null = null;
+    let hid: Hidden = { hidden: true, n: null };
+    try { text = phoneText(info); hid = hiddenOfText(text.dialog, text.cut, text.upstreamCut); } catch { /* unreadable: hidden, nothing to show */ }
+    const local = !klass.remote || hid.hidden;
+    this.mirrored.set(info.id, { sessionId, info, local });
+    if (!text) return;
+    if (local) {
+      // No card with an Allow button that can only fail: the phone is told where to approve it (and, when it hides something, that it does).
+      let verdict = hiddenOfText(text.audit, text.cut, text.upstreamCut);
+      if (!verdict.hidden && hid.hidden) verdict = { hidden: true, n: null };
+      this.audit(withMarker(text.audit, verdict));
       return;
     }
-    const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
-    const dialog = t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes) + extra;
-    void this.bridge.emitApprovalRequest(info.id, info.tool, dialog)
+    void this.bridge.emitApprovalRequest(info.id, info.tool, text.dialog)
       .catch(() => { /* best-effort mirror */ });
   }
 
@@ -116,7 +117,7 @@ export class RelayApprovals {
       return "unknown";
     }
     // Destructive class: only a reject may come from the phone.
-    if (decision === "allow" && (entry.local || !remoteClass(entry.info).remote)) {
+    if (decision === "allow" && (entry.local || !remoteClass(entry.info).remote || hiddenOf(entry.info).hidden)) { // BRA-339: the hidden rule runs again, from the raw request
       this.audit(t("Approval refused: approve this on your computer (braavo company approve {0}).", approvalRef(actionId)));
       return "local-only";
     }
