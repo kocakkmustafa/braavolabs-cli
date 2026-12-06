@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { TurnLog, type ApprovalSummary } from "./approval-summary";
 
 /**
  * CLI employees (plan 3.1): the user's own Claude Code, Codex or Gemini CLI as an agent
@@ -132,7 +133,8 @@ export function toEvents(update: any): WorkerEvent[] {
 
 // ── client ───────────────────────────────────────────────────────────────────
 
-export interface PermissionRequest { id: string; title: string; tool: string; paths: string[] }
+/** `summary` (BRA-236) is display data the agent reported (counts, paths): it is NOT part of `approvalActionHash`. */
+export interface PermissionRequest { id: string; title: string; tool: string; paths: string[]; summary?: ApprovalSummary }
 
 export interface WorkerTurn {
   command: string;
@@ -178,6 +180,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   let sessionId = "";
   let asked = 0;
   let stderr = "";
+  const turnLog = new TurnLog(); // BRA-236: counts and paths of what the agent reported this turn, for the approval card
   const send = (m: object) => { try { child.stdin.write(`${JSON.stringify(m)}\n`); } catch { /* process gone */ } };
   const request = (method: string, params: unknown) => new Promise<any>((res, rej) => {
     const id = nextId++;
@@ -188,6 +191,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   const decide = async (params: any) => {
     const tc = params?.toolCall ?? {};
     const req: PermissionRequest = { id: clip(tc.toolCallId, 200), title: clip(tc.title, 300) || clip(tc.kind, 40) || "tool", tool: clip(tc.kind, 40) || "other", paths: (Array.isArray(tc.locations) ? tc.locations : []).map((l: any) => clip(l?.path, 500)).filter(Boolean) };
+    try { req.summary = turnLog.summaryFor(tc); } catch { /* a summary is only information: the question is asked without it */ }
     const options: Array<{ optionId: string; kind: string }> = Array.isArray(params?.options) ? params.options : [];
     const pick = (kinds: string[]) => kinds.map(k => options.find(o => o.kind === k)).find(Boolean);
     if (stopped) return { outcome: { outcome: "cancelled" } }; // Stop: nothing new is asked or allowed
@@ -214,6 +218,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       return;
     }
     if (msg.method === "session/update") {
+      turnLog.observe(msg.params?.update); // never throws; reads the RAW update (an event keeps only 8000 characters)
       for (const e of toEvents(msg.params?.update)) {
         if (e.kind === "message") text += e.text;
         t.onEvent(e);

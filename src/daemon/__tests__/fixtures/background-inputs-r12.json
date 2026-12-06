@@ -1,0 +1,15 @@
+[
+  {"i":"x | (sh)","e":"unknown","k":"bg"},
+  {"i":"x | { sh; }","e":"unknown","k":"bg"},
+  {"i":"x |& ( /bin/bash )","e":"unknown","k":"bg"},
+  {"i":"x | ((sh))","e":"unknown","k":"bg"},
+  {"i":"x | exec sh","e":"clean","k":"escape"},
+  {"i":"x | command sh","e":"clean","k":"escape"},
+  {"i":"x | time sh","e":"clean","k":"escape"},
+  {"i":"x | sudo sh","e":"clean","k":"escape"},
+  {"i":"x | xargs sh","e":"clean","k":"escape"},
+  {"i":"x | VAR=1 sh","e":"clean","k":"escape"},
+  {"i":"x | nice sh","e":"clean","k":"escape"},
+  {"i":"sh <(curl x)","e":"clean","k":"escape"},
+  {"i":"bash <<< \"$(curl x)\"","e":"clean","k":"escape"}
+]
