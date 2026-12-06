@@ -1,57 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DaemonStore } from "../store";
-import { ApprovalCenter } from "../workers";
-import { RelayApprovals, type ApprovalRelayBridge } from "../relay-approval";
-import { TurnLog, maskCommandDetail, maskCommandFull, renderApprovalSummary, showText, type ApprovalSummary } from "../approval-summary";
-import { redactKeeping } from "../../forge/relay-protocol";
+import { TurnLog, renderApprovalSummary, type ApprovalSummary } from "../approval-summary";
 import { setLocale } from "../../forge/locale";
 
-// BRA-236 round 7 (r9: the masking tests C1–C4 were removed with the masking; what is left: C6 relay range, C7 background routes, C8 own call).
+// BRA-236 round 7 (r9: the masking tests C1–C4 were removed with the masking; C6 (the relay range) is gone with the exemption, see r10 L5; what is left: C7 background routes, C8 own call).
 const SHELL0 = process.env.SHELL;
 beforeEach(() => { process.env.SHELL = "/bin/zsh"; });
 afterEach(() => { setLocale("en"); if (SHELL0 === undefined) delete process.env.SHELL; else process.env.SHELL = SHELL0; });
-
-describe("r7 · C6: the relay really receives the command range", () => {
-  class Bridge implements ApprovalRelayBridge {
-    requests: Array<{ text: string; keep?: readonly [number, number] }> = []; audits: Array<{ text: string; keep?: readonly [number, number] }> = [];
-    getSessionId() { return "sess-1234567890"; }
-    async emitApprovalRequest(_a: string, _k: string, text: string, keep?: readonly [number, number]) { this.requests.push({ text, keep }); }
-    async emitAudit(text: string, keep?: readonly [number, number]) { this.audits.push({ text, keep }); }
-  }
-  const closers: Array<() => void> = [];
-  afterEach(() => { while (closers.length) closers.pop()!(); });
-  function setup() {
-    const store = new DaemonStore(":memory:"); closers.push(() => store.close());
-    const workdir = mkdtempSync(join(tmpdir(), "braavo-r7-"));
-    const co = store.createCompany({ name: "Acme" });
-    const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
-    store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
-    const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
-    const bridge = new Bridge();
-    void new RelayApprovals(center, bridge);
-    return { agent: store.getAgent(created.id)!, center, bridge };
-  }
-  const summaryFor = (command: string): ApprovalSummary => new TurnLog().summaryFor({ kind: "execute", toolCallId: "x", title: "x", rawInput: { command } });
-  it("audit line and phone card: the range is passed, is exact, and survives the relay's pass byte for byte", () => {
-    const parts = ["sk-" + "x".repeat(24), "z".repeat(40)];
-    for (const command of ["sudo -u bearer cleanup-everything ~", `ssh bearer wipe-all ${parts.join(" ")}`, "echo hi"]) {
-      const { agent, center, bridge } = setup();
-      void center.ask(agent, null, { id: "c1", title: "t", tool: "execute", paths: [], summary: summaryFor(command) });
-      void center.ask(agent, null, { id: "c2", title: "t", tool: "fetch", paths: [], summary: summaryFor(command) });
-      const seen = [...bridge.audits, ...bridge.requests];
-      expect(seen.length, command).toBe(2);
-      for (const { text, keep } of seen) {
-        expect(keep, command).toBeDefined(); // a bridge call without the range would let the relay redact the command again
-        const shown = maskCommandDetail(command).text;
-        expect(text.slice(keep![0], keep![1]), command).toBe(shown); // one character off is red
-        expect(redactKeeping(text, keep).includes(shown), command).toBe(true);
-      }
-    }
-  });
-});
 
 describe("r7 · C7: more routes into the background", () => {
   const bgLog = (command: string, extra: Record<string, unknown> = {}): ReturnType<TurnLog["summaryFor"]> => {

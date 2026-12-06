@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { TurnLog, parseTestCounts, renderApprovalCard, renderApprovalSummary, type ApprovalSummary } from "../approval-summary";
+import { TurnLog, parseTestCounts, renderApprovalSummary, type ApprovalSummary } from "../approval-summary";
 import { showText } from "../approval-summary";
-import { redactKeeping } from "../../forge/relay-protocol";
 import { setLocale, t } from "../../forge/locale";
 
 // BRA-236 round 5: masking only what is certainly harmless (an allow-list), a card that never drops what runs, and a test result only with proof.
@@ -9,14 +8,8 @@ afterEach(() => setLocale("en"));
 
 const strip = (s: string) => s.replace(/·/g, "");
 const cardOf = (command: string): string => renderApprovalSummary(new TurnLog().summaryFor({ kind: "execute", toolCallId: "x", title: "x", rawInput: { command } }));
-/** What the user sees on the terminal, and what the phone shows after the relay's own last redaction pass. */
-const both = (command: string): string[] => {
-  // r6 (A6): the relay leaves the card's command range as it is and redacts the rest; the phone text is built the same way here.
-  const c = renderApprovalCard(new TurnLog().summaryFor({ kind: "execute", toolCallId: "x", title: "x", rawInput: { command } }));
-  const prefix = "agent asks to use execute: x. ";
-  const range: [number, number] | undefined = c.command ? [prefix.length + c.command.start, prefix.length + c.command.end] : undefined;
-  return [strip(c.text), strip(redactKeeping(prefix + c.text, range).slice(redactKeeping(prefix).length))];
-};
+/** What the user sees on the terminal (the local card; r10: the phone copy goes through the bridge's own filter like every text, nothing is promised for it here). */
+const both = (command: string): string[] => [strip(cardOf(command))];
 const LOCALES = ["en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "id", "ko", "pl", "hi", "zh-Hans"];
 
 describe("r5 · A: only the certainly harmless form is masked (allow-list)", () => {
@@ -32,11 +25,6 @@ describe("r5 · A: only the certainly harmless form is masked (allow-list)", () 
   });
   it("CİDDİ-2: a key that names a program to run is never masked (…ASKPASS, helper, command, cmd, exec, editor, pager, hook)", () => {
     for (const c of ["GIT_ASKPASS=/tmp/evil.sh git push", "SUDO_ASKPASS=./evil sudo -A ls", "SSH_ASKPASS=./evil SSH_ASKPASS_REQUIRE=force ssh host", "KEY_HOOK='wipe ~' make", "AUTH_HELPER=evil run", "TOKEN_CMD=evil run", "SECRET_EXEC=evil run", "PASS_EDITOR=evil run", "PASSWORD_PAGER=evil run"]) {
-      for (const card of both(c)) expect(card, c).toContain(strip(showText(c)));
-    }
-  });
-  it("CİDDİ-3: the relay's last pass does not eat a command name that contains sk- (task-, desk-, ask-, disk-, risk-)", () => {
-    for (const c of ["task-runner-cleanup ~", "desk-sync-agent-x; wipe ~", "ask-everything-now ~/x", "mytool --disk-wipe-all-now", "flask-run-server-now --risk-level-high-now"]) {
       for (const card of both(c)) expect(card, c).toContain(strip(showText(c)));
     }
   });

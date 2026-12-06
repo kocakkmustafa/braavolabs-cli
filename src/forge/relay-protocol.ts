@@ -99,17 +99,6 @@ export function redact(text: string): string {
   return out;
 }
 
-/**
- * Round 6 (BRA-236, A6): `redact()` for a text that holds ONE stretch that must stay exactly as it is (the command of an approval card: a free-text
- * pass would blank a command name such as `bearer-tool` or `sudo -u bearer`). `keep` is a process-internal range; it is never part of an event and never
- * on the wire. The text before and after the range is redacted as before; without a range this IS `redact()`.
- */
-export function redactKeeping(text: string, keep?: readonly [number, number]): string {
-  if (!keep) return redact(text);
-  const a = Math.max(0, Math.min(text.length, keep[0])), b = Math.max(a, Math.min(text.length, keep[1]));
-  return redact(text.slice(0, a)) + text.slice(a, b) + redact(text.slice(b));
-}
-
 // Narrower pass for STRUCTURED IDENTIFIERS that must remain functional after
 // redaction: `approval-request.actionId`/`.kind` and `approve`/`reject`
 // commands' `actionId` round-trip. Those ids are commonly UUID/hex-shaped
@@ -244,7 +233,7 @@ export type SessionEvent = SessionEventInput & {
  * base64 is treated conservatively (replaced wholesale) rather than left
  * un-redacted.
  */
-export function redactSessionEventInput(ev: SessionEventInput, keep?: readonly [number, number]): SessionEventInput {
+export function redactSessionEventInput(ev: SessionEventInput): SessionEventInput {
   switch (ev.type) {
     case "approval-request":
       // actionId/kind: structured-id pass (round-trip safety, see
@@ -253,12 +242,12 @@ export function redactSessionEventInput(ev: SessionEventInput, keep?: readonly [
         ...ev,
         actionId: redactStructuredId(ev.actionId),
         kind: redactStructuredId(ev.kind),
-        dialogText: redactKeeping(ev.dialogText, keep),
+        dialogText: redact(ev.dialogText),
       };
     case "agent-turn":
       return { ...ev, summary: redact(ev.summary) };
     case "audit":
-      return { ...ev, summary: redactKeeping(ev.summary, keep) };
+      return { ...ev, summary: redact(ev.summary) };
     case "output": {
       let decoded: string;
       try {

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { TurnLog, maskCommandDetail, maskCommandFull, renderApprovalCard, renderApprovalSummary, showText } from "../approval-summary";
-import { redactKeeping } from "../../forge/relay-protocol";
+import { TurnLog, maskCommandFull, renderApprovalSummary, showText } from "../approval-summary";
 import { setLocale } from "../../forge/locale";
 
 // BRA-236 round 6 (r9: the masking tests of this file were removed with the masking; what is left: nothing is added to the card command, the relay range, test-result state).
@@ -14,28 +13,6 @@ describe("r6 · A5: nothing is added to the card command", () => {
     for (const c of ["sudo -u bearer cleanup-everything ~", "ssh bearer wipe-all-the-things", "docker run -e SCHEME=Bearer myorg-cleanup-image", "env -u BEARER cleanup-everything", "echo " + "a".repeat(60), "echo sk-" + "q".repeat(20), `  echo   "a  b"   'c'  `]) {
       expect(full(c), c).toBe(showText(c));
       expect(full(c)).not.toContain("·");
-    }
-  });
-});
-
-// ── A6 relay: the command range is not redacted again ────────────────────────
-describe("r6 · A6: the relay leaves the command range as it is", () => {
-  const fakeParts = ["sk-" + "x".repeat(24), ["Bear", "er ", "abcdefghij12"].join(""), "z".repeat(40), ["gh", "p_", "Q".repeat(22)].join("")];
-  it("the output range is byte for byte the card's command, the rest of the text is still redacted", () => {
-    for (const command of ["sudo -u bearer cleanup-everything ~", `ssh bearer wipe-all-the-things ${fakeParts.join(" ")}`, `${fakeParts[2]} --run ./${fakeParts[3]}/x`, "echo " + fakeParts[0], "TOKEN=abc123 task-runner-cleanup ~"]) {
-      const c = renderApprovalCard(new TurnLog().summaryFor({ kind: "execute", toolCallId: "x", title: "x", rawInput: { command } }));
-      expect(c.command, command).toBeDefined();
-      const prefix = `agent asks to use execute: ${"w".repeat(33)} secret here ${fakeParts[0]}. `;
-      const text = prefix + c.text;
-      const keep: [number, number] = [prefix.length + (c.command as any).start, prefix.length + (c.command as any).end];
-      const out = redactKeeping(text, keep);
-      const cmdText = text.slice(keep[0], keep[1]);
-      expect(cmdText, command).toBe(maskCommandDetail(command).text);
-      expect(out, command).toBe(redactKeeping(text.slice(0, keep[0])) + cmdText + redactKeeping(text.slice(keep[1]))); // the command is untouched, the rest is redacted as before
-      expect(out.includes(cmdText), command).toBe(true);
-      expect(out.startsWith("agent asks to use execute: ")).toBe(true);
-      expect(out.slice(0, 60)).not.toContain(fakeParts[0]); // the text before the range is redacted as before
-      expect(redactKeeping(text)).toBe(redactKeeping(text, undefined)); // no range: today's behaviour
     }
   });
 });

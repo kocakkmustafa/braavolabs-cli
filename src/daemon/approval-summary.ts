@@ -260,12 +260,17 @@ export const maskCommand = (command: string): string => maskCommandDetail(comman
 
 const BRIEF_CHARS = 24;
 /** The short form of a test command: its UNCHANGED head; when it is cut, the existing "not shown" mark says so. Nothing is rewritten, nothing is dropped from the middle. */
-function briefOf(command: string, argv?: readonly string[]): string {
+function briefOf(command: string, argv?: readonly string[], total?: number): string {
+  return headWithCount(command, argv, total, BRIEF_CHARS);
+}
+/** The unchanged head of `n` characters and the "not shown" mark with the TRUE number of characters left out (`total`: the length before any input cut). */
+function headWithCount(command: string, argv: readonly string[] | undefined, total: number | undefined, n: number): string {
   const base = argv ? argvText(argv) : command;
-  if (base.length <= BRIEF_CHARS) return showText(base);
-  let end = BRIEF_CHARS;
+  const all = Math.max(total ?? base.length, base.length);
+  if (all <= n) return showText(base);
+  let end = n;
   if ((base.charCodeAt(end) & 0xfc00) === 0xdc00) end--; // never between the halves of a surrogate pair
-  return `${showText(base.slice(0, end))}${gapMark(base.length - end)}`.trimEnd();
+  return `${showText(base.slice(0, end))}${gapMark(all - end)}`.trimEnd();
 }
 
 // ── reading what the agent reports ────────────────────────────────────────────
@@ -302,47 +307,48 @@ const samePath = (a: string, b: string): boolean => {
   return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
 };
 
-interface Call { kind: string; title: string; command: string; argv?: string[]; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean; running?: boolean; pending?: boolean }
+interface Call { tooLong?: boolean; total?: number; kind: string; title: string; command: string; argv?: string[]; diffs: FileChange[]; counts: { passed?: number; failed?: number } | null; start: number; end?: number; runner?: boolean; pure?: boolean; abnormal?: boolean; exit?: number; background?: boolean; running?: boolean; pending?: boolean }
 
 /** Tools known to only READ: everything else that finishes after a test started makes its result stale. */
 const READ_ONLY_KINDS = new Set(["read", "search"]);
 
 /**
- * Round 9, K3: did this call throw a job into the BACKGROUND? The call itself returns "completed" at once, the job runs on, and no end event of
- * such a job is recognised, so it counts as running until the end of the turn. The safe side wins: a background WORD anywhere in the command
- * (a whole word: bounded by a blank, `; & | ( ) $`, a backtick, a quote, a line end or `=`; a path part such as `src/daemon` or `./at` is no word)
- * means "unknown", quoted text included (a known false alarm: `git commit -m "at batch"`). No position, no parsing: `npx pm2 start`, `timeout 5 nohup x`,
- * `$(nohup x)` are all caught. A lone `&` (not `&&`) anywhere counts too.
+ * Rounds 9 and 10: did this call throw a job into the BACKGROUND? The call itself returns "completed" at once, the job runs on, and no end event of
+ * such a job is recognised, so it counts as running until the end of the turn. The safe side wins: in doubt "unknown"; a false alarm is accepted, an escape is not.
+ * The command text is prepared first: a backslash + line end is removed (line continuation), then every quote and backslash is removed (`no"hu"p`, `no\hup`, `'nohup'` all
+ * become `nohup`), then it is split into words at blanks, `; & | ( ) $`, a backtick and `=`. A word counts by itself AND by its last path part (`/usr/bin/nohup`,
+ * `./node_modules/.bin/pm2`). A tool word and its flag or sub-command may stand ANYWHERE in the command (no "same simple command"). A lone `&` (not `&&`) counts too.
+ * Known false alarms: `ls src/daemon`, `cat ./at`, `echo "nohup"`, `git commit -m "at batch"`, `docker ps; grep -d skip x`, a quoted `&` in an address.
+ * Known escapes (background jobs these rules do not see) are listed in the fixture table of approval-summary-r10.test.ts.
  */
-const BACKGROUND_WORDS = new Set(["nohup", "setsid", "disown", "at", "batch", "daemon", "daemonize", "start-stop-daemon", "systemd-run", "pm2", "forever", "crontab", "coproc", "supervisorctl"]);
+const BACKGROUND_WORDS = new Set(["nohup", "setsid", "disown", "at", "batch", "daemon", "daemonize", "start-stop-daemon", "systemd-run", "pm2", "forever", "crontab", "coproc", "supervisorctl", "bg"]);
+/** Matched whatever the case (PowerShell). */
+const BACKGROUND_WORDS_CI = new Set(["start-process", "start-job"]);
 const SERVICE_TOOLS = new Set(["systemctl", "launchctl"]);
-const SERVICE_START = /^(?:start|restart|enable|load|bootstrap|kickstart|submit)$/;
-const MULTIPLEXERS = new Set(["tmux", "screen"]);
+const SERVICE_START = new Set(["start", "restart", "enable", "load", "bootstrap", "kickstart", "submit"]);
 const CONTAINER_TOOLS = new Set(["docker", "podman", "compose", "docker-compose", "podman-compose"]);
-const WORD_BOUNDARY = /[\s;&|()$`'"=]+/;
-const SEGMENT_BOUNDARY = /[;&|()\n`]/;
+const WORD_BOUNDARY = /[\s;&|()$`=]+/;
 const lonelyAmp = (command: string): boolean => /(?:^|[^&>|])&(?![&>])/.test(command);
 const pipeIntoShell = (command: string): boolean => /\|[ \t]*(?:sh|bash|zsh)(?![A-Za-z0-9_-])/.test(command) || command.includes("$'");
-/** A word and a flag of the same simple command: the flag decides whether the tool detaches. */
-function detaches(words: string[]): boolean {
-  const has = (set: ReadonlySet<string>): boolean => words.some(w => set.has(w));
-  const flag = (re: RegExp): boolean => words.some(w => re.test(w));
-  if (has(SERVICE_TOOLS) && words.some(w => SERVICE_START.test(w))) return true;
-  if (has(MULTIPLEXERS) && flag(/^-[A-Za-z]*d[A-Za-z]*$/)) return true;
-  if (has(CONTAINER_TOOLS) && (flag(/^-[A-Za-z]*d[A-Za-z]*$/) || flag(/^--detach$/))) return true;
-  if (words.includes("sudo") && (flag(/^-[A-Za-z]*b[A-Za-z]*$/) || flag(/^--background$/))) return true;
-  if (words.includes("ssh") && flag(/^-[A-Za-z]*f[A-Za-z]*$/)) return true;
-  return false;
-}
 const backgroundOf = (rawInput: any, command: string): boolean => {
   if (rawInput && typeof rawInput === "object" && (rawInput.run_in_background === true || rawInput.runInBackground === true || rawInput.is_background === true || rawInput.isBackground === true || rawInput.background === true)) return true;
   if (!command) return false;
   if (lonelyAmp(command) || pipeIntoShell(command)) return true;
-  for (const segment of command.split(SEGMENT_BOUNDARY)) {
-    const words = segment.split(WORD_BOUNDARY).filter(Boolean);
-    if (words.some(w => BACKGROUND_WORDS.has(w))) return true;
-    if (detaches(words)) return true;
-  }
+  const raw = command.replace(/\\\r?\n/g, "").replace(/['"\\]/g, "").split(WORD_BOUNDARY).filter(Boolean);
+  const words = new Set<string>();
+  for (const w of raw) { words.add(w); words.add(w.replace(/^.*\//, "")); }
+  const has = (...names: string[]): boolean => names.some(n => words.has(n));
+  const hasIn = (set: ReadonlySet<string>): boolean => [...words].some(w => set.has(w));
+  const flag = (re: RegExp): boolean => raw.some(w => re.test(w));
+  for (const w of words) if (BACKGROUND_WORDS.has(w) || BACKGROUND_WORDS_CI.has(w.toLowerCase())) return true;
+  if (hasIn(SERVICE_TOOLS) && hasIn(SERVICE_START)) return true;
+  if (has("tmux", "screen") && flag(/^-[A-Za-z]*d[A-Za-z]*$/)) return true;
+  if (has("tmux") && has("send-keys")) return true;
+  if (hasIn(CONTAINER_TOOLS) && (flag(/^-[A-Za-z]*d[A-Za-z]*$/) || has("--detach"))) return true;
+  if (has("docker", "podman") && has("start", "restart")) return true;
+  if (has("sudo") && (flag(/^-[A-Za-z]*b[A-Za-z]*$/) || has("--background"))) return true;
+  if (has("ssh") && flag(/^-[A-Za-z]*f[A-Za-z]*$/)) return true;
+  if (has("service") && has("start", "restart", "reload")) return true;
   return false;
 };
 
@@ -390,14 +396,14 @@ export class TurnLog {
       if (typeof update.kind === "string") call.kind = update.kind.slice(0, 40);
       if (typeof update.title === "string") call.title = update.title.slice(0, 300);
       const command = commandOf(update.rawInput);
-      if (command) { call.command = command.slice(0, MAX_COMMAND_INPUT); call.argv = argvOf(update.rawInput); }
+      if (command) { call.command = command.slice(0, MAX_COMMAND_INPUT); call.argv = argvOf(update.rawInput); call.total = command.length; if (command.length > MAX_COMMAND_INPUT) call.tooLong = true; } // round 10, L4: what is past the limit is never read, so such a run is never a proof
       if (!READ_ONLY_KINDS.has(call.kind) && backgroundOf(update.rawInput, command)) call.background = true;
       const diffs = diffsOf(update.content);
       if (diffs.length) call.diffs = diffs.slice(0, MAX_FILES); // a resent diff REPLACES the earlier one: never counted twice
       // A call that STARTS a known runner is read for counts; only ONE simple command counts as proof (analyzeCommand: `trailing: false`).
       const found = call.kind === "execute" && call.command ? analyzeCommand(call.command) : null;
       const runner = found?.runner ?? null;
-      const proof = !!found && !found.trailing;
+      const proof = !!found && !found.trailing && !call.tooLong; // L4: a command over the input limit is unknown, never passed
       if (runner) call.runner = true;
       if (runner && proof) call.pure = true; // a test and nothing else: only such a call is exempt from making a result stale
       const exit = exitCodeOf(update);
@@ -433,7 +439,8 @@ export class TurnLog {
         const status2: TestRun["status"] = !proof ? "unknown"
           : status === "failed" || (call.exit !== undefined && call.exit !== 0) || (c?.failed ?? 0) > 0 ? "failed"
           : c && (c.passed ?? 0) > 0 && exitOk ? "passed" : "unknown";
-        const run: TestRun = { status: status2, runner, command: maskCommandDetail(call.command, 48, 30, 12, call.argv).text, brief: briefOf(call.command, call.argv), ...(c ? { passed: c.passed ?? 0, failed: c.failed ?? 0 } : {}) };
+        const shownCommand = call.tooLong ? headWithCount(call.command, call.argv, call.total ?? call.command.length, 48) : maskCommandDetail(call.command, 48, 30, 12, call.argv).text;
+        const run: TestRun = { status: status2, runner, command: shownCommand, brief: briefOf(call.command, call.argv, call.total), ...(c ? { passed: c.passed ?? 0, failed: c.failed ?? 0 } : {}) };
         this.lastTest = { run, start: call.start, end: call.end ?? this.tick };
       }
     } catch { /* a malformed update is skipped */ }
@@ -514,13 +521,7 @@ const middleCut = (text: string, remove: number): string => {
  * then the "files changed so far" line, then the COMMAND (in the middle, with a visible `…`: its head and its last part stay). The warning lines
  * and the "not run since the last change" line are never dropped and never cut. A stale result is never written as "passed".
  */
-export function renderApprovalSummary(s: ApprovalSummary): string { return renderApprovalCard(s).text; }
-
-/**
- * The card text and, when the card carries a command, where that command lies in the text (`command`: start/end offsets of the command text as shown).
- * The range is for the relay bridge only (process-internal, never on the wire): it leaves that range as it is and redacts the rest (round 6, A6).
- */
-export function renderApprovalCard(s: ApprovalSummary): { text: string; command?: { start: number; end: number } } {
+export function renderApprovalSummary(s: ApprovalSummary): string {
   const label = t("As reported by the agent.");
   const cap = SUMMARY_CHARS - label.length - 1;
   interface Parts { req: string; warn: string[]; applied: string; test: string; stale: string; cmd?: string }
@@ -553,29 +554,21 @@ export function renderApprovalCard(s: ApprovalSummary): { text: string; command?
     return out;
   };
   const join = (p: Parts): string => [p.req, ...p.warn, p.applied, p.test, p.stale].filter(Boolean).join(" ");
-  const finish = (text: string, p: Parts, cutReq = false): { text: string; command?: { start: number; end: number } } => {
-    const out = `${text} ${label}`;
-    if (p.cmd === undefined) return { text: out };
-    const start = t("This request runs: {0}.", "\u0000").indexOf("\u0000");
-    let end = start + p.cmd.length;
-    if (cutReq) end = Math.min(end, Math.max(start, p.req.length - 1));
-    end = Math.min(end, out.length);
-    return start >= 0 && start <= end ? { text: out, command: { start, end } } : { text: out };
-  };
+  const finish = (text: string): string => `${text} ${label}`;
   let p = build(0, 0, true);
   for (const [testLevel, withApplied] of [[0, true], [1, true], [2, true], [2, false]] as const) {
     p = build(0, testLevel, withApplied);
-    if (join(p).length <= cap) return finish(join(p), p);
+    if (join(p).length <= cap) return finish(join(p));
   }
   // The command shrinks in the middle (a few passes: the extra warning line is added by the first one).
   let shrink = join(p).length - cap + 4;
   for (let i = 0; i < 5 && s.request?.kind === "command"; i++) {
     p = build(shrink, 2, false);
-    if (join(p).length <= cap) return finish(join(p), p);
+    if (join(p).length <= cap) return finish(join(p));
     shrink += join(p).length - cap;
   }
   // Last resort (a card whose fixed lines alone are long, or a files request): only the request line gives way, with a visible `…`.
   const others = join({ ...p, req: "" }).length + (p.req ? 1 : 0);
   p = { ...p, req: `${p.req.slice(0, Math.max(0, cap - others - 1))}…` };
-  return finish(join(p).slice(0, cap), p, true);
+  return finish(join(p).slice(0, cap));
 }

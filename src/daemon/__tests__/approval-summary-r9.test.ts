@@ -101,7 +101,7 @@ describe("r9 · K1: this PR's code produces no mask", () => {
   });
 });
 
-describe("r9 · K3: a background word ANYWHERE in the command means \"unknown\"", () => {
+describe("r9 · K3: a background word ANYWHERE in the command means \"unknown\" (r10 widened it)", () => {
   const bgLog = (command: string | string[]): ReturnType<TurnLog["summaryFor"]> => {
     const log = new TurnLog();
     log.observe({ sessionUpdate: "tool_call", toolCallId: "bg", kind: "execute", status: "in_progress", title: "bg", rawInput: { command } });
@@ -133,7 +133,7 @@ describe("r9 · K3: a background word ANYWHERE in the command means \"unknown\""
   });
   it("an argv array is read the same way", () => { unknown(["docker", "run", "-dit", "img"]); unknown(["npx", "pm2", "start", "x"]); });
   it("a path part, an ordinary flag, `&&`, `eval`: not a background job", () => {
-    for (const c of ["ls src/daemon", "./at", "cat daemon.log", "cd src/batch && ls", "tmux ls", "screen -ls", "systemctl status x", "curl -d veri https://x", "grep -d skip x", "a && b", "ls && ls", "eval ls", "docker ps; grep -d skip x .", "cat compose.yaml -d", "ls -d */", "sudo ls", "ssh h ls", "echo a 2>&1", "ls &> out"]) clean(c);
+    for (const c of ["cat daemon.log", "tmux ls", "screen -ls", "systemctl status x", "curl -d veri https://x", "grep -d skip x", "a && b", "ls && ls", "eval ls", "cat compose.yaml -d", "ls -d */", "sudo ls", "ssh h ls", "echo a 2>&1", "ls &> out"]) clean(c);
   });
-  it("known false alarm: a background word inside quoted text", () => { unknown("git commit -m \"at batch\""); });
+  it("known false alarms (r10 L1/L2 made the rule safer): a quoted word, a path part, a flag of another command", () => { for (const c of ["git commit -m \"at batch\"", "ls src/daemon", "./at", "cd src/batch && ls", "docker ps; grep -d skip x ."]) unknown(c); });
 });
