@@ -138,6 +138,9 @@ const MIGRATIONS: string[] = [
      PRIMARY KEY (company_id, path));`,
   // 15: the approval card's change/test summary (BRA-236 phase 1). Additive: JSON of counts and paths, NULL for older rows.
   `ALTER TABLE approval ADD COLUMN summary TEXT;`,
+  // 16: a digest of the note text the recorded origin vouches for (BRA-293). Additive; NULL (every row from before this) means
+  // "cannot vouch for the current text", so a trusted origin without a digest is not trusted.
+  `ALTER TABLE memory_origin ADD COLUMN content_sha TEXT;`,
 ];
 
 export interface TaskRow {

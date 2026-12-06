@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import type { AgentRow, DaemonStore } from "./store";
@@ -81,6 +82,8 @@ export function scopeOf(path: string): Scope | null {
 export const TRUSTED_MEMORY_ORIGINS: ReadonlySet<string> = new Set(["user"]);
 /** What `list()` shows for a note with no recorded origin. */
 export const UNKNOWN_ORIGIN = "unknown";
+/** Digest of a note's text (BRA-293). Not secret and not constant-time: it only says "is this still the text we wrote". */
+const digest = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
 export interface MemoryDoc { path: string; scope: Scope; bytes: number; updatedAt: string; /** who wrote it last (see TRUSTED_MEMORY_ORIGINS) */ origin: string }
 export interface MemoryHit { path: string; scope: string; heading: string; snippet: string }
@@ -116,15 +119,23 @@ export class CompanyMemory {
     return existsSync(full) ? readFileSync(full, "utf8") : null;
   }
 
-  /** The recorded origin of a note, or null when none was recorded. */
-  originOf(companyId: string, path: string): string | null {
-    const row = this.store.db.prepare("SELECT origin FROM memory_origin WHERE company_id = ? AND path = ?").get(companyId, path) as { origin: string } | undefined;
-    return row?.origin ?? null;
+  /** `sha` is the digest of the exact text this origin vouches for (BRA-293); without one the row cannot vouch for any text. */
+  private setOrigin(companyId: string, path: string, origin: string, sha?: string): void {
+    this.store.db.prepare(`INSERT INTO memory_origin(company_id, path, origin, updated_at, content_sha) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(company_id, path) DO UPDATE SET origin = excluded.origin, updated_at = excluded.updated_at, content_sha = excluded.content_sha`).run(companyId, path, origin, this.now(), sha ?? null);
   }
 
-  private setOrigin(companyId: string, path: string, origin: string): void {
-    this.store.db.prepare(`INSERT INTO memory_origin(company_id, path, origin, updated_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT(company_id, path) DO UPDATE SET origin = excluded.origin, updated_at = excluded.updated_at`).run(companyId, path, origin, this.now());
+  /**
+   * The origin the note's CURRENT text can be attributed to (BRA-293). A recorded origin that is not trusted stays as
+   * it is. A trusted one (`user`) only holds while the text is byte-for-byte what the daemon wrote for it: any other text
+   * (an edit in an editor, a worker's own file tool, a write that landed while we were writing, a row from before the
+   * digest existed) is "unknown". Null when nothing was recorded.
+   */
+  private effectiveOrigin(companyId: string, path: string, text: string | null): string | null {
+    const row = this.store.db.prepare("SELECT origin, content_sha FROM memory_origin WHERE company_id = ? AND path = ?").get(companyId, path) as { origin: string; content_sha: string | null } | undefined;
+    if (!row) return null;
+    if (!TRUSTED_MEMORY_ORIGINS.has(row.origin)) return row.origin;
+    return row.content_sha && text !== null && digest(text) === row.content_sha ? row.origin : UNKNOWN_ORIGIN;
   }
 
   /** Drop a note's recorded origin: it reads as "unknown" (not trusted) afterwards, like a note from before BRA-262. */
@@ -150,8 +161,11 @@ export class CompanyMemory {
     // The whole text is replaced, so the writer is the only author left.
     const trusted = TRUSTED_MEMORY_ORIGINS.has(origin);
     this.setOrigin(companyId, path, trusted ? UNKNOWN_ORIGIN : origin);
-    writeFileSync(full, content.endsWith("\n") || !content ? content : `${content}\n`, { mode: 0o600 });
-    if (trusted) this.setOrigin(companyId, path, origin);
+    const text = content.endsWith("\n") || !content ? content : `${content}\n`;
+    writeFileSync(full, text, { mode: 0o600 });
+    // BRA-293: the promotion vouches for the text WE wrote (not for whatever the file holds a moment later): something that
+    // lands in the file between the two steps (an agent writing right now) makes the digest differ, so the note stays "unknown".
+    if (trusted) this.setOrigin(companyId, path, origin, digest(text));
     this.reindex(companyId);
     this.commit(`${author}: ${path}`);
     const st = statSync(full);
@@ -167,14 +181,16 @@ export class CompanyMemory {
     mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
     const existed = existsSync(full);
     if (existed && statSync(full).size + text.length > NOTE_MAX) throw new MemoryError(413, `${path} is full; trim it first`);
-    const before = existed ? (this.originOf(companyId, path) ?? UNKNOWN_ORIGIN) : null;
+    const beforeText = existed ? readFileSync(full, "utf8") : null;
+    const before = existed ? (this.effectiveOrigin(companyId, path, beforeText) ?? UNKNOWN_ORIGIN) : null; // BRA-293: text changed outside is "unknown" here too (sticky)
     const kept = before !== null && !TRUSTED_MEMORY_ORIGINS.has(before) ? before : null;
     const final = kept ?? origin;
     // Same ordering as `write`: untrusted first (before its text is in the file), trusted only after the append.
     const trusted = TRUSTED_MEMORY_ORIGINS.has(final);
     this.setOrigin(companyId, path, trusted ? UNKNOWN_ORIGIN : final);
-    appendFileSync(full, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
-    if (trusted) this.setOrigin(companyId, path, final);
+    const added = text.endsWith("\n") ? text : `${text}\n`;
+    appendFileSync(full, added, { mode: 0o600 });
+    if (trusted) this.setOrigin(companyId, path, final, digest((beforeText ?? "") + added)); // what we expect the file to hold, not what it holds now
     this.reindex(companyId);
     this.commit(`${author}: ${path}`);
   }
@@ -185,8 +201,14 @@ export class CompanyMemory {
     const order = (s: string) => (s === "company" ? 0 : s.startsWith("department:") ? 1 : 2);
     return this.walk(dir).map(full => {
       const path = relative(dir, full).split(sep).join("/");
-      const st = statSync(full);
-      return { path, scope: scopeOf(path)!, bytes: st.size, updatedAt: st.mtime.toISOString(), origin: this.originOf(companyId, path) ?? UNKNOWN_ORIGIN };
+      // One note that cannot be read (permissions, a race with a delete) is listed as "unknown"; it never fails the whole list (BRA-293 review).
+      let bytes = 0, updatedAt = new Date(0).toISOString(), origin = UNKNOWN_ORIGIN;
+      try {
+        const st = statSync(full);
+        bytes = st.size; updatedAt = st.mtime.toISOString();
+        origin = this.effectiveOrigin(companyId, path, readFileSync(full, "utf8")) ?? UNKNOWN_ORIGIN;
+      } catch { /* unknown */ }
+      return { path, scope: scopeOf(path)!, bytes, updatedAt, origin };
     }).sort((a, b) => order(a.scope) - order(b.scope) || a.path.localeCompare(b.path));
   }
 
@@ -214,16 +236,18 @@ export class CompanyMemory {
   /**
    * Is everything in the agent's snapshot written by a trusted origin (BRA-262)? Lists the notes that are not:
    * text from MCP, a goal, the relay or a model, or a note whose origin was never recorded. Only notes that really
-   * contribute text to the snapshot count (a blank one does not). A note the user edited in an editor keeps the
-   * origin it had: the daemon cannot see who typed, and an untrusted note is never promoted by an edit it did not see.
+   * contribute text to the snapshot count (a blank one does not). BRA-293: a trusted note counts only while its text
+   * is exactly what the daemon wrote for the user; text changed by anything else (an editor, a worker's own file tool, a
+   * write racing ours) makes it "unknown" until the user saves it again, and an untrusted note is never promoted by an edit.
    */
   snapshotTrust(agentId: string): { trusted: boolean; untrusted: string[] } {
     const agent = this.store.getAgent(agentId);
     if (!agent) return { trusted: true, untrusted: [] };
     const paths = this.agentPaths(agent);
     const untrusted = ["company.md", paths.department, paths.core].filter(path => {
-      if (!(this.read(agent.company_id, path) ?? "").trim()) return false;
-      const origin = this.originOf(agent.company_id, path);
+      const text = this.read(agent.company_id, path) ?? "";
+      if (!text.trim()) return false;
+      const origin = this.effectiveOrigin(agent.company_id, path, text);
       return origin === null || !TRUSTED_MEMORY_ORIGINS.has(origin);
     });
     return { trusted: untrusted.length === 0, untrusted };
