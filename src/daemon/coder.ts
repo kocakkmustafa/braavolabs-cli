@@ -7,6 +7,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { htmlToText, stripNoise } from "../forge/monitor";
 import { spawnSync } from "node:child_process";
+import { isProtectedPath } from "./protected-paths";
 /**
  * Our own coding agent (plan 3.2, first slice; fark kapatma FK-1–FK-3): a tool loop on
  * the user's own model that reads, searches and edits files inside one root, shows every
@@ -26,7 +27,8 @@ import { spawnSync } from "node:child_process";
  *   .braavo/hooks.json only with --project-hooks, since a cloned repo must not run commands
  *   on its own): `preWrite` commands can veto a write (non-zero exit, output goes back to
  *   the model); `postWrite` commands (formatter, tests) run after it and their output is
- *   returned to the model. They run in root with the file path in BRAAVO_FILE.
+ *   returned to the model. They run in root with the file path in BRAAVO_FILE, in the same
+ *   sandbox and scrubbed environment as run_command (no API keys, tokens or session variables).
  *
  * - FK-15: with `shell`, `run_command` runs one shell command per call inside an OS sandbox
  *   (macOS sandbox-exec, Linux bwrap; neither = no shell tool): no network, writes only in
@@ -35,7 +37,12 @@ import { spawnSync } from "node:child_process";
  */
 
 export interface Review { verdict: "ok" | "risky"; reason: string }
-export interface FileChange { path: string; before: string | null; after: string; diff: string; review?: Review }
+export interface FileChange { path: string; before: string | null; after: string; diff: string; review?: Review; /** Git internals, CI files, package manifests: never applied without a human. */ protected?: boolean }
+
+/** Whether an unattended mode (--yes) may apply this change without asking: not risky, not protected. */
+export function mayAutoApply(change: { path?: string; protected?: boolean; review?: { verdict: string } }): boolean {
+  return change.review?.verdict !== "risky" && !change.protected && !(change.path && isProtectedPath(change.path));
+}
 
 export type CoderEvent =
   | { type: "text"; text: string }
@@ -183,7 +190,13 @@ export function loadHooks(files: string[]): Hooks {
 }
 
 function runHook(command: string, root: string, file: string): { ok: boolean; output: string } {
-  const r = spawnSync(process.env.SHELL || "/bin/sh", ["-c", command], { cwd: root, env: { ...process.env, BRAAVO_FILE: file }, encoding: "utf8", timeout: 120_000, maxBuffer: 1_000_000 });
+  // Same sandbox and scrubbed environment as run_command; where this OS has no sandbox the hook
+  // (the user's own command) still runs, but never with the parent's secrets.
+  const home = homedir();
+  const argv = sandboxArgv(root, command, process.platform, home);
+  const env = { ...scrubbedEnv(process.env, home), BRAAVO_FILE: file };
+  const [bin, args] = argv ? [argv[0], argv.slice(1)] : ["/bin/sh", ["-c", command]] as const;
+  const r = spawnSync(bin, args as string[], { cwd: root, env, encoding: "utf8", timeout: 120_000, maxBuffer: 1_000_000 });
   const output = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim().slice(-4000);
   return { ok: r.status === 0, output };
 }
@@ -193,21 +206,36 @@ function runHook(command: string, root: string, file: string): { ok: boolean; ou
 /** Folders and files under HOME that hold credentials; a sandboxed command can't read them. */
 const SECRET_PATHS = [".braavo", ".ssh", ".aws", ".gnupg", ".config/gh", ".docker", ".kube", ".netrc", ".npmrc", ".git-credentials", "Library/Keychains"];
 
-const SEATBELT = [
-  "(version 1)",
-  "(allow default)",
-  "(deny network*)",
-  "(deny file-write*)",
-  '(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))',
-  '(deny file-write* (subpath (string-append (param "ROOT") "/.git")))',
-  `(deny file-read* ${SECRET_PATHS.map(p => `(subpath (string-append (param "HOME") "/${p}"))`).join(" ")})`,
-].join("\n");
+/**
+ * macOS Seatbelt profile, deny-by-default. Parameters: ROOT (real path of the project) and HOME.
+ * Reads: system folders, the project, HOME minus credential folders, temp. Writes: the project
+ * (not .git or .github) and temp. Processes may run; there is no network rule, so none is allowed.
+ */
+export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS): string {
+  return [
+    "(version 1)",
+    "(deny default)",
+    "(allow process-exec)",
+    "(allow process-fork)",
+    "(allow signal (target self))",
+    "(allow sysctl-read)",
+    "(allow file-map-executable)",
+    "(allow process-info-pidinfo process-info-pidfdinfo process-info-rusage process-info-codesignature)",
+    "(allow ipc-posix-shm-read-data ipc-posix-shm-read-metadata)",
+    "(allow mach-lookup)",
+    "(allow file-read-metadata)",
+    '(allow file-read* (literal "/") (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library") (subpath "/Applications") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/db") (subpath "/private/var/select") (subpath "/dev") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath (param "ROOT")) (subpath (param "HOME")))',
+    `(deny file-read* ${secretPaths.map(p => `(subpath (string-append (param "HOME") "/${p}"))`).join(" ")})`,
+    '(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))',
+    '(deny file-write* (subpath (string-append (param "ROOT") "/.git")) (subpath (string-append (param "ROOT") "/.github")))',
+  ].join("\n");
+}
 
 const onPath = (bin: string) => (process.env.PATH ?? "").split(":").some(d => d && existsSync(join(d, bin)));
 
 /** The argv that runs `command` sandboxed in root, or null when this OS has no sandbox we trust. */
 export function sandboxArgv(root: string, command: string, platform: NodeJS.Platform, home: string, has: (bin: string) => boolean = onPath): string[] | null {
-  if (platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) return ["/usr/bin/sandbox-exec", "-D", `ROOT=${root}`, "-D", `HOME=${home}`, "-p", SEATBELT, "/bin/sh", "-c", command];
+  if (platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) return ["/usr/bin/sandbox-exec", "-D", `ROOT=${safeRealpath(root)}`, "-D", `HOME=${home}`, "-p", seatbeltProfile(), "/bin/sh", "-c", command];
   if (platform === "linux" && has("bwrap")) {
     const masks = SECRET_PATHS.map(p => join(home, p)).filter(p => existsSync(p))
       .flatMap(p => (statSync(p).isDirectory() ? ["--tmpfs", p] : ["--ro-bind", "/dev/null", p]));
@@ -218,9 +246,21 @@ export function sandboxArgv(root: string, command: string, platform: NodeJS.Plat
   return null;
 }
 
+/** Environment names a sandboxed command may inherit; everything else (tokens, keys, BRAAVO_* session values) is dropped. */
+const ENV_ALLOW = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "LOGNAME", "SHELL"] as const;
+
+/** Allowlisted environment for hooks and commands: no API keys, tokens or session variables. */
+export function scrubbedEnv(parent: NodeJS.ProcessEnv, home: string): Record<string, string> {
+  const env: Record<string, string> = { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" };
+  for (const k of ENV_ALLOW) if (typeof parent[k] === "string") env[k] = parent[k]!;
+  return { ...env, HOME: home, TERM: "dumb", TMPDIR: "/tmp" };
+}
+
+function safeRealpath(p: string): string { try { return realpathSync(p); } catch { return p; } }
+
 function runSandboxed(argv: string[], root: string, home: string, timeoutMs: number): string {
   // Only what a build needs: no API keys or tokens from the parent environment.
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LANG: process.env.LANG ?? "en_US.UTF-8", TERM: "dumb", TMPDIR: "/tmp" };
+  const env = scrubbedEnv(process.env, home);
   const r = spawnSync(argv[0], argv.slice(1), { cwd: root, env, encoding: "utf8", timeout: timeoutMs, maxBuffer: 4_000_000 });
   const output = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim();
   const status = r.error ? `failed: ${r.error.message.slice(0, 120)}` : r.signal ? `killed (${r.signal})` : `exit ${r.status}`;
@@ -423,10 +463,10 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
           }
           if (Buffer.byteLength(after) > MAX_WRITE_BYTES) return "error: file would be larger than 1 MB";
           if (after === before) return "no change";
-          const change: FileChange = { path: rel, before, after, diff: unifiedDiff(rel, before, after) };
+          const change: FileChange = { path: rel, before, after, diff: unifiedDiff(rel, before, after), ...(isProtectedPath(rel) ? { protected: true } : {}) };
           if (o.reviewer) change.review = await reviewChange(o.reviewer, o.task, change, o.signal);
           // Without a human approver a risky verdict is a refusal.
-          const ok = o.approve ? await o.approve(change) : change.review?.verdict !== "risky";
+          const ok = o.approve ? await o.approve(change) : mayAutoApply(change);
           emit({ type: "change", change, applied: ok });
           if (!ok) return `error: the user declined this change${change.review?.verdict === "risky" ? ` (reviewer: ${change.review.reason})` : ""}`;
           for (const command of hooks.preWrite) {

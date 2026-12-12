@@ -1623,7 +1623,7 @@ async function main(): Promise<void> {
       // Our own coding agent (plan 3.2; FK-1–FK-3) on the user's own key or local model: reads and
       // edits files under --dir, shows every change as a diff, asks before writing, `undo` restores.
       const { join, resolve } = await import("node:path");
-      const { loadHooks, runCoder, undoSession } = await import("./daemon/coder");
+      const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
       if (positionals[0] === "undo") {
         const restored = undoSession(checkpointDir, flag(flags, "session"));
@@ -1661,17 +1661,17 @@ async function main(): Promise<void> {
       const color = (dark: number, light: number, text: string) => (codeTheme.color ? `\x1b[38;5;${codeTheme.light ? light : dark}m${text}\x1b[0m` : text);
       const paint = (diff: string) => diff.split("\n").map(l => (l.startsWith("+") && !l.startsWith("+++") ? color(153, 25, l) : l.startsWith("-") && !l.startsWith("---") ? color(217, 131, l) : l.startsWith("@@") ? color(247, 242, l) : l)).join("\n");
       let applyAll = has(flags, "yes"); let warned = false;
-      const approve = async (change: { diff: string; review?: { verdict: string; reason: string } }): Promise<boolean> => {
+      const approve = async (change: { path: string; diff: string; protected?: boolean; review?: { verdict: string; reason: string } }): Promise<boolean> => {
         console.log(`\n${paint(change.diff)}`);
         if (change.review) console.log(change.review.verdict === "ok" ? color(247, 242, `review: ${change.review.verdict} · ${change.review.reason}`) : color(179, 130, `review: ${change.review.verdict} · ${change.review.reason}`));
         // A risky review always asks a human, even with --yes; without a terminal it is refused.
         const risky = change.review?.verdict === "risky";
-        if (applyAll && !risky) return true;
+        if (applyAll && mayAutoApply(change)) return true;
         if (!interactive) { if (!warned) { warned = true; console.error(t("Writes need confirmation: run in a terminal or pass --yes.")); } return false; }
         const rl = createInterface({ input: process.stdin, output: process.stdout });
         const answer = await new Promise<string>(r => rl.question(`${t("Apply this change? [y]es / [n]o / [a]ll")} `, r));
         rl.close();
-        if (/^a/i.test(answer.trim())) { applyAll = !risky || applyAll; return true; }
+        if (/^a/i.test(answer.trim())) { applyAll = mayAutoApply(change) || applyAll; return true; }
         return /^y/i.test(answer.trim());
       };
       // FK-15: sandboxed commands; each one is asked in the terminal, --yes never covers them.
