@@ -2,10 +2,14 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import "../../test-support/no-real-keychain";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
-import { clearConfig, loadConfig, saveConfig, SESSION_KEYCHAIN_SERVICE, type Config } from "../config";
-import { setSecretBackend } from "../secret-store";
+import { clearConfig, loadConfig, resetSessionKeychainState, saveConfig, SESSION_KEYCHAIN_SERVICE, type Config } from "../config";
+import { resolve } from "node:path";
+import { setLocale } from "../locale";
+import { getSecretBackend } from "../secret-store";
+import { setSecretBackend, type SecretBackend } from "../secret-store";
 
 const TOKEN = "tok-SECRET-access-123456";
 const REFRESH = "tok-SECRET-refresh-654321";
@@ -78,5 +82,68 @@ describe("session tokens in the OS keychain", () => {
     expect(onDisk()).toContain(TOKEN); // explicit, warned fallback
     expect(write.mock.calls.some((c) => String(c[0]).includes("keychain unavailable"))).toBe(true);
     expect(loadConfig(path).token).toBe(TOKEN);
+  });
+});
+
+afterEach(() => setLocale("en"));
+const acct = (p: string, f: string) => `${resolve(p)}:${f}`;
+
+/** Wrap a backend so the n-th set (1-based) throws. */
+function failingSecondSet(inner: SecretBackend, n = 2): SecretBackend {
+  let sets = 0;
+  return { ...inner, set: (s, a, v) => { if (++sets === n) throw new Error("keychain write denied"); inner.set(s, a, v); } };
+}
+
+describe("YENI-19 r2 review notes", () => {
+  it("1. migration writes the whole pair: a stale chain refreshToken is removed when the file has only a token", () => {
+    kc.items.set(kc.key(SESSION_KEYCHAIN_SERVICE, acct(path, "refreshToken")), "OLD-REFRESH-of-account-A");
+    writeFileSync(path, JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token: TOKEN }), { mode: 0o600 });
+    const loaded = loadConfig(path);
+    expect(loaded.token).toBe(TOKEN);
+    expect(loaded.refreshToken).toBeUndefined();
+    expect(kc.values()).not.toContain("OLD-REFRESH-of-account-A");
+  });
+
+  it("2. fallback warning goes through the localisation catalogue", () => {
+    resetSessionKeychainState();
+    setLocale("tr");
+    setSecretBackend(memorySecrets({ broken: true }).backend);
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    saveConfig(cfg(), path);
+    const out = write.mock.calls.map((c) => String(c[0])).join("");
+    expect(out).not.toContain("Warning: OS keychain unavailable");
+    expect(out).toContain("Uyarı");
+    expect(out).toContain("keychain unavailable"); // the cause is still shown
+  });
+
+  it("4. logout: a chain delete failure is reported on stderr (localised), not swallowed", () => {
+    setLocale("tr");
+    saveConfig(cfg(), path);
+    const denied: SecretBackend = { ...getSecretBackend(), delete: () => { throw new Error("keychain locked"); } };
+    setSecretBackend(denied);
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    clearConfig(path);
+    const out = write.mock.calls.map((c) => String(c[0])).join("");
+    expect(out).toContain("keychain locked");
+    expect(out).toContain("Uyarı");
+    expect(out).not.toContain(TOKEN);
+  });
+
+  it("5a. save: a failing second chain write leaves no mixed pair; falls back to the file", () => {
+    setSecretBackend(failingSecondSet(kc.backend));
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    saveConfig(cfg(), path);
+    expect(kc.items.size).toBe(0);
+    expect(JSON.parse(onDisk())).toMatchObject({ token: TOKEN, refreshToken: REFRESH });
+  });
+
+  it("5b. migration: a failing second chain write rolls back and keeps the file intact", () => {
+    writeFileSync(path, JSON.stringify(cfg()), { mode: 0o600 });
+    setSecretBackend(failingSecondSet(kc.backend));
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const loaded = loadConfig(path);
+    expect(kc.items.size).toBe(0);
+    expect(JSON.parse(onDisk())).toMatchObject({ token: TOKEN, refreshToken: REFRESH });
+    expect(loaded.token).toBe(TOKEN);
   });
 });

@@ -1,3 +1,4 @@
+import "../../test-support/no-real-keychain";
 import { effectiveConfig } from "../../test-support/effective-config";
 /** Actual config I/O redirected only to an owned synthetic path; never ~/.braavo. */
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";

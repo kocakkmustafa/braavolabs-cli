@@ -1,3 +1,4 @@
+import "../../test-support/no-real-keychain";
 import { effectiveConfig } from "../../test-support/effective-config";
 /** Real config disk transactions; rename failures are injected at the filesystem boundary. */
 import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";

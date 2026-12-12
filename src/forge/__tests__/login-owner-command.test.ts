@@ -1,3 +1,4 @@
+import "../../test-support/no-real-keychain";
 import { effectiveConfig } from "../../test-support/effective-config";
 /** Actual login command + client + isolated real config; only fetch/prompts are deferred. */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";

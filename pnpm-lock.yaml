@@ -17,7 +17,7 @@ importers:
         specifier: ~0.135.0
         version: 0.135.0(zod@4.6.7)
       '@napi-rs/keyring':
-        specifier: ^2.1.2
+        specifier: 2.1.2
         version: 2.1.2
       zod:
         specifier: ^4.6.6

@@ -161,21 +161,66 @@ export const SESSION_KEYCHAIN_SERVICE = "braavo-cli-session";
 const SECRET_FIELDS = ["token", "refreshToken"] as const;
 let warnedFallback = false;
 
+/** Test seam: forget that the one-time fallback warning was already shown. */
+export function resetSessionKeychainState(): void {
+  warnedFallback = false;
+}
+
 function sessionAccount(path: string, field: string): string {
-  return `${path === CONFIG_PATH ? "default" : resolve(path)}:${field}`;
+  return `${resolve(path)}:${field}`;
 }
 
 function warnFallback(error: unknown): void {
   if (warnedFallback || error instanceof KeychainDisabledError) return;
   warnedFallback = true;
   const why = error instanceof Error ? error.message : String(error);
-  process.stderr.write(
-    `Warning: OS keychain unavailable (${why}); session tokens are stored in the 0600 config file instead.\n`,
-  );
+  process.stderr.write(`${t("Warning: OS keychain unavailable ({0}); session tokens are stored in the 0600 config file instead.", why)}\n`);
+}
+
+/** Pre-r2 builds kept the default path's items under the literal account `default:<field>`; move them once. */
+function adoptLegacyDefaultAccount(path: string): void {
+  if (path !== CONFIG_PATH) return;
+  try {
+    const kc = getSecretBackend();
+    for (const field of SECRET_FIELDS) {
+      const legacy = `default:${field}`;
+      const old = kc.get(SESSION_KEYCHAIN_SERVICE, legacy);
+      if (!old) continue;
+      const account = sessionAccount(path, field);
+      if (!kc.get(SESSION_KEYCHAIN_SERVICE, account)) kc.set(SESSION_KEYCHAIN_SERVICE, account, old);
+      kc.delete(SESSION_KEYCHAIN_SERVICE, legacy);
+    }
+  } catch { /* keychain unusable: nothing to move */ }
+}
+
+/**
+ * Write the WHOLE secret pair: a field without a value is deleted from the chain, so one account's
+ * leftover half can never pair with another account's other half. If a write fails, everything
+ * written in this round is removed again (no mixed pair) and the error is rethrown.
+ */
+function storeSecrets(values: Partial<Record<(typeof SECRET_FIELDS)[number], unknown>>, path: string): void {
+  const kc = getSecretBackend();
+  const written: string[] = [];
+  try {
+    for (const field of SECRET_FIELDS) {
+      const account = sessionAccount(path, field);
+      const v = values[field];
+      if (typeof v === "string" && v) {
+        kc.set(SESSION_KEYCHAIN_SERVICE, account, v);
+        written.push(account);
+      } else kc.delete(SESSION_KEYCHAIN_SERVICE, account);
+    }
+  } catch (error) {
+    for (const account of written) {
+      try { kc.delete(SESSION_KEYCHAIN_SERVICE, account); } catch { /* best effort */ }
+    }
+    throw error;
+  }
 }
 
 /** Fill token fields the file does not hold from the keychain; unusable store reads as absent. */
 function overlaySecrets(config: Config, path: string): Config {
+  adoptLegacyDefaultAccount(path);
   for (const field of SECRET_FIELDS) {
     if (typeof config[field] === "string") continue;
     try {
@@ -190,14 +235,8 @@ function overlaySecrets(config: Config, path: string): Config {
 function stripSecrets(c: Config, path: string): Config {
   const out: Config = { ...c };
   try {
-    const kc = getSecretBackend();
-    for (const field of SECRET_FIELDS) {
-      const account = sessionAccount(path, field);
-      const v = c[field];
-      if (typeof v === "string" && v) kc.set(SESSION_KEYCHAIN_SERVICE, account, v);
-      else kc.delete(SESSION_KEYCHAIN_SERVICE, account);
-      delete out[field];
-    }
+    storeSecrets(c, path);
+    for (const field of SECRET_FIELDS) delete out[field];
     return out;
   } catch (error) {
     warnFallback(error);
@@ -210,9 +249,18 @@ function persistConfig(c: Config, path: string): void {
 }
 
 function clearSecrets(path: string): void {
-  try {
-    for (const field of SECRET_FIELDS) getSecretBackend().delete(SESSION_KEYCHAIN_SERVICE, sessionAccount(path, field));
-  } catch { /* nothing usable to delete */ }
+  let failure: unknown;
+  for (const field of SECRET_FIELDS) {
+    try {
+      getSecretBackend().delete(SESSION_KEYCHAIN_SERVICE, sessionAccount(path, field));
+    } catch (error) {
+      if (!(error instanceof KeychainDisabledError)) failure ??= error;
+    }
+  }
+  if (failure !== undefined) {
+    const why = failure instanceof Error ? failure.message : String(failure);
+    process.stderr.write(`${t("Warning: could not remove the session from the OS keychain ({0}); the item may still be stored there.", why)}\n`);
+  }
 }
 
 /** One-time move of tokens still sitting in config.json into the keychain. Caller holds the lock. */
@@ -223,11 +271,7 @@ function migrateLegacyTokens(path: string): void {
   } catch { return; }
   if (!raw || typeof raw !== "object" || !SECRET_FIELDS.some((f) => typeof raw[f] === "string")) return;
   try {
-    const kc = getSecretBackend();
-    for (const f of SECRET_FIELDS) {
-      const v = raw[f];
-      if (typeof v === "string" && v) kc.set(SESSION_KEYCHAIN_SERVICE, sessionAccount(path, f), v);
-    }
+    storeSecrets(raw, path);
   } catch (error) {
     warnFallback(error); // keep the file as-is; retried on the next load
     return;
