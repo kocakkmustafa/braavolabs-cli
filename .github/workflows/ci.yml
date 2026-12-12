@@ -33,3 +33,8 @@ jobs:
       # Runs the actual built artifact. `pnpm build` succeeding does not prove
       # the published bin starts — this is the cheapest possible proof it does.
       - run: node dist/braavo.js --help
+      # BRA-141: Biome (lint + biçim) uyarı kipinde; adım çalışır ve sayıları
+      # günlüğe yazar, henüz CI'yı kırmaz. Sayı sıfıra inince continue-on-error kalkar.
+      - name: Lint and format (Biome, warn mode)
+        continue-on-error: true
+        run: pnpm run lint:style
