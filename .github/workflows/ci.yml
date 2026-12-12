@@ -10,30 +10,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.22.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # YENİ-5: sözleşme vektörü özeti ve SURFACES satırı sabit kalmalı.
+      - name: Contract vector digest
+        run: |
+          (cd src/forge/__tests__/fixtures && sha256sum -c relay-contract.json.sha256)
+          grep -qxF 'export const SURFACES = ["desktop", "cli"] as const;' src/forge/relay-protocol.ts
       # BR-P0-005: roadmap §9's CLI gate is install → test → lint → build →
       # `--help`. lint (tsc --noEmit) and the built-binary smoke check were both
       # missing, so a type error or a bin that fails to start could pass CI.
       - run: pnpm test
       - run: pnpm run lint
-      # Tek istisna: GHSA-fc5q-39xc-vjpf (picomatch ReDoS). Yalnız dev yolu:
-      # `pnpm why picomatch` → vitest/vite@7 > tinyglobby > fdir > picomatch (yayın
-      # paketine girmez); yamalı sürüm yok (npm latest 4.0.7 de etkili).
-      # Advisory: https://github.com/advisories/GHSA-fc5q-39xc-vjpf
-      # Son tarih 2026-12-18: sonrasında istisna kalkar, tam denetim çalışır.
-      # Başka hiçbir advisory susturulmaz.
-      - run: |
-          if [ "$(date -u +%F)" \> "2026-12-18" ]; then
-            pnpm audit --audit-level=moderate
-          else
-            pnpm audit --audit-level=moderate --ignore GHSA-fc5q-39xc-vjpf
-          fi
+      # BRA-016: istisnasız denetim; orta ve üstü advisory CI'yı kırar.
+      - run: pnpm audit --audit-level moderate
       - run: pnpm build
       # Runs the actual built artifact. `pnpm build` succeeding does not prove
       # the published bin starts — this is the cheapest possible proof it does.

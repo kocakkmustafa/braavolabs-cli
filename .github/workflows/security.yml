@@ -17,9 +17,8 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
   OSV_VERSION: "2.7.1"
   OSV_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
-  # Dependency findings are reported on every run. Flip to "true" once the
-  # first-run backlog is cleared so new advisories fail the build.
-  OSV_BLOCKING: "false"
+  # BRA-116: bulgular engelleyici; her önem derecesindeki bulgu işi kırar (çıkış 1).
+  OSV_BLOCKING: "true"
 
 jobs:
   secrets:
@@ -83,7 +82,7 @@ jobs:
           osv-scanner scan source -r --format table . | tee osv-report.txt
           status=${PIPESTATUS[0]}
           { echo '### OSV scan'; echo '```'; cat osv-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Exit 1 = vulnerabilities found (non-blocking while OSV_BLOCKING=false).
+          # Exit 1 = vulnerabilities found (blocking while OSV_BLOCKING=true).
           # Any other non-zero code (127 general error, 128 no packages) means the
           # scan did not complete and always fails the job.
           if [ "$status" -eq 0 ]; then exit 0; fi
@@ -119,7 +118,7 @@ jobs:
           osv-scanner scan source --sbom sbom.spdx.json --format table | tee sbom-report.txt
           status=${PIPESTATUS[0]}
           { echo '### SBOM scan'; echo '```'; cat sbom-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          # Exit 1 = vulnerabilities found (non-blocking while OSV_BLOCKING=false).
+          # Exit 1 = vulnerabilities found (blocking while OSV_BLOCKING=true).
           # Any other non-zero code (127 general error, 128 no packages) means the
           # scan did not complete and always fails the job.
           if [ "$status" -eq 0 ]; then exit 0; fi
