@@ -18,6 +18,12 @@ const closers: Array<() => Promise<void> | void> = [];
 afterEach(async () => { delete process.env.FAKE_ACP_SCENARIO; delete process.env.FAKE_ACP_PIDFILE; while (closers.length) await closers.pop()!(); });
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** SIGKILL whatever a stubborn fixture recorded (its process group and both pids); harmless when they are already gone. */
+function reapPidFile(file: string) {
+  if (!existsSync(file)) return;
+  const [agent, kid] = readFileSync(file, "utf8").trim().split(" ").map(Number);
+  for (const target of [-agent, agent, kid]) { if (!target) continue; try { process.kill(target, "SIGKILL"); } catch { /* gone */ } }
+}
 async function waitUntil(cond: () => boolean, ms = 6_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return cond(); }
 async function pids(file: string): Promise<[number, number]> {
   expect(await waitUntil(() => existsSync(file) && readFileSync(file, "utf8").trim().split(" ").length === 2)).toBe(true);
@@ -46,6 +52,8 @@ describe("hard stop of the vendor process tree (ACP)", () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-stop-pid-"));
     const pidFile = join(dir, "pids");
     process.env.FAKE_ACP_SCENARIO = "stubborn"; process.env.FAKE_ACP_PIDFILE = pidFile;
+    // BRA-364: the stubborn pair ignores SIGTERM and stdin EOF, so if an assertion below fails first nothing else would end it.
+    closers.push(() => reapPidFile(pidFile));
     const ac = new AbortController();
     const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "reject", by: "user" }), policy: "ask", signal: ac.signal, stopGraceMs: GRACE });
     const [agentPid, kidPid] = await pids(pidFile);
