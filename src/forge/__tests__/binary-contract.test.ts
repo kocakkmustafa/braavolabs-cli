@@ -83,7 +83,9 @@ function fixture(config?: Record<string, unknown>) {
         cwd: home, encoding: "utf8", timeout: 10000,
         env: {
           PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1",
-          BRAAVO_TEST_HOME: home, BRAAVO_TEST_CALLS: callsPath, ...env,
+          BRAAVO_TEST_HOME: home, BRAAVO_TEST_CALLS: callsPath,
+          BRAAVO_NO_KEYCHAIN: "1", // never touch the developer's real keychain
+          ...env,
         },
       });
       expect(result.error).toBeUndefined();

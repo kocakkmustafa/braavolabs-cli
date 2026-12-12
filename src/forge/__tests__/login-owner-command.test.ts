@@ -1,3 +1,4 @@
+import { effectiveConfig } from "../../test-support/effective-config";
 /** Actual login command + client + isolated real config; only fetch/prompts are deferred. */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -96,7 +97,7 @@ describe("actual CLI email-login durable owner", () => {
     await pending.started.promise;
     pending.response.resolve(resp(loginA));
     expect(await pending.run).toBeNull();
-    expect(JSON.parse(disk()!)).toEqual({ apiUrl: config.DEFAULT_API, token: "A-login", refreshToken: "A-login-refresh" });
+    expect(effectiveConfig(path)).toEqual({ apiUrl: config.DEFAULT_API, token: "A-login", refreshToken: "A-login-refresh" });
     expect(cfg.token).toBe("A-login");
     expect(pending.ui.ok).toHaveBeenCalledOnce();
   });

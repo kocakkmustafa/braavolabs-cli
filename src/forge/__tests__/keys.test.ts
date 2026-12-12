@@ -1,4 +1,7 @@
-import { describe, it, expect, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it, expect } from "vitest";
+import { memorySecrets } from "../../test-support/memory-secrets";
 import { makeKeyStore, maskKey, KEYCHAIN_SERVICE, type KeyStoreDeps } from "../keys";
 
 /** In-memory fs + chmod recorder for injecting into makeKeyStore. */
@@ -35,50 +38,45 @@ describe("maskKey", () => {
 });
 
 describe("keychain store (macOS)", () => {
-  it("add calls `security add-generic-password` with service braavo-cli and records the name only", () => {
+  it("add writes the secret through the keyring API (service braavo-cli, account = provider) and records the name only", () => {
     const { files, fs } = fakeFs();
-    const exec = vi.fn(() => "");
-    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", exec, fs });
+    const kc = memorySecrets();
+    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", secrets: kc.backend, fs });
     store.add("openai", "sk-secret-value-xyz");
 
     expect(store.secure).toBe(true);
-    expect(exec).toHaveBeenCalledWith([
-      "add-generic-password",
-      "-a",
-      "openai",
-      "-s",
-      KEYCHAIN_SERVICE,
-      "-w",
-      "sk-secret-value-xyz",
-      "-U",
-    ]);
-    // index file holds the provider name, not the secret
+    expect(kc.items.get(kc.key(KEYCHAIN_SERVICE, "openai"))).toBe("sk-secret-value-xyz");
     const index = files.get("/home/.braavo/keys-index.json")!;
     expect(index).toContain("openai");
     expect(index).not.toContain("sk-secret-value-xyz");
   });
 
+  it("process arguments carry no secret: keys.ts has no child-process path at all", () => {
+    const src = readFileSync(join(__dirname, "..", "keys.ts"), "utf8");
+    expect(src).not.toMatch(/child_process|execFileSync|spawn|"-w"/);
+  });
+
   it("list masks the secret fetched from the keychain", () => {
     const { fs } = fakeFs();
-    const exec = vi.fn((args: string[]) => {
-      if (args[0] === "find-generic-password") return "sk-abcdEFGH1234wxyz";
-      return "";
-    });
-    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", exec, fs });
+    const kc = memorySecrets();
+    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", secrets: kc.backend, fs });
     store.add("anthropic", "sk-abcdEFGH1234wxyz");
     const list = store.list();
     expect(list).toEqual([{ provider: "anthropic", masked: "sk-a…wxyz" }]);
     expect(JSON.stringify(list)).not.toContain("EFGH1234");
+    expect(store.get("anthropic")).toBe("sk-abcdEFGH1234wxyz");
+    expect(store.get("nope")).toBeUndefined();
   });
 
-  it("rm calls delete-generic-password and drops the name from the index", () => {
+  it("rm deletes the keychain item and drops the name from the index", () => {
     const { files, fs } = fakeFs();
-    const exec = vi.fn(() => "");
-    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", exec, fs });
+    const kc = memorySecrets();
+    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", secrets: kc.backend, fs });
     store.add("openai", "k1");
     store.add("groq", "k2");
     store.remove("openai");
-    expect(exec).toHaveBeenCalledWith(["delete-generic-password", "-a", "openai", "-s", KEYCHAIN_SERVICE]);
+    expect(kc.items.has(kc.key(KEYCHAIN_SERVICE, "openai"))).toBe(false);
+    expect(kc.items.has(kc.key(KEYCHAIN_SERVICE, "groq"))).toBe(true);
     const index = files.get("/home/.braavo/keys-index.json")!;
     expect(index).not.toContain("openai");
     expect(index).toContain("groq");
@@ -88,7 +86,7 @@ describe("keychain store (macOS)", () => {
 describe("fallback file store (non-macOS)", () => {
   it("add writes keys.json and chmods it to 600", () => {
     const { files, chmods, fs } = fakeFs();
-    const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", exec: () => "", fs });
+    const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", secrets: memorySecrets().backend, fs });
     store.add("openai", "sk-linux-secret");
     expect(store.secure).toBe(false);
     expect(files.get("/home/.braavo/keys.json")).toContain("sk-linux-secret");
@@ -97,7 +95,7 @@ describe("fallback file store (non-macOS)", () => {
 
   it("list masks fallback secrets and rm removes them", () => {
     const { files, fs } = fakeFs();
-    const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", exec: () => "", fs });
+    const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", secrets: memorySecrets().backend, fs });
     store.add("openai", "sk-abcd00001234wxyz");
     expect(store.list()).toEqual([{ provider: "openai", masked: "sk-a…wxyz" }]);
     store.remove("openai");

@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { t, getLocale } from "./locale";
+import { getSecretBackend, KeychainDisabledError } from "./secret-store";
 
 export interface Config {
   apiUrl: string;
@@ -141,6 +142,100 @@ export function apiHostReasonText(reason: string): string {
 }
 
 
+/**
+ * ── Session tokens live in the OS credential store ───────────────────────────
+ *
+ * token / refreshToken are kept in the OS keychain (service below), NOT in
+ * config.json; the file holds only non-secret settings. A config.json that
+ * still carries tokens (older CLI versions) is migrated once on load: the
+ * tokens move to the keychain and are removed from the file.
+ *
+ * Fallback policy (chosen: warn loudly + keep the 0600 file, rather than
+ * hard-fail): if the credential store is unusable (headless Linux without a
+ * Secret Service, native module missing) the CLI must stay usable, so tokens
+ * stay in the 0600 file and a one-time stderr warning says so. Failing closed
+ * would lock those users out of login entirely. The file is never *worse*
+ * than before this change.
+ */
+export const SESSION_KEYCHAIN_SERVICE = "braavo-cli-session";
+const SECRET_FIELDS = ["token", "refreshToken"] as const;
+let warnedFallback = false;
+
+function sessionAccount(path: string, field: string): string {
+  return `${path === CONFIG_PATH ? "default" : resolve(path)}:${field}`;
+}
+
+function warnFallback(error: unknown): void {
+  if (warnedFallback || error instanceof KeychainDisabledError) return;
+  warnedFallback = true;
+  const why = error instanceof Error ? error.message : String(error);
+  process.stderr.write(
+    `Warning: OS keychain unavailable (${why}); session tokens are stored in the 0600 config file instead.\n`,
+  );
+}
+
+/** Fill token fields the file does not hold from the keychain; unusable store reads as absent. */
+function overlaySecrets(config: Config, path: string): Config {
+  for (const field of SECRET_FIELDS) {
+    if (typeof config[field] === "string") continue;
+    try {
+      const v = getSecretBackend().get(SESSION_KEYCHAIN_SERVICE, sessionAccount(path, field));
+      if (v) config[field] = v;
+    } catch { /* keychain unusable: behave as logged out for that field */ }
+  }
+  return config;
+}
+
+/** Move tokens into the keychain; returns the config safe to write to disk, or the full one on fallback. */
+function stripSecrets(c: Config, path: string): Config {
+  const out: Config = { ...c };
+  try {
+    const kc = getSecretBackend();
+    for (const field of SECRET_FIELDS) {
+      const account = sessionAccount(path, field);
+      const v = c[field];
+      if (typeof v === "string" && v) kc.set(SESSION_KEYCHAIN_SERVICE, account, v);
+      else kc.delete(SESSION_KEYCHAIN_SERVICE, account);
+      delete out[field];
+    }
+    return out;
+  } catch (error) {
+    warnFallback(error);
+    return { ...c };
+  }
+}
+
+function persistConfig(c: Config, path: string): void {
+  writeAtomic(stripSecrets(c, path), path);
+}
+
+function clearSecrets(path: string): void {
+  try {
+    for (const field of SECRET_FIELDS) getSecretBackend().delete(SESSION_KEYCHAIN_SERVICE, sessionAccount(path, field));
+  } catch { /* nothing usable to delete */ }
+}
+
+/** One-time move of tokens still sitting in config.json into the keychain. Caller holds the lock. */
+function migrateLegacyTokens(path: string): void {
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch { return; }
+  if (!raw || typeof raw !== "object" || !SECRET_FIELDS.some((f) => typeof raw[f] === "string")) return;
+  try {
+    const kc = getSecretBackend();
+    for (const f of SECRET_FIELDS) {
+      const v = raw[f];
+      if (typeof v === "string" && v) kc.set(SESSION_KEYCHAIN_SERVICE, sessionAccount(path, f), v);
+    }
+  } catch (error) {
+    warnFallback(error); // keep the file as-is; retried on the next load
+    return;
+  }
+  for (const f of SECRET_FIELDS) delete raw[f];
+  writeAtomic(raw, path);
+}
+
 interface DiskConfig {
   config: Config;
   present: boolean;
@@ -172,7 +267,7 @@ function readConfig(path: string): DiskConfig {
   try {
     const parsed = JSON.parse(contents);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(t("Invalid config"));
-    return { config: { apiUrl: DEFAULT_API, ...parsed }, present: true, valid: true };
+    return { config: overlaySecrets({ apiUrl: DEFAULT_API, ...parsed }, path), present: true, valid: true };
   } catch {
     return { config: { apiUrl: DEFAULT_API }, present: true, valid: false };
   }
@@ -255,6 +350,7 @@ export function loadConfig(path: string = CONFIG_PATH): Config {
   // Pair + generation must come from one critical section. Two independent
   // atomic reads can otherwise combine a pre-transition config with its new nonce.
   return withConfigLock(path, () => {
+    migrateLegacyTokens(path);
     const disk = readConfig(path);
     const nonce = readNonce(path) ?? writeNonce(path);
     if (disk.valid) configOwners.set(disk.config, ownerSnapshot(path, nonce, disk));
@@ -299,7 +395,7 @@ export function saveConfig(c: Config, path: string = CONFIG_PATH): void {
     // Publish the invalidation first: a failed subsequent config write must
     // still prevent pending old commands from committing successfully.
     const nonce = writeNonce(path);
-    writeAtomic(c, path);
+    persistConfig(c, path);
     configOwners.set(c, ownerSnapshot(path, nonce, { config: c, present: true, valid: true }));
   });
 }
@@ -319,7 +415,7 @@ export function saveConfigIfCurrent(
       return false;
     }
     const committed = { ...disk.config, token: next.token, refreshToken: next.refreshToken };
-    writeAtomic(committed, path);
+    persistConfig(committed, path);
     applyCommittedConfig(next, committed);
     configOwners.set(next, ownerSnapshot(path, nonce!, { config: committed, present: true, valid: true }));
     return true;
@@ -342,7 +438,7 @@ export function commitLoginIfCurrent(
     }
     const committed = { ...disk.config, token: pair.token, refreshToken: pair.refreshToken };
     const nonce = writeNonce(path);
-    writeAtomic(committed, path);
+    persistConfig(committed, path);
     applyCommittedConfig(cfg, committed);
     configOwners.set(cfg, ownerSnapshot(path, nonce, { config: committed, present: true, valid: true }));
     return true;
@@ -354,5 +450,6 @@ export function clearConfig(path: string = CONFIG_PATH): void {
     readNonce(path);
     writeNonce(path); // Tombstone survives deletion, including an already absent config.
     rmSync(path, { force: true });
+    clearSecrets(path);
   });
 }

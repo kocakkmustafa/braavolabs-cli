@@ -59,7 +59,7 @@ function run(args: string[], script: Step[], authenticated = true) {
   }
   const result = spawnSync(process.execPath, ["--require", preload, bin, ...args], {
     cwd: home, encoding: "utf8", timeout: 8000,
-    env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home,
+    env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home, BRAAVO_NO_KEYCHAIN: "1",
       BRAAVO_TEST_CALLS: calls, BRAAVO_TEST_ABORTED: aborted, BRAAVO_TEST_SCRIPT: JSON.stringify(script) },
   });
   expect(result.error).toBeUndefined();
