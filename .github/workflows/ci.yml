@@ -17,6 +17,10 @@ jobs:
           node-version: 24.22.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Action pin gate (BRA-548)
+        run: |
+          node --test scripts/check-action-pins.test.mjs
+          node scripts/check-action-pins.mjs
       # YENİ-5: sözleşme vektörü özeti ve SURFACES satırı sabit kalmalı.
       - name: Contract vector digest
         run: |
