@@ -24,6 +24,11 @@ jobs:
       - run: pnpm run lint
       # BRA-016: istisnasız denetim; yüksek/kritik advisory CI'yı kırar.
       - run: pnpm audit --audit-level high
+      # YENİ-5: sözleşme vektörü özeti ve SURFACES satırı sabit kalmalı.
+      - name: Contract vector digest
+        run: |
+          (cd src/forge/__tests__/fixtures && sha256sum -c relay-contract.json.sha256)
+          grep -qxF 'export const SURFACES = ["desktop", "cli"] as const;' src/forge/relay-protocol.ts
       - run: pnpm build
       # Runs the actual built artifact. `pnpm build` succeeding does not prove
       # the published bin starts — this is the cheapest possible proof it does.
