@@ -1,4 +1,5 @@
 /** Actual command cases from braavo.ts; real client, synthetic persistence/network only. */
+import "../../test-support/no-real-keychain";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { join } from "node:path";

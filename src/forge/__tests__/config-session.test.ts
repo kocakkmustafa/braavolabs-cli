@@ -1,3 +1,5 @@
+import "../../test-support/no-real-keychain";
+import { effectiveConfig } from "../../test-support/effective-config";
 /** Actual config I/O redirected only to an owned synthetic path; never ~/.braavo. */
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -67,7 +69,7 @@ describe("CLI persisted session ownership across config instances", () => {
       ? resp(200, { token: "A-new", refreshToken: "A-refresh-new" })
       : init.headers.Authorization === "Bearer A-new" ? resp(200, { ok: true }) : resp(401, {}));
     expect(await apiFetch("/billing/savings", { cfg, fetchImpl })).toEqual({ ok: true });
-    expect(JSON.parse(readFileSync(fixture.path, "utf8"))).toMatchObject({ token: "A-new", refreshToken: "A-refresh-new" });
+    expect(effectiveConfig(fixture.path)).toMatchObject({ token: "A-new", refreshToken: "A-refresh-new" });
     expect(statSync(fixture.path).mode & 0o777).toBe(0o600);
     expect(readdirSync(directory).sort()).toEqual(["config.json", "config.json.owner"]);
   });
@@ -99,7 +101,7 @@ describe("CLI persisted session ownership across config instances", () => {
     const owner = cfgA();
     const changed = { ...owner, [field]: "another-session-value" }; saveConfig(changed);
     expect(saveConfigIfCurrent({ ...owner, token: "A-new" }, owner)).toBe(false);
-    expect(JSON.parse(readFileSync(fixture.path, "utf8"))).toEqual(changed);
+    expect(effectiveConfig(fixture.path)).toEqual(changed);
   });
 
   it("clears the pending in-memory owner if durable refresh cannot acquire its lock", async () => {
@@ -111,7 +113,7 @@ describe("CLI persisted session ownership across config instances", () => {
     try {
       await expect(apiFetch("/billing/savings", { cfg, fetchImpl })).rejects.toMatchObject({ name: "SessionChangedError" });
       expect(cfg.token).toBeUndefined(); expect(cfg.refreshToken).toBeUndefined();
-      expect(JSON.parse(readFileSync(fixture.path, "utf8")).token).toBe("A-old");
+      expect(effectiveConfig(fixture.path).token).toBe("A-old");
       expect(fetchImpl).toHaveBeenCalledTimes(2);
     } finally { closeSync(lock); rmSync(lockPath); }
   });
@@ -148,6 +150,6 @@ describe("CLI persisted session ownership across config instances", () => {
     writeFileSync(fixture.path, JSON.stringify({ ...cfg, defaultCompany: "company-current", allowCustomHost: true }), { mode: 0o600 });
     refresh.resolve(resp(200, { token: "A-new", refreshToken: "A-refresh-new" }));
     expect(await result).toEqual({ ok: true });
-    expect(JSON.parse(readFileSync(fixture.path, "utf8"))).toMatchObject({ token: "A-new", defaultCompany: "company-current", allowCustomHost: true });
+    expect(effectiveConfig(fixture.path)).toMatchObject({ token: "A-new", defaultCompany: "company-current", allowCustomHost: true });
   });
 });

@@ -4,17 +4,18 @@
  * direct-provider mode will consume them). A key value is never printed or
  * logged — `list` shows a masked fingerprint (first4…last4) only.
  *
- * macOS: the login keychain via `security ...-generic-password` (service
- * "braavo-cli"), with a names-only index file so `list` knows what to fetch.
+ * macOS: the login keychain via the in-process @napi-rs/keyring API (service
+ * "braavo-cli", account = provider; same items the old `security` calls wrote).
+ * The secret is never passed as a process argument (visible in `ps`). With a names-only index file so `list` knows what to fetch.
  * Other OSes: a fallback ~/.braavo/keys.json, chmod 600, with an honest warning.
  *
  * Dependencies (exec / fs / platform / paths) are injected so tests exercise
  * both the keychain and fallback branches without touching a real keychain.
  */
-import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "./config";
+import { getSecretBackend, type SecretBackend } from "./secret-store";
 
 export const KEYCHAIN_SERVICE = "braavo-cli";
 
@@ -33,8 +34,8 @@ export interface KeyEntry {
 export interface KeyStoreDeps {
   platform: NodeJS.Platform;
   dir: string;
-  /** Run the macOS `security` tool. Returns stdout; throws on non-zero exit. */
-  exec: (args: string[]) => string;
+  /** Credential store (in-process; no child process, no argv). */
+  secrets: SecretBackend;
   fs: {
     readFileSync: (p: string) => string;
     writeFileSync: (p: string, data: string) => void;
@@ -59,8 +60,7 @@ function defaultDeps(): KeyStoreDeps {
   return {
     platform: process.platform,
     dir: CONFIG_DIR,
-    // stderr piped: a missing item ("could not be found in the keychain") is an answer, not output.
-    exec: (args) => execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
+    get secrets() { return getSecretBackend(); },
     fs: {
       readFileSync: (p) => readFileSync(p, "utf8"),
       writeFileSync: (p, data) => writeFileSync(p, data),
@@ -102,8 +102,8 @@ export function makeKeyStore(partial: Partial<KeyStoreDeps> = {}): KeyStore {
     return {
       secure: true,
       add(provider, secret) {
-        // -U upserts (updates if the item already exists).
-        deps.exec(["add-generic-password", "-a", provider, "-s", KEYCHAIN_SERVICE, "-w", secret, "-U"]);
+        // setPassword upserts (updates if the item already exists).
+        deps.secrets.set(KEYCHAIN_SERVICE, provider, secret);
         const names = readJson<string[]>(indexPath, []);
         names.push(provider);
         writeIndex(names);
@@ -113,8 +113,8 @@ export function makeKeyStore(partial: Partial<KeyStoreDeps> = {}): KeyStore {
         return names.map((provider) => {
           let masked = "(missing)";
           try {
-            const secret = deps.exec(["find-generic-password", "-a", provider, "-s", KEYCHAIN_SERVICE, "-w"]);
-            masked = maskKey(secret);
+            const secret = deps.secrets.get(KEYCHAIN_SERVICE, provider);
+            if (secret !== null) masked = maskKey(secret);
           } catch {
             /* item was removed out-of-band */
           }
@@ -123,7 +123,7 @@ export function makeKeyStore(partial: Partial<KeyStoreDeps> = {}): KeyStore {
       },
       remove(provider) {
         try {
-          deps.exec(["delete-generic-password", "-a", provider, "-s", KEYCHAIN_SERVICE]);
+          deps.secrets.delete(KEYCHAIN_SERVICE, provider);
         } catch {
           /* not in keychain; still drop from index below */
         }
@@ -132,7 +132,7 @@ export function makeKeyStore(partial: Partial<KeyStoreDeps> = {}): KeyStore {
       },
       get(provider) {
         try {
-          return deps.exec(["find-generic-password", "-a", provider, "-s", KEYCHAIN_SERVICE, "-w"]).trim();
+          return deps.secrets.get(KEYCHAIN_SERVICE, provider)?.trim() ?? undefined;
         } catch {
           return undefined;
         }

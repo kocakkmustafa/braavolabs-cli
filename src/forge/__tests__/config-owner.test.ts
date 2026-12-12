@@ -1,3 +1,5 @@
+import "../../test-support/no-real-keychain";
+import { effectiveConfig } from "../../test-support/effective-config";
 /** Real config disk transactions; rename failures are injected at the filesystem boundary. */
 import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -27,7 +29,7 @@ describe("durable non-secret CLI owner", () => {
     chmodSync(directory, 0o755);
     const cfg = cfgA(); saveConfig(cfg, path);
     const owner = captureConfigOwner(cfg, path);
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(cfgA());
+    expect(effectiveConfig(path)).toEqual(cfgA());
     expect(Object.keys(loadConfig(path)).sort()).toEqual(Object.keys(cfgA()).sort());
     expect(Object.keys(JSON.parse(marker())).sort()).toEqual(["nonce", "version"]);
     expect(marker()).not.toContain("A-old"); expect(marker()).not.toContain("A-refresh-old");
@@ -62,7 +64,7 @@ describe("durable non-secret CLI owner", () => {
     const cfg = cfgA(); saveConfig(cfg, path); const owner = captureConfigOwner(cfg, path);
     writeFileSync(path, JSON.stringify({ ...cfg, defaultCompany: "company-current", allowCustomHost: true }), { mode: 0o600 });
     expect(commitLoginIfCurrent(cfg, pair, owner, path)).toBe(true);
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...cfgA(), ...pair, defaultCompany: "company-current", allowCustomHost: true });
+    expect(effectiveConfig(path)).toEqual({ ...cfgA(), ...pair, defaultCompany: "company-current", allowCustomHost: true });
     expect(cfg.defaultCompany).toBe("company-current"); expect(cfg.allowCustomHost).toBe(true);
   });
 
@@ -79,7 +81,7 @@ describe("durable non-secret CLI owner", () => {
     writeFileSync(path, JSON.stringify({ apiUrl: cfg.apiUrl, token: cfg.token, refreshToken: cfg.refreshToken }), { mode: 0o600 });
     expect(commitLoginIfCurrent(cfg, pair, owner, path)).toBe(true);
     expect(cfg).toEqual({ apiUrl: DEFAULT_API, ...pair });
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(cfg);
+    expect(effectiveConfig(path)).toEqual(cfg);
   });
 
   it("shares the same lock for coherent reads, captures, commits and existing writers", () => {
