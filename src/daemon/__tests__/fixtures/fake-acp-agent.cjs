@@ -4,6 +4,8 @@ const scenario = process.env.FAKE_ACP_SCENARIO || "work";
 // "stubborn" (BRA-231): ignores SIGTERM and session/cancel, never leaves on stdin end, and starts a grandchild that also ignores SIGTERM;
 // the pids go to FAKE_ACP_PIDFILE. Only a SIGKILL of the whole process group ends it.
 if (scenario === "stubborn") process.on("SIGTERM", () => {});
+// BRA-364: safety net so a stubborn fixture can never outlive a failed or killed test run (only SIGKILL gets it earlier).
+if (scenario === "stubborn") setTimeout(() => process.kill(process.pid, "SIGKILL"), 60_000).unref();
 let buffer = "";
 let nextId = 1000;
 let signedIn = scenario !== "auth";
@@ -25,7 +27,7 @@ async function prompt(id, params) {
   if (scenario === "crash") { process.exit(3); }
   if (scenario === "silent") return;
   if (scenario === "stubborn") {
-    const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: "ignore" });
+    const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);setTimeout(()=>process.kill(process.pid,'SIGKILL'),60000)"], { stdio: "ignore" });
     if (process.env.FAKE_ACP_PIDFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PIDFILE, `${process.pid} ${kid.pid}`);
     setInterval(() => {}, 1000);
     return;
