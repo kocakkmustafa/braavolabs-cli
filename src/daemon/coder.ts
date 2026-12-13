@@ -6,7 +6,8 @@ import type { PreparedCall } from "./provider";
 import { isIP } from "node:net";
 import { htmlToText, stripNoise } from "../forge/monitor";
 import { BrowseError, fetchChecked, pinnedRequest, type BrowseDeps, type PinnedTransport } from "./browse";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { parseHookNetwork, startHookProxy, type HookProxyDeps } from "./hook-proxy";
 import { isProtectedPath } from "./protected-paths";
 /**
  * Our own coding agent (plan 3.2, first slice; fark kapatma FK-1–FK-3): a tool loop on
@@ -29,7 +30,8 @@ import { isProtectedPath } from "./protected-paths";
  *   the model); `postWrite` commands (formatter, tests) run after it and their output is
  *   returned to the model. They run in root with the file path in BRAAVO_FILE, in the same
  *   sandbox and scrubbed environment as run_command (no API keys, tokens or session variables).
- *   Hooks run without network access (the sandbox has none). Without an OS sandbox a hook
+ *   Hooks run without network access (the sandbox has none) unless the user's own hooks file lists
+ *   `network.allow` hosts (macOS only): then a loopback allowlisting proxy is the only way out. Without an OS sandbox a hook
  *   never runs: a run with hooks refuses to start, and on Linux without bwrap no coding run starts.
  *
  * - FK-15: with `shell`, `run_command` runs one shell command per call inside an OS sandbox
@@ -178,15 +180,23 @@ export function undoSession(dir: string, sessionId?: string): string[] {
 
 // ─── FK-5: hooks ────────────────────────────────────────────────────────
 
-export interface Hooks { preWrite: string[]; postWrite: string[] }
+export interface Hooks { preWrite: string[]; postWrite: string[]; network?: string[] }
 
 /** Hooks from the user's file and the project's own; a project file adds to (never replaces) the user's. */
-export function loadHooks(files: string[]): Hooks {
+const noted = new Set<string>();
+const noteOnce = (key: string, text: string) => { if (!noted.has(key)) { noted.add(key); process.stderr.write(`${text}\n`); } };
+
+/** `network.allow` is honoured only from `opts.userFile`; any other file's `network` is ignored with one warning. */
+export function loadHooks(files: string[], opts: { userFile?: string } = {}): Hooks {
   const hooks: Hooks = { preWrite: [], postWrite: [] };
   for (const file of files) {
     if (!existsSync(file)) continue;
     try {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<Record<keyof Hooks, unknown>>;
+      if (parsed.network !== undefined) {
+        if (opts.userFile !== undefined && file === opts.userFile) { const allow = parseHookNetwork(parsed.network); if (allow.length) hooks.network = allow; }
+        else noteOnce(`project-network:${file}`, `ignoring "network" in ${file}: only your own hooks file can allow network access for hooks`);
+      }
       for (const k of ["preWrite", "postWrite"] as const) if (Array.isArray(parsed[k])) hooks[k].push(...(parsed[k] as unknown[]).filter((c): c is string => typeof c === "string" && c.length > 0 && c.length < 2000));
     } catch { /* an unreadable hook file is ignored rather than guessed */ }
   }
@@ -204,6 +214,37 @@ export function runHook(command: string, root: string, file: string, platform: N
   return { ok: r.status === 0, output };
 }
 
+/**
+ * runHook with the user's network allowlist (YENI-53). macOS only: the hook may reach loopback
+ * port of an in-process allowlisting proxy and nothing else. Elsewhere, or with an empty list,
+ * the hook runs exactly as before, without network.
+ */
+export async function runHookNet(command: string, root: string, file: string, platform: NodeJS.Platform, net: Omit<HookProxyDeps, "allow"> & { allow: string[] }, has?: (bin: string) => boolean): Promise<{ ok: boolean; output: string }> {
+  if (!net.allow.length) return runHook(command, root, file, platform, has);
+  if (platform !== "darwin") {
+    noteOnce("hook-network-linux", "network for hooks is supported on macOS only; this hook runs without network");
+    return runHook(command, root, file, platform, has);
+  }
+  if (!sandboxArgv(root, command, platform, homedir(), has)) return { ok: false, output: "no OS sandbox available; hook not run" };
+  const proxy = await startHookProxy(net);
+  try {
+    const home = homedir();
+    const argv = sandboxArgv(root, command, platform, home, has, proxy.port);
+    if (!argv) return { ok: false, output: "no OS sandbox available; hook not run" };
+    const url = `http://127.0.0.1:${proxy.port}`;
+    const env = { ...scrubbedEnv(process.env, home), BRAAVO_FILE: file, HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url };
+    return await new Promise(resolve => {
+      const child = spawn(argv[0], argv.slice(1), { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      const take = (d: Buffer) => { out = (out + d.toString()).slice(-1_000_000); };
+      child.stdout.on("data", take); child.stderr.on("data", take);
+      const timer = setTimeout(() => child.kill("SIGKILL"), 120_000);
+      child.on("error", e => { clearTimeout(timer); resolve({ ok: false, output: e.message.slice(0, 200) }); });
+      child.on("close", code => { clearTimeout(timer); resolve({ ok: code === 0, output: out.trim().slice(-4000) }); });
+    });
+  } finally { await proxy.close(); }
+}
+
 // ─── FK-15: sandboxed shell ─────────────────────────────────────────────
 
 /** Folders and files under HOME that hold credentials; a sandboxed command can't read them. */
@@ -217,9 +258,10 @@ const MACH_SERVICES = ["com.apple.system.logger", "com.apple.logd", "com.apple.s
 /**
  * macOS Seatbelt profile, deny-by-default. Parameters: ROOT (real path of the project) and HOME.
  * Reads: system folders, the project, HOME minus credential folders, temp. Writes: the project
- * (not .git or .github) and temp. Processes may run; there is no network rule, so none is allowed.
+ * (not .git or .github) and temp. Processes may run; there is no network rule, so none is allowed,
+ * except (hooks with a user allowlist) outbound to the loopback proxy port.
  */
-export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS): string {
+export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS, proxyPort?: number): string {
   return [
     "(version 1)",
     "(deny default)",
@@ -236,15 +278,16 @@ export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS): 
     `(deny file-read* ${secretPaths.map(p => `(subpath (string-append (param "HOME") "/${p}"))`).join(" ")})`,
     '(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))',
     '(deny file-write* (subpath (string-append (param "ROOT") "/.git")) (subpath (string-append (param "ROOT") "/.github")))',
+    ...(proxyPort ? [`(allow network-outbound (remote ip "localhost:${Math.trunc(proxyPort)}"))`] : []),
   ].join("\n");
 }
 
 const onPath = (bin: string) => (process.env.PATH ?? "").split(":").some(d => d && existsSync(join(d, bin)));
 
 /** The argv that runs `command` sandboxed in root, or null when this OS has no sandbox we trust. */
-export function sandboxArgv(root: string, command: string, platform: NodeJS.Platform, homeIn: string, has: (bin: string) => boolean = onPath): string[] | null {
+export function sandboxArgv(root: string, command: string, platform: NodeJS.Platform, homeIn: string, has: (bin: string) => boolean = onPath, proxyPort?: number): string[] | null {
   const home = safeRealpath(homeIn); // a symlinked HOME must not slip past Seatbelt subpath rules
-  if (platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) return ["/usr/bin/sandbox-exec", "-D", `ROOT=${safeRealpath(root)}`, "-D", `HOME=${home}`, "-p", seatbeltProfile(), "/bin/sh", "-c", command];
+  if (platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) return ["/usr/bin/sandbox-exec", "-D", `ROOT=${safeRealpath(root)}`, "-D", `HOME=${home}`, "-p", seatbeltProfile(undefined, proxyPort), "/bin/sh", "-c", command];
   if (platform === "linux" && has("bwrap")) {
     const masks = SECRET_PATHS.map(p => join(home, p)).filter(p => existsSync(p))
       .flatMap(p => (statSync(p).isDirectory() ? ["--tmpfs", p] : ["--ro-bind", "/dev/null", p]));
@@ -469,14 +512,15 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
           emit({ type: "change", change, applied: ok });
           if (!ok) return `error: the user declined this change${change.review?.verdict === "risky" ? ` (reviewer: ${change.review.reason})` : ""}`;
           for (const command of hooks.preWrite) {
-            const r = runHook(command, root, rel, sbPlatform, sbHas);
+            const r = await runHookNet(command, root, rel, sbPlatform, { allow: hooks.network ?? [] }, sbHas);
             if (!r.ok) { emit({ type: "tool", name: "hook", summary: `preWrite refused ${rel}` }); return `error: a preWrite hook refused ${rel}: ${r.output || "(no output)"}`; }
           }
           checkpoint(o.checkpointDir, o.sessionId, root, rel, before);
           mkdirSync(dirname(abs), { recursive: true });
           writeFileSync(abs, after);
           changes.push(change);
-          const post = hooks.postWrite.map(command => { const r = runHook(command, root, rel, sbPlatform, sbHas); emit({ type: "tool", name: "hook", summary: `${command.slice(0, 40)} → ${r.ok ? "ok" : "failed"}` }); return `$ ${command}\n${r.ok ? "" : "(failed) "}${r.output}`; });
+          const post: string[] = [];
+          for (const command of hooks.postWrite) { const r = await runHookNet(command, root, rel, sbPlatform, { allow: hooks.network ?? [] }, sbHas); emit({ type: "tool", name: "hook", summary: `${command.slice(0, 40)} → ${r.ok ? "ok" : "failed"}` }); post.push(`$ ${command}\n${r.ok ? "" : "(failed) "}${r.output}`); }
           return `ok: ${rel} ${before === null ? "created" : "updated"}${post.length ? `\npostWrite hooks:\n${post.join("\n")}` : ""}`;
         }
         default:
