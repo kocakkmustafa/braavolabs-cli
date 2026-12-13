@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  applyRevocations, assertMarketAvailable, cachedRevocations, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
+  applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -118,9 +118,34 @@ describe("community skill gate (no registry key)", () => {
 
   it("reads the key from the environment by default", () => {
     process.env.BRAAVO_SKILL_REGISTRY_KEY = "";
-    expect(marketAvailable()).toBe(false);
+    expect(marketAvailable()).toBe(!!SKILL_REGISTRY_PUBLIC_KEY);
     process.env.BRAAVO_SKILL_REGISTRY_KEY = KEY;
     expect(marketAvailable()).toBe(true);
+  });
+
+  it("stops registry actions before any request while closed, and leaves local ones alone", async () => {
+    const fetchMock = vi.fn(async () => ({}));
+    const run = async (action: string, key: string) => { gateSkillsAction(action, key); return fetchMock(); };
+    for (const action of ["search", "info", "install", "update"]) await expect(run(action, "")).rejects.toThrow(/not available in this build yet/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (const action of ["list", "show", "add-dir", "rm-dir", "remove", "check", "report"]) await expect(run(action, "")).resolves.toBeDefined();
+    await expect(run("install", KEY)).resolves.toBeDefined();
+  });
+
+  it("wires the gate into the CLI before the first registry request", () => {
+    const src = readFileSync(join(__dirname, "..", "..", "braavo.ts"), "utf8");
+    const gate = src.indexOf("market.gateSkillsAction(action)");
+    expect(gate).toBeGreaterThan(0);
+    expect(gate).toBeLessThan(src.indexOf('if (action === "search")'));
+    expect(src).toContain("const skillsUsage = market.skillsUsage();");
+  });
+
+  it("default usage follows the key", () => {
+    process.env.BRAAVO_SKILL_REGISTRY_KEY = KEY;
+    expect(skillsUsage()).toBe(skillsUsage(true));
+    expect(skillsUsage()).toContain("install");
+    process.env.BRAAVO_SKILL_REGISTRY_KEY = "";
+    expect(skillsUsage()).toBe(skillsUsage(!!SKILL_REGISTRY_PUBLIC_KEY));
   });
 
   it("hides search, info, install and update from the usage text only while closed", () => {

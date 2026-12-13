@@ -29,6 +29,12 @@ export const marketAvailable = (key = registryKey()): boolean => !!key;
 export function assertMarketAvailable(key = registryKey()): void {
   if (!marketAvailable(key)) throw new MarketError("community skills are not available in this build yet (no registry key); install your own skills with `braavo skills add-dir <path>`");
 }
+/** `braavo skills` actions that talk to the registry. */
+export const REGISTRY_ACTIONS = ["search", "info", "install", "update"];
+/** Gate for a `braavo skills <action>`; throws before any request for registry actions while the key is empty. */
+export function gateSkillsAction(action: string, key = registryKey()): void {
+  if (REGISTRY_ACTIONS.includes(action)) assertMarketAvailable(key);
+}
 /** Usage line for `braavo skills`; the registry commands appear only while the market is open. */
 export function skillsUsage(open = marketAvailable()): string {
   return open

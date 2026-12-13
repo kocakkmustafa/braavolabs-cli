@@ -869,7 +869,7 @@ async function main(): Promise<void> {
           return;
         }
         // Registry commands stop here, before any network request, while this build has no registry key.
-        if (["search", "info", "install", "update"].includes(action)) market.assertMarketAvailable();
+        market.gateSkillsAction(action);
         if (action === "search") {
           const { skills } = await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`) as { skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }> };
           emit(flags, skills, () => skills.length ? skills.map(s => `${`${s.name}@${s.latest}`.padEnd(32)} ${s.trust.padEnd(10)} ${s.description.replace(/\s+/g, " ").slice(0, 90)}`).join("\n") : t("No community skills found."));
