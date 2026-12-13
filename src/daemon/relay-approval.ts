@@ -1,6 +1,6 @@
 import { t } from "../forge/locale";
 import { insideFolder } from "./acp";
-import { approvalRef, hiddenOf, hiddenOfText, phoneText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
+import { approvalRef, hiddenOf, hiddenOfText, hiddenOfTitleLine, phoneText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
 /**
@@ -89,7 +89,11 @@ export class RelayApprovals {
     try { text = phoneText(info); hid = hiddenOfText(text.dialog, text.cut, text.upstreamCut); } catch { /* unreadable: hidden, nothing to show */ }
     const local = !klass.remote || hid.hidden;
     this.mirrored.set(info.id, { sessionId, info, local });
-    if (!text) return;
+    if (!text) {
+      // BRA-350: nothing can be shown, but the phone must not stay silent: one fixed line, no card, the approve stays closed (`local` above).
+      this.audit(t("Approve on your computer: the request could not be shown"));
+      return;
+    }
     if (local) {
       // No card with an Allow button that can only fail: the phone is told where to approve it (and, when it hides something, that it does).
       let verdict = hiddenOfText(text.audit, text.cut, text.upstreamCut);
@@ -104,8 +108,12 @@ export class RelayApprovals {
   private onSettled(info: ApprovalInfo, status: ApprovalStatus, by: string): void {
     if (!this.mirrored.delete(info.id)) return; // the phone never heard of it
     const from = by.startsWith("phone") ? t("phone") : t("this computer");
-    if (status === "expired") this.audit(t("Expired and rejected automatically: {0}", info.title));
-    else this.audit(t(status === "allowed" ? "Approved ({0}): {1}" : "Rejected ({0}): {1}", from, info.title));
+    // BRA-350: these lines carry the same hidden marker as the request line did; an unreadable title gives a line without it, never a throw.
+    let title = "";
+    try { title = String(info.title ?? ""); } catch { /* unreadable: no title */ }
+    const line = status === "expired" ? t("Expired and rejected automatically: {0}", title)
+      : t(status === "allowed" ? "Approved ({0}): {1}" : "Rejected ({0}): {1}", from, title);
+    this.audit(withMarker(line, hiddenOfTitleLine(line, title)));
   }
 
   /** A phone `approve`/`reject`. Resolves to what happened; the phone is told about every refusal. */
@@ -122,7 +130,9 @@ export class RelayApprovals {
       return "local-only";
     }
     const row = this.approvals.status(actionId);
-    if (!this.approvals.decide(actionId, decision, `phone:${sessionId.slice(0, 8)}`)) {
+    let decided = false;
+    try { decided = this.approvals.decide(actionId, decision, `phone:${sessionId.slice(0, 8)}`); } catch { decided = this.approvals.status(actionId) === (decision === "allow" ? "allowed" : "rejected"); } // BRA-350: never a throw back to the phone command
+    if (!decided) {
       this.mirrored.delete(actionId);
       this.audit(t("Approval refused: this request is not waiting ({0}).", row ?? "?"));
       return "not-waiting";

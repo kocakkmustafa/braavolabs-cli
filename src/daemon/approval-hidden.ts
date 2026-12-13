@@ -1,5 +1,5 @@
 import { t } from "../forge/locale";
-import { SECRET_PATTERNS } from "../forge/relay-protocol";
+import { SECRET_PATTERNS, stripZeroWidth } from "../forge/relay-protocol";
 import { renderApprovalSummary } from "./approval-summary";
 import type { ApprovalInfo } from "./workers";
 
@@ -36,6 +36,7 @@ const SAFE: Hidden = { hidden: true, n: null };
 /** `cut` = characters already cut off before this text was built; `upstreamCut` = a clip upstream may have cut more (count unknown). */
 export function hiddenOfText(text: string, cut = 0, upstreamCut = false, server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden {
   try {
+    text = stripZeroWidth(text); // BRA-350: the bridge removes these before it filters, so the rule counts the text the same way
     let client = 0;
     let filtered = text;
     for (const p of SECRET_PATTERNS) filtered = filtered.replace(p, m => { client += m.length; return "«redacted»"; });
@@ -47,6 +48,11 @@ export function hiddenOfText(text: string, cut = 0, upstreamCut = false, server:
     if (upstreamCut) return SAFE; // a clip upstream cut an unknown number of characters
     return { hidden: true, n: (client || serverN) + cutTotal };
   } catch { return SAFE; }
+}
+
+/** BRA-350: the hidden verdict of a line sent after a decision ("Approved (..): <title>"); the title is the raw request title. */
+export function hiddenOfTitleLine(line: string, title: string): Hidden {
+  try { return hiddenOfText(line, 0, title.length >= TITLE_CLIP); } catch { return SAFE; }
 }
 
 /** What `approval-ref` is: `ap_` + the first 8 characters of the id (see relay-approval.ts). */

@@ -91,8 +91,15 @@ export const SECRET_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9+\/=._-])[A-Za-z0-9+\/=._-]{32,}(?![A-Za-z0-9+\/=._-])/g,
 ];
 
+/**
+ * BRA-350: zero-width and invisible format characters (U+200B-200F, U+2060-2064, U+FEFF, U+00AD, U+180E) are removed before the
+ * patterns run: they split a long opaque run into short pieces that no pattern matches, while the text still looks the same.
+ */
+export const ZERO_WIDTH = /[​-‏⁠-⁤﻿­᠎]/g;
+export function stripZeroWidth(text: string): string { return text.replace(ZERO_WIDTH, ""); }
+
 export function redact(text: string): string {
-  let out = text;
+  let out = stripZeroWidth(text);
   for (const pattern of SECRET_PATTERNS) {
     out = out.replace(pattern, "«redacted»");
   }
