@@ -148,7 +148,8 @@ describe("launchd agent", () => {
 });
 
 describe("web preflight (market analyst)", () => {
-  const page = (price: string) => new Response(`<html><body><h2>Pro</h2><p>${price} / month</p><div class="cookie-banner">Accept</div></body></html>`, { status: 200, headers: { "content-type": "text/html" } });
+  const page = (price: string) => ({ status: 200, headers: { "content-type": "text/html" }, body: `<html><body><h2>Pro</h2><p>${price} / month</p><div class="cookie-banner">Accept</div></body></html>` });
+  const pageResponse = (r: ReturnType<typeof page>) => r;
 
   async function scenario(keys: Record<string, string>) {
     const { mkdtempSync } = await import("node:fs");
@@ -158,10 +159,12 @@ describe("web preflight (market analyst)", () => {
     const { store, co, rt } = setup({ provider: "GROQ", model: "openai/gpt-oss-20b" }, { type: "web", urls: ["https://rival.example/pricing"], notify: ["price", "plans", "promo"] });
     let price = "$49";
     const model = vi.fn(async (_url: string, _init: any) => sse({ choices: [{ delta: { content: "- Pro dropped from $49 to $39." }, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 80, completion_tokens: 9 } }));
-    const fetchImpl = vi.fn(async (url: string, init: any) => (String(url).startsWith("https://rival.example") ? page(price) : model(url, init)));
+    const fetchImpl = vi.fn(async (url: string, init: any) => model(url, init));
     const notes: Array<[string, string]> = [];
-    const deps = { keys: { get: (p: string) => keys[p] }, fetchImpl: fetchImpl as never, monitorRoot: join(root, "monitor"), memoryRoot: join(root, "memory"), notify: (a: string, b: string) => notes.push([a, b]) };
-    return { store, co, rt, root, model, notes, deps, setPrice: (p: string) => { price = p; } };
+    // Monitored pages go through the checked, pinned transport; only the model call uses fetchImpl.
+    const browse = { lookup: async () => ["93.184.216.34"], transport: async () => pageResponse(page(price)) };
+    const deps = { keys: { get: (p: string) => keys[p] }, fetchImpl: fetchImpl as never, rss: { browse }, monitorRoot: join(root, "monitor"), memoryRoot: join(root, "memory"), notify: (a: string, b: string) => notes.push([a, b]) };
+    return { store, co, rt, root, model, notes, deps, price: () => price, setPrice: (p: string) => { price = p; } };
   }
 
   it("calls no model until a page changes, then summarises, writes memory and notifies", async () => {
@@ -195,7 +198,7 @@ describe("web preflight (market analyst)", () => {
     const s = await scenario({ groq: KEY });
     await runRoutine(s.store, s.rt.id, s.deps);
     let flip = false;
-    const rotating = { ...s.deps, fetchImpl: (async (url: string, init: any) => { if (String(url).startsWith("https://rival.example")) { flip = !flip; s.setPrice(flip ? "$39" : "$59"); } return (s.deps.fetchImpl as any)(url, init); }) as never };
+    const rotating = { ...s.deps, rss: { browse: { lookup: async () => ["93.184.216.34"], transport: async () => { flip = !flip; s.setPrice(flip ? "$39" : "$59"); return pageResponse(page(s.price())); } } } };
     const result = await runRoutine(s.store, s.rt.id, rotating);
     expect(result).toEqual({ outcome: "no-change", note: "1 pages · 1 unstable" });
     expect(s.model).not.toHaveBeenCalled();

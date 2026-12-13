@@ -175,10 +175,12 @@ const defaultLookup = async (host: string) => (await dnsLookup(host, { all: true
  * followed by hand (each hop checked again), body capped. `accept` lists the content types the
  * caller can use (any type when empty).
  */
-export async function fetchChecked(raw: string, policy: BrowserPolicy, deps: BrowseDeps & { accept?: RegExp; acceptHeader?: string; httpsOnly?: boolean } = {}): Promise<{ url: string; type: string; body: string }> {
+export async function fetchChecked(raw: string, policy: BrowserPolicy, deps: BrowseDeps & { accept?: RegExp; acceptHeader?: string; httpsOnly?: boolean; maxBytes?: number; signal?: AbortSignal; userAgent?: string } = {}): Promise<{ url: string; type: string; body: string }> {
   const transport = deps.transport ?? pinnedRequest;
   const lookup = deps.lookup ?? defaultLookup;
-  const signal = AbortSignal.timeout(deps.timeoutMs ?? 20_000);
+  const signal = deps.signal ?? AbortSignal.timeout(deps.timeoutMs ?? 20_000);
+  const maxBytes = deps.maxBytes ?? MAX_BYTES;
+  const tooBig = () => new BrowseError(413, deps.maxBytes === undefined ? "the page is larger than 2 MB" : `the page is larger than ${maxBytes} bytes`);
   let current = raw;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const reason = blockedReason(current, policy);
@@ -196,8 +198,8 @@ export async function fetchChecked(raw: string, policy: BrowserPolicy, deps: Bro
     let res: Awaited<ReturnType<PinnedTransport>>;
     try {
       res = await transport({
-        url, address, signal, maxBytes: MAX_BYTES,
-        headers: { "User-Agent": "braavo-agent-browser/1.0 (+https://braavolabs.com)", Accept: deps.acceptHeader ?? "text/html,text/plain;q=0.9,*/*;q=0.1" },
+        url, address, signal, maxBytes,
+        headers: { "User-Agent": deps.userAgent ?? "braavo-agent-browser/1.0 (+https://braavolabs.com)", Accept: deps.acceptHeader ?? "text/html,text/plain;q=0.9,*/*;q=0.1" },
       });
     } catch (error) {
       if (error instanceof BrowseError) throw error;
@@ -212,8 +214,8 @@ export async function fetchChecked(raw: string, policy: BrowserPolicy, deps: Bro
     if (res.status < 200 || res.status >= 300) throw new BrowseError(502, `the page answered ${res.status}`);
     const type = res.headers["content-type"] ?? "";
     if (type && deps.accept && !deps.accept.test(type)) throw new BrowseError(415, `not a text page (${type.split(";")[0]})`);
-    if (Number(res.headers["content-length"] ?? 0) > MAX_BYTES) throw new BrowseError(413, "the page is larger than 2 MB");
-    if (Buffer.byteLength(res.body) > MAX_BYTES) throw new BrowseError(413, "the page is larger than 2 MB");
+    if (Number(res.headers["content-length"] ?? 0) > maxBytes) throw tooBig();
+    if (Buffer.byteLength(res.body) > maxBytes) throw tooBig();
     return { url: current, type, body: res.body };
   }
   throw new BrowseError(508, "too many redirects");

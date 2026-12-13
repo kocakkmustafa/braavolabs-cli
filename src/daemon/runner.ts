@@ -253,14 +253,14 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   for (const url of urls) {
     const def: MonitorDef = { id: pageId(url), url, notify, everyMinutes: 15, createdAt: routine.created_at };
     defs.set(url, def);
-    try { snapshots.set(url, monitorStore.readState(def.id)); outcomes.push(await checkMonitor(def, { store: monitorStore, fetchImpl: deps.fetchImpl as never })); }
+    try { snapshots.set(url, monitorStore.readState(def.id)); outcomes.push(await checkMonitor(def, { store: monitorStore, browse: deps.rss?.browse })); }
     catch { failed.push(url); }
   }
   // A change must survive an immediate second fetch: pages that rotate prices per request
   // (A/B tests, monthly/annual toggles) are "unstable" and neither summarised nor notified.
   const unstable = new Set<string>();
   for (const o of outcomes.filter(x => x.kind === "changed")) {
-    try { if ((await checkMonitor(defs.get(o.url)!, { store: monitorStore, fetchImpl: deps.fetchImpl as never })).kind !== "no-change") unstable.add(o.url); }
+    try { if ((await checkMonitor(defs.get(o.url)!, { store: monitorStore, browse: deps.rss?.browse })).kind !== "no-change") unstable.add(o.url); }
     catch { /* the first fetch stands */ }
   }
   // Pages that serve one price set for hours and another after (slow A/B tests) pass the second

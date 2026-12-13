@@ -6,6 +6,7 @@ import type { PreparedCall } from "./provider";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { htmlToText, stripNoise } from "../forge/monitor";
+import { isPrivateAddress } from "./browse";
 import { spawnSync } from "node:child_process";
 import { isProtectedPath } from "./protected-paths";
 /**
@@ -298,14 +299,7 @@ export async function reviewChange(reviewer: Extract<PreparedCall, { ok: true }>
 const MAX_WEB_CHARS = 50_000;
 
 function privateAddress(ip: string): boolean {
-  if (isIP(ip) === 6) {
-    const v = ip.toLowerCase();
-    if (v === "::1" || v === "::" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe8") || v.startsWith("fe9") || v.startsWith("fea") || v.startsWith("feb")) return true;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v);
-    return mapped ? privateAddress(mapped[1]) : false;
-  }
-  const [a, b] = ip.split(".").map(Number);
-  return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  return isPrivateAddress(ip);
 }
 
 /** Check one URL against the allowlist and refuse private destinations. */

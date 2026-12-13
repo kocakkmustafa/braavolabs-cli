@@ -72,15 +72,17 @@ describe("rss routine", () => {
 });
 
 describe("web routine", () => {
-  const page = (price: string) => new Response(`<html><body><h2>Pro</h2><p>${price} / month</p></body></html>`, { status: 200, headers: { "content-type": "text/html" } });
+  // Monitored pages come through the checked, pinned transport; fetchImpl only serves the model.
+  const page = (price: string) => ({ status: 200, headers: { "content-type": "text/html" }, body: `<html><body><h2>Pro</h2><p>${price} / month</p></body></html>` });
+  const webBrowse = (priceOf: (url: string) => string) => ({ lookup: async () => ["93.184.216.34"], transport: (async ({ url }: { url: URL }) => page(priceOf(url.toString()))) as PinnedTransport });
 
   it("negative: Stop cuts the summary → no finding, no notification, the page snapshot stays; after resume the change is offered again", async () => {
     const s = setup({ type: "web", urls: ["https://rival.example/pricing"], notify: ["price", "plans", "promo"] });
     let price = "$49";
     let model: (init?: { signal?: AbortSignal }) => Response = () => sse("- Pro dropped from $49 to $39.");
-    const fetchImpl = vi.fn(async (url: string, init?: { signal?: AbortSignal }) => (String(url).startsWith("https://rival.example") ? page(price) : model(init)));
-    const modelCalls = () => fetchImpl.mock.calls.filter(c => !String(c[0]).startsWith("https://rival.example")).length;
-    const deps: RunnerDeps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, runs: s.runs, notify: (a, b) => s.notes.push([a, b]), monitorRoot: join(s.root, "monitor"), memoryRoot: join(s.root, "mem") };
+    const fetchImpl = vi.fn(async (_url: string, init?: { signal?: AbortSignal }) => model(init));
+    const modelCalls = () => fetchImpl.mock.calls.length;
+    const deps: RunnerDeps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, rss: { browse: webBrowse(() => price) }, runs: s.runs, notify: (a, b) => s.notes.push([a, b]), monitorRoot: join(s.root, "monitor"), memoryRoot: join(s.root, "mem") };
     expect(await runRoutine(s.store, s.rt.id, deps)).toMatchObject({ outcome: "no-change", note: "1 pages · 1 baseline" });
     price = "$39";
     model = hangUntilAbort;
@@ -103,8 +105,8 @@ describe("web routine", () => {
     const urls = ["https://rival.example/a", "https://rival.example/b"];
     const s = setup({ type: "web", urls, notify: ["price", "plans", "promo"] });
     const price: Record<string, string> = { "https://rival.example/a": "$49", "https://rival.example/b": "$19" };
-    const fetchImpl = vi.fn(async (u: string) => (String(u).startsWith("https://rival.example") ? page(price[String(u)]) : sse("- Page A dropped from $49 to $39.")));
-    const deps: RunnerDeps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, runs: s.runs, notify: (a, b) => s.notes.push([a, b]), monitorRoot: join(s.root, "monitor"), memoryRoot: join(s.root, "mem") };
+    const fetchImpl = vi.fn(async (_u: string) => sse("- Page A dropped from $49 to $39."));
+    const deps: RunnerDeps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, rss: { browse: webBrowse(u => price[u]) }, runs: s.runs, notify: (a, b) => s.notes.push([a, b]), monitorRoot: join(s.root, "monitor"), memoryRoot: join(s.root, "mem") };
     await runRoutine(s.store, s.rt.id, deps);                                   // baseline for both pages
     const pid = (url: string) => `p-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`;
     const dir = join(deps.monitorRoot!, s.rt.id.replace(/[^A-Za-z0-9_-]/g, ""));
@@ -121,9 +123,9 @@ describe("web routine", () => {
     const url = "https://rival.example/pricing";
     let price = "$49";
     let model: (init?: { signal?: AbortSignal }) => Response = () => sse("- Pro dropped from $49 to $39.");
-    const fetchImpl = vi.fn(async (u: string, init?: { signal?: AbortSignal }) => (String(u).startsWith("https://rival.example") ? page(price) : model(init)));
-    const modelCalls = () => fetchImpl.mock.calls.filter(c => !String(c[0]).startsWith("https://rival.example")).length;
-    const deps: RunnerDeps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, runs: s.runs, notify: (a, b) => s.notes.push([a, b]), monitorRoot: join(s.root, "monitor"), memoryRoot: join(s.root, "mem") };
+    const fetchImpl = vi.fn(async (_u: string, init?: { signal?: AbortSignal }) => model(init));
+    const modelCalls = () => fetchImpl.mock.calls.length;
+    const deps: RunnerDeps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, rss: { browse: webBrowse(() => price) }, runs: s.runs, notify: (a, b) => s.notes.push([a, b]), monitorRoot: join(s.root, "monitor"), memoryRoot: join(s.root, "mem") };
     await runRoutine(s.store, s.rt.id, deps);                                    // baseline $49
     price = "$39"; model = hangUntilAbort;
     const running = runRoutine(s.store, s.rt.id, deps);
