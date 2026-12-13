@@ -36,8 +36,13 @@ const SAFE: Hidden = { hidden: true, n: null };
 /** `cut` = characters already cut off before this text was built; `upstreamCut` = a clip upstream may have cut more (count unknown). */
 export function hiddenOfText(text: string, cut = 0, upstreamCut = false, server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden {
   try {
-    text = stripZeroWidth(text); // BRA-350: the bridge removes these before it filters, so the rule counts the text the same way
-    let client = 0;
+    // BRA-350: the bridge removes invisible characters before it filters. What the user would see is not what was asked, so any
+    // removal counts as hidden (strictest side), and the text is counted the way the bridge sees it.
+    const stripped = stripZeroWidth(text);
+    // U+2068/U+2069 are not counted: the Arabic locale wraps every argument in them (src/forge/locale.ts); they still split nothing, since matching uses the clean text.
+    const invisible = text.replace(/[⁨⁩]/g, "").length - stripped.length;
+    text = stripped;
+    let client = invisible;
     let filtered = text;
     for (const p of SECRET_PATTERNS) filtered = filtered.replace(p, m => { client += m.length; return "«redacted»"; });
     let serverN = 0;

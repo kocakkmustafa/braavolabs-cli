@@ -92,18 +92,22 @@ export const SECRET_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
- * BRA-350: zero-width and invisible format characters (U+200B-200F, U+2060-2064, U+FEFF, U+00AD, U+180E) are removed before the
- * patterns run: they split a long opaque run into short pieces that no pattern matches, while the text still looks the same.
+ * BRA-350: invisible characters (the Unicode class Default_Ignorable_Code_Point: zero-width and joiner characters, soft hyphen,
+ * bidi marks and overrides, invisible operators, variation selectors, tag characters, byte order mark and the like) are removed
+ * before the patterns run: they split a long opaque run into short pieces that no pattern matches, while the text looks the same.
  */
-export const ZERO_WIDTH = /[​-‏⁠-⁤﻿­᠎]/g;
+export const ZERO_WIDTH = /\p{Default_Ignorable_Code_Point}/gu;
 export function stripZeroWidth(text: string): string { return text.replace(ZERO_WIDTH, ""); }
 
 export function redact(text: string): string {
-  let out = stripZeroWidth(text);
+  // BRA-350: the patterns run on the text without invisible characters. When nothing matches, the original is returned as it was
+  // (the Arabic locale wraps its arguments in U+2068/U+2069 on purpose); when something matches, the redacted clean text is returned.
+  const clean = stripZeroWidth(text);
+  let out = clean;
   for (const pattern of SECRET_PATTERNS) {
     out = out.replace(pattern, "«redacted»");
   }
-  return out;
+  return out === clean ? text : out;
 }
 
 // Narrower pass for STRUCTURED IDENTIFIERS that must remain functional after

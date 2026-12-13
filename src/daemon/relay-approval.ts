@@ -108,7 +108,7 @@ export class RelayApprovals {
   private onSettled(info: ApprovalInfo, status: ApprovalStatus, by: string): void {
     if (!this.mirrored.delete(info.id)) return; // the phone never heard of it
     const from = by.startsWith("phone") ? t("phone") : t("this computer");
-    // BRA-350: these lines carry the same hidden marker as the request line did; an unreadable title gives a line without it, never a throw.
+    // BRA-350: these lines carry the same hidden marker as the request line did; a title that cannot be read is written as empty (the line then has no marker), never a throw.
     let title = "";
     try { title = String(info.title ?? ""); } catch { /* unreadable: no title */ }
     const line = status === "expired" ? t("Expired and rejected automatically: {0}", title)

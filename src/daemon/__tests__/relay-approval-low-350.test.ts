@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { ApprovalCenter } from "../workers";
-import { RelayApprovals, type ApprovalRelayBridge } from "../relay-approval";
+import { RelayApprovals, remoteClass, type ApprovalRelayBridge } from "../relay-approval";
 import { redact } from "../../forge/relay-protocol";
 import { t as tr } from "../../forge/locale";
 import { approvalRows } from "../../forge/locale-approval";
@@ -16,7 +16,8 @@ afterEach(() => { while (closers.length) closers.pop()!(); });
 class FakeBridge implements ApprovalRelayBridge {
   requests: Array<{ actionId: string; kind: string; text: string }> = [];
   audits: string[] = [];
-  getSessionId() { return "sess-1234567890"; }
+  onSession: () => void = () => {};
+  getSessionId() { this.onSession(); return "sess-1234567890"; }
   async emitApprovalRequest(actionId: string, kind: string, text: string) { this.requests.push({ actionId, kind, text }); }
   async emitAudit(text: string) { this.audits.push(text); }
 }
@@ -35,12 +36,16 @@ function setup(timeoutMs = 400) {
   const relay = new RelayApprovals(center, bridge);
   const ask = (req: { id: string; title: string; tool: string; paths: string[] }) => center.ask(agent, null, req);
   const pendingId = () => store.listApprovals(co.id)[0].id;
-  return { store, bridge, relay, center, ask, pendingId };
+  const mirroredInfo = (id: string) => (relay as any).mirrored.get(id).info;
+  return { store, bridge, relay, center, ask, pendingId, mirroredInfo, workdir };
 }
 
 const UNSHOWN = "Approve on your computer: the request could not be shown";
-const ZW = ["​", "‌", "‍", "⁠", "﻿"];
+// One representative of each invisible class: soft hyphen, mongolian vowel separator, zero-width space/non-joiner/joiner, LRM, word joiner,
+// invisible operators, bidi isolate / override, byte order mark, variation selector, tag character.
+const INVISIBLE = ["­", "᠎", "​", "‌", "‍", "‎", "⁠", "⁡", "⁦", "‮", "﻿", "️", "\u{E0041}"];
 const MARK = /\[\d+ characters hidden; see it on your computer\]$/;
+const hex = (s: string) => "U+" + s.codePointAt(0)!.toString(16).toUpperCase();
 
 describe("BRA-350 L1/L5: a request whose text cannot be built", () => {
   it("the phone gets exactly one fixed line, no card, the phone approve is refused (request stays pending), reject still works", async () => {
@@ -56,6 +61,25 @@ describe("BRA-350 L1/L5: a request whose text cannot be built", () => {
     expect(await t.relay.remote(id, "reject")).toBe("settled");
     expect(await answer).toMatchObject({ decision: "reject" });
   });
+  it("a kind a phone COULD approve (fetch, no path) whose text cannot be built: same fixed line, no card, approve refused, reject works", async () => {
+    const t = setup();
+    expect(remoteClass({ tool: "fetch", paths: [], workdir: t.workdir })).toEqual({ remote: true });
+    // The path list is readable (empty) when the kind is classified and unreadable when the relay builds the phone text.
+    let armed = false; let reads = 0;
+    t.bridge.onSession = () => { armed = true; };
+    const paths = new Proxy([] as string[], { get(target, prop) {
+      if (prop === "length" && armed) { if (reads++ >= 1) throw new Error("unreadable"); return 0; }
+      return Reflect.get(target, prop);
+    } });
+    const answer = t.ask({ id: "t", title: "Fetch it", tool: "fetch", paths });
+    const id = t.pendingId();
+    expect(t.bridge.requests, "no card").toHaveLength(0);
+    expect(t.bridge.audits).toEqual([UNSHOWN]);
+    expect(await t.relay.remote(id, "allow")).toBe("local-only");
+    expect(t.store.getApproval(id)!.status).toBe("pending");
+    expect(await t.relay.remote(id, "reject")).toBe("settled");
+    expect(await answer).toMatchObject({ decision: "reject" });
+  });
   it("the fixed line exists in all 14 languages and survives the bridge filter unchanged", () => {
     const row = approvalRows.find(r => r[0] === UNSHOWN);
     expect(row).toBeDefined();
@@ -64,48 +88,40 @@ describe("BRA-350 L1/L5: a request whose text cannot be built", () => {
   });
 });
 
-describe("BRA-350 L2: a phone reject never crashes on an unreadable request", () => {
-  const shapes: Array<[string, (req: any) => void]> = [
-    ["title missing", r => { delete r.title; }],
-    ["title null", r => { r.title = null; }],
-    ["paths missing", r => { delete r.paths; }],
-    ["a path a symbol", r => { r.paths = [Symbol("x")]; }],
+describe("BRA-350 L2: a phone reject never crashes on a request that turns unreadable after it was registered", () => {
+  // `ask` itself refuses a missing title or paths at registration; these shapes are what the mirrored request can become afterwards.
+  const shapes: Array<[string, (info: any) => void]> = [
+    ["title undefined", i => { i.title = undefined; }],
+    ["title null", i => { i.title = null; }],
+    ["paths undefined", i => { i.paths = undefined; }],
+    ["a path a symbol", i => { i.paths = [Symbol("x")]; }],
+    ["title getter throws", i => { Object.defineProperty(i, "title", { get() { throw new Error("unreadable"); } }); }],
+    ["agent name getter throws", i => { Object.defineProperty(i, "agentName", { get() { throw new Error("unreadable"); } }); }],
   ];
   for (const [name, mutate] of shapes) {
     it(`reject settles (${name})`, async () => {
       const t = setup();
-      const req: any = { id: "t", title: "Fetch it", tool: "fetch", paths: [] };
-      mutate(req);
-      let answer: Promise<any>;
-      try { answer = t.ask(req); } catch { return; } // refused before it was ever mirrored: nothing to reject
-      await expect(t.relay.remote(t.pendingId(), "reject")).resolves.toBe("settled");
+      const answer = t.ask({ id: "t", title: "Fetch it", tool: "fetch", paths: [] });
+      const id = t.pendingId();
+      mutate(t.mirroredInfo(id));
+      await expect(t.relay.remote(id, "reject")).resolves.toBe("settled");
       expect(await answer).toMatchObject({ decision: "reject" });
     });
   }
-  it("reject settles when the mirrored request turns unreadable after it was shown (title getter throws at decision time)", async () => {
-    const t = setup();
-    const answer = t.ask({ id: "t", title: "Fetch it", tool: "fetch", paths: [] });
-    const id = t.pendingId();
-    const info = (t.relay as any).mirrored.get(id).info;
-    Object.defineProperty(info, "title", { get() { throw new Error("unreadable"); } });
-    await expect(t.relay.remote(id, "reject")).resolves.toBe("settled");
-    expect(await answer).toMatchObject({ decision: "reject" });
-  });
   it("a reject whose approval is already gone is told to the phone, not thrown", async () => {
     const t = setup();
     const answer = t.ask({ id: "t", title: "Fetch it", tool: "fetch", paths: [] });
     const id = t.pendingId();
-    const info = (t.relay as any).mirrored.get(id).info;
-    Object.defineProperty(info, "title", { get() { throw new Error("unreadable"); } });
+    Object.defineProperty(t.mirroredInfo(id), "title", { get() { throw new Error("unreadable"); } });
     t.center.decide(id, "allow", "local");
     await answer;
     await expect(t.relay.remote(id, "reject")).resolves.toBe("unknown");
   });
 });
 
-describe("BRA-350 L3: a long part split by zero-width characters", () => {
-  for (const z of ZW) {
-    it(`U+${z.charCodeAt(0).toString(16).toUpperCase()} does not let a 40-character part through: hidden, no card, marker with the count`, async () => {
+describe("BRA-350 L3: invisible characters", () => {
+  for (const z of INVISIBLE) {
+    it(`${hex(z)} does not let a 40-character part through: hidden, no card, marker with the count`, async () => {
       const t = setup();
       const answer = t.ask({ id: "t", title: "Fetch https://x.test/" + "a".repeat(20) + z + "b".repeat(20), tool: "fetch", paths: [] });
       const id = t.pendingId();
@@ -114,14 +130,24 @@ describe("BRA-350 L3: a long part split by zero-width characters", () => {
       expect(await t.relay.remote(id, "allow")).toBe("local-only");
       await t.relay.remote(id, "reject"); await answer;
     });
+    it(`${hex(z)} is removed by the bridge filter before matching`, () => {
+      expect(redact("k " + "a".repeat(20) + z + "b".repeat(20) + " k")).toBe("k «redacted» k");
+      expect(redact("short " + z + "text")).toBe("short " + z + "text"); // nothing to redact: the text is not touched
+    });
+    it(`${hex(z)} in a SHORT text: the filter removes something the user cannot see, so it is hidden and cannot be approved from the phone (reject works)`, async () => {
+      const t = setup();
+      const answer = t.ask({ id: "t", title: "Fetch a" + z + "b", tool: "fetch", paths: [] });
+      const id = t.pendingId();
+      expect(t.bridge.requests, "no card").toHaveLength(0);
+      expect(t.bridge.audits[0]).toMatch(MARK);
+      expect(await t.relay.remote(id, "allow")).toBe("local-only");
+      expect(await t.relay.remote(id, "reject")).toBe("settled");
+      expect(await answer).toMatchObject({ decision: "reject" });
+    });
   }
-  it("the bridge filter itself removes them before matching (a split secret is redacted)", () => {
-    expect(redact("k " + "a".repeat(20) + "​" + "b".repeat(20) + " k")).toBe("k «redacted» k");
-    expect(redact("short ​ text")).toBe("short  text");
-  });
-  it("a short text with a zero-width character is not hidden: still a card", async () => {
+  it("text without any invisible character is unchanged: still a card, approvable", async () => {
     const t = setup();
-    const answer = t.ask({ id: "t", title: "Fetch a​b", tool: "fetch", paths: [] });
+    const answer = t.ask({ id: "t", title: "Fetch ab", tool: "fetch", paths: [] });
     expect(t.bridge.requests).toHaveLength(1);
     expect(await t.relay.remote(t.pendingId(), "allow")).toBe("settled");
     await answer;
