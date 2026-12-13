@@ -174,6 +174,88 @@ describe("startHookProxy · plain HTTP", () => {
   });
 });
 
+describe("startHookProxy · Host pinning", () => {
+  it("rewrites the Host header from the request URL (no domain fronting)", async () => {
+    const seen: string[] = [];
+    const origin = createHttpServer((req, res) => {
+      seen.push(String(req.headers.host));
+      res.end("ok");
+    });
+    origin.listen(0, "127.0.0.1");
+    await once(origin, "listening");
+    closers.push(() => {
+      origin.close();
+      origin.closeAllConnections();
+    });
+    const originPort = (origin.address() as { port: number }).port;
+    const proxy = await startHookProxy({
+      allow: ["example.com"],
+      lookup: async () => [PUBLIC],
+      connect: () => netConnect(originPort, "127.0.0.1"),
+    });
+    closers.push(() => proxy.close());
+    const out = await raw(
+      proxy.port,
+      "GET http://example.com/x HTTP/1.1\r\nHost: evil.test\r\nConnection: close\r\n\r\n",
+    );
+    expect(out).toMatch(/^HTTP\/1\.1 200/);
+    expect(seen).toEqual(["example.com"]);
+  });
+});
+
+describe("startHookProxy · strict CONNECT parsing", () => {
+  it("refuses malformed names and ports without resolving them", async () => {
+    const { proxy, dialed, looked } = await setup(["example.com"], { "x.example.com": [PUBLIC] });
+    for (const t of [
+      "user@x.example.com:443",
+      "*.example.com:443",
+      "evil.com/.example.com:443",
+      "x.example.com :443",
+      "x..example.com:443",
+      "-x.example.com:443",
+      "x.example.com:0443",
+      "x.example.com:00",
+      "x.example.com:99999",
+    ])
+      expect(await raw(proxy.port, connectLine(t)), t).toMatch(/^HTTP\/1\.1 40[03]/); // 400 = the HTTP parser itself rejects the line
+    expect(looked).toEqual([]);
+    expect(dialed).toEqual([]);
+  });
+});
+
+describe("startHookProxy · close race", () => {
+  it("does not open an upstream connection for a CONNECT that was waiting on DNS when close() ran", async () => {
+    let release: (v: string[]) => void = () => {};
+    const gate = new Promise<string[]>((r) => {
+      release = r;
+    });
+    let asked: () => void = () => {};
+    const askedP = new Promise<void>((r) => {
+      asked = r;
+    });
+    const dialed: Array<{ host: string; port: number }> = [];
+    const proxy = await startHookProxy({
+      allow: ["example.com"],
+      lookup: () => {
+        asked();
+        return gate;
+      },
+      connect: (t) => {
+        dialed.push(t);
+        return netConnect(1, "127.0.0.1");
+      },
+    });
+    const pending = raw(proxy.port, connectLine("x.example.com:443"));
+    await askedP;
+    const closing = proxy.close();
+    release([PUBLIC]);
+    await pending;
+    await closing;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(dialed).toEqual([]);
+  });
+});
+
 describe("startHookProxy · lifecycle", () => {
   it("listens on loopback on a random port and stops accepting after close()", async () => {
     const proxy = await startHookProxy({ allow: ["example.org"], lookup: async () => [PUBLIC] });

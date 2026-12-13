@@ -161,6 +161,37 @@ describe("hooks with a network setting (real sandbox-exec, fake lookup/connect)"
   });
 });
 
+describe("hook timeout and output cap (real sandbox-exec)", () => {
+  it.runIf(hasSandbox)(
+    "a hook with a background child returns near the time limit and the proxy is closed",
+    async () => {
+      const t0 = Date.now();
+      const r = await runHookNet("echo $HTTPS_PROXY; sleep 15 & sleep 25", root(), "a.ts", "darwin", {
+        allow: ["example.com"],
+        timeoutMs: 1500,
+      });
+      expect(Date.now() - t0).toBeLessThan(5000);
+      expect(r.ok).toBe(false);
+      const port = Number(r.output.split("\n")[0].split(":").pop());
+      const outcome = await new Promise<string>((resolve) => {
+        const s = netConnect(port, "127.0.0.1");
+        s.on("error", () => resolve("refused"));
+        s.on("connect", () => {
+          s.destroy();
+          resolve("open");
+        });
+      });
+      expect(outcome).toBe("refused");
+    },
+  );
+  it.runIf(hasSandbox)("exceeding the output cap kills the process group too", async () => {
+    const t0 = Date.now();
+    const r = await runHookNet("yes", root(), "a.ts", "darwin", { allow: ["example.com"], maxBytes: 50_000 });
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(r.ok).toBe(false);
+  });
+});
+
 describe("Linux", () => {
   it("does not apply the network setting: one note, no proxy variables, hook runs as before", async () => {
     const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

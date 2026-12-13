@@ -79,6 +79,7 @@ export async function startHookProxy(deps: HookProxyDeps): Promise<HookProxy> {
   const lookup = deps.lookup ?? defaultLookup;
   const connect = deps.connect ?? defaultConnect;
   const sockets = new Set<Duplex>();
+  let closed = false;
   const track = <T extends Duplex>(s: T): T => {
     sockets.add(s);
     s.on("close", () => sockets.delete(s));
@@ -93,6 +94,7 @@ export async function startHookProxy(deps: HookProxyDeps): Promise<HookProxy> {
       .toLowerCase()
       .replace(/\.$/, "");
     if (isIP(host)) throw new Refused(403, "IP addresses are not allowed");
+    if (!validName(host)) throw new Refused(403, "not a plain DNS name");
     if (!PORTS.has(port)) throw new Refused(403, `port ${port} is not allowed`);
     if (!allow.some((p) => hostMatches(host, p)))
       throw new Refused(403, `${host} is not on the hook network allow list`);
@@ -104,6 +106,7 @@ export async function startHookProxy(deps: HookProxyDeps): Promise<HookProxy> {
     }
     if (!addresses.length) throw new Refused(502, `could not resolve ${host}`);
     if (addresses.some(isPrivateAddress)) throw new Refused(403, `${host} resolves to a private address`);
+    if (closed) throw new Refused(503, "proxy is closed");
     return addresses[0];
   }
 
@@ -129,7 +132,10 @@ export async function startHookProxy(deps: HookProxyDeps): Promise<HookProxy> {
       if (url.username || url.password) throw new Refused(403, "URLs with credentials are not forwarded");
       const port = url.port ? Number(url.port) : 80;
       const address = await check(url.hostname, port);
-      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
+      const headers = {
+        ...Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== "host")),
+        host: url.host,
+      };
       const upstream = httpRequest(
         {
           method: req.method,
@@ -160,7 +166,7 @@ export async function startHookProxy(deps: HookProxyDeps): Promise<HookProxy> {
     };
     void (async () => {
       try {
-        const m = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(req.url ?? "");
+        const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):([1-9]\d{0,4})$/.exec(req.url ?? "");
         if (!m) throw new Refused(403, "bad CONNECT target");
         const address = await check(m[1], Number(m[2]));
         const upstream = track(connect({ host: address, port: Number(m[2]) }));
@@ -193,6 +199,7 @@ export async function startHookProxy(deps: HookProxyDeps): Promise<HookProxy> {
     port,
     close: () =>
       new Promise<void>((resolve) => {
+        closed = true;
         server.close(() => resolve());
         for (const s of sockets) s.destroy();
       }),

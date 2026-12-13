@@ -219,7 +219,7 @@ export function runHook(command: string, root: string, file: string, platform: N
  * port of an in-process allowlisting proxy and nothing else. Elsewhere, or with an empty list,
  * the hook runs exactly as before, without network.
  */
-export async function runHookNet(command: string, root: string, file: string, platform: NodeJS.Platform, net: Omit<HookProxyDeps, "allow"> & { allow: string[] }, has?: (bin: string) => boolean): Promise<{ ok: boolean; output: string }> {
+export async function runHookNet(command: string, root: string, file: string, platform: NodeJS.Platform, net: Omit<HookProxyDeps, "allow"> & { allow: string[]; timeoutMs?: number; maxBytes?: number }, has?: (bin: string) => boolean): Promise<{ ok: boolean; output: string }> {
   if (!net.allow.length) return runHook(command, root, file, platform, has);
   if (platform !== "darwin") {
     noteOnce("hook-network-linux", "network for hooks is supported on macOS only; this hook runs without network");
@@ -234,13 +234,21 @@ export async function runHookNet(command: string, root: string, file: string, pl
     const url = `http://127.0.0.1:${proxy.port}`;
     const env = { ...scrubbedEnv(process.env, home), BRAAVO_FILE: file, HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url };
     return await new Promise(resolve => {
-      const child = spawn(argv[0], argv.slice(1), { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
-      let out = "";
-      const take = (d: Buffer) => { out = (out + d.toString()).slice(-1_000_000); };
+      // Own process group, so a timeout or the output cap stops the whole tree (not only sh) and frees the pipes.
+      const limit = net.maxBytes ?? 1_000_000;
+      const child = spawn(argv[0], argv.slice(1), { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+      let out = ""; let total = 0; let done = false;
+      const finish = (ok: boolean, extra = "") => {
+        if (done) return; done = true; clearTimeout(timer);
+        try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+        child.stdout.destroy(); child.stderr.destroy();
+        resolve({ ok, output: `${out.trim().slice(-4000)}${extra}`.trim() });
+      };
+      const take = (d: Buffer) => { total += d.length; out = (out + d.toString()).slice(-limit); if (total > limit) finish(false, "\n(hook output too large; stopped)"); };
       child.stdout.on("data", take); child.stderr.on("data", take);
-      const timer = setTimeout(() => child.kill("SIGKILL"), 120_000);
-      child.on("error", e => { clearTimeout(timer); resolve({ ok: false, output: e.message.slice(0, 200) }); });
-      child.on("close", code => { clearTimeout(timer); resolve({ ok: code === 0, output: out.trim().slice(-4000) }); });
+      const timer = setTimeout(() => finish(false, "\n(hook timed out)"), net.timeoutMs ?? 120_000);
+      child.on("error", e => finish(false, e.message.slice(0, 200)));
+      child.on("close", code => finish(code === 0));
     });
   } finally { await proxy.close(); }
 }
