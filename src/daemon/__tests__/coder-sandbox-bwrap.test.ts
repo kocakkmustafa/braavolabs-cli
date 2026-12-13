@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -85,6 +85,15 @@ describe.runIf(usable)("coder sandbox under real bwrap (linux)", () => {
     writeFileSync(join(home, "plain.txt"), "visible\n");
     const r = run(root, home, `cat "${home}/plain.txt"; cat "${home}/.ssh/secret" "${home}/.aws/secret"; ls "${home}/.ssh" "${home}/.aws"`);
     expect(r.stdout).toContain("visible");
+    expect(`${r.stdout}${r.stderr}`).not.toContain("TOPSECRET");
+  });
+
+  it("hides a linked secret folder and its real target", () => {
+    const root = mkRoot(); const home = mkHome();
+    mkdirSync(join(home, "dotfiles", "aws"), { recursive: true });
+    writeFileSync(join(home, "dotfiles", "aws", "credentials"), "TOPSECRET-linked\n");
+    symlinkSync(join(home, "dotfiles", "aws"), join(home, ".aws"));
+    const r = run(root, home, `cat "${home}/.aws/credentials" "${home}/dotfiles/aws/credentials"; ls "${home}/.aws" "${home}/dotfiles/aws"`);
     expect(`${r.stdout}${r.stderr}`).not.toContain("TOPSECRET");
   });
 
