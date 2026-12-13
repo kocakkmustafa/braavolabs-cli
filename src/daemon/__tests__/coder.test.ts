@@ -197,7 +197,7 @@ describe("hooks (FK-5)", () => {
 
 describe("sandboxed shell (FK-15)", () => {
   it("builds a sandbox per OS and refuses to run without one", () => {
-    const root = project(); const home = tmp();
+    const root = project(); const home = realpathSync(tmp());
     mkdirSync(join(home, ".ssh")); writeFileSync(join(home, ".netrc"), "machine x");
     expect(sandboxArgv(root, "ls", "win32", home)).toBeNull();
     expect(sandboxArgv(root, "ls", "linux", home, () => false)).toBeNull();

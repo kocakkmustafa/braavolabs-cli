@@ -69,6 +69,16 @@ describe.runIf(usable)("coder sandbox under real bwrap (linux)", () => {
     expect(readFileSync(join(root, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
   });
 
+  it("cannot write inside .github", () => {
+    const root = mkRoot(); const home = mkHome();
+    mkdirSync(join(root, ".github"));
+    writeFileSync(join(root, ".github", "ci.yml"), "on: push\n");
+    const r = run(root, home, "echo x > .github/evil; echo y >> .github/ci.yml");
+    expect(r.status).not.toBe(0);
+    expect(existsSync(join(root, ".github", "evil"))).toBe(false);
+    expect(readFileSync(join(root, ".github", "ci.yml"), "utf8")).toBe("on: push\n");
+  });
+
   it("hides secret folders in HOME while other HOME files stay readable", () => {
     const root = mkRoot(); const home = mkHome();
     for (const d of [".ssh", ".aws"]) { mkdirSync(join(home, d)); writeFileSync(join(home, d, "secret"), `TOPSECRET-${d}\n`); }
