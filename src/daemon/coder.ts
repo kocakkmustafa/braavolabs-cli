@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { ChatMessage, ChatToolCall, ChatToolDef } from "../core/providers";
 import type { PreparedCall } from "./provider";
@@ -89,7 +89,7 @@ export function insideRoot(root: string, p: unknown): string {
   const realRoot = realpathSync(root);
   const abs = resolve(realRoot, p);
   const rel = relative(realRoot, abs);
-  if (rel.startsWith("..") || rel === ".." || resolve(realRoot, rel) !== abs) throw new Error(`path is outside the project: ${p}`);
+  if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) || resolve(realRoot, rel) !== abs) throw new Error(`path is outside the project: ${p}`);
   if (rel.split(sep).includes(".git")) throw new Error("the .git directory is off limits");
   // The nearest existing ancestor must still be inside root once symlinks are resolved.
   let probe = abs;
@@ -193,7 +193,7 @@ export function loadHooks(files: string[]): Hooks {
   return hooks;
 }
 
-function runHook(command: string, root: string, file: string, platform: NodeJS.Platform, has?: (bin: string) => boolean): { ok: boolean; output: string } {
+export function runHook(command: string, root: string, file: string, platform: NodeJS.Platform, has?: (bin: string) => boolean): { ok: boolean; output: string } {
   // Same sandbox and scrubbed environment as run_command. Without an OS sandbox a hook never runs.
   const home = homedir();
   const argv = sandboxArgv(root, command, platform, home, has);
@@ -207,7 +207,12 @@ function runHook(command: string, root: string, file: string, platform: NodeJS.P
 // ─── FK-15: sandboxed shell ─────────────────────────────────────────────
 
 /** Folders and files under HOME that hold credentials; a sandboxed command can't read them. */
-const SECRET_PATHS = [".braavo", ".ssh", ".aws", ".gnupg", ".config/gh", ".docker", ".kube", ".netrc", ".npmrc", ".git-credentials", "Library/Keychains"];
+export const SECRET_PATHS = [".braavo", ".ssh", ".aws", ".gnupg", ".config/gh", ".docker", ".kube", ".netrc", ".npmrc", ".git-credentials", "Library/Keychains",
+  ".claude", ".codex", ".config/gcloud", ".azure", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".vault-token", ".terraform.d/credentials.tfrc.json",
+  ".bash_history", ".zsh_history", ".python_history", ".node_repl_history"];
+
+/** Mach services the basic tools (sh, node, git, pnpm) need. No keychain, securityd or identity services. */
+const MACH_SERVICES = ["com.apple.system.logger", "com.apple.logd", "com.apple.system.notification_center", "com.apple.system.opendirectoryd.libinfo", "com.apple.cfprefsd.daemon", "com.apple.cfprefsd.agent", "com.apple.diagnosticd", "com.apple.coreservices.quarantine-resolver", "com.apple.FSEvents", "com.apple.fseventsd", "com.apple.system.opendirectoryd.membership", "com.apple.bsd.dirhelper", "com.apple.lsd.mapdb", "com.apple.CoreServices.coreservicesd"];
 
 /**
  * macOS Seatbelt profile, deny-by-default. Parameters: ROOT (real path of the project) and HOME.
@@ -225,7 +230,7 @@ export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS): 
     "(allow file-map-executable)",
     "(allow process-info-pidinfo process-info-pidfdinfo process-info-rusage process-info-codesignature)",
     "(allow ipc-posix-shm-read-data ipc-posix-shm-read-metadata)",
-    "(allow mach-lookup)",
+    `(allow mach-lookup ${MACH_SERVICES.map(n => `(global-name "${n}")`).join(" ")})`,
     "(allow file-read-metadata)",
     '(allow file-read* (literal "/") (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library") (subpath "/Applications") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/db") (subpath "/private/var/select") (subpath "/dev") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath (param "ROOT")) (subpath (param "HOME")))',
     `(deny file-read* ${secretPaths.map(p => `(subpath (string-append (param "HOME") "/${p}"))`).join(" ")})`,
@@ -237,14 +242,15 @@ export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS): 
 const onPath = (bin: string) => (process.env.PATH ?? "").split(":").some(d => d && existsSync(join(d, bin)));
 
 /** The argv that runs `command` sandboxed in root, or null when this OS has no sandbox we trust. */
-export function sandboxArgv(root: string, command: string, platform: NodeJS.Platform, home: string, has: (bin: string) => boolean = onPath): string[] | null {
+export function sandboxArgv(root: string, command: string, platform: NodeJS.Platform, homeIn: string, has: (bin: string) => boolean = onPath): string[] | null {
+  const home = safeRealpath(homeIn); // a symlinked HOME must not slip past Seatbelt subpath rules
   if (platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) return ["/usr/bin/sandbox-exec", "-D", `ROOT=${safeRealpath(root)}`, "-D", `HOME=${home}`, "-p", seatbeltProfile(), "/bin/sh", "-c", command];
   if (platform === "linux" && has("bwrap")) {
     const masks = SECRET_PATHS.map(p => join(home, p)).filter(p => existsSync(p))
       .flatMap(p => (statSync(p).isDirectory() ? ["--tmpfs", p] : ["--ro-bind", "/dev/null", p]));
-    const git = join(root, ".git");
+    const ro = [".git", ".github"].map(d => join(root, d)).filter(p => existsSync(p)).flatMap(p => ["--ro-bind", p, p]);
     return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", root, root,
-      ...(existsSync(git) ? ["--ro-bind", git, git] : []), ...masks, "--unshare-all", "--die-with-parent", "--chdir", root, "/bin/sh", "-c", command];
+      ...ro, ...masks, "--unshare-all", "--die-with-parent", "--new-session", "--chdir", root, "/bin/sh", "-c", command];
   }
   return null;
 }
