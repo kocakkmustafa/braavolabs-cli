@@ -111,39 +111,84 @@ describe("coding agent loop", () => {
   });
 });
 
-describe("web_fetch (FK-8)", () => {
-  const resolvePublic = async () => ["93.184.216.34"];
+describe("web_fetch (FK-8, pinned connections YENI-51)", () => {
+  const PUBLIC = "93.184.216.34";
+  const PAGE = "<html><body><h1>API</h1><p>Use fetch()</p><script>x</script></body></html>";
+  const ok = (body = PAGE) => ({ status: 200, headers: { "content-type": "text/html" }, body });
+  const moved = (location: string) => ({ status: 302, headers: { location }, body: "" });
+  type Req = { url: string; address: string };
 
-  it("checks the allowlist, refuses addresses, localhost and private resolution", async () => {
-    const { checkWebUrl } = await import("../coder");
-    await expect(checkWebUrl("https://docs.example.com/a", ["example.com"], resolvePublic)).resolves.toBeInstanceOf(URL);
-    await expect(checkWebUrl("https://evil.com/", ["example.com"], resolvePublic)).rejects.toThrow(/not in the allowed domains/);
-    await expect(checkWebUrl("https://notexample.com/", ["example.com"], resolvePublic)).rejects.toThrow(/not in the allowed/);
-    await expect(checkWebUrl("http://127.0.0.1/", ["127.0.0.1"], resolvePublic)).rejects.toThrow(/addresses and localhost/);
-    await expect(checkWebUrl("https://user:pw@example.com/", ["example.com"], resolvePublic)).rejects.toThrow(/plain http/);
-    await expect(checkWebUrl("https://intranet.example.com/", ["example.com"], async () => ["10.0.0.5"])).rejects.toThrow(/private address/);
-    await expect(checkWebUrl("https://v6.example.com/", ["example.com"], async () => ["::ffff:192.168.1.2"])).rejects.toThrow(/private address/);
-  });
-
-  it("is offered only with an allowlist, wraps text as untrusted and re-checks redirects", async () => {
-    const root = project(); const cp = tmp();
-    const fetchImpl = async (url: any) => String(url).includes("/moved")
-      ? new Response("", { status: 302, headers: { location: "https://evil.com/x" } })
-      : new Response("<html><body><h1>API</h1><p>Use fetch()</p><script>x</script></body></html>", { status: 200, headers: { "content-type": "text/html" } });
+  /** Run the coder with scripted web_fetch calls; returns each tool result and every request the transport saw. */
+  async function fetchAll(urls: string[], opts: { allow?: string[]; lookup: (host: string) => Promise<string[]>; answer: (url: string) => { status: number; headers: Record<string, string>; body: string } }) {
+    const seen: Req[] = [];
+    const browse = {
+      lookup: opts.lookup,
+      transport: async ({ url, address }: { url: URL; address: string }) => { seen.push({ url: url.toString(), address }); return opts.answer(url.toString()); },
+    };
     const { call, sent } = scripted([
-      [tool("1", "web_fetch", { url: "https://docs.example.com/api" }), tool("2", "web_fetch", { url: "https://docs.example.com/moved" }), { type: "done", stopReason: "tool_use" }],
+      [...urls.map((url, i) => tool(String(i), "web_fetch", { url })), { type: "done", stopReason: "tool_use" }],
       [{ type: "text", text: "done" }, { type: "done", stopReason: "end_turn" }],
     ]);
-    await runCoder({ root, task: "t", call, checkpointDir: cp, sessionId: "w", web: { allow: ["example.com"], fetchImpl: fetchImpl as never, resolve: resolvePublic } });
-    expect(sent[0].tools.map((t: any) => t.name)).toContain("web_fetch");
-    const results = sent[1].messages.filter((m: any) => m.role === "tool").map((m: any) => m.content);
+    await runCoder({ root: project(), task: "t", call, checkpointDir: tmp(), sessionId: "w", web: { allow: opts.allow ?? ["example.com"], browse: browse as never } });
+    return { seen, results: sent[1].messages.filter((m: any) => m.role === "tool").map((m: any) => m.content as string) };
+  }
+  const publicDns = async () => [PUBLIC];
+
+  it("is offered only with an allowlist and wraps text as untrusted", async () => {
+    const { results, seen } = await fetchAll(["https://docs.example.com/api", "https://evil.com/", "http://127.0.0.1/", "http://localhost/"], { lookup: publicDns, answer: () => ok() });
     expect(results[0]).toMatch(/^<untrusted source="https:\/\/docs\.example\.com\/api">/);
     expect(results[0]).toContain("Use fetch()");
-    expect(results[1]).toMatch(/evil\.com is not in the allowed domains/);
+    expect(results[0]).not.toContain("<script");
+    expect(results[1]).toMatch(/allow list/);
+    expect(results[2]).toMatch(/error/);
+    expect(results[3]).toMatch(/error/);
+    expect(seen.map(r => r.url)).toEqual(["https://docs.example.com/api"]);
 
     const off = scripted([[{ type: "text", text: "x" }, { type: "done", stopReason: "end_turn" }]]);
-    await runCoder({ root, task: "t", call: off.call, checkpointDir: cp, sessionId: "w2" });
+    await runCoder({ root: project(), task: "t", call: off.call, checkpointDir: tmp(), sessionId: "w2" });
     expect(off.sent[0].tools.map((t: any) => t.name)).not.toContain("web_fetch");
+  });
+
+  it("connects only to the address that was checked (DNS rebinding)", async () => {
+    let lookups = 0;
+    const { seen, results } = await fetchAll(["https://docs.example.com/a"], { lookup: async () => (lookups++ === 0 ? [PUBLIC] : ["127.0.0.1"]), answer: () => ok() });
+    expect(seen).toEqual([{ url: "https://docs.example.com/a", address: PUBLIC }]);
+    expect(results[0]).toContain("Use fetch()");
+  });
+
+  it("re-checks every redirect hop: private name, name off the allowlist, address literal", async () => {
+    const lookup = async (host: string) => (host === "intranet.example.com" ? ["10.0.0.5"] : [PUBLIC]);
+    const targets: Record<string, string> = { "/a": "https://intranet.example.com/x", "/b": "https://evil.com/x", "/c": "http://93.184.216.34/x", "/d": "http://127.0.0.1/x" };
+    const { seen, results } = await fetchAll(Object.keys(targets).map(p => `https://docs.example.com${p}`), {
+      lookup, answer: url => moved(targets[new URL(url).pathname]),
+    });
+    expect(results[0]).toMatch(/private address/);
+    expect(results[1]).toMatch(/allow list/);
+    expect(results[2]).toMatch(/error/);
+    expect(results[3]).toMatch(/error/);
+    expect(seen.map(r => r.url).every(u => u.startsWith("https://docs.example.com/"))).toBe(true);
+    expect(seen).toHaveLength(4);
+  });
+
+  it("refuses a name when any one of its answers is private", async () => {
+    const { seen, results } = await fetchAll(["https://docs.example.com/a"], { lookup: async () => [PUBLIC, "192.168.1.2"], answer: () => ok() });
+    expect(results[0]).toMatch(/private address/);
+    expect(seen).toEqual([]);
+  });
+
+  it("refuses an IPv4-mapped IPv6 private answer", async () => {
+    const { seen, results } = await fetchAll(["https://v6.example.com/"], { lookup: async () => ["::ffff:192.168.1.2"], answer: () => ok() });
+    expect(results[0]).toMatch(/private address/);
+    expect(seen).toEqual([]);
+  });
+
+  it("follows a redirect to an allowed public name, pinned to that hop's checked address", async () => {
+    const { seen, results } = await fetchAll(["https://docs.example.com/old"], {
+      lookup: async host => (host === "docs.example.com" ? [PUBLIC] : ["93.184.216.35"]),
+      answer: url => (url.endsWith("/old") ? moved("https://api.example.com/new") : ok()),
+    });
+    expect(seen.map(r => r.address)).toEqual([PUBLIC, "93.184.216.35"]);
+    expect(results[0]).toMatch(/^<untrusted source="https:\/\/api\.example\.com\/new">/);
   });
 });
 
