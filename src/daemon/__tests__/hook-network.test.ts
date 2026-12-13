@@ -163,6 +163,22 @@ describe("hooks with a network setting (real sandbox-exec, fake lookup/connect)"
 
 describe("hook timeout and output cap (real sandbox-exec)", () => {
   it.runIf(hasSandbox)(
+    "a timeout kills the whole process group: a background child never writes later",
+    async () => {
+      const dir = root();
+      const marker = join(dir, "leaked.txt");
+      const r = await runHookNet(`(sleep 3; echo leaked > "${marker}") & sleep 25`, dir, "a.ts", "darwin", {
+        allow: ["example.com"],
+        timeoutMs: 1000,
+      });
+      expect(r.ok).toBe(false);
+      await new Promise((res) => setTimeout(res, 4500));
+      expect(existsSync(marker)).toBe(false);
+    },
+    15_000,
+  );
+
+  it.runIf(hasSandbox)(
     "a hook with a background child returns near the time limit and the proxy is closed",
     async () => {
       const t0 = Date.now();
