@@ -29,7 +29,12 @@ jobs:
       # BR-P0-005: roadmap §9's CLI gate is install → test → lint → build →
       # `--help`. lint (tsc --noEmit) and the built-binary smoke check were both
       # missing, so a type error or a bin that fails to start could pass CI.
-      - run: pnpm test
+      - run: pnpm run test:coverage
+      # BRA-069: coverage summary (measurement only, no threshold).
+      - name: Coverage summary
+        if: always()
+        run: |
+          node -e 'const f="coverage/coverage-summary.json";if(!require("fs").existsSync(f)){console.log("no coverage summary");process.exit(0)}const t=require("./"+f).total;const r=["lines","branches","functions"].map(k=>`| ${k} | ${t[k].pct}% |`).join("\n");require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY,`### Test coverage\n| metric | pct |\n|---|---|\n${r}\n`)'
       - run: pnpm run lint
       # BRA-016: istisnasız denetim; orta ve üstü advisory CI'yı kırar.
       - run: pnpm audit --audit-level moderate
