@@ -16,6 +16,9 @@ development history remains grouped by date.
   in `GET /v1/companies/:id/approvals` (new `summary` field). Needs no new phone app version.
 
 ### Security
+- `braavo code` sandbox (BRA-131): the macOS Seatbelt profile is deny-by-default; hooks run in the sandbox with an
+  allowlisted environment (no API keys or tokens) and without network; without an OS sandbox hooks never run and a Linux
+  coding run without bwrap refuses to start; protected paths (git, CI, package manifests) are never auto-applied by `--yes`.
 - A memory note you saved only counts as yours while its text is exactly what the daemon wrote for you (BRA-293).
   Text changed by anything else (an editor, an agent's own file tool, a write that raced yours) makes the note
   "unknown". Until the note is saved again, a CLI employee whose policy is `edits` asks for approval on every

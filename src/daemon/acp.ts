@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isProtectedIn } from "./protected-paths";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
 
 /**
@@ -85,7 +86,8 @@ export function policyDecision(policy: ApprovalPolicy, kind: string | undefined,
   const inside = paths.length > 0 && paths.every(p => insideFolder(workdir, p));
   if (READ_KINDS.has(k) && inside) return "allow";
   if (policy === "readonly") return "reject";
-  if (policy === "edits" && EDIT_KINDS.has(k) && inside) return "allow";
+  // Git internals, CI files and package manifests are never auto-allowed, even by "edits".
+  if (policy === "edits" && EDIT_KINDS.has(k) && inside && !paths.some(p => isProtectedIn(workdir, p) || isProtectedIn(realLocation(workdir), realLocation(resolve(workdir, p))))) return "allow";
   return "ask";
 }
 
