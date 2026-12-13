@@ -1,5 +1,5 @@
 import { t } from "../forge/locale";
-import { SECRET_PATTERNS } from "../forge/relay-protocol";
+import { SECRET_PATTERNS, stripZeroWidth } from "../forge/relay-protocol";
 import { renderApprovalSummary } from "./approval-summary";
 import type { ApprovalInfo } from "./workers";
 
@@ -34,9 +34,16 @@ export interface Hidden { hidden: boolean; n: number | null }
 const SAFE: Hidden = { hidden: true, n: null };
 
 /** `cut` = characters already cut off before this text was built; `upstreamCut` = a clip upstream may have cut more (count unknown). */
-export function hiddenOfText(text: string, cut = 0, upstreamCut = false, server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden {
+export function hiddenOfText(text: string, cut = 0, upstreamCut = false, server: readonly RegExp[] = SERVER_REDACT_MIRROR, rawInvisible = 0): Hidden {
   try {
-    let client = 0;
+    // BRA-350: the bridge removes invisible characters before it filters. What the user would see is not what was asked, so any
+    // removal counts as hidden (strictest side), and the text is counted the way the bridge sees it.
+    const stripped = stripZeroWidth(text);
+    // U+2068/U+2069 are not counted HERE: the Arabic locale wraps every argument in them (src/forge/locale.ts). Those that come from
+    // the request itself are counted by `rawInvisible` (see `invisibleCount`), which looks at the raw request text before any wrapping.
+    const invisible = text.replace(/[⁨⁩]/g, "").length - stripped.length;
+    text = stripped;
+    let client = invisible + rawInvisible;
     let filtered = text;
     for (const p of SECRET_PATTERNS) filtered = filtered.replace(p, m => { client += m.length; return "«redacted»"; });
     let serverN = 0;
@@ -49,12 +56,26 @@ export function hiddenOfText(text: string, cut = 0, upstreamCut = false, server:
   } catch { return SAFE; }
 }
 
+/** BRA-350: how many invisible characters (every Default_Ignorable one, U+2068/2069 included) the raw request texts hold. */
+export function invisibleCount(...raw: string[]): number {
+  let n = 0;
+  for (const s of raw) n += s.length - stripZeroWidth(s).length;
+  return n;
+}
+
+/** BRA-350: the hidden verdict of a line sent after a decision ("Approved (..): <title>"); the title is the raw request title. */
+export function hiddenOfTitleLine(line: string, title: string): Hidden {
+  try { return hiddenOfText(line, 0, title.length >= TITLE_CLIP, SERVER_REDACT_MIRROR, invisibleCount(title)); } catch { return SAFE; }
+}
+
 /** What `approval-ref` is: `ap_` + the first 8 characters of the id (see relay-approval.ts). */
 export function approvalRef(id: string): string { return id.slice(0, 11); }
 
 export interface PhoneText {
   /** The "title · paths" part after the 600-character cut, the characters that cut removed, and whether an upstream clip may have cut more. */
   what: string; cut: number; upstreamCut: boolean;
+  /** BRA-350: invisible characters in the raw request text (title, paths, agent name, report), counted before the locale adds anything. */
+  invisible: number;
   /** The two lines the phone could be shown, before any marker: the "approve on your computer" audit line and the request card text. */
   audit: string; dialog: string;
 }
@@ -70,6 +91,7 @@ export function phoneText(info: ApprovalInfo): PhoneText {
   const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
   return {
     what, cut: full.length - what.length, upstreamCut,
+    invisible: invisibleCount(full, String(info.agentName), extra),
     audit: t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)) + extra,
     dialog: t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes) + extra,
   };
@@ -77,7 +99,7 @@ export function phoneText(info: ApprovalInfo): PhoneText {
 
 /** The request's hidden verdict (card text form), from the raw request. Throws never: an unreadable request is hidden. */
 export function hiddenOf(info: ApprovalInfo, server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden {
-  try { const p = phoneText(info); return hiddenOfText(p.dialog, p.cut, p.upstreamCut, server); } catch { return SAFE; }
+  try { const p = phoneText(info); return hiddenOfText(p.dialog, p.cut, p.upstreamCut, server, p.invisible); } catch { return SAFE; }
 }
 
 /** The line the phone reads at the end of a hidden request. No number when it could not be counted. */

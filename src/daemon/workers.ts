@@ -64,7 +64,8 @@ export class ApprovalCenter {
     const info = this.pending.get(id);
     this.pending.delete(id);
     if (!info) return;
-    this.store.activity({ companyId: info.companyId, actor: info.agentId, verb: "approval-decided", objectType: "approval", objectId: id, summary: `${info.agentName}: ${info.tool} · ${info.title} → ${status} (${by})`.slice(0, 200) });
+    // BRA-350: an unreadable request (a title that cannot be read) must never stop the decision from reaching its waiter and the observers.
+    try { this.store.activity({ companyId: info.companyId, actor: info.agentId, verb: "approval-decided", objectType: "approval", objectId: id, summary: `${info.agentName}: ${info.tool} · ${info.title} → ${status} (${by})`.slice(0, 200) }); } catch { /* only the activity line is lost */ }
     for (const ob of this.observers) { try { ob.onSettled?.(info, status, by); } catch { /* an observer must not change a decision */ } }
   }
 
