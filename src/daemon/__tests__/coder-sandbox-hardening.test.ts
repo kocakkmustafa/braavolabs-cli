@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
-import { SECRET_PATHS, insideRoot, runCoder, runHook, sandboxArgv, seatbeltProfile } from "../coder";
+import { execFile, spawnSync } from "node:child_process";
+import dgram from "node:dgram";
+import net from "node:net";
+import { MACH_SERVICES, SECRET_PATHS, insideRoot, runCoder, runHook, sandboxArgv, seatbeltProfile } from "../coder";
 import { isProtectedIn, isProtectedPath } from "../protected-paths";
 import type { StreamEvent } from "../../core/providers";
 
@@ -81,6 +83,14 @@ describe("item 4: mach-lookup", () => {
     const mach = profile.split("\n").filter(l => l.includes("mach-lookup")).join("\n");
     for (const bad of ["SecurityServer", "securityd", "secd", "keychain", "com.apple.security", "trustd.agent", "accountsd", "CloudKeychain", "ocspd"]) expect(mach.toLowerCase(), bad).not.toContain(bad.toLowerCase());
   });
+  it("MACH_SERVICES is exactly the reviewed allowlist (adding a service is a deliberate test change)", () => {
+    expect([...MACH_SERVICES]).toEqual([
+      "com.apple.system.logger", "com.apple.logd", "com.apple.system.notification_center", "com.apple.system.opendirectoryd.libinfo",
+      "com.apple.cfprefsd.daemon", "com.apple.cfprefsd.agent", "com.apple.diagnosticd", "com.apple.coreservices.quarantine-resolver",
+      "com.apple.FSEvents", "com.apple.fseventsd", "com.apple.system.opendirectoryd.membership", "com.apple.bsd.dirhelper",
+      "com.apple.lsd.mapdb", "com.apple.CoreServices.coreservicesd",
+    ]);
+  });
   it.runIf(hasSandbox)("basic tools still run (real sandbox-exec)", () => {
     const root = tmp(); const home = tmp();
     const script = `"${process.execPath}" -e 'console.log("node-ok")'; git --version; sh -c 'echo sh-ok'`;
@@ -89,6 +99,39 @@ describe("item 4: mach-lookup", () => {
     expect(r.stdout).toContain("node-ok");
     expect(r.stdout).toMatch(/git version/);
     expect(r.stdout).toContain("sh-ok");
+  });
+});
+
+describe("YENI-55: hook proxy rule is IPv4 TCP only", () => {
+  it("profile uses tcp4, not a bare remote ip", () => {
+    const p = seatbeltProfile(undefined, 4321);
+    expect(p).toContain('(remote tcp4 "localhost:4321")');
+    expect(p).not.toContain("(remote ip");
+  });
+  it.runIf(hasSandbox)("real sandbox-exec: 127.0.0.1 TCP reaches the proxy port; ::1 TCP and UDP do not", async () => {
+    const listen4 = await new Promise<net.Server>((res, rej) => { const s = net.createServer(c => c.destroy()); s.once("error", rej); s.listen(0, "127.0.0.1", () => res(s)); });
+    const port = (listen4.address() as net.AddressInfo).port;
+    const listen6 = await new Promise<net.Server | null>(res => { const s = net.createServer(c => c.destroy()); s.once("error", () => res(null)); s.listen(port, "::1", () => res(s)); });
+    const got: string[] = [];
+    const udp = (type: "udp4" | "udp6", addr: string) => new Promise<dgram.Socket | null>(res => {
+      const s = dgram.createSocket(type); s.on("message", () => got.push(type)); s.once("error", () => res(null)); s.bind(port, addr, () => res(s));
+    });
+    const u4 = await udp("udp4", "127.0.0.1"); const u6 = await udp("udp6", "::1");
+    const root = tmp(); const home = tmp();
+    const probe = `const net=require("net"),dgram=require("dgram");const [k,port]=process.argv.slice(1);const p=+port;
+      if(k==="tcp4"||k==="tcp6"){const s=net.connect({host:k==="tcp4"?"127.0.0.1":"::1",port:p});s.on("connect",()=>{console.log("open");process.exit(0)});s.on("error",()=>{console.log("blocked");process.exit(0)});setTimeout(()=>{console.log("blocked");process.exit(0)},1500)}
+      else{const s=dgram.createSocket(k);s.send("x",p,k==="udp4"?"127.0.0.1":"::1",()=>setTimeout(()=>process.exit(0),300));s.on("error",()=>process.exit(0))}`;
+    const run = (kind: string) => {
+      const argv = sandboxArgv(root, `"${process.execPath}" -e '${probe.replace(/'/g, "'\\''")}' ${kind} ${port}`, "darwin", home, undefined, port)!;
+      return new Promise<string>(res => execFile(argv[0], argv.slice(1), { cwd: root, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } }, (_e, out) => res(String(out).trim())));
+    };
+    try {
+      expect(await run("tcp4")).toBe("open");
+      if (listen6) expect(await run("tcp6")).toBe("blocked");
+      await run("udp4"); await run("udp6");
+      await new Promise(r => setTimeout(r, 300));
+      expect(got).toEqual([]);
+    } finally { listen4.close(); listen6?.close(); u4?.close(); u6?.close(); }
   });
 });
 

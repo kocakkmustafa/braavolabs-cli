@@ -6,11 +6,12 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
  * can run code later on a machine we do not control (a workflow, an install script), so a
  * human always sees it first.
  */
-const PROTECTED_DIRS = [".git", ".github", ".circleci", ".buildkite", ".husky", ".gitlab", ".vscode", ".devcontainer", ".braavo"];
+const PROTECTED_DIRS = [".git", ".github", ".circleci", ".buildkite", ".husky", ".gitlab", ".vscode", ".devcontainer", ".braavo", ".claude", ".cursor"];
 const PROTECTED_FILES = new Set([
   "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb", ".npmrc", ".yarnrc", ".yarnrc.yml",
   ".gitlab-ci.yml", ".gitlab-ci.yaml", ".travis.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml", "appveyor.yml", ".appveyor.yml", "Jenkinsfile", "cloudbuild.yaml", "cloudbuild.yml", "netlify.toml", "vercel.json",
   ".gitattributes", ".gitmodules", ".pnpmfile.cjs", ".envrc", ".pre-commit-config.yaml", ".pre-commit-config.yml",
+  ".mcp.json", // agent/tool config can launch processes
 ]);
 
 /** True when `rel` (relative to the project root, any case on case-insensitive disks) is protected. */

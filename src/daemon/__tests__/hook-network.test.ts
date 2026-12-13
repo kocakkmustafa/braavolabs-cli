@@ -39,7 +39,7 @@ describe("seatbelt profile and argv", () => {
   it("has no network rule by default and only a loopback rule for the proxy port", () => {
     expect(seatbeltProfile()).not.toContain("network");
     const p = seatbeltProfile(undefined, 4321);
-    expect(p).toContain('(allow network-outbound (remote ip "localhost:4321"))');
+    expect(p).toContain('(allow network-outbound (remote tcp4 "localhost:4321"))');
     expect(p.match(/network/g)?.length).toBe(1);
     expect(p).not.toContain("(allow network*");
   });
