@@ -816,9 +816,9 @@ async function main(): Promise<void> {
       const { SkillRegistry, SkillError } = await import("./daemon/skills");
       const registry = new SkillRegistry(`${CONFIG_DIR}/skills`, `${CONFIG_DIR}/skills.json`);
       const action = positionals[0] ?? "list";
-      const skillsUsage = "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | search <words> | info <name> | install <name>[@version] [--yes] | update [<name>] [--yes] | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]";
       // Community skills: the registry on the platform; packages are signature-checked before anything is written.
       const market = await import("./daemon/skill-market");
+      const skillsUsage = market.skillsUsage();
       const skillsDir = `${CONFIG_DIR}/skills`;
       const pub = (path: string) => apiFetch(path, { cfg, auth: false });
       const freshRevocations = async () => {
@@ -868,6 +868,8 @@ async function main(): Promise<void> {
           emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${skill!.dir}`, skill!.description, ...(skill!.files.length ? [`files: ${skill!.files.join(", ")}`] : []), "", skill!.body].join("\n"));
           return;
         }
+        // Registry commands stop here, before any network request, while this build has no registry key.
+        market.gateSkillsAction(action);
         if (action === "search") {
           const { skills } = await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`) as { skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }> };
           emit(flags, skills, () => skills.length ? skills.map(s => `${`${s.name}@${s.latest}`.padEnd(32)} ${s.trust.padEnd(10)} ${s.description.replace(/\s+/g, " ").slice(0, 90)}`).join("\n") : t("No community skills found."));
