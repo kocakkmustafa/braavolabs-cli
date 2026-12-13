@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { CONFIG_DIR } from "./config";
 import { t } from "./locale";
 import { BrowseError, fetchChecked, type BrowseDeps, type BrowserPolicy } from "../daemon/browse";
-import { withRequestScope, waitWithAbort } from "./request-scope";
+import { withRequestScope } from "./request-scope";
 /**
  * braavo monitor — watch web pages (competitor pricing, changelogs, campaign
  * pages) and only involve a model when something actually changed.
