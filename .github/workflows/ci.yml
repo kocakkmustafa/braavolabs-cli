@@ -26,10 +26,18 @@ jobs:
         run: |
           (cd src/forge/__tests__/fixtures && sha256sum -c relay-contract.json.sha256)
           grep -qxF 'export const SURFACES = ["desktop", "cli"] as const;' src/forge/relay-protocol.ts
+      # YENI-52: run the coder sandbox under real bubblewrap. Ubuntu 24.04 blocks
+      # unprivileged user namespaces via AppArmor; relax that on this throwaway runner only.
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # BR-P0-005: roadmap §9's CLI gate is install → test → lint → build →
       # `--help`. lint (tsc --noEmit) and the built-binary smoke check were both
       # missing, so a type error or a bin that fails to start could pass CI.
       - run: pnpm run test:coverage
+        env:
+          BRAAVO_REQUIRE_BWRAP: "1"
       # BRA-069: coverage summary (measurement only, no threshold).
       - name: Coverage summary
         if: always()
