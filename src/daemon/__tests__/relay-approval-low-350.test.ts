@@ -5,13 +5,14 @@ import { DaemonStore } from "../store";
 import { ApprovalCenter } from "../workers";
 import { RelayApprovals, remoteClass, type ApprovalRelayBridge } from "../relay-approval";
 import { redact } from "../../forge/relay-protocol";
-import { t as tr } from "../../forge/locale";
+import { t as tr, setLocale } from "../../forge/locale";
+import { hiddenOf } from "../approval-hidden";
 import { approvalRows } from "../../forge/locale-approval";
 
 // BRA-350: the five low findings left by BRA-339 (phone approval lines).
 
 const closers: Array<() => void> = [];
-afterEach(() => { while (closers.length) closers.pop()!(); });
+afterEach(() => { while (closers.length) closers.pop()!(); setLocale("en"); });
 
 class FakeBridge implements ApprovalRelayBridge {
   requests: Array<{ actionId: string; kind: string; text: string }> = [];
@@ -43,7 +44,7 @@ function setup(timeoutMs = 400) {
 const UNSHOWN = "Approve on your computer: the request could not be shown";
 // One representative of each invisible class: soft hyphen, mongolian vowel separator, zero-width space/non-joiner/joiner, LRM, word joiner,
 // invisible operators, bidi isolate / override, byte order mark, variation selector, tag character.
-const INVISIBLE = ["­", "᠎", "​", "‌", "‍", "‎", "⁠", "⁡", "⁦", "‮", "﻿", "️", "\u{E0041}"];
+const INVISIBLE = ["⁨", "⁩", "­", "᠎", "​", "‌", "‍", "‎", "⁠", "⁡", "⁦", "‮", "﻿", "️", "\u{E0041}"];
 const MARK = /\[\d+ characters hidden; see it on your computer\]$/;
 const hex = (s: string) => "U+" + s.codePointAt(0)!.toString(16).toUpperCase();
 
@@ -145,6 +146,48 @@ describe("BRA-350 L3: invisible characters", () => {
       expect(await answer).toMatchObject({ decision: "reject" });
     });
   }
+  const FSI = "⁨", PDI = "⁩";
+  const FROM_THE_REQUEST = [
+    "Fetch a" + FSI + "b",
+    "Fetch x" + PDI + PDI + "y",
+    "Fetch https://good.test/" + FSI + "א /evil.example" + PDI + " ok", // an RTL letter reorders what is seen
+    "Fetch an unclosed" + FSI + " isolate",
+  ];
+  for (const title of FROM_THE_REQUEST) {
+    it(`isolate marks that come from the request are hidden (${JSON.stringify(title)}): no card, phone approve refused, reject works`, async () => {
+      for (const loc of ["en", "ar"] as const) {
+        setLocale(loc);
+        const t = setup();
+        const answer = t.ask({ id: "t", title, tool: "fetch", paths: [] });
+        const id = t.pendingId();
+        expect(t.bridge.requests, "no card").toHaveLength(0);
+        expect(t.bridge.audits[0]).toMatch(/\]$/);
+        expect(await t.relay.remote(id, "allow")).toBe("local-only");
+        expect(await t.relay.remote(id, "reject")).toBe("settled");
+        expect(await answer).toMatchObject({ decision: "reject" });
+      }
+    });
+  }
+  it("isolate marks in a path or in the agent's report of the change are hidden too", async () => {
+    const t = setup();
+    const answer = t.ask({ id: "t", title: "Fetch it", tool: "fetch", paths: [] });
+    const id = t.pendingId();
+    expect(t.bridge.requests).toHaveLength(1); // plain: a card
+    const info = { ...t.mirroredInfo(id) };
+    expect(hiddenOf(info).hidden).toBe(false);
+    await t.relay.remote(id, "reject"); await answer;
+    expect(hiddenOf({ ...info, paths: ["a" + FSI + "b"] }).hidden).toBe(true);
+    expect(hiddenOf({ ...info, agentName: "A" + PDI + "B" }).hidden).toBe(true);
+  });
+  it("the Arabic locale's own isolate marks do not make a plain request hidden: a card, approvable", async () => {
+    setLocale("ar");
+    const t = setup();
+    const answer = t.ask({ id: "t", title: "Fetch ab", tool: "fetch", paths: [] });
+    expect(t.bridge.requests).toHaveLength(1);
+    expect(t.bridge.requests[0].text).toContain(FSI); // the locale did wrap the arguments
+    expect(await t.relay.remote(t.pendingId(), "allow")).toBe("settled");
+    await answer;
+  });
   it("text without any invisible character is unchanged: still a card, approvable", async () => {
     const t = setup();
     const answer = t.ask({ id: "t", title: "Fetch ab", tool: "fetch", paths: [] });

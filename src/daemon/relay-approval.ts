@@ -86,7 +86,7 @@ export class RelayApprovals {
     // The verdict is computed from the raw request; an unreadable request counts as hidden.
     let text: PhoneText | null = null;
     let hid: Hidden = { hidden: true, n: null };
-    try { text = phoneText(info); hid = hiddenOfText(text.dialog, text.cut, text.upstreamCut); } catch { /* unreadable: hidden, nothing to show */ }
+    try { text = phoneText(info); hid = hiddenOfText(text.dialog, text.cut, text.upstreamCut, undefined, text.invisible); } catch { /* unreadable: hidden, nothing to show */ }
     const local = !klass.remote || hid.hidden;
     this.mirrored.set(info.id, { sessionId, info, local });
     if (!text) {
@@ -96,7 +96,7 @@ export class RelayApprovals {
     }
     if (local) {
       // No card with an Allow button that can only fail: the phone is told where to approve it (and, when it hides something, that it does).
-      let verdict = hiddenOfText(text.audit, text.cut, text.upstreamCut);
+      let verdict = hiddenOfText(text.audit, text.cut, text.upstreamCut, undefined, text.invisible);
       if (!verdict.hidden && hid.hidden) verdict = { hidden: true, n: null };
       this.audit(withMarker(text.audit, verdict));
       return;
