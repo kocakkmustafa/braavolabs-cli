@@ -269,7 +269,9 @@ const MACH_SERVICES = ["com.apple.system.logger", "com.apple.logd", "com.apple.s
  * (not .git or .github) and temp. Processes may run; there is no network rule, so none is allowed,
  * except (hooks with a user allowlist) outbound to the loopback proxy port.
  */
-export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS, proxyPort?: number): string {
+export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS, proxyPort?: number, realTargets = 0): string {
+  // Real targets of linked secret folders arrive as -D SECRET<n>=<path> parameters, never embedded in the profile text.
+  const targets = Array.from({ length: realTargets }, (_, i) => `(subpath (param "SECRET${i}"))`).join(" ");
   return [
     "(version 1)",
     "(deny default)",
@@ -283,8 +285,9 @@ export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS, p
     `(allow mach-lookup ${MACH_SERVICES.map(n => `(global-name "${n}")`).join(" ")})`,
     "(allow file-read-metadata)",
     '(allow file-read* (literal "/") (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library") (subpath "/Applications") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/db") (subpath "/private/var/select") (subpath "/dev") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath (param "ROOT")) (subpath (param "HOME")))',
-    `(deny file-read* ${secretPaths.map(p => `(subpath (string-append (param "HOME") "/${p}"))`).join(" ")})`,
+    `(deny file-read* ${secretPaths.map(p => `(subpath (string-append (param "HOME") "/${p}"))`).join(" ")} ${targets})`,
     '(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))',
+    ...(realTargets ? [`(deny file-write* ${targets})`] : []),
     '(deny file-write* (subpath (string-append (param "ROOT") "/.git")) (subpath (string-append (param "ROOT") "/.github")))',
     ...(proxyPort ? [`(allow network-outbound (remote ip "localhost:${Math.trunc(proxyPort)}"))`] : []),
   ].join("\n");
@@ -295,9 +298,14 @@ const onPath = (bin: string) => (process.env.PATH ?? "").split(":").some(d => d 
 /** The argv that runs `command` sandboxed in root, or null when this OS has no sandbox we trust. */
 export function sandboxArgv(root: string, command: string, platform: NodeJS.Platform, homeIn: string, has: (bin: string) => boolean = onPath, proxyPort?: number): string[] | null {
   const home = safeRealpath(homeIn); // a symlinked HOME must not slip past Seatbelt subpath rules
-  if (platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) return ["/usr/bin/sandbox-exec", "-D", `ROOT=${safeRealpath(root)}`, "-D", `HOME=${home}`, "-p", seatbeltProfile(undefined, proxyPort), "/bin/sh", "-c", command];
+  if (platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) {
+    const real = linkedSecretTargets(home);
+    return ["/usr/bin/sandbox-exec", "-D", `ROOT=${safeRealpath(root)}`, "-D", `HOME=${home}`, ...real.flatMap((p, i) => ["-D", `SECRET${i}=${p}`]),
+      "-p", seatbeltProfile(undefined, proxyPort, real.length), "/bin/sh", "-c", command];
+  }
   if (platform === "linux" && has("bwrap")) {
-    const masks = SECRET_PATHS.map(p => join(home, p)).filter(p => existsSync(p))
+    // Mask the real target (a link to it would otherwise leave the target visible or break the mount).
+    const masks = [...new Set(SECRET_PATHS.map(p => join(home, p)).filter(p => existsSync(p)).map(safeRealpath))]
       .flatMap(p => (statSync(p).isDirectory() ? ["--tmpfs", p] : ["--ro-bind", "/dev/null", p]));
     const ro = [".git", ".github"].map(d => join(root, d)).filter(p => existsSync(p)).flatMap(p => ["--ro-bind", p, p]);
     return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", root, root,
@@ -314,6 +322,18 @@ export function scrubbedEnv(parent: NodeJS.ProcessEnv, home: string): Record<str
   const env: Record<string, string> = { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" };
   for (const k of ENV_ALLOW) if (typeof parent[k] === "string") env[k] = parent[k]!;
   return { ...env, HOME: home, TERM: "dumb", TMPDIR: "/tmp" };
+}
+
+/** Real paths of secret entries whose location differs from the listed one (a link, or a linked parent folder). Broken links are skipped. */
+function linkedSecretTargets(home: string): string[] {
+  const out = new Set<string>();
+  for (const p of SECRET_PATHS) {
+    const listed = join(home, p);
+    let real: string;
+    try { real = realpathSync(listed); } catch { continue; }
+    if (real !== listed) out.add(real);
+  }
+  return [...out];
 }
 
 function safeRealpath(p: string): string { try { return realpathSync(p); } catch { return p; } }

@@ -134,3 +134,81 @@ describe("item 7: no sandbox, no run, no hook", () => {
     }
   });
 });
+
+describe("YENI-54: linked secret folders", () => {
+  const fakeHome = () => {
+    const home = tmp();
+    mkdirSync(join(home, "dotfiles", "aws"), { recursive: true });
+    writeFileSync(join(home, "dotfiles", "aws", "credentials"), "FAKE-LINKED-SECRET\n");
+    symlinkSync(join(home, "dotfiles", "aws"), join(home, ".aws"));
+    return home;
+  };
+  const cat = (home: string, path: string) => {
+    const root = tmp();
+    const argv = sandboxArgv(root, `cat "${path}"`, "darwin", home)!;
+    const r = spawnSync(argv[0], argv.slice(1), { cwd: root, encoding: "utf8", timeout: 20_000, env: { PATH: "/usr/bin:/bin", HOME: home } });
+    return { r, text: `${r.stdout}${r.stderr}` };
+  };
+
+  it.runIf(hasSandbox)("really denies a linked secret folder and its real target (real sandbox-exec)", () => {
+    const home = fakeHome();
+    for (const p of [join(home, ".aws", "credentials"), join(home, "dotfiles", "aws", "credentials")]) {
+      const { r, text } = cat(home, p);
+      expect(r.status, p).not.toBe(0);
+      expect(text).not.toContain("FAKE-LINKED-SECRET");
+    }
+  });
+
+  it.runIf(hasSandbox)("denies a secret folder reached through a linked parent (.config -> dotfiles/config)", () => {
+    const home = tmp();
+    mkdirSync(join(home, "dotfiles", "config", "gh"), { recursive: true });
+    writeFileSync(join(home, "dotfiles", "config", "gh", "hosts.yml"), "FAKE-LINKED-SECRET\n");
+    symlinkSync(join(home, "dotfiles", "config"), join(home, ".config"));
+    for (const p of [join(home, ".config", "gh", "hosts.yml"), join(home, "dotfiles", "config", "gh", "hosts.yml")]) {
+      const { r, text } = cat(home, p);
+      expect(r.status, p).not.toBe(0);
+      expect(text).not.toContain("FAKE-LINKED-SECRET");
+    }
+  });
+
+  it.runIf(hasSandbox)("macOS argv lists the real target; the profile never embeds the path text", () => {
+    const home = tmp();
+    const odd = join(home, 'dot"files\\x');
+    mkdirSync(join(odd, "aws"), { recursive: true });
+    symlinkSync(join(odd, "aws"), join(home, ".aws"));
+    const argv = sandboxArgv(tmp(), "true", "darwin", home)!;
+    expect(argv).toContain(`SECRET0=${join(odd, "aws")}`);
+    const profile = argv[argv.indexOf("-p") + 1];
+    expect(profile).not.toContain(odd);
+    expect(profile).toContain('(deny file-read*');
+    expect(profile).toContain('(deny file-write* (subpath (param "SECRET0"))');
+  });
+
+  it("seatbeltProfile without linked targets adds no write deny and no SECRET params", () => {
+    const p = seatbeltProfile();
+    expect(p).not.toContain("SECRET0");
+    expect(p).not.toContain("(deny file-write* (subpath (param");
+  });
+
+  it("macOS argv skips a broken link without error", () => {
+    if (!hasSandbox) return;
+    const home = tmp();
+    symlinkSync(join(home, "missing-target"), join(home, ".aws"));
+    const argv = sandboxArgv(tmp(), "true", "darwin", home)!;
+    expect(argv.some(a => a.startsWith("SECRET"))).toBe(false);
+  });
+
+  it("linux argv masks the real target of a linked secret folder", () => {
+    const home = fakeHome();
+    const argv = sandboxArgv(tmp(), "true", "linux", home, () => true)!;
+    const i = argv.findIndex((a, k) => a === "--tmpfs" && argv[k + 1] === join(home, "dotfiles", "aws"));
+    expect(i).toBeGreaterThan(-1);
+    expect(argv).not.toContain(join(home, ".aws"));
+  });
+
+  it("linux argv skips a broken link without error", () => {
+    const home = tmp();
+    symlinkSync(join(home, "missing-target"), join(home, ".aws"));
+    expect(() => sandboxArgv(tmp(), "true", "linux", home, () => true)).not.toThrow();
+  });
+});
