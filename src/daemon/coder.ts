@@ -3,10 +3,9 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { ChatMessage, ChatToolCall, ChatToolDef } from "../core/providers";
 import type { PreparedCall } from "./provider";
-import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { htmlToText, stripNoise } from "../forge/monitor";
-import { isPrivateAddress } from "./browse";
+import { BrowseError, fetchChecked, pinnedRequest, type BrowseDeps, type PinnedTransport } from "./browse";
 import { spawnSync } from "node:child_process";
 import { isProtectedPath } from "./protected-paths";
 /**
@@ -70,7 +69,7 @@ export interface CoderOptions {
   /** FK-9: a second model that reviews each diff; `approve` sees its verdict on the change. */
   reviewer?: Extract<PreparedCall, { ok: true }>;
   /** FK-8: domains web_fetch may read (host or any subdomain). Empty/omitted = no web tool. */
-  web?: { allow: string[]; fetchImpl?: typeof fetch; resolve?: (host: string) => Promise<string[]> };
+  web?: { allow: string[]; /** Test seam: fake transport and DNS lookup (see browse.ts). */ browse?: BrowseDeps };
   /** FK-15: sandboxed run_command; `approve` decides every command (omitted = refused). Omitted = no shell tool. */
   shell?: { approve?: (command: string) => Promise<boolean>; platform?: NodeJS.Platform; home?: string; timeoutMs?: number };
   /** Test seam: the platform and binary lookup used to decide whether an OS sandbox exists. */
@@ -298,37 +297,26 @@ export async function reviewChange(reviewer: Extract<PreparedCall, { ok: true }>
 
 const MAX_WEB_CHARS = 50_000;
 
-function privateAddress(ip: string): boolean {
-  return isPrivateAddress(ip);
-}
-
-/** Check one URL against the allowlist and refuse private destinations. */
-export async function checkWebUrl(raw: string, allow: string[], resolveHost: (host: string) => Promise<string[]>): Promise<URL> {
-  let url: URL;
-  try { url = new URL(raw); } catch { throw new Error("not a valid URL"); }
-  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) throw new Error("only plain http(s) URLs");
-  const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  if (isIP(host.replace(/^\[|\]$/g, "")) || host === "localhost") throw new Error("addresses and localhost are not allowed");
-  if (!allow.some(d => host === d || host.endsWith(`.${d}`))) throw new Error(`${host} is not in the allowed domains (${allow.join(", ")})`);
-  const ips = await resolveHost(host);
-  if (!ips.length || ips.some(privateAddress)) throw new Error(`${host} resolves to a private address`);
-  return url;
-}
-
+/**
+ * Read one allowlisted page through the agent browser's checked path (browse.ts): every hop
+ * (the first URL and each redirect) gets the URL policy and the DNS answer check, and the
+ * connection goes to the checked address, never to a fresh lookup. On top of the browser
+ * policy, address literals and localhost are refused, and only `web.allow` domains are read.
+ */
 async function webFetch(raw: string, web: NonNullable<CoderOptions["web"]>, signal?: AbortSignal): Promise<string> {
-  const resolveHost = web.resolve ?? (async (h: string) => (await lookup(h, { all: true })).map(r => r.address));
-  const f = web.fetchImpl ?? fetch;
-  let url = await checkWebUrl(raw, web.allow, resolveHost);
-  for (let hop = 0; hop < 4; hop++) {
-    const res = await f(url, { redirect: "manual", signal: signal ?? AbortSignal.timeout(20_000), headers: { "User-Agent": "braavo-code/0.1", Accept: "text/html,text/plain,application/json;q=0.9" } });
-    if (res.status >= 300 && res.status < 400 && res.headers.get("location")) { url = await checkWebUrl(new URL(res.headers.get("location")!, url).toString(), web.allow, resolveHost); continue; }
-    if (!res.ok) throw new Error(`fetch failed (${res.status})`);
-    const body = (await res.text()).slice(0, 2_000_000);
-    const text = /html/i.test(res.headers.get("content-type") ?? "") ? htmlToText(stripNoise(body)) : body;
-    const clean = text.replace(/<\/?untrusted[^>]*>/gi, "").slice(0, MAX_WEB_CHARS);
-    return `<untrusted source="${url.toString()}">\n${clean}\n</untrusted>`;
-  }
-  throw new Error("too many redirects");
+  if (!web.allow.length) throw new Error("web access is off for this run");
+  const base = web.browse?.transport ?? pinnedRequest;
+  const transport: PinnedTransport = req => {
+    const host = req.url.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+    if (isIP(host) || host === "localhost") throw new BrowseError(403, "addresses and localhost are not allowed");
+    return base(req);
+  };
+  const { url, type, body } = await fetchChecked(raw, { allow: web.allow, deny: [] }, {
+    ...web.browse, transport, signal: signal ?? AbortSignal.timeout(20_000), userAgent: "braavo-code/0.1", acceptHeader: "text/html,text/plain,application/json;q=0.9",
+  });
+  const text = /html/i.test(type) ? htmlToText(stripNoise(body)) : body;
+  const clean = text.replace(/<\/?untrusted[^>]*>/gi, "").slice(0, MAX_WEB_CHARS);
+  return `<untrusted source="${url}">\n${clean}\n</untrusted>`;
 }
 
 // ─── Tools ──────────────────────────────────────────────────────────────
