@@ -55,7 +55,7 @@ describe("hook environment and sandbox", () => {
     expect(Object.keys(env).join(" ")).not.toMatch(/TOKEN|KEY|SECRET|BRAAVO/);
   });
 
-  it("gives hooks no secret variables but keeps allowlisted ones", async () => {
+  it.runIf(hasSandbox)("gives hooks no secret variables but keeps allowlisted ones (inside the sandbox)", async () => {
     const root = tmp(); const cp = tmp();
     const saved = process.env.LANG;
     Object.assign(process.env, { GITHUB_TOKEN: "ghp-leak", MY_API_KEY: "key-leak", DB_SECRET: "sec-leak", BRAAVO_SESSION: "sess-leak", LANG: "en_US.UTF-8" });
@@ -79,6 +79,41 @@ describe("hook environment and sandbox", () => {
     await runCoder({ root, task: "t", call, hooks: { preWrite: [], postWrite: [`(echo x > "${outside}") 2>/dev/null && echo escaped || echo contained`] }, checkpointDir: cp, sessionId: "e2" });
     expect(toolResults(sent)[0]).toContain("contained");
     expect(existsSync(outside)).toBe(false);
+  });
+});
+
+describe("fail closed without an OS sandbox", () => {
+  const write = () => scripted([[tool("1", "write_file", { path: "a.ts", content: "export {};\n" }), { type: "done", stopReason: "tool_use" }], [{ type: "text", text: "ok" }, { type: "done", stopReason: "end_turn" }]]);
+
+  it("refuses to start a Linux coding run without bwrap: no model call, no write", async () => {
+    const root = tmp(); const cp = tmp();
+    const { call, sent } = write();
+    const result = await runCoder({ root, task: "t", call, checkpointDir: cp, sessionId: "f1", sandbox: { platform: "linux", has: () => false } });
+    expect(result.stopReason).toBe("sandbox_unavailable");
+    expect(result.text).toMatch(/install bubblewrap \(bwrap\)/i);
+    expect(sent).toHaveLength(0);
+    expect(result.changes).toEqual([]);
+    expect(existsSync(join(root, "a.ts"))).toBe(false);
+  });
+
+  it("refuses hooks where no sandbox exists (win32): hook never runs, nothing written", async () => {
+    const root = tmp(); const cp = tmp();
+    const side = join(root, "side-effect.txt");
+    const { call, sent } = write();
+    const result = await runCoder({ root, task: "t", call, hooks: { preWrite: [`echo x > "${side}"`], postWrite: [] }, checkpointDir: cp, sessionId: "f2", sandbox: { platform: "win32", has: () => false } });
+    expect(result.stopReason).toBe("sandbox_unavailable");
+    expect(result.text).toMatch(/hooks need an OS sandbox/i);
+    expect(sent).toHaveLength(0);
+    expect(existsSync(side)).toBe(false);
+    expect(existsSync(join(root, "a.ts"))).toBe(false);
+  });
+
+  it("still runs without hooks on a platform that has no sandbox", async () => {
+    const root = tmp(); const cp = tmp();
+    const { call } = write();
+    const result = await runCoder({ root, task: "t", call, approve: async () => true, checkpointDir: cp, sessionId: "f3", sandbox: { platform: "win32", has: () => false } });
+    expect(result.stopReason).not.toBe("sandbox_unavailable");
+    expect(existsSync(join(root, "a.ts"))).toBe(true);
   });
 });
 

@@ -1667,7 +1667,10 @@ async function main(): Promise<void> {
         // A risky review always asks a human, even with --yes; without a terminal it is refused.
         const risky = change.review?.verdict === "risky";
         if (applyAll && mayAutoApply(change)) return true;
-        if (!interactive) { if (!warned) { warned = true; console.error(t("Writes need confirmation: run in a terminal or pass --yes.")); } return false; }
+        if (!interactive) {
+          if (!warned) { warned = true; console.error(applyAll ? t("A protected path or risky change needs a human in a terminal; --yes does not cover it.") : t("Writes need confirmation: run in a terminal or pass --yes.")); }
+          return false;
+        }
         const rl = createInterface({ input: process.stdin, output: process.stdout });
         const answer = await new Promise<string>(r => rl.question(`${t("Apply this change? [y]es / [n]o / [a]ll")} `, r));
         rl.close();
@@ -1698,6 +1701,7 @@ async function main(): Promise<void> {
           else if (ev.type === "tool") console.error(color(243, 243, `· ${ev.name} ${ev.summary}`));
         },
       });
+      if (result.stopReason === "sandbox_unavailable") die(result.text);
       process.stdout.write("\n");
       if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length));
       return;
