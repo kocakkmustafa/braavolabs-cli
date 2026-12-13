@@ -94,6 +94,18 @@ describe("readPage", () => {
     await expect(readPage("https://rival.example", DEFAULT_POLICY, { transport: transportOf(loop), lookup: publicDns })).rejects.toThrow(/too many redirects/);
   });
 
+  it("refuses odd-notation loopback, private ranges and bad schemes without a request; follows open-to-open redirects", async () => {
+    const never = vi.fn(async () => html("x"));
+    for (const u of ["http://127.1/", "http://0177.0.0.1/", "http://0x7f.0.0.1/", "http://2130706433/", "http://10.0.0.5/", "http://192.168.1.1/", "http://[::ffff:127.0.0.1]/", "http://[::1]/", "file:///etc/passwd", "https://user:pw@rival.example/"]) {
+      await expect(readPage(u, DEFAULT_POLICY, { transport: transportOf(never), lookup: publicDns }), u).rejects.toThrow(/private|local|only http|credentials/);
+    }
+    expect(never).not.toHaveBeenCalled();
+    await expect(readPage("https://rival.example", DEFAULT_POLICY, { transport: transportOf(async () => html("", { location: "http://127.0.0.1/" }, 302)), lookup: publicDns })).rejects.toThrow(/private/);
+    await expect(readPage("https://rival.example", DEFAULT_POLICY, { transport: transportOf(async () => html("", { location: "http://intranet/" }, 302)), lookup: publicDns })).rejects.toThrow(/local/);
+    const hops = vi.fn((u: string) => (u.endsWith("/a") ? html("", { location: "https://www.rival.example/b" }, 301) : html("<p>done</p>")));
+    expect((await readPage("https://rival.example/a", DEFAULT_POLICY, { transport: transportOf(hops), lookup: publicDns })).text).toContain("done");
+  });
+
   it("connects to the address it checked: a rebinding resolver's second answer is never used", async () => {
     // First answer public, every later answer the cloud metadata address: a classic rebinding resolver.
     let answers = 0;

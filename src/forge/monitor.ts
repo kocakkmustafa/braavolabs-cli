@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { join } from "node:path";
 import { CONFIG_DIR } from "./config";
 import { t } from "./locale";
+import { BrowseError, fetchChecked, type BrowseDeps, type BrowserPolicy } from "../daemon/browse";
 import { withRequestScope, waitWithAbort } from "./request-scope";
 /**
  * braavo monitor — watch web pages (competitor pricing, changelogs, campaign
@@ -343,24 +344,27 @@ export function detectChanges(
 
 // ─── Fetch ──────────────────────────────────────────────────────────────
 
+/**
+ * Fetch one monitored page under the agent browser's address rule: http(s) only, no credentials,
+ * every resolved address checked and the connection pinned to it, redirects followed by hand with
+ * the rule re-applied on each hop. The browser allow/deny lists apply only when the caller passes
+ * a policy (a monitor is something the user named; the address rule is the safety floor).
+ */
 export async function fetchPageText(
   url: string,
-  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number; maxBytes?: number } = {},
+  o: { browse?: BrowseDeps; policy?: BrowserPolicy; signal?: AbortSignal; timeoutMs?: number; maxBytes?: number } = {},
 ): Promise<string> {
-  const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
   const maxBytes = o.maxBytes ?? MAX_PAGE_BYTES;
   return withRequestScope({ ...o, timeoutMs: o.timeoutMs ?? 30_000 }, async scope => {
-    const res = await scope.wait(waitWithAbort(fetchImpl(url, {
-      signal: scope.signal,
-      redirect: "follow",
-      headers: { "User-Agent": "braavo-monitor/0.1 (+https://braavolabs.com)", Accept: "text/html,text/plain;q=0.9,*/*;q=0.1" },
-    }), scope.signal));
-    if (!res.ok) throw new Error(t("Fetch failed ({0})", res.status));
-    const declared = Number(res.headers?.get?.("content-length") ?? 0);
-    if (declared > maxBytes) throw new Error(t("Page is larger than {0} bytes.", maxBytes));
-    const body = String(await scope.wait(res.text()));
-    if (Buffer.byteLength(body, "utf8") > maxBytes) throw new Error(t("Page is larger than {0} bytes.", maxBytes));
-    return body;
+    try {
+      const page = await scope.wait(fetchChecked(url, o.policy ?? { allow: [], deny: [] }, {
+        ...o.browse, signal: scope.signal, maxBytes, userAgent: "braavo-monitor/0.1 (+https://braavolabs.com)",
+      }));
+      return page.body;
+    } catch (error) {
+      if (error instanceof BrowseError) throw new Error(error.message);
+      throw error;
+    }
   });
 }
 
@@ -436,12 +440,12 @@ export function isDue(def: MonitorDef, state: MonitorState | undefined, now: Dat
 /** Model-free preflight: fetch → signals + noise-free text → compare. Writes state and ledger. */
 export async function checkMonitor(
   def: MonitorDef,
-  o: { store: MonitorStore; fetchImpl?: FetchLike; signal?: AbortSignal; now?: Date },
+  o: { store: MonitorStore; browse?: BrowseDeps; policy?: BrowserPolicy; signal?: AbortSignal; now?: Date },
 ): Promise<CheckOutcome> {
   const at = (o.now ?? new Date()).toISOString();
   let html: string;
   try {
-    html = await fetchPageText(def.url, { fetchImpl: o.fetchImpl, signal: o.signal });
+    html = await fetchPageText(def.url, { browse: o.browse, policy: o.policy, signal: o.signal });
   } catch (error) {
     o.store.appendLedger({ id: def.id, at, outcome: "failed", note: error instanceof Error ? error.message.slice(0, 200) : "error" });
     throw error;
