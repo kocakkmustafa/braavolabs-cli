@@ -645,6 +645,8 @@ braavo mcp call fs read_file --json '{"path":"…"}' --timeout 30000
 #### Community skills
 
 ```bash
+# Community skills (search, info, install, update) are off until this build ships its registry key;
+# until then use your own skills with `braavo skills add-dir <path>`.
 braavo skills search "weekly report"
 braavo skills info weekly-report
 braavo skills install weekly-report          # shows SKILL.md, files, trust and reports, then asks

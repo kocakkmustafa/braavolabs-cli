@@ -15,6 +15,12 @@ development history remains grouped by date.
   itself is bound to the same action as before. Shown on the phone card, in the "approve on your computer" line and
   in `GET /v1/companies/:id/approvals` (new `summary` field). Needs no new phone app version.
 
+### Fixed
+- `braavo skills search|info|install|update` now stop with a clear message before any network request while this
+  build has no skill registry key (YENI-29), and those commands are left out of `braavo skills` usage. Your own
+  skills (`list`, `show`, `add-dir`, `rm-dir`, `remove`, `check`) are unchanged. Community install returns once the
+  signed registry key ships.
+
 ### Security
 - A memory note you saved only counts as yours while its text is exactly what the daemon wrote for you (BRA-293).
   Text changed by anything else (an editor, an agent's own file tool, a write that raced yours) makes the note

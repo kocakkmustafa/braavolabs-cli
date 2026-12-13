@@ -23,6 +23,19 @@ import { parseSkillFile } from "./skills";
 export const SKILL_REGISTRY_PUBLIC_KEY = "";
 export const registryKey = () => (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim() || SKILL_REGISTRY_PUBLIC_KEY;
 
+/** Community skills can be used only when a registry key is present (this build's or BRAAVO_SKILL_REGISTRY_KEY). */
+export const marketAvailable = (key = registryKey()): boolean => !!key;
+/** Call before any registry network request; throws a clear MarketError while the key is empty. */
+export function assertMarketAvailable(key = registryKey()): void {
+  if (!marketAvailable(key)) throw new MarketError("community skills are not available in this build yet (no registry key); install your own skills with `braavo skills add-dir <path>`");
+}
+/** Usage line for `braavo skills`; the registry commands appear only while the market is open. */
+export function skillsUsage(open = marketAvailable()): string {
+  return open
+    ? "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | search <words> | info <name> | install <name>[@version] [--yes] | update [<name>] [--yes] | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]"
+    : "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]";
+}
+
 export const LOCK_FILE = ".braavo-skill.json";
 const REVOCATIONS_FILE = ".revocations.json";
 export const REVOCATIONS_MAX_AGE_MS = 24 * 60 * 60_000;

@@ -1,10 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  applyRevocations, cachedRevocations, installed, installPackage, MarketError, refreshRevocations, saveRevocations, verifyPackage,
+  applyRevocations, assertMarketAvailable, cachedRevocations, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -98,5 +98,36 @@ describe("revocations", () => {
     expect(cachedRevocations(dir, 60_000, 100_000, KEY)).toBeNull();
     saveRevocations(dir, forged, 1_000);
     expect(cachedRevocations(dir, 60_000, 2_000, KEY)).toBeNull();
+  });
+});
+
+describe("community skill gate (no registry key)", () => {
+  const saved = process.env.BRAAVO_SKILL_REGISTRY_KEY;
+  afterEach(() => { if (saved === undefined) delete process.env.BRAAVO_SKILL_REGISTRY_KEY; else process.env.BRAAVO_SKILL_REGISTRY_KEY = saved; });
+
+  it("is closed with an empty key and says how to install your own skills", () => {
+    expect(marketAvailable("")).toBe(false);
+    expect(() => assertMarketAvailable("")).toThrow(MarketError);
+    expect(() => assertMarketAvailable("")).toThrow(/not available in this build yet.*braavo skills add-dir/);
+  });
+
+  it("is open with a key", () => {
+    expect(marketAvailable(KEY)).toBe(true);
+    expect(() => assertMarketAvailable(KEY)).not.toThrow();
+  });
+
+  it("reads the key from the environment by default", () => {
+    process.env.BRAAVO_SKILL_REGISTRY_KEY = "";
+    expect(marketAvailable()).toBe(false);
+    process.env.BRAAVO_SKILL_REGISTRY_KEY = KEY;
+    expect(marketAvailable()).toBe(true);
+  });
+
+  it("hides search, info, install and update from the usage text only while closed", () => {
+    const closed = skillsUsage(false);
+    for (const word of ["search", "info", "install", "update"]) expect(closed).not.toContain(word);
+    for (const word of ["list", "show", "add-dir", "rm-dir", "remove", "check"]) expect(closed).toContain(word);
+    const open = skillsUsage(true);
+    for (const word of ["search", "info", "install", "update"]) expect(open).toContain(word);
   });
 });
