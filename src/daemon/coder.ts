@@ -261,7 +261,22 @@ export const SECRET_PATHS = [".braavo", ".ssh", ".aws", ".gnupg", ".config/gh", 
   ".bash_history", ".zsh_history", ".python_history", ".node_repl_history"];
 
 /** Mach services the basic tools (sh, node, git, pnpm) need. No keychain, securityd or identity services. */
-const MACH_SERVICES = ["com.apple.system.logger", "com.apple.logd", "com.apple.system.notification_center", "com.apple.system.opendirectoryd.libinfo", "com.apple.cfprefsd.daemon", "com.apple.cfprefsd.agent", "com.apple.diagnosticd", "com.apple.coreservices.quarantine-resolver", "com.apple.FSEvents", "com.apple.fseventsd", "com.apple.system.opendirectoryd.membership", "com.apple.bsd.dirhelper", "com.apple.lsd.mapdb", "com.apple.CoreServices.coreservicesd"];
+export const MACH_SERVICES = [
+  "com.apple.system.logger", // syslog() from libc
+  "com.apple.logd", // os_log used by system libraries
+  "com.apple.system.notification_center", // libnotify, loaded by libSystem at startup
+  "com.apple.system.opendirectoryd.libinfo", // getpwuid/getpwnam (user name and home lookup in git, node, sh)
+  "com.apple.cfprefsd.daemon", // CoreFoundation preference reads by system frameworks
+  "com.apple.cfprefsd.agent", // per-user flavor of the same preference lookup
+  "com.apple.diagnosticd", // diagnostics channel opened by os_log clients
+  "com.apple.coreservices.quarantine-resolver", // quarantine checks when executing downloaded binaries
+  "com.apple.FSEvents", // file-watch API (node fs.watch, pnpm)
+  "com.apple.fseventsd", // daemon behind the FSEvents API
+  "com.apple.system.opendirectoryd.membership", // group membership checks (git safe.directory, ownership tests)
+  "com.apple.bsd.dirhelper", // per-user temp and cache dir resolution (confstr)
+  "com.apple.lsd.mapdb", // LaunchServices map db, read by CoreServices at load
+  "com.apple.CoreServices.coreservicesd", // CoreServices init, pulled in by node and git helpers
+];
 
 /**
  * macOS Seatbelt profile, deny-by-default. Parameters: ROOT (real path of the project) and HOME.
@@ -289,7 +304,7 @@ export function seatbeltProfile(secretPaths: readonly string[] = SECRET_PATHS, p
     '(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))',
     ...(realTargets ? [`(deny file-write* ${targets})`] : []),
     '(deny file-write* (subpath (string-append (param "ROOT") "/.git")) (subpath (string-append (param "ROOT") "/.github")))',
-    ...(proxyPort ? [`(allow network-outbound (remote ip "localhost:${Math.trunc(proxyPort)}"))`] : []),
+    ...(proxyPort ? [`(allow network-outbound (remote tcp4 "localhost:${Math.trunc(proxyPort)}"))`] : []),
   ].join("\n");
 }
 
