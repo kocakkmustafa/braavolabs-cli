@@ -38,7 +38,7 @@ jobs:
       - run: pnpm run test:coverage
         env:
           BRAAVO_REQUIRE_BWRAP: "1"
-      # BRA-069: coverage summary (measurement only, no threshold).
+      # BRA-069: coverage summary (the floor is enforced by thresholds in vitest.config.ts).
       - name: Coverage summary
         if: always()
         run: |
