@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import * as gate from "./check-action-pins.mjs";
 import { checkPins } from "./check-action-pins.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "check-action-pins.mjs");
@@ -85,4 +86,78 @@ test("CLI exit codes: 0 when pinned, 1 with file:line when not", () => {
   });
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /ci\.yml:4:/);
+});
+
+// BRA-551: edge cases of the gate itself.
+const raw = (text) => repo({ ".github/workflows/ci.yml": `jobs:\n  a:\n    steps:\n${text}` });
+
+test("quoted uses values are checked (double and single quotes)", () => {
+  const bad = checkPins(raw(`      - uses: "actions/checkout@v4"\n      - uses: 'actions/setup-node@v4'\n`));
+  assert.equal(bad.uses, 2);
+  assert.equal(bad.violations.length, 2);
+  const ok = checkPins(raw(`      - uses: "actions/checkout@${SHA}" # v4\n      - uses: 'actions/setup-node@${SHA}' # v4\n`));
+  assert.equal(ok.uses, 2);
+  assert.deepEqual(ok.violations, []);
+});
+
+test("quoted uses key is checked", () => {
+  const r = checkPins(raw(`      - "uses": actions/checkout@v4\n      - 'uses': actions/cache@v4\n`));
+  assert.equal(r.uses, 2);
+  assert.equal(r.violations.length, 2);
+});
+
+test("flow mapping uses is checked", () => {
+  const bad = checkPins(raw(`      - { uses: actions/checkout@v4, with: { fetch-depth: 0 } }\n      - { name: x, uses: "actions/cache@v4" }\n`));
+  assert.equal(bad.uses, 2);
+  assert.equal(bad.violations.length, 2);
+  const ok = checkPins(raw(`      - { uses: actions/checkout@${SHA} } # v4\n`));
+  assert.equal(ok.uses, 1);
+  assert.deepEqual(ok.violations, []);
+});
+
+test("multi-line uses values (next line, folded and literal scalars) are checked", () => {
+  const bad = checkPins(raw(`      - uses:\n          actions/checkout@v4\n      - uses: >-\n          actions/cache@v4\n      - uses: |\n          actions/setup-node@v4\n`));
+  assert.equal(bad.uses, 3);
+  assert.equal(bad.violations.length, 3);
+  const ok = checkPins(raw(`      - uses:\n          actions/checkout@${SHA} # v4\n`));
+  assert.equal(ok.uses, 1);
+  assert.deepEqual(ok.violations, []);
+});
+
+test("CRLF line endings are handled for plain and multi-line uses", () => {
+  const ok = checkPins(raw(`      - uses: actions/checkout@${SHA} # v4\r\n      - uses:\r\n          actions/cache@${SHA} # v4\r\n`));
+  assert.equal(ok.uses, 2);
+  assert.deepEqual(ok.violations, []);
+  const bad = checkPins(raw(`      - uses: actions/checkout@v4\r\n      - uses:\r\n          actions/cache@v4\r\n`));
+  assert.equal(bad.uses, 2);
+  assert.equal(bad.violations.length, 2);
+});
+
+test("an unreadable (non-ENOENT) workflow directory throws instead of passing silently", () => {
+  const root = repo({ ".github/workflows": "not a directory" });
+  assert.throws(() => checkPins(root), (e) => e.code === "ENOTDIR");
+  const r = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
+  assert.notEqual(r.status, 0);
+  assert.doesNotMatch(r.stderr, /no workflow files/);
+});
+
+test("running through a symlink still runs the gate", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pins-link-"));
+  const link = join(dir, "check-link.mjs");
+  symlinkSync(SCRIPT, link);
+  const bad = spawnSync(process.execPath, [link, repo({ ".github/workflows/ci.yml": wf("actions/checkout@v4") })], { encoding: "utf8" });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /ci\.yml:4:/);
+  const ok = spawnSync(process.execPath, [link, repo({ ".github/workflows/ci.yml": wf(`actions/checkout@${SHA} # v4`) })], { encoding: "utf8" });
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, /check-action-pins: ok/);
+});
+
+test("entrypoint check falls back to plain path comparison when realpath fails", () => {
+  const failing = () => {
+    throw new Error("EACCES");
+  };
+  assert.equal(gate.isEntrypoint("/x/gate.mjs", "/x/gate.mjs", failing), true);
+  assert.equal(gate.isEntrypoint("/x/other.mjs", "/x/gate.mjs", failing), false);
+  assert.equal(gate.isEntrypoint(undefined, "/x/gate.mjs", failing), false);
 });
