@@ -19,5 +19,6 @@ Bu dosya Codex ve diğer kod ajanları içindir. Kısa tutulur; ayrıntı `CLAUD
 
 ## Dokunulmaz
 - Sürüm numarası (`package.json`, `CHANGELOG.md`), imzalama ve npm yayın yapılandırması (`prepublishOnly`) — yalnız açık talimatla (görev emri); `npm publish` da böyledir.
+- npm trusted-publisher ayarı ve 2FA onayı npmjs.com'da npm hesap sahibinin adımlarıdır; ajanlar yapamaz; bu depoda npm jetonu saklanmaz; `npm publish` yine yalnız açık görev emriyle çalışır.
 - Kullanıcı yapılandırması `~/.braavo` ve sır dosyaları (`.env*`, anahtarlar, ev dizinindeki sır klasörleri).
 - Bu depo dışındaki diğer şirket depoları.
