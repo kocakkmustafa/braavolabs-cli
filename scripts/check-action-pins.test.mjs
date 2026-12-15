@@ -294,3 +294,32 @@ test("entry check falls back to resolved paths when realpath fails (import, no r
   assert.equal(r.status, 0);
   assert.equal(r.stdout, "");
 });
+
+test("a pinned composite action cannot substitute for a missing workflow", () => {
+  const root = repo({ ".github/actions/foo/action.yml": wf(`actions/cache@${SHA} # v4`) });
+  const r = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no workflow files/);
+});
+
+test("a pinned composite action cannot mask zero uses in a workflow", () => {
+  const root = repo({
+    ".github/workflows/ci.yaml": "jobs:\n  a:\n    steps:\n      - run: echo hi\n",
+    ".github/actions/foo/action.yml": wf(`actions/cache@${SHA} # v4`),
+  });
+  assert.deepEqual(checkPins(root), { files: 2, uses: 1, violations: [] });
+  const r = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no uses/);
+});
+
+test("only a YAML comment outside quoted flow values supplies a version", () => {
+  for (const name of ['"Build #7"', "'Build #7'", '"Build #7 }"', 'Build#7']) {
+    const step = `      - { uses: "actions/checkout@${SHA}", name: ${name} }`;
+    const r = checkPins(raw(step + "\n"));
+    assert.equal(r.uses, 1);
+    assert.equal(r.violations.length, 1, name);
+    assert.deepEqual(checkPins(raw(step + " # v4\n")).violations, []);
+  }
+  assert.equal(checkPins(raw(`      - uses: "actions/checkout@${SHA} # v4"\n`)).violations.length, 1);
+});
