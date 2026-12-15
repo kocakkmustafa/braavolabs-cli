@@ -9,7 +9,7 @@
 // quoted keys and explicit `? uses` keys are resolved, CR / CRLF / LF line endings, and block scalar
 // bodies (`run: |`, `>-`, ...) are not scanned (scanning resumes once the block ends).
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PINNED = /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40} # \S.*$/;
@@ -62,7 +62,8 @@ export function listWorkflowFiles(root) {
   });
 }
 
-function trailingComment(tail) {
+function trailingComment(value) {
+  const tail = value.slice(stripComment(value).length);
   const c = /#\s*(\S.*)$/.exec(tail);
   return c ? ` # ${c[1]}` : "";
 }
@@ -174,14 +175,16 @@ function valueOf(lines, i, rest, keyCol, flow) {
   }
   const q = rest[0];
   if (q === '"' || q === "'") {
-    const end = rest.indexOf(q, 1);
-    if (end > 0) return rest.slice(1, end) + trailingComment(rest.slice(end + 1));
+    const quoted = readQuoted(rest, 0);
+    if (!quoted) return rest;
+    // A hash inside the quoted reference belongs to its value, never to a version comment.
+    if (!quoted.raw.startsWith("./") && /\s#/.test(quoted.raw)) return rest;
+    return quoted.raw + trailingComment(rest);
   }
   if (flow) {
     const end = rest.search(/[,}\]]/);
     if (end === -1) return rest;
-    const last = Math.max(rest.lastIndexOf("}"), rest.lastIndexOf("]"));
-    return rest.slice(0, end).trim() + trailingComment(rest.slice(last + 1));
+    return rest.slice(0, end).trim() + trailingComment(rest);
   }
   return rest;
 }
@@ -233,11 +236,15 @@ function blockScalarCol(line) {
   return -1;
 }
 
-export function checkPins(root) {
+function scanPins(root) {
   const files = listWorkflowFiles(root);
   const violations = [];
   let uses = 0;
+  let workflowFiles = 0;
+  let workflowUses = 0;
   for (const file of files) {
+    const isWorkflow = dirname(file) === join(root, ".github", "workflows");
+    if (isWorkflow) workflowFiles += 1;
     const lines = readFileSync(file, "utf8").split(/\r\n|\n|\r/);
     let blockCol = -1;
     lines.forEach((line, i) => {
@@ -250,6 +257,7 @@ export function checkPins(root) {
         blockCol = blockScalarCol(line);
         return;
       }
+      if (isWorkflow) workflowUses += found.length;
       for (const value of found) {
         const ref = value.trim();
         uses += 1;
@@ -258,13 +266,18 @@ export function checkPins(root) {
       }
     });
   }
-  return { files: files.length, uses, violations };
+  return { files: files.length, uses, violations, workflowFiles, workflowUses };
+}
+
+export function checkPins(root) {
+  const { files, uses, violations } = scanPins(root);
+  return { files, uses, violations };
 }
 
 function main() {
   const root = resolve(process.argv[2] ?? process.cwd());
-  const { files, uses, violations } = checkPins(root);
-  if (files === 0) {
+  const { files, uses, violations, workflowFiles, workflowUses } = scanPins(root);
+  if (workflowFiles === 0) {
     console.error("check-action-pins: no workflow files found (fail closed)");
     return 1;
   }
@@ -272,8 +285,8 @@ function main() {
     console.error(`${v.file}:${v.line}: action is not pinned to a 40-hex SHA with a version comment: ${v.ref}`);
   }
   if (violations.length > 0) return 1;
-  if (uses === 0) {
-    console.error(`check-action-pins: no uses: found in ${files} workflow files (fail closed)`);
+  if (workflowUses === 0) {
+    console.error(`check-action-pins: no uses: found in ${workflowFiles} workflow files (fail closed)`);
     return 1;
   }
   console.log(`check-action-pins: ok (${files} files, ${uses} uses: lines)`);
