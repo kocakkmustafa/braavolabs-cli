@@ -161,3 +161,136 @@ test("entrypoint check falls back to plain path comparison when realpath fails",
   assert.equal(gate.isEntrypoint("/x/other.mjs", "/x/gate.mjs", failing), false);
   assert.equal(gate.isEntrypoint(undefined, "/x/gate.mjs", failing), false);
 });
+
+test("CRLF line endings are handled (block, flow and multi-line forms)", () => {
+  const text = `jobs:\r\n  a:\r\n    steps:\r\n      - uses: actions/checkout@v4\r\n      - { uses: actions/cache@v4 }\r\n      - uses:\r\n          actions/setup-node@v4\r\n      - uses: actions/upload-artifact@${SHA} # v4\r\n`;
+  const r = checkPins(repo({ ".github/workflows/ci.yml": text }));
+  assert.equal(r.uses, 4);
+  assert.equal(r.violations.length, 3);
+  assert.deepEqual(r.violations.map((v) => v.ref), ["actions/checkout@v4", "actions/cache@v4", "actions/setup-node@v4"]);
+});
+
+// BRA-551 follow-up: remaining gate gaps.
+test("every uses key on a line is evaluated; quoted fake uses text is not a key", () => {
+  const bad = checkPins(raw(`      - { name: "x, uses: actions/fake@${SHA} # v1", uses: actions/checkout@v4 }\n`));
+  assert.equal(bad.uses, 1);
+  assert.deepEqual(bad.violations.map((v) => v.ref), ["actions/checkout@v4"]);
+  const ok = checkPins(raw(`      - { name: "x, uses: actions/fake@v1", uses: actions/checkout@${SHA} # v4 }\n`));
+  assert.equal(ok.uses, 1);
+  assert.deepEqual(ok.violations, []);
+  const two = checkPins(raw(`      - { uses: actions/a@v1, uses: actions/b@v2 }\n`));
+  assert.equal(two.uses, 2);
+  assert.equal(two.violations.length, 2);
+});
+
+test("escaped and explicit uses keys are resolved and checked", () => {
+  const bad = checkPins(
+    raw(
+      `      - "u\\x73es": actions/checkout@v4\n      - "\\u0075ses": actions/cache@v4\n      - ? uses\n        : actions/setup-node@v4\n      - ? "uses"\n        : actions/upload-artifact@v4\n      - { ? uses : actions/download-artifact@v4 }\n`,
+    ),
+  );
+  assert.equal(bad.uses, 5);
+  assert.equal(bad.violations.length, 5);
+  const ok = checkPins(raw(`      - "u\\x73es": actions/checkout@${SHA} # v4\n      - ? uses\n        : actions/cache@${SHA} # v4\n`));
+  assert.equal(ok.uses, 2);
+  assert.deepEqual(ok.violations, []);
+});
+
+test("explicit uses key without a value line fails closed", () => {
+  const r = checkPins(raw(`      - ? uses\n      - name: x\n`));
+  assert.equal(r.violations.length, 1);
+});
+
+test("CR-only line endings are handled", () => {
+  const text = `jobs:\r  a:\r    steps:\r      - uses: actions/checkout@v4\r      - { uses: actions/cache@v4 }\r      - uses: actions/upload-artifact@${SHA} # v4\r`;
+  const r = checkPins(repo({ ".github/workflows/ci.yml": text }));
+  assert.equal(r.uses, 3);
+  assert.deepEqual(r.violations.map((v) => [v.line, v.ref]), [[4, "actions/checkout@v4"], [5, "actions/cache@v4"]]);
+});
+
+test("workflow files present but zero uses exits non-zero (fail closed)", () => {
+  const root = repo({ ".github/workflows/ci.yml": `jobs:\n  a:\n    steps:\n      - run: echo hi\n` });
+  const r = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no uses/);
+});
+
+test("flow mapping with quoted uses key is checked", () => {
+  const bad = checkPins(raw(`      - { "uses": actions/checkout@v4 }\n      - { 'uses': actions/cache@v4, name: x }\n`));
+  assert.equal(bad.uses, 2);
+  assert.equal(bad.violations.length, 2);
+  const ok = checkPins(raw(`      - { "uses": actions/checkout@${SHA} } # v4\n`));
+  assert.equal(ok.uses, 1);
+  assert.deepEqual(ok.violations, []);
+});
+
+test("block scalar bodies and quoted plain text are not scanned; scanning resumes after the block", () => {
+  const text =
+    `      - run: |\n          echo\n          uses: actions/fake@v1\n` +
+    `      - run: >-\n          uses: actions/fake@v2\n` +
+    `      - run: >+\n\n          uses: actions/fake@v3\n` +
+    `      - name: "say uses: actions/fake@v4"\n        run: |2-\n            uses: actions/fake@v5\n` +
+    `      - uses: actions/checkout@v4\n`;
+  const r = checkPins(raw(text));
+  assert.equal(r.uses, 1);
+  assert.deepEqual(r.violations.map((v) => [v.line, v.ref]), [[15, "actions/checkout@v4"]]);
+  const sameIndent = checkPins(raw(`      - run: |\n          echo\n        uses: actions/checkout@v4\n`));
+  assert.equal(sameIndent.violations.length, 1);
+});
+
+// r2: a quote only opens at the start of a scalar/key; an unmatched quote never stops the scan.
+test("stray quote inside a plain flow scalar does not hide later uses keys", () => {
+  const lines = [
+    `      - { name: x 'y, uses: actions/a@v1 }\n`,
+    `      - { name: x "y, uses: actions/b@v1 }\n`,
+    `      - [ x 'y, { uses: actions/c@v1 } ]\n`,
+    `      - { name: x 'y, uses: actions/d@v1, z: 'q }\n`,
+  ];
+  for (const l of lines) {
+    const r = checkPins(raw(l));
+    assert.equal(r.uses, 1, l);
+    assert.equal(r.violations.length, 1, l);
+  }
+  const ok = checkPins(raw(`      - { name: x 'y, uses: actions/a@${SHA} # v1 }\n`));
+  assert.deepEqual(ok.violations, []);
+});
+
+test("tag and anchor prefixes on a uses key are skipped", () => {
+  const r = checkPins(raw(`      - !!str uses: actions/checkout@v4\n      - &x uses: actions/cache@v4\n      - { !!str uses: actions/a@v1, &y uses: actions/b@v1 }\n`));
+  assert.equal(r.uses, 4);
+  assert.equal(r.violations.length, 4);
+});
+
+test("a quote glued to `:` or `?` is plain text and does not hide a later uses key", () => {
+  for (const glued of [`x:'y`, `x:"y`, `a?'b`]) {
+    const q = glued.includes("'") ? "'" : '"';
+    const r = checkPins(raw(`      - { name: ${glued}, uses: a/b@v1, z: w${q} }\n`));
+    assert.equal(r.uses, 1, glued);
+    assert.equal(r.violations.length, 1, glued);
+  }
+  // a quote after `:` + space (or JSON-style after a quoted key) still opens a string
+  const hidden = checkPins(raw(`      - { name: 'y, uses: a/b@v1', z: w }\n      - {"name":"y, uses: a/b@v1"}\n`));
+  assert.equal(hidden.uses, 0);
+});
+
+test("an unclosed quote is plain text: later uses keys are still found", () => {
+  const r = checkPins(raw(`      - { name: 'y, uses: a/b@v1 }\n`));
+  assert.equal(r.uses, 1);
+  assert.equal(r.violations.length, 1);
+  const c = checkPins(raw(`      - uses: a/b@v1 # it's 'x\n`));
+  assert.equal(c.uses, 1);
+  assert.equal(c.violations.length, 1);
+});
+
+test("an unclosed quote does not stop comment stripping (block scalar header is still recognised)", () => {
+  const r = checkPins(raw(`      - a: 'b: | # note\n          uses: x@v1\n      - uses: actions/checkout@${SHA} # v4\n`));
+  assert.equal(r.uses, 1);
+  assert.deepEqual(r.violations, []);
+});
+
+test("entry check falls back to resolved paths when realpath fails (import, no run)", () => {
+  const code = `process.argv[1] = "/nonexistent-dir/none.mjs"; await import(${JSON.stringify(SCRIPT)});`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, "");
+});
