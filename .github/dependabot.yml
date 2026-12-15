@@ -1,0 +1,14 @@
+# Weekly, single-PR version updates for GitHub Actions only (BRA-348).
+# Dependabot keeps the full-commit-SHA pin and rewrites the "# vX.Y.Z" comment.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns:
+          - "*"
