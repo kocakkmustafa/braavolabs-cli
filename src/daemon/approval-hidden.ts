@@ -1,7 +1,7 @@
 import { t } from "../forge/locale";
 import { SECRET_PATTERNS, stripZeroWidth } from "../forge/relay-protocol";
 import { privateApprovalText } from "./approval-privacy";
-import { hasPrivateCommand, renderApprovalSummary } from "./approval-summary";
+import { isPrivateSummary, renderApprovalSummary } from "./approval-summary";
 import type { ApprovalInfo } from "./workers";
 
 /**
@@ -94,7 +94,7 @@ export function phoneText(info: ApprovalInfo): PhoneText {
   // shorten away the option name. Never put raw request fields in the notice.
   const agent = String(info.agentName), tool = String(info.tool);
   const summary = info.summary;
-  if ((summary && hasPrivateCommand(summary)) || [full, agent, tool, extra,
+  if ((summary && isPrivateSummary(summary)) || [full, agent, tool, extra,
     ...(summary?.request?.kind === "files" ? summary.request.files.map(f => f.path) : []),
     summary?.request?.kind === "command" ? summary.request.command : "",
     summary?.test?.state === "ran" ? summary.test.run.command ?? "" : "",

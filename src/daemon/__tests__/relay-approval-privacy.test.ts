@@ -125,6 +125,24 @@ describe("BRA-337 phone approval privacy", () => {
     await expectPrivate(request("Fetch https://user:" + sample + "@example.test/index"));
   });
 
+  it.each([["title", 300], ["path", 500], ["tool", 40]] as const)(
+    "recognises URL credentials before ACP clips the %s at %i", async (field, limit) => {
+      const partial = " https://user:" + sample;
+      const raw = "x ".repeat((limit - partial.length) / 2) + partial + "@example.test";
+      const tc = {
+        kind: field === "tool" ? raw : "fetch",
+        title: field === "title" ? raw : "Fetch",
+        locations: field === "path" ? [{ path: raw }] : [],
+      };
+      const summary = new TurnLog().summaryFor(tc);
+      expect(raw.slice(0, limit).endsWith(sample)).toBe(true);
+      expect(JSON.stringify(summary)).not.toContain(sample);
+      await expectPrivate(request(tc.title.slice(0, 300), {
+        tool: tc.kind.slice(0, 40), paths: tc.locations.map(l => l.path.slice(0, 500)), summary,
+      }));
+    },
+  );
+
   it.each(["local", "expiry"])("keeps the title out of a %s receipt", async how => {
     vi.useFakeTimers();
     const r = request("TOKEN=" + sample);
