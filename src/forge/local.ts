@@ -86,9 +86,21 @@ export async function ollamaChat(
     const body: any = await scope.wait(res.json()).catch(error => { if (scope.signal.aborted) throw scope.signal.reason; if (error instanceof SyntaxError) return {}; throw error; });
     throw new Error(body?.error ?? t("Ollama request failed ({0})", res.status));
   }
-  const body: any = await scope.wait(res.json());
-  const content = body?.message?.content ?? "";
-  return { content: String(content), model: String(body?.model ?? model) };
+  // A 2xx response is not necessarily a completed, displayable chat turn.
+  // Do not include a parser excerpt or the returned data in the error.
+  const invalid = () => new Error(t("Invalid response"));
+  let body: { message?: { role?: unknown; content?: unknown }; model?: unknown; error?: unknown; done?: unknown };
+  try {
+    body = await scope.wait(res.json());
+  } catch {
+    if (scope.signal.aborted) throw scope.signal.reason;
+    throw invalid();
+  }
+  const content = body?.message?.content;
+  if (typeof content !== "string" || !content.trim() || body.error != null ||
+      (body.message?.role !== undefined && body.message.role !== "assistant") ||
+      (body.done !== undefined && body.done !== true)) throw invalid();
+  return { content, model: typeof body.model === "string" && body.model.trim() ? body.model : model };
   });
 }
 

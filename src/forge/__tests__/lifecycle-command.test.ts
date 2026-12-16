@@ -79,6 +79,24 @@ function run(args: string[], script: Step[], authenticated = true) {
 }
 
 describe("compiled CLI lifecycle", () => {
+  it("keeps a first keyless local chat local and never prints malformed output as an answer", () => {
+    const replies = [{ body: { models: [{ name: "installed" }] } }];
+    const args = ["local", "hello"];
+    const good = run(args, [...replies, { body: { message: { content: "first reply" } } }], false);
+    expect(good.status).toBe(EXIT.OK);
+    expect(good.stdout).toBe("first reply\n");
+    expect(good.calls).toEqual([
+      { path: "/api/tags" },
+      { path: "/api/chat", method: "POST", body: { model: "installed", stream: false, messages: [{ role: "user", content: "hello" }] } },
+    ]);
+    const bad = run(args, [...replies, { body: { message: { content: { private: true } } } }], false);
+    expect(bad.status).toBe(EXIT.GENERAL);
+    expect(bad.calls).toEqual(good.calls);
+    expect(bad.stdout).toBe("");
+    expect(bad.stderr).toContain("Invalid response");
+    expect(bad.stderr).not.toContain("private");
+  });
+
   it("executes explicit model selection through pending/running/completed polling", () => {
     const result = run(["ask", "synthetic question", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", "high"], [
       { status: 201, body: { id: "research", status: "PENDING" } }, { body: { status: "RUNNING" } },
