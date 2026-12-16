@@ -178,6 +178,7 @@ export function spawnVendor(
 
 /** Minimal readable-stream surface used for the stdout/stderr TEE. */
 export interface BridgedStream {
+  once?(event: "end", cb: () => void): void;
   on(event: "data", cb: (chunk: Buffer | string) => void): void;
 }
 
