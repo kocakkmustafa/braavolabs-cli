@@ -52,7 +52,8 @@ describe("BRA-337 phone approval privacy", () => {
     "APP_TOKEN=", "export client_secret = ", "https://example.test/?api_key=", "password: ",
     "cmd --api-key ", "cmd --access-token=", "cmd '--password' ", "cmd --secret ",
     "Authorization: Basic ", "Proxy-Authorization: ", "X-API-Key: ", "Cookie: a=", "Bearer ",
-    "to\u200bken=", "cmd --pass\\u0009",
+    "to\u200bken=", "cmd --pass\\u0009", "pa\\u200bssword=",
+    "SERVICE_KEY=", "cmd -u user:", "cmd --proxy-user=user:", "cmd --oauth2-bearer=",
   ])("keeps a short value after %s off the phone", async prefix => {
     await expectPrivate(request(prefix + sample));
   });
@@ -90,6 +91,15 @@ describe("BRA-337 phone approval privacy", () => {
     expect(await r.relay.remote(r.info.id, "reject")).toBe("settled");
     expect(await r.answer).toMatchObject({ decision: "reject" });
     expect(r.audits.join(" ")).not.toContain(sample);
+  });
+
+  it("keeps the title private when only the command explains what the value means", async () => {
+    const r = request("Fetch " + sample, { summary: {
+      request: { kind: "command", command: "cmd --token " + sample },
+      applied: { files: 0, added: 0, removed: 0, paths: [], more: 0 },
+      test: { state: "none" },
+    } });
+    await expectPrivate(r);
   });
 
   it.each(["local", "expiry"])("keeps the title out of a %s receipt", async how => {

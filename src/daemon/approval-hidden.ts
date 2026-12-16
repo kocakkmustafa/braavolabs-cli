@@ -75,12 +75,14 @@ export function approvalRef(id: string): string { return id.slice(0, 11); }
 // field names, not values. Never rewrite a command and offer the result for
 // approval. Normalisation is for this phone-only decision, never for display.
 export function privateApprovalText(text: string): boolean {
-  const clean = stripZeroWidth(text)
-    .replace(/\\u00(?:0[9a-d]|20)/gi, " ") // visible whitespace on the command card
-    .replace(/['"\\]/g, "");
-  return /(?:token|secret|pass(?:word|wd|phrase)?|pwd|api[-_]?key|access[-_]?key|private[-_]?key|auth(?:orization)?|cookie|session[-_]?id|\bkey)\s*[:=]/i.test(clean)
-    || /--?[\w-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|key|auth(?:orization)?|cookie|session[-_]?id)(?=\s|$)/i.test(clean)
-    || /\bBearer\s+\S/i.test(clean);
+  // The local summary renders control and formatting characters as visible
+  // Unicode escapes. Check that representation as well as raw titles.
+  const decoded = text.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const clean = stripZeroWidth(decoded).replace(/['"\\]/g, "");
+  return /(?:token|secret|pass(?:word|wd|phrase)?|pwd|(?:api|access|private)key|(?:\b|_)key|auth(?:orization)?|cookie|session[-_]?id|bearer)\s*[:=]/i.test(clean)
+    || /--?[\w-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|key|auth(?:orization)?|cookie|session[-_]?id|bearer)(?=\s|$)/i.test(clean)
+    || /\bBearer\s+\S/i.test(clean)
+    || /(?:^|\s)(?:-u|--(?:proxy-)?user[=\s])\s*[^\s:]*:\S/i.test(clean);
 }
 
 export interface PhoneText {
