@@ -73,6 +73,18 @@ describe("skill registry (5.3)", () => {
     expect(registry.promptFor(["report"])).toBe("### Skill: report\nCurrent version.");
   });
 
+  it.each([".report.installing-42", ".report.previous-42"])("skips %s when home is also a project", folder => {
+    const { home } = setup();
+    const root = join(home, ".braavo", "skills");
+    const registry = new SkillRegistry(root, join(home, ".braavo", "skills.json"));
+    skill(root, "report", "name: report", "Current version.");
+    skill(root, folder, "name: report", "Inactive version.");
+    expect.soft(registry.list([home]).map(s => s.dir)).toEqual([join(root, "report")]);
+    expect.soft(registry.get("report", [home])?.body).toBe("Current version.");
+    registry.addProject(home);
+    expect.soft(registry.promptFor(["report"])).toBe("### Skill: report\nCurrent version.");
+  });
+
   it("keeps usable skills available when another SKILL.md is a directory", () => {
     const { userDir, project, registry } = setup();
     skill(userDir, "report", "name: report", "Current version.");

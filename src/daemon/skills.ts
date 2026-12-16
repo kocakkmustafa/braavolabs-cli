@@ -113,7 +113,7 @@ export class SkillRegistry {
       for (const entry of entries.sort()) {
         if (found.size >= MAX_SKILLS) return;
         // installPackage stages updates and keeps the previous version next to the active skill.
-        if (source === "user" && /^\.[a-z0-9-]+\.(?:installing|previous)-\d+$/.test(entry)) continue;
+        if (/^\.[a-z0-9-]+\.(?:installing|previous)-\d+$/.test(entry)) continue;
         const dir = join(root, entry);
         const parsed = readSkill(dir, 200_000);
         const name = parsed?.meta.name ?? "";
