@@ -1,3 +1,4 @@
+import { t } from "../forge/locale";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -128,7 +129,7 @@ function pristine(dir: string, name: string, key: string): boolean {
  * it; a skill the user wrote by hand (no lock) is never overwritten.
  */
 export function installPackage(skillsDir: string, verified: { manifest: Manifest; files: Array<{ path: string; content: string }> }, pkg: RegistryPackage, now = () => new Date(),
-  onBackup = (path: string) => console.error(`Previous skill may contain local changes. Backup kept at ${path}`),
+  onBackup = (path: string) => console.error(t("Previous skill may contain local changes. Backup kept at {0}", path)),
   key = registryKey()): string {
   const { manifest, files } = verified;
   if (!isSkillName(manifest.name)) throw new MarketError("invalid skill name");
