@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   makeChildRef,
@@ -344,5 +345,90 @@ describe("spawnVendorBridged — companion command wiring (via makeSpawnBridgeHa
 
     fake.emitExit(0);
     await p;
+  });
+});
+
+describe("BRA-338 — steering through a closing stdin pipe", () => {
+  const notice = "Steer delivery could not be confirmed. Check the session.";
+  const broken = Object.assign(new Error("synthetic private detail"), { code: "EPIPE" });
+  const steer = { type: "steer" as const, message: "private test input" };
+  const failure = { type: "audit", summary: notice };
+
+  async function open() {
+    const { fakeT, childRef, bridge } = setup();
+    const fake = fakeBridgedChild();
+    const write = vi.fn((_line: string, _callback?: (err?: Error | null) => void) => false);
+    const input = Object.assign(new EventEmitter(), { write, writable: true, destroyed: false, writableEnded: false });
+    fake.child.stdin = input;
+    const result = spawnVendorBridged("synthetic", [], { childRef, bridge, spawnImpl: () => fake.child });
+    await tick();
+    const audits = () => fakeT.postCalls.filter(e => e.type === "audit");
+    const stop = async () => { fake.emitExit(7); expect(await result).toBe(7); };
+    return { fakeT, input, write, audits, stop, fake };
+  }
+
+  it.each(["callback", "event", "close"])("reports a broken write once when %s arrives first and still accepts Stop", async first => {
+    const { fakeT, input, write, audits, stop, fake } = await open();
+    try {
+      fakeT.emitCmd(steer);
+      await tick();
+      const callback = write.mock.calls[0][1];
+      expect(audits()).toEqual([]);
+      if (first === "callback") callback?.(broken);
+      if (first === "close") input.emit("close");
+      expect(() => input.emit("error", broken)).not.toThrow();
+      if (first !== "callback") callback?.(broken);
+      expect(audits()).toEqual([failure]);
+      fakeT.emitCmd(steer);
+      expect(write).toHaveBeenCalledOnce();
+      expect(audits()).toEqual([failure, failure]);
+      fakeT.emitCmd({ type: "kill" });
+      expect(fake.killSignals).toEqual(["SIGTERM"]);
+    } finally { await stop(); }
+  });
+
+  it("handles an error before the first write without inventing a failed instruction", async () => {
+    const { fakeT, input, write, audits, stop } = await open();
+    try {
+      expect(() => input.emit("error", broken)).not.toThrow();
+      expect(audits()).toEqual([]);
+      fakeT.emitCmd(steer);
+      expect(write).not.toHaveBeenCalled();
+      expect(audits()).toEqual([failure]);
+    } finally { await stop(); }
+  });
+
+  it.each([{ writable: false }, { destroyed: true }, { writableEnded: true }])("refuses a closed input %j", async flags => {
+    const { fakeT, input, write, audits, stop } = await open();
+    try {
+      Object.assign(input, flags);
+      fakeT.emitCmd(steer);
+      expect(write).not.toHaveBeenCalled();
+      expect(audits()).toEqual([failure]);
+    } finally { await stop(); }
+  });
+
+  it("does not swallow synchronous write failures or echo the error", async () => {
+    const { fakeT, write, audits, stop } = await open();
+    try {
+      write.mockImplementationOnce(() => { throw broken; });
+      fakeT.emitCmd(steer);
+      expect(audits()).toEqual([failure]);
+    } finally { await stop(); }
+  });
+
+  it("does not confuse backpressure with failure and reports only unfinished writes at exit", async () => {
+    const { fakeT, input, write, audits, stop } = await open();
+    fakeT.emitCmd(steer);
+    fakeT.emitCmd(steer);
+    write.mock.calls[0][1]?.(null);
+    const before = audits();
+    await stop();
+    expect(before).toEqual([]);
+    expect(audits()).toEqual([failure]);
+    expect(() => input.emit("error", broken)).not.toThrow();
+    write.mock.calls[1][1]?.(broken);
+    expect(audits()).toEqual([failure]);
+    expect(input.listenerCount("error")).toBe(1);
   });
 });
