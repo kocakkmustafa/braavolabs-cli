@@ -889,7 +889,20 @@ async function main(): Promise<void> {
           emit(flags, done, () => t("Installed {0} in {1}. Give it to an agent: braavo company set <agent> --skills {2}", `${name}@${done.version}`, done.dir, name));
           return;
         }
+        if (action === "recover") {
+          const name = positionals[1];
+          if (!name || positionals.length !== 2) usage(skillsUsage);
+          const dir = await market.recoverInterrupted(skillsDir, name, freshRevocations,
+            skill => confirmed(t("Restore {0} from an older backup? Confirm only if no installation is running.", skill)));
+          emit(flags, { restored: name, dir }, () => t("Restored {0}. Run update again to check for upgrades.", name));
+          return;
+        }
         if (action === "update") {
+          const pending = market.interruptedSkills(skillsDir, positionals[1]);
+          if (pending.size) {
+            const commands = [...pending.keys()].map(name => `braavo skills recover ${name}`);
+            throw new market.MarketError(t("Interrupted skill update. To recover: {0}", commands.join(", ")));
+          }
           const locks = [...market.installed(skillsDir).values()].filter(l => !l.revoked && (!positionals[1] || l.name === positionals[1]));
           const updated: string[] = [];
           for (const lock of locks) {
