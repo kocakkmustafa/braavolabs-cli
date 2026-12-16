@@ -550,7 +550,9 @@ session remotely.
   vendor prompts are not supported by this path; real vendor/phone acceptance remains required.
 - A companion `steer` command sends one line to the vendor's stdin. The bridge refuses messages
   that contain the relay marker `«redacted»`, embedded line breaks, control characters or malformed
-  Unicode. It attempts to send a notice without repeating the message. A companion `kill` command
+  Unicode. While stdin is draining or eight writes are pending, the bridge refuses new lines.
+  It never retries automatically. If a line is refused or delivery is uncertain, the bridge tries
+  to notify the companion without repeating the message. A companion `kill` command
   sends `SIGTERM`. A companion `approve` or `reject` command is a
   **logged no-op** — braavo's spawn has no local approval gate of its own; the vendor CLI manages its
   own approvals internally.

@@ -184,6 +184,7 @@ export interface BridgedStream {
 /** Minimal writable-stream surface used to inject a companion steer message. */
 export interface BridgedWritable {
   readonly writable?: boolean;
+  readonly writableNeedDrain?: boolean;
   readonly destroyed?: boolean;
   readonly writableEnded?: boolean;
   readonly closed?: boolean;
@@ -192,6 +193,7 @@ export interface BridgedWritable {
   write(data: string, callback?: (error?: Error | null) => void): void;
 }
 
+const MAX_PENDING_STEERS = 8;
 // A pipe error is emitted on stdin itself, independently of the child's
 // error event. Keep one listener for the stream lifetime, even after exit:
 // Node may emit EPIPE after the write callback already reported it.
@@ -338,6 +340,9 @@ export function makeSpawnBridgeHandlers(
         state.close();
         return report();
       }
+      // Keep both the stdin buffer and the callback set bounded. Backpressure
+      // refuses this line only. A fresh command may try again after drain.
+      if (input.writableNeedDrain || state.pending.size >= MAX_PENDING_STEERS) return report();
       state.pending.add(report);
       try {
         // A false return means backpressure. Only the callback confirms a

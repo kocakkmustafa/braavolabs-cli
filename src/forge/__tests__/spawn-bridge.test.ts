@@ -436,6 +436,54 @@ describe("BRA-338 — steering through a closing stdin pipe", () => {
     } finally { await stop(); }
   });
 
+  it("admits at most eight pending writes, never replays the ninth and accepts a new one after completion", async () => {
+    const { fakeT, write, audits, stop } = await open();
+    write.mockReturnValue(true);
+    try {
+      for (let i = 0; i < 8; i++) fakeT.emitCmd({ ...steer, message: "line " + i });
+      expect(write).toHaveBeenCalledTimes(8);
+      expect(audits()).toEqual([]);
+      fakeT.emitCmd(steer);
+      expect(write).toHaveBeenCalledTimes(8);
+      expect(audits()).toEqual([failure]);
+      write.mock.calls[0][1]?.();
+      await tick();
+      expect(write).toHaveBeenCalledTimes(8);
+      fakeT.emitCmd({ ...steer, message: "next" });
+      expect(write).toHaveBeenCalledTimes(9);
+      expect(write.mock.calls[8][0]).toBe("next\n");
+      for (const [, done] of write.mock.calls.slice(1)) done?.();
+    } finally { await stop(); }
+    expect(audits()).toEqual([failure]);
+  });
+
+  it("refuses new input until a slow Node writable drains without failing the accepted write", async () => {
+    const { fakeT, childRef, bridge } = setup();
+    const fake = fakeBridgedChild();
+    const lines: string[] = [];
+    let complete!: () => void;
+    const input = new Writable({
+      highWaterMark: 1,
+      write(chunk, _encoding, done) { lines.push(chunk.toString()); complete = done; },
+    });
+    fake.child.stdin = input;
+    const result = spawnVendorBridged("synthetic", [], { childRef, bridge, spawnImpl: () => fake.child });
+    try {
+      await tick();
+      fakeT.emitCmd({ ...steer, message: "first" });
+      expect(input.writableNeedDrain).toBe(true);
+      fakeT.emitCmd(steer);
+      expect(fakeT.postCalls.filter(e => e.type === "audit")).toEqual([failure]);
+      complete();
+      await tick();
+      expect(input.writableNeedDrain).toBe(false);
+      fakeT.emitCmd({ ...steer, message: "after drain" });
+      complete();
+      expect(lines).toEqual(["first\n", "after drain\n"]);
+    } finally { fake.emitExit(0); await result; input.destroy(); }
+    expect(fakeT.postCalls.filter(e => e.type === "audit")).toEqual([failure]);
+  });
+
   it("does not confuse backpressure with failure and reports only unfinished writes at exit", async () => {
     const { fakeT, input, write, audits, stop } = await open();
     fakeT.emitCmd(steer);
