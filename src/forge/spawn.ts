@@ -185,7 +185,40 @@ export interface BridgedStream {
 
 /** Minimal writable-stream surface used to inject a companion steer message. */
 export interface BridgedWritable {
-  write(data: string): void;
+  readonly writable?: boolean;
+  readonly writableNeedDrain?: boolean;
+  readonly destroyed?: boolean;
+  readonly writableEnded?: boolean;
+  readonly closed?: boolean;
+  readonly errored?: Error | null;
+  on?(event: "error" | "close" | "finish", listener: () => void): void;
+  write(data: string, callback?: (error?: Error | null) => void): void;
+}
+
+const MAX_PENDING_STEERS = 8;
+// A pipe error is emitted on stdin itself, independently of the child's
+// error event. Keep one listener for the stream lifetime, even after exit:
+// Node may emit EPIPE after the write callback already reported it.
+type InputState = { closed: boolean; pending: Set<() => void>; close: () => void };
+const inputs = new WeakMap<BridgedWritable, InputState>();
+function watchInput(input: BridgedWritable): InputState {
+  const existing = inputs.get(input);
+  if (existing) return existing;
+  const state: InputState = {
+    closed: false,
+    pending: new Set(),
+    close() {
+      if (state.closed) return;
+      state.closed = true;
+      for (const report of state.pending) report();
+      state.pending.clear();
+    },
+  };
+  inputs.set(input, state);
+  input.on?.("error", state.close);
+  input.on?.("close", state.close);
+  input.on?.("finish", state.close);
+  return state;
 }
 
 /** Extended child-process surface `spawnVendorBridged` needs: stdout/stderr to
@@ -298,7 +331,29 @@ export function makeSpawnBridgeHandlers(
         try { tellPhone?.(t("Steer refused. Send one line without redactions or control characters.")); } catch { /* best effort */ }
         return;
       }
-      if (message.trim()) ref.current?.stdin.write(`${message}\n`);
+      if (!message.trim()) return;
+      const report = () => {
+        try { tellPhone?.(t("Steer delivery could not be confirmed. Check the session.")); } catch { /* best effort */ }
+      };
+      const input = ref.current?.stdin;
+      if (!input) return report();
+      const state = watchInput(input);
+      if (state.closed || input.writable === false || input.destroyed || input.closed || input.writableEnded || input.errored) {
+        state.close();
+        return report();
+      }
+      // Keep both the stdin buffer and the callback set bounded. Backpressure
+      // refuses this line only. A fresh command may try again after drain.
+      if (input.writableNeedDrain || state.pending.size >= MAX_PENDING_STEERS) return report();
+      state.pending.add(report);
+      try {
+        // A false return means backpressure. Only the callback confirms a
+        // write, and a partially written line must never be retried.
+        input.write(`${message}\n`, error => {
+          if (error) state.close();
+          else state.pending.delete(report);
+        });
+      } catch { state.close(); }
     },
     async onApprove(actionId: string) {
       ignored("approve", actionId);
@@ -312,6 +367,9 @@ export function makeSpawnBridgeHandlers(
       // when the session itself was still alive.
       const child = ref.current;
       if (!child) return;
+      // Refuse new instructions during the grace period, but keep the
+      // child reference so an unresponsive group can still be stopped.
+      if (child.stdin) watchInput(child.stdin).close();
       signalChild(child, "SIGTERM", killImpl);
       try { tellPhone?.(t("Stopped from the phone: the session is being ended.")); } catch { /* best effort */ }
       const timer = setTimeout(() => {
@@ -375,6 +433,7 @@ export function spawnVendorBridged(
     // can then never hit braavo itself). It left braavo's terminal group, so Ctrl-C / hangup are forwarded below.
     // Windows has no process groups (and `detached` there means a separate console), so the child stays attached and is signalled alone.
     const child = spawnImpl(binPath, args, { stdio: "pipe", cwd, detached: hasProcessGroups() });
+    const input = child.stdin && watchInput(child.stdin);
     childRef.current = child;
     const killImpl = o.killImpl ?? defaultKill;
     const forwarded: Array<[NodeJS.Signals, () => void]> = [];
@@ -453,6 +512,7 @@ export function spawnVendorBridged(
 
     child.on("error", (err) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
+      input?.close();
       unforward();
       void bridge.stop().catch(() => {});
       reject(err);
@@ -463,6 +523,7 @@ export function spawnVendorBridged(
     // call is needed here.
     child.on("exit", (code) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
+      input?.close();
       // The leader is gone, but something it started may not be (it ignored SIGTERM): sweep the group NOW. braavo exits as soon as
       // the promise resolves, so a timer would never fire. A group with no members left answers ESRCH, which is swallowed.
       if (hasProcessGroups()) signalChild(child, "SIGKILL", killImpl);

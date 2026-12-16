@@ -23,7 +23,18 @@ const fs = require("node:fs"); const os = require("node:os");
 os.homedir = () => process.env.BRAAVO_TEST_HOME;
 const scripted = JSON.parse(process.env.BRAAVO_TEST_SCRIPT); let request = 0;
 const setTimer = globalThis.setTimeout;
-globalThis.setTimeout = (fn, ms, ...args) => setTimer(fn, ms === 2000 || ms === 3000 ? 1 : ms, ...args);
+let interruptWatchBackoff = false;
+globalThis.setTimeout = (fn, ms, ...args) => {
+  // Deliver the real signal only after the watch delay is armed. Racing a
+  // zero-delay timer against a shortened 1 ms poll can issue a second GET.
+  if (interruptWatchBackoff && ms === 3000) {
+    interruptWatchBackoff = false;
+    const timer = setTimer(fn, ms, ...args);
+    setImmediate(() => process.kill(process.pid, "SIGINT"));
+    return timer;
+  }
+  return setTimer(fn, ms === 2000 || ms === 3000 ? 1 : ms, ...args);
+};
 globalThis.fetch = async (url, init = {}) => {
   const path = new URL(url).pathname;
   fs.appendFileSync(process.env.BRAAVO_TEST_CALLS, JSON.stringify({ path, method: init.method,
@@ -39,7 +50,7 @@ globalThis.fetch = async (url, init = {}) => {
     setImmediate(() => process.kill(process.pid, "SIGINT"));
   });
   if (step.offline) throw new TypeError("synthetic offline");
-  if (step.interruptAfterResponse) setTimer(() => process.kill(process.pid, "SIGINT"), 0);
+  if (step.interruptAfterResponse) interruptWatchBackoff = true;
   return new Response(JSON.stringify(step.body), { status: step.status ?? 200 });
 };
 `);
