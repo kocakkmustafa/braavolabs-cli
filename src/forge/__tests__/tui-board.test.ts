@@ -33,6 +33,11 @@ const ready = (): BoardState => press(withData(initialBoard(false), DATA), "x").
 const text = (s: BoardState, cols: number, rows: number) => renderBoard(s, { cols, rows }, NONE);
 
 describe("board render", () => {
+  it("offers local inspection before a long execution title fills the pane", () => {
+    const data = { ...DATA, approvals: [{ ...DATA.approvals[0], tool: "execute", id: "ap_1133abcd", title: "x".repeat(300) }] };
+    const state = press(withData(initialBoard(false), data), "x").state;
+    expect(text(state, 140, 30).join("\n")).toContain("braavo company approvals show ap_1133abcd");
+  });
   it("draws the C2 board at 80x24 and 120x36 with symbol + word status and no escape codes without colour", () => {
     for (const [cols, rows] of [[80, 24], [120, 36]] as const) {
       const lines = text(ready(), cols, rows);
