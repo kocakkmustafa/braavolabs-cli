@@ -409,17 +409,33 @@ export function spawnVendorBridged(
     const tee = (input: BridgedStream, out: NodeJS.WritableStream) => {
       const decoder = new StringDecoder("utf8");
       const mirror = new SpawnOutput();
-      const forward = (text: string, eof = false) => {
-        const safe = mirror.read(text, bridge.getSessionId(), eof);
+      let owner: string | null = null;
+      let skipContinuation = false;
+      const forward = (chunk?: Buffer | string) => {
+        const session = bridge.getSessionId();
+        // An incomplete UTF-8 sequence belongs to the old session. Also
+        // omit its continuation bytes, which could complete an invisible
+        // character in the middle of a token. Do not insert a delimiter.
+        if (owner !== session && decoder.end()) skipContinuation = true;
+        owner = session;
+        if (skipContinuation && Buffer.isBuffer(chunk)) {
+          let start = 0;
+          while (start < chunk.length && (chunk[start] & 0xc0) === 0x80) start++;
+          if (start === chunk.length) return;
+          chunk = chunk.subarray(start);
+        }
+        skipContinuation = false;
+        const text = chunk === undefined ? decoder.end() : typeof chunk === "string" ? chunk : decoder.write(chunk);
+        const safe = mirror.read(text, session, chunk === undefined);
         if (safe) void bridge.emitOutput(safe);
       };
       input.on("data", (chunk) => {
         out.write(chunk);
-        forward(typeof chunk === "string" ? chunk : decoder.write(chunk));
+        forward(chunk);
       });
       // Exit can precede EOF. Only a real stream end proves a trailing word
       // complete. Never flush ambiguous partial output on a timer or exit.
-      input.once?.("end", () => forward(decoder.end(), true));
+      input.once?.("end", () => forward());
     };
     tee(child.stdout, process.stdout);
     tee(child.stderr, process.stderr);

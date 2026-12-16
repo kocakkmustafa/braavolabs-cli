@@ -248,6 +248,29 @@ describe("BRA-338 — output split across pipe reads", () => {
     expect(run.read().replaceAll("«redacted»", "")).toBe(" ok\n next\n");
   });
 
+  it("does not finish pre-registration UTF-8 on a new mirror or reveal a concealed suffix", async () => {
+    const run = start();
+    const bytes = Buffer.from("🍋");
+    run.emitStdout(bytes.subarray(0, 1));
+    run.emitStderr("Bearer\n");
+    await tick();
+    for (const byte of bytes.subarray(1)) run.emitStdout(Buffer.from([byte]));
+    run.emitStdout(" ok\n");
+    run.emitStderr("abcdefghij!\n");
+    await run.finish();
+    expect(run.read()).toBe(" ok\n«redacted»!\n");
+  });
+
+  it("keeps the bearer context even when its prefix was masked, and never flushes on exit alone", async () => {
+    const run = start();
+    await tick();
+    run.emitStdout("x".repeat(80) + "BE");
+    run.emitStdout("arer \n");
+    run.emitStdout("\t  abcdefghij! sk-abc");
+    await run.finish();
+    expect(run.read()).toBe("«redacted» \n\t  «redacted»! ");
+  });
+
   it("suppresses continuing opaque runs of arbitrary length, then recovers", async () => {
     const run = start();
     await tick();
