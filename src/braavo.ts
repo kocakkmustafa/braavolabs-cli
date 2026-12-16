@@ -889,7 +889,23 @@ async function main(): Promise<void> {
           emit(flags, done, () => t("Installed {0} in {1}. Give it to an agent: braavo company set <agent> --skills {2}", `${name}@${done.version}`, done.dir, name));
           return;
         }
+        if (action === "recover") {
+          const name = positionals[1];
+          if (!name || positionals.length !== 2) usage(skillsUsage);
+          const dir = await market.recoverInterrupted(skillsDir, name, freshRevocations,
+            skill => confirmed(t("Restore {0} from an older backup? Confirm only if no installation is running.", skill)));
+          emit(flags, { restored: name, dir }, () => t("Restored {0}. Run update again to check for upgrades.", name));
+          return;
+        }
         if (action === "update") {
+          const pending = market.interruptedSkills(skillsDir, positionals[1]);
+          const interrupted = [...pending.keys()];
+          if (interrupted.length) {
+            const commands = interrupted.map(name => `braavo skills recover ${name}`);
+            const warning = t("Interrupted skill update. To recover: {0}", commands.join(", "));
+            if (positionals[1]) throw new market.MarketError(warning);
+            console.error(warning);
+          }
           const locks = [...market.installed(skillsDir).values()].filter(l => !l.revoked && (!positionals[1] || l.name === positionals[1]));
           const updated: string[] = [];
           for (const lock of locks) {
@@ -900,7 +916,8 @@ async function main(): Promise<void> {
             const done = await installFromRegistry(lock.name, info.latest.version, before);
             updated.push(`${lock.name}@${done.version}`);
           }
-          emit(flags, { updated }, () => updated.length ? t("Updated: {0}", updated.join(", ")) : t("All community skills are up to date."));
+          emit(flags, interrupted.length ? { updated, interrupted } : { updated }, () =>
+            updated.length ? t("Updated: {0}", updated.join(", ")) : interrupted.length ? "" : t("All community skills are up to date."));
           return;
         }
         if (action === "remove") {

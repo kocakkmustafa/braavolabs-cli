@@ -31,7 +31,7 @@ export function assertMarketAvailable(key = registryKey()): void {
   if (!marketAvailable(key)) throw new MarketError("community skills are not available in this build yet (no registry key); install your own skills with `braavo skills add-dir <path>`");
 }
 /** `braavo skills` actions that talk to the registry. */
-export const REGISTRY_ACTIONS = ["search", "info", "install", "update"];
+export const REGISTRY_ACTIONS = ["search", "info", "install", "update", "recover"];
 /** Gate for a `braavo skills <action>`; throws before any request for registry actions while the key is empty. */
 export function gateSkillsAction(action: string, key = registryKey()): void {
   if (REGISTRY_ACTIONS.includes(action)) assertMarketAvailable(key);
@@ -39,7 +39,7 @@ export function gateSkillsAction(action: string, key = registryKey()): void {
 /** Usage line for `braavo skills`; the registry commands appear only while the market is open. */
 export function skillsUsage(open = marketAvailable()): string {
   return open
-    ? "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | search <words> | info <name> | install <name>[@version] [--yes] | update [<name>] [--yes] | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]"
+    ? "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | search <words> | info <name> | install <name>[@version] [--yes] | update [<name>] [--yes] | recover <name> [--yes] | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]"
     : "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]";
 }
 
@@ -98,7 +98,9 @@ function pristine(dir: string, name: string, key: string): boolean {
     const lock = readLock(dir);
     if (!lock || !verifySignature(lock.signedManifest, lock.signature, key)) return false;
     const manifest = JSON.parse(lock.signedManifest) as Manifest;
-    if (manifest.name !== name) return false;
+    if (manifest.name !== name || lock.name !== name || lock.version !== manifest.version ||
+        lock.sha256 !== manifest.sha256 || lock.publisher !== manifest.publisher || lock.trust !== manifest.trust ||
+        !manifest.files.some(f => f.path === "SKILL.md")) return false;
     const expectedFiles = new Map(manifest.files.map(f => [f.path, f]));
     const folders = new Set<string>();
     for (const path of expectedFiles.keys()) {
@@ -116,7 +118,9 @@ function pristine(dir: string, name: string, key: string): boolean {
         }
         const expected = expectedFiles.get(path);
         if (!entry.isFile() || !expected || lstatSync(join(dir, path)).size !== expected.size) return false;
-        if (createHash("sha256").update(readFileSync(join(dir, path))).digest("hex") !== expected.sha256) return false;
+        const bytes = readFileSync(join(dir, path));
+        if (createHash("sha256").update(bytes).digest("hex") !== expected.sha256) return false;
+        if (path === "SKILL.md" && parseSkillFile(bytes.toString("utf8"))?.meta.name !== name) return false;
         expectedFiles.delete(path);
       }
     }
@@ -142,7 +146,7 @@ export function installPackage(skillsDir: string, verified: { manifest: Manifest
 
   // Keep both versions below a private directory. Discovery only scans direct children.
   mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
-  const work = mkdtempSync(join(skillsDir, ".install-"));
+  const work = mkdtempSync(join(skillsDir, `.install-${process.pid}-`));
   const stage = join(work, "next");
   const old = join(work, "previous");
   let displaced = false;
@@ -193,6 +197,60 @@ export function installPackage(skillsDir: string, verified: { manifest: Manifest
     // Never delete an unrestored backup or turn a committed swap into a reported failure.
     try { rmSync(displaced ? stage : work, { recursive: true, force: true }); } catch { /* best effort */ }
   }
+}
+
+/** Only an interrupted swap has both directories. Retained backups after a
+ * successful upgrade have no next directory and must never resurrect a removal. */
+const recoveryBlocked = (path: string) => new MarketError(t("Cannot safely restore the previous skill. Backup: {0}", path));
+const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+
+export function interruptedSkills(root: string, only?: string) {
+  const candidates = new Map<string, { work: string; pid: number; ambiguous: boolean }>();
+  if (!stat(root)?.isDirectory()) return candidates;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const match = /^\.install-(?:([1-9]\d*)-)?[A-Za-z0-9]{6}$/.exec(entry.name);
+    if (!match || !entry.isDirectory()) continue;
+    const work = join(root, entry.name);
+    const next = join(work, "next");
+    const old = join(work, "previous");
+    if (!stat(old) || !stat(next)?.isDirectory() || !stat(join(next, LOCK_FILE))?.isFile()) continue;
+    const name = readLock(next)?.name;
+    if (!isSkillName(name) || (only && name !== only) || stat(join(root, name))) continue;
+    candidates.set(name, { work, pid: Number(match[1] ?? 0), ambiguous: candidates.has(name) });
+  }
+  return candidates;
+}
+
+// A user may have reinstalled and deliberately removed this skill since a crash.
+// Only recover one explicitly selected backup; never activate it from a bulk update.
+export async function recoverInterrupted(
+  root: string, name: string, revocations: () => Promise<Revocation[]>,
+  confirm: (name: string) => Promise<boolean>, key = registryKey(),
+): Promise<string> {
+  const candidate = isSkillName(name) && interruptedSkills(root, name).get(name);
+  if (!candidate) throw new MarketError(t("No such skill: {0}", name));
+  const { work, pid } = candidate;
+  const old = join(work, "previous");
+  const next = join(work, "next");
+  const target = join(root, name);
+  if (candidate.ambiguous) throw recoveryBlocked(old);
+  if (pid) {
+    let exited = false;
+    try { process.kill(pid, 0); }
+    catch (err) { exited = (err as NodeJS.ErrnoException).code === "ESRCH"; }
+    if (!exited) throw recoveryBlocked(old);
+  }
+  const before = stat(old);
+  if (!before?.isDirectory() || !await confirm(name)) throw recoveryBlocked(old);
+  const entries = await revocations();
+  const current = interruptedSkills(root, name).get(name);
+  const moved = stat(old);
+  if (current?.work !== work || current.ambiguous || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
+      !pristine(old, name, key) || !pristine(next, name, key)) throw recoveryBlocked(old);
+  const lock = readLock(old);
+  if (!lock || lock.name !== name || lock.revoked || isRevoked(entries, lock) || stat(target)) throw recoveryBlocked(old);
+  try { renameSync(old, target); } catch { throw recoveryBlocked(old); }
+  return target;
 }
 
 /** Registry installs under skillsDir: name → lock. */

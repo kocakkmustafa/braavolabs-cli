@@ -1,11 +1,11 @@
 import { getLocale, setLocale } from "../../forge/locale";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
+  interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -90,6 +90,73 @@ describe("interrupted skill updates", () => {
     };
     return { dir, target: join(dir, "weekly-report"), install };
   }
+
+  function interrupted(owner = "2147483647-") {
+    const f = fixture();
+    f.install("1.0.0");
+    const work = mkdtempSync(join(f.dir, ".install-" + owner));
+    const old = join(work, "previous");
+    renameSync(f.target, old);
+    f.install("2.0.0");
+    renameSync(f.target, join(work, "next"));
+    return { ...f, old, work };
+  }
+
+  it("recovers only the signed previous installation once, never the staged version", async () => {
+    const { dir, target, old, work } = interrupted();
+    const before = readFileSync(join(old, LOCK_FILE));
+    expect(await recoverInterrupted(dir, "weekly-report", async () => [], async () => true, KEY)).toBe(target);
+    expect(readFileSync(join(target, LOCK_FILE))).toEqual(before);
+    expect(installed(dir).get("weekly-report")?.version).toBe("1.0.0");
+    expect(existsSync(join(work, "next"))).toBe(true);
+    expect(interruptedSkills(dir).size).toBe(0);
+  });
+
+  it("does not resurrect a removed skill during discovery or after declined recovery", async () => {
+    const { dir, target, install } = interrupted();
+    install("3.0.0");
+    expect(interruptedSkills(dir).size).toBe(0);
+    rmSync(target, { recursive: true });
+    expect([...interruptedSkills(dir).keys()]).toEqual(["weekly-report"]);
+    const check = vi.fn(async () => []);
+    await expect(recoverInterrupted(dir, "weekly-report", check, async () => false, KEY)).rejects.toThrow(/previous/);
+    expect(check).not.toHaveBeenCalled();
+    expect(existsSync(target)).toBe(false);
+  });
+
+  it.each(["extra", "edited", "revoked", "signature", "metadata", "duplicate", "linked", "alive", "legacy"])("leaves %s backups untouched", async kind => {
+    const { dir, target, old, work } = interrupted(kind === "alive" ? process.pid + "-" : kind === "legacy" ? "" : undefined);
+    const lock = join(old, LOCK_FILE);
+    if (kind === "extra") writeFileSync(join(old, "mine"), "keep");
+    if (kind === "edited") writeFileSync(join(old, "SKILL.md"), "mine");
+    if (kind === "duplicate") cpSync(work, work.slice(0, -6) + "ABC123", { recursive: true });
+    if (kind === "linked") {
+      renameSync(old, join(work, "saved"));
+      symlinkSync(join(work, "saved"), old, "junction");
+    }
+    if (kind === "signature" || kind === "metadata") {
+      const data = JSON.parse(readFileSync(lock, "utf8"));
+      data[kind === "signature" ? "signature" : "version"] = "wrong";
+      writeFileSync(lock, JSON.stringify(data));
+    }
+    const before = readFileSync(lock);
+    const entries = kind === "revoked" ? [{ name: "weekly-report", version: "1.0.0", sha256: "", reason: "", revokedAt: "" }] : [];
+    await expect(recoverInterrupted(dir, "weekly-report", async () => entries, async () => kind !== "legacy", KEY)).rejects.toThrow(/previous/);
+    expect(existsSync(target)).toBe(false);
+    expect(readFileSync(lock)).toEqual(before);
+    if (kind === "extra") expect(readFileSync(join(old, "mine"), "utf8")).toBe("keep");
+  });
+
+  it("never replaces an intervening user folder or touches unrelated names", async () => {
+    const { dir, target, old } = interrupted();
+    const check = vi.fn(async () => { mkdirSync(target); writeFileSync(join(target, "mine"), "keep"); return []; });
+    expect(interruptedSkills(dir, "other").size).toBe(0);
+    expect(check).not.toHaveBeenCalled();
+    await expect(recoverInterrupted(dir, "weekly-report", check, async () => true, KEY)).rejects.toThrow(/previous/);
+    expect(readFileSync(join(target, "mine"), "utf8")).toBe("keep");
+    expect(existsSync(old)).toBe(true);
+    expect(interruptedSkills(dir).size).toBe(0);
+  });
 
   it.each(["notes.txt", "refs/template.md", ".hidden"])("reports and keeps local changes to %s on successful retry", file => {
     const { dir, target, install } = fixture();
@@ -254,7 +321,7 @@ describe("community skill gate (no registry key)", () => {
   it("stops registry actions before any request while closed, and leaves local ones alone", async () => {
     const fetchMock = vi.fn(async () => ({}));
     const run = async (action: string, key: string) => { gateSkillsAction(action, key); return fetchMock(); };
-    for (const action of ["search", "info", "install", "update"]) await expect(run(action, "")).rejects.toThrow(/not available in this build yet/);
+    for (const action of ["search", "info", "install", "update", "recover"]) await expect(run(action, "")).rejects.toThrow(/not available in this build yet/);
     expect(fetchMock).not.toHaveBeenCalled();
     for (const action of ["list", "show", "add-dir", "rm-dir", "remove", "check", "report"]) await expect(run(action, "")).resolves.toBeDefined();
     await expect(run("install", KEY)).resolves.toBeDefined();
@@ -278,9 +345,9 @@ describe("community skill gate (no registry key)", () => {
 
   it("hides search, info, install and update from the usage text only while closed", () => {
     const closed = skillsUsage(false);
-    for (const word of ["search", "info", "install", "update"]) expect(closed).not.toContain(word);
+    for (const word of ["search", "info", "install", "update", "recover"]) expect(closed).not.toContain(word);
     for (const word of ["list", "show", "add-dir", "rm-dir", "remove", "check"]) expect(closed).toContain(word);
     const open = skillsUsage(true);
-    for (const word of ["search", "info", "install", "update"]) expect(open).toContain(word);
+    for (const word of ["search", "info", "install", "update", "recover"]) expect(open).toContain(word);
   });
 });
