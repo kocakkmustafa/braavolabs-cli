@@ -27,7 +27,8 @@ describe("local approval inspection", () => {
   });
 
   it("only interpolates an approval identifier into a copyable hint", () => {
-    expect(inspectHint(id)).toBe("braavo company approvals show " + id);
+    expect(inspectHint(id, "co_1")).toBe("braavo company approvals show " + id + " --company co_1");
+    expect(inspectHint(id, "co_1; bad")).toBe("braavo company approvals show " + id);
     expect(inspectHint("ap_1234abcd\nfoo")).toBe("braavo company approvals show <id>");
   });
 });

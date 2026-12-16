@@ -37,11 +37,13 @@ export function approvalActionHash(req: PermissionRequest): string {
  * `decided_by`/`decided_at`/`action_hash` plus an `approval-decided` activity line.
  */
 export class ApprovalCenter {
-  private waiters = new Map<string, (d: "allow" | "reject", by: "user" | "timeout" | "stop") => void>();
+  private waiters = new Map<string, {
+    settle: (d: "allow" | "reject", by: "user" | "timeout" | "stop") => void;
+    command?: PendingCommand;
+  }>();
   private pending = new Map<string, ApprovalInfo>();
   // The unclipped command never enters SQLite, the observer payload or the phone relay.
-  private commands = new Map<string, PendingCommand>();
-  pendingCommand(id: string): PendingCommand | undefined { return this.commands.get(id); }
+  pendingCommand(id: string): PendingCommand | undefined { return this.waiters.get(id)?.command; }
   private observers: ApprovalObserver[] = [];
 
   constructor(
@@ -66,7 +68,6 @@ export class ApprovalCenter {
   private settle(id: string, status: ApprovalStatus, by: string): void {
     const info = this.pending.get(id);
     this.pending.delete(id);
-    this.commands.delete(id);
     if (!info) return;
     // BRA-350: an unreadable request (a title that cannot be read) must never stop the decision from reaching its waiter and the observers.
     try { this.store.activity({ companyId: info.companyId, actor: info.agentId, verb: "approval-decided", objectType: "approval", objectId: id, summary: `${info.agentName}: ${info.tool} · ${info.title} → ${status} (${by})`.slice(0, 200) }); } catch { /* only the activity line is lost */ }
@@ -82,11 +83,14 @@ export class ApprovalCenter {
     const id = this.store.createApproval({ companyId: agent.company_id, agentId: agent.id, taskId, title: req.title, tool: req.tool, paths: req.paths, actionHash, summary: summaryJson });
     const timeoutMs = this.o.timeoutMs ?? 10 * 60_000;
     const info: ApprovalInfo = { id, companyId: agent.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths, actionHash, timeoutMs, workdir: agent.workdir, ...(summaryJson ? { summary: req.summary } : {}) };
-    this.pending.set(id, info);
-    if (req.tool === "execute" && localCommand !== undefined) {
-      this.commands.set(id, typeof localCommand === "string" ? localCommand : Object.freeze([...localCommand]));
+    try {
+      this.store.activity({ companyId: agent.company_id, actor: agent.id, verb: "approval-requested", objectType: "approval", objectId: id, summary: `${agent.name}: ${req.tool} · ${req.title}`.slice(0, 200) });
+    } catch (err) {
+      // No waiter can answer this request. Never leave a live preview behind.
+      this.store.decideApproval(id, "expired", "request-error");
+      throw err;
     }
-    this.store.activity({ companyId: agent.company_id, actor: agent.id, verb: "approval-requested", objectType: "approval", objectId: id, summary: `${agent.name}: ${req.tool} · ${req.title}`.slice(0, 200) });
+    this.pending.set(id, info);
     // The waiter exists before anyone hears of the approval, so even an instant answer lands.
     const answer = new Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>(resolve => {
       const timer = setTimeout(() => {
@@ -94,11 +98,15 @@ export class ApprovalCenter {
         if (this.store.decideApproval(id, "expired", "timeout")) { this.settle(id, "expired", "timeout"); resolve({ decision: "reject", by: "timeout" }); }
       }, timeoutMs);
       timer.unref?.();
-      this.waiters.set(id, (d, by) => { clearTimeout(timer); resolve({ decision: d, by }); });
+      const command = req.tool === "execute" ? localCommand : undefined;
+      this.waiters.set(id, {
+        command: Array.isArray(command) ? Object.freeze([...command]) : command,
+        settle: (d, by) => { clearTimeout(timer); resolve({ decision: d, by }); },
+      });
     });
     try { this.o.notify?.(`${agent.name} asks for approval`, `${req.tool}: ${req.title}`.slice(0, 200)); } catch { /* best effort */ }
     for (const ob of this.observers) { try { ob.onRequest?.(info); } catch { /* best effort */ } }
-    this.o.onRequest?.(id, agent.company_id);
+    try { this.o.onRequest?.(id, agent.company_id); } catch { /* notification only */ }
     return answer;
   }
 
@@ -109,7 +117,7 @@ export class ApprovalCenter {
     const w = this.waiters.get(id);
     this.waiters.delete(id);
     this.settle(id, status, by);
-    w?.(decision, "user");
+    w?.settle(decision, "user");
     return true;
   }
 
@@ -125,7 +133,7 @@ export class ApprovalCenter {
       const w = this.waiters.get(id);
       this.waiters.delete(id);
       this.settle(id, "rejected", by); // the receipt line and the phone's "rejected" audit line, as for any decision
-      w?.("reject", "stop");
+      w?.settle("reject", "stop");
       n += 1;
     }
     return n;

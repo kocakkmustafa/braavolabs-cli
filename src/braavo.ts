@@ -1925,7 +1925,7 @@ async function main(): Promise<void> {
         const { approvals } = await call<{ approvals: Array<{ id: string; title: string; tool: string; paths: string[]; status: string; created_at: string }> }>("GET", `/companies/${companyId}/approvals?status=pending`);
         emit(flags, approvals, () => approvals.length ? approvals.map(a => {
           const row = `${a.id}  ${preview(a.tool).padEnd(8)} ${preview(a.title)}${a.paths.length ? " · " + preview(a.paths.join(", ")) : ""}  ${when(a.created_at)}`;
-          return a.tool === "execute" ? row + "\n  " + inspectHint(a.id) : row;
+          return a.tool === "execute" ? row + "\n  " + inspectHint(a.id, companyId) : row;
         }).join("\n") : t("No approvals waiting."));
         return;
       }

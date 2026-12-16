@@ -19,8 +19,9 @@ export function renderInspection({ id, command }: ApprovalInspection, json: bool
 }
 
 /** This hint is meant to be copied. An agent-supplied title is never part of it. */
-export function inspectHint(id: string): string {
-  return "braavo company approvals show " + (/^ap_[0-9a-f-]+$/.test(id) ? id : "<id>");
+export function inspectHint(id: string, companyId?: string): string {
+  const company = companyId && /^co_[0-9a-f-]+$/.test(companyId) ? " --company " + companyId : "";
+  return "braavo company approvals show " + (/^ap_[0-9a-f-]+$/.test(id) ? id : "<id>") + company;
 }
 
 export function preview(text: string): string {

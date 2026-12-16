@@ -287,7 +287,7 @@ function detailLines(state: BoardState, item: Item | undefined, width: number, h
   if (item.kind === "approval") {
     const a = item.approval;
     out.push(statusSpans("approval", t("Approval needed")).map(([text, style]) => [text, style === "approval" ? "approval" : style] as Span), []);
-    if (a.tool === "execute") out.push(...wrapPlain(inspectHint(a.id), width).map(text => [[text, "t2"]] as Line), []);
+    if (a.tool === "execute") out.push(...wrapPlain(inspectHint(a.id, state.data?.company?.id), width).map(text => [[text, "t2"]] as Line), []);
     out.push(...wrapPlain(sanitize(a.title), width).map(text => [[text, "t1"]] as Line), []);
     out.push([[`${t("Tool")} `, "t4"], [clean(a.tool), "t2"]]);
     for (const p of a.paths.slice(0, Math.max(height - 9, 1))) out.push([[`${t("File")} `, "t4"], [clean(p), "t2"]]);

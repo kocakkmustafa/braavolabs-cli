@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { mkdtempSync } from "node:fs";
@@ -101,6 +101,17 @@ describe("approval summary, end to end (BRA-236 phase 1)", () => {
     let captured: unknown;
     await turnRequest([], { toolCallId: "cmd", title: "irrelevant", kind: "execute", rawInput: { command } }, c => { captured = c; });
     expect(captured).toBeUndefined();
+  });
+
+  it("does not retain an inspectable command if recording the request fails", () => {
+    const { store, co, agent, center } = setup();
+    const request = { id: "no-log", title: "title", tool: "execute", paths: [] };
+    vi.spyOn(store, "activity").mockImplementationOnce(() => { throw new Error("activity unavailable"); });
+    expect(() => center.ask(agent, null, request, "private command")).toThrow("activity unavailable");
+    const [row] = store.listApprovals(co.id);
+    expect(center.pendingCommand(row.id)).toBeUndefined();
+    expect(center.isPending(row.id)).toBe(false);
+    expect(row.status).toBe("expired");
   });
 
   it("the permission question carries this request's counts, the edits already applied and the last test run", async () => {
