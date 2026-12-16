@@ -1,6 +1,7 @@
 import { t } from "../forge/locale";
 import { SECRET_PATTERNS, stripZeroWidth } from "../forge/relay-protocol";
-import { renderApprovalSummary } from "./approval-summary";
+import { privateApprovalText } from "./approval-privacy";
+import { isPrivateSummary, renderApprovalSummary } from "./approval-summary";
 import type { ApprovalInfo } from "./workers";
 
 /**
@@ -72,6 +73,7 @@ export function hiddenOfTitleLine(line: string, title: string): Hidden {
 export function approvalRef(id: string): string { return id.slice(0, 11); }
 
 export interface PhoneText {
+  private?: true;
   /** The "title · paths" part after the 600-character cut, the characters that cut removed, and whether an upstream clip may have cut more. */
   what: string; cut: number; upstreamCut: boolean;
   /** BRA-350: invisible characters in the raw request text (title, paths, agent name, report), counted before the locale adds anything. */
@@ -88,18 +90,32 @@ export function phoneText(info: ApprovalInfo): PhoneText {
   // BRA-236: the agent's own report of the change and the tests, one short line; none → the old text exactly.
   let extra = "";
   try { if (info.summary) extra = ` ${renderApprovalSummary(info.summary)}`; } catch { extra = ""; }
+  // Check before phone clipping too: a summary can retain the value but
+  // shorten away the option name. Never put raw request fields in the notice.
+  const agent = String(info.agentName), tool = String(info.tool);
+  const summary = info.summary;
+  if ((summary && isPrivateSummary(summary)) || [full, agent, tool, extra,
+    ...(summary?.request?.kind === "files" ? summary.request.files.map(f => f.path) : []),
+    summary?.request?.kind === "command" ? summary.request.command : "",
+    summary?.test?.state === "ran" ? summary.test.run.command ?? "" : "",
+  ].some(privateApprovalText)) {
+    return {
+      private: true, what: "", cut: 0, upstreamCut: false, invisible: 0, dialog: "",
+      audit: t("Approve on your computer: the request could not be shown") + " (" + approvalRef(info.id) + ")",
+    };
+  }
   const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
   return {
     what, cut: full.length - what.length, upstreamCut,
-    invisible: invisibleCount(full, String(info.agentName), extra),
-    audit: t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)) + extra,
-    dialog: t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes) + extra,
+    invisible: invisibleCount(full, agent, extra),
+    audit: t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, tool, approvalRef(info.id)) + extra,
+    dialog: t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", agent, tool, what, minutes) + extra,
   };
 }
 
 /** The request's hidden verdict (card text form), from the raw request. Throws never: an unreadable request is hidden. */
 export function hiddenOf(info: ApprovalInfo, server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden {
-  try { const p = phoneText(info); return hiddenOfText(p.dialog, p.cut, p.upstreamCut, server, p.invisible); } catch { return SAFE; }
+  try { const p = phoneText(info); return p.private ? SAFE : hiddenOfText(p.dialog, p.cut, p.upstreamCut, server, p.invisible); } catch { return SAFE; }
 }
 
 /** The line the phone reads at the end of a hidden request. No number when it could not be counted. */

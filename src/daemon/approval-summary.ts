@@ -1,5 +1,6 @@
 import { t } from "../forge/locale";
 import { parseShell, simpleCommands } from "./approval-shell";
+import { privateApprovalText } from "./approval-privacy";
 
 export { parseShell };
 
@@ -30,6 +31,13 @@ const MAX_PATHS = 5;
 const MAX_CALLS = 2_000;
 const SCAN_TAIL = 20_000;
 const MAX_COMMAND_INPUT = 20_000;
+// A clipped card can retain a value after dropping its option name or @. The
+// ApprovalCenter passes this same summary object to its observers. Keep only
+// the pre-clip verdict in memory, outside the serialized card and action hash.
+const privateSummaries = new WeakSet<ApprovalSummary>();
+export const isPrivateSummary = (summary: ApprovalSummary): boolean => privateSummaries.has(summary);
+const privateField = (value: unknown): boolean =>
+  typeof value === "string" && (value.length > MAX_COMMAND_INPUT || privateApprovalText(value));
 export const COMMAND_CHARS = 80;
 export const SUMMARY_CHARS = 500;
 
@@ -367,7 +375,7 @@ export class TurnLog {
   private totals = new Map<string, { added: number; removed: number }>();
   /** A logical clock: every tool start and every tool end takes one tick. A test result is current while no tool that may change something overlapped or followed the test (see `summaryFor`). */
   private tick = 0;
-  private lastTest: { run: TestRun; start: number; end: number } | null = null;
+  private lastTest: { run: TestRun; start: number; end: number; privateCommand: boolean } | null = null;
   /** The record is full: later calls were not kept, so what we know of the turn may be out of date. */
   private overflow = false;
 
@@ -431,7 +439,8 @@ export class TurnLog {
           : c && (c.passed ?? 0) > 0 && exitOk ? "passed" : "unknown";
         const shownCommand = call.tooLong ? headWithCount(call.command, call.argv, call.total ?? call.command.length, 48) : maskCommandDetail(call.command, 48, 30, 12, call.argv).text;
         const run: TestRun = { status: status2, runner, command: shownCommand, brief: briefOf(call.command, call.argv, call.total), ...(c ? { passed: c.passed ?? 0, failed: c.failed ?? 0 } : {}) };
-        this.lastTest = { run, start: call.start, end: call.end ?? this.tick };
+        this.lastTest = { run, start: call.start, end: call.end ?? this.tick,
+          privateCommand: !!call.tooLong || privateApprovalText(call.command) };
       }
     } catch { /* a malformed update is skipped */ }
   }
@@ -439,20 +448,28 @@ export class TurnLog {
   /** The summary for one permission request (`params.toolCall` of `session/request_permission`). */
   summaryFor(toolCall: any): ApprovalSummary {
     let request: ApprovalSummary["request"] = null;
+    let withheld = this.lastTest?.privateCommand ?? false;
     try {
+      // ACP passes the original tool call here even though the permission
+      // request itself already has shorter title, kind and path fields.
+      const locations = Array.isArray(toolCall?.locations) ? toolCall.locations : [];
+      withheld ||= privateField(toolCall?.title) || privateField(toolCall?.kind)
+        || locations.some((l: any) => privateField(l?.path))
+        || (Array.isArray(toolCall?.content) && toolCall.content.some((c: any) => c?.type === "diff" && privateField(c.path)));
       const kind = str(toolCall?.kind, 40);
       const command = commandOf(toolCall?.rawInput);
-      const named: string[] = (Array.isArray(toolCall?.locations) ? toolCall.locations : []).map((l: any) => str(l?.path, 500)).filter(Boolean);
+      const named: string[] = locations.map((l: any) => str(l?.path, 500)).filter(Boolean);
       // A diff path the request does not name (or a request that names no path at all) is marked: the card warns.
       const files = diffsOf(toolCall?.content).map(f => (!named.some(p => samePath(p, f.path)) ? { ...f, unmatched: true as const } : f));
       if (kind === "execute") { // a diff on a command is not what runs
+        withheld ||= privateField(command);
         if (!command) request = { kind: "no-preview" };
         else { const d = maskCommandDetail(command, COMMAND_CHARS, 48, 24, argvOf(toolCall?.rawInput)); request = { kind: "command", command: d.text, ...(d.truncated ? { truncated: true as const } : {}) }; }
       }
       else if (kind === "read" || kind === "fetch" || kind === "search") request = null; // one-tap kinds: a diff on them is not an edit, never shown as one
       else if (files.length) request = { kind: "files", files: files.slice(0, MAX_FILES), more: Math.max(0, files.length - MAX_FILES) };
       else if (kind === "edit" || kind === "delete" || kind === "move") request = { kind: "no-preview" };
-    } catch { request = null; }
+    } catch { request = null; withheld = true; }
     const paths = [...this.totals.keys()];
     let added = 0, removed = 0;
     for (const v of this.totals.values()) { added += v.added; removed += v.removed; }
@@ -467,13 +484,15 @@ export class TurnLog {
       if (c.end === undefined && id === own && c.pending && !c.running) continue; // the call this request is about, while it has not run yet
       if (c.end === undefined || c.end > last.start || (c.background && c.start < last.end)) { stale = true; break; }
     }
-    return {
+    const summary: ApprovalSummary = {
       request,
       applied: { files: paths.length, added, removed, paths: paths.slice(0, MAX_PATHS), more: Math.max(0, paths.length - MAX_PATHS) },
       // A full record cannot say whether the last run is still current: show it as unknown and stale, never as a fresh "passed".
       // A result that is not current is never passed in the data either (the API reads the same object as the card).
       test: last ? { state: "ran", run: this.overflow || (stale && last.run.status === "passed") ? { ...last.run, status: "unknown" } : last.run, stale } : { state: "none" },
     };
+    if (withheld) privateSummaries.add(summary);
+    return summary;
   }
 }
 

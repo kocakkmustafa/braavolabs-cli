@@ -2360,11 +2360,14 @@ async function main(): Promise<void> {
           conversationId => daemon?.emit({ type: "conversation.changed", conversationId }));
         // Findings reach the user as a macOS notification (osascript, argv only — no shell) and over the relay.
         let relayAudit: ((text: string) => void) | undefined;
-        const notify = (title: string, body: string) => {
+        const notifyLocal = (title: string, body: string) => {
           if (process.platform === "darwin") {
             const q = (v: string) => `"${v.slice(0, 240).replace(/[\\"]/g, m => `\\${m}`)}"`;
             void import("node:child_process").then(cp => cp.execFile("osascript", ["-e", `display notification ${q(body)} with title ${q(title)}`], () => {}));
           }
+        };
+        const notify = (title: string, body: string) => {
+          notifyLocal(title, body);
           relayAudit?.(`${title}: ${body}`);
         };
         const { runTask } = await import("./daemon/tasks");
@@ -2373,7 +2376,9 @@ async function main(): Promise<void> {
                 // Plan 3.1: CLI employees (the user's own Claude Code / Codex / Gemini CLI over ACP) and their approval queue.
         const { ApprovalCenter } = await import("./daemon/workers");
         const { loadAdapters } = await import("./daemon/acp");
-        const approvals = new ApprovalCenter(store, { notify, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
+        // RelayApprovals owns the phone notice. Mirroring the local notification
+        // here would send the raw title before the approval privacy checks.
+        const approvals = new ApprovalCenter(store, { notify: notifyLocal, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
         // BRA-231: hard Stop. Runs register here; the persistent gate (store.stoppedAt) is checked at the same moment they register.
         const { RunRegistry, stopAuditText } = await import("./daemon/runs");
         const runs = new RunRegistry(() => store.stoppedAt() !== null);
