@@ -79,6 +79,18 @@ function run(args: string[], script: Step[], authenticated = true) {
 }
 
 describe("compiled CLI lifecycle", () => {
+  it.each([
+    { status: 503, body: { error: "private" }, diagnostic: "Ollama request failed (503)" },
+    { status: 200, body: { models: [null] }, diagnostic: "Invalid response" },
+  ])("keeps the direct provider table on model discovery failure ($status)", step => {
+    const result = run(["models", "list"], [step], false);
+    expect(result.status).toBe(EXIT.OK);
+    expect(result.stdout).toContain(step.diagnostic);
+    expect(result.stdout).toContain("direct (BYOK)");
+    expect(result.stdout).not.toMatch(/private|not reachable|ollama pull/);
+    expect(result.calls).toEqual([{ path: "/api/tags" }]);
+  });
+
   it("keeps a first keyless local chat local and never prints malformed output as an answer", () => {
     const replies = [{ body: { models: [{ name: "installed" }] } }];
     const args = ["local", "hello"];

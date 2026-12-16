@@ -39,6 +39,8 @@ async function doFetch(fetchImpl: FetchLike, host: string, path: string, init?: 
   }
 }
 
+export class OllamaDiscoveryError extends Error {}
+
 export interface OllamaModel {
   name: string;
 }
@@ -55,9 +57,9 @@ export async function listOllamaModels(
     // A responding server is reachable. Discard its diagnostic body without
     // delaying the status report or printing a proxy's error page.
     try { void res.body?.cancel?.().catch(() => {}); } catch { /* already closed */ }
-    throw new Error(t("Ollama request failed ({0})", res.status));
+    throw new OllamaDiscoveryError(t("Ollama request failed ({0})", res.status));
   }
-  const invalid = () => new Error(t("Invalid response"));
+  const invalid = () => new OllamaDiscoveryError(t("Invalid response"));
   let body: { models?: unknown; error?: unknown };
   try {
     body = await scope.wait(res.json());
