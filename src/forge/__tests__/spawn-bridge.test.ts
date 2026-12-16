@@ -84,7 +84,7 @@ function fakeBridgedChild() {
 function setup(onIgnored?: (kind: "approve" | "reject", actionId: string) => void) {
   const fakeT = fakeTransport();
   const childRef = makeChildRef();
-  const handlers = makeSpawnBridgeHandlers(childRef, onIgnored ?? (() => {}));
+  const handlers = makeSpawnBridgeHandlers(childRef, onIgnored ?? (() => {}), text => { void bridge.emitAudit(text); });
   const bridge = new RelayBridge(fakeT.transport, handlers);
   return { fakeT, childRef, bridge };
 }
@@ -257,27 +257,37 @@ describe("spawnVendorBridged — companion command wiring (via makeSpawnBridgeHa
     await p;
   });
 
-  it("a steer with embedded newlines/control chars is collapsed to ONE line (no multi-command injection)", async () => {
+  it.each([
+    ["masked message", "«redacted»"],
+    ["masked fragment", "review private-123/«redacted»/file"],
+    ["multiple lines", "private-123\n/exit"],
+    ["carriage return", "private-123\rnext"],
+    ["terminal controls", "private-123\u001b[31m\u0007"],
+    ["tab", "private-123\tfile"],
+    ["null byte", "private-123\0file"],
+    ["delete", "private-123\u007ffile"],
+    ["next line", "private-123\u0085next"],
+    ["line separator", "private-123\u2028next"],
+    ["paragraph separator", "private-123\u2029next"],
+    ["unpaired surrogate", "private-123\ud800file"],
+  ])("refuses a steer containing %s without forwarding a changed command or echoing it", async (_kind, message) => {
     const { fakeT, childRef, bridge } = setup();
     const fake = fakeBridgedChild();
-    const p = spawnVendorBridged("/bin/claude", [], { bridge, childRef, spawnImpl: () => fake.child });
+    childRef.current = fake.child;
+    await bridge.start({ surface: "cli", label: "vendor" });
+    fakeT.emitCmd({ type: "steer", message });
     await tick();
+    expect(fake.stdinWrites).toEqual([]);
+    expect(fake.killSignals).toEqual([]);
+    expect(fakeT.postCalls.filter(e => e.type === "audit")).toEqual([
+      { type: "audit", summary: "Steer refused. Send one line without redactions or control characters." },
+    ]);
 
-    // A malicious/garbled steer that tries to inject a second command via a
-    // newline must land as a single line — braavo is the last gate before the
-    // child's stdin and must not rely solely on the relay's server-side authz.
-    fakeT.emitCmd({ type: "steer", message: "benign prompt\n/exit\nrm -rf important\r[31m" });
+    // A refused steer never disables later input. Spaces and Unicode survive intact.
+    fakeT.emitCmd({ type: "steer", message: "gözden  geçir 🔎" });
     await tick();
-    expect(fake.stdinWrites.length).toBe(1);
-    const written = fake.stdinWrites[0];
-    expect(written.endsWith("\n")).toBe(true);
-    // exactly one trailing newline — no embedded ones survived.
-    const body = written.slice(0, -1);
-    // The body carries NO control chars (embedded newline/CR/ESC/BEL all collapsed to spaces).
-    expect(body).not.toMatch(/[\u0000-\u001F]/);
-
-    fake.emitExit(0);
-    await p;
+    expect(fake.stdinWrites).toEqual(["gözden  geçir 🔎\n"]);
+    await bridge.stop();
   });
 
   it("a kill command SIGTERMs the child", async () => {

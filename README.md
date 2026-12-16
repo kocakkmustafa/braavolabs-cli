@@ -548,8 +548,10 @@ session remotely.
   content can remain. Opt in only for output you intend to send through the cloud relay.
 - Bridge mode uses pipes and does not forward local stdin or provide a PTY. Interactive local
   vendor prompts are not supported by this path; real vendor/phone acceptance remains required.
-- A companion `steer` command writes the message straight into the vendor's stdin (as if you'd typed
-  it); a companion `kill` command sends `SIGTERM`. A companion `approve`/`reject` command is a
+- A companion `steer` command sends one line to the vendor's stdin. The bridge refuses messages
+  that contain the relay marker `«redacted»`, embedded line breaks, control characters or malformed
+  Unicode. It attempts to send a notice without repeating the message. A companion `kill` command
+  sends `SIGTERM`. A companion `approve` or `reject` command is a
   **logged no-op** — braavo's spawn has no local approval gate of its own; the vendor CLI manages its
   own approvals internally.
 - A relay outage never blocks or kills the session — the vendor CLI keeps running companion-less if
