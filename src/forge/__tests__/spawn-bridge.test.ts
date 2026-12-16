@@ -52,6 +52,7 @@ function fakeTransport(sessionId = "sess_bridge_1") {
  * kill-signal recorder, and error/exit emitters — drives BridgedChildLike
  * headlessly, no real process. */
 function fakeBridgedChild() {
+  let endStdout: (() => void) | undefined;
   const stdoutCbs: Array<(chunk: Buffer | string) => void> = [];
   const stderrCbs: Array<(chunk: Buffer | string) => void> = [];
   const errorCbs: Array<(err: Error) => void> = [];
@@ -60,7 +61,7 @@ function fakeBridgedChild() {
   const killSignals: Array<NodeJS.Signals | number | undefined> = [];
 
   const child: BridgedChildLike = {
-    stdout: { on: (ev, cb) => { if (ev === "data") stdoutCbs.push(cb); } },
+    stdout: { on: (ev, cb) => { if (ev === "data") stdoutCbs.push(cb); }, once: (_ev: "end", cb: () => void) => { endStdout = cb; } },
     stderr: { on: (ev, cb) => { if (ev === "data") stderrCbs.push(cb); } },
     stdin: { write: (data: string, done) => { stdinWrites.push(data); done?.(); } },
     on: (ev: "error" | "exit", cb: any) => {
@@ -72,7 +73,8 @@ function fakeBridgedChild() {
 
   return {
     child,
-    emitStdout: (chunk: string) => stdoutCbs.forEach((cb) => cb(chunk)),
+    endStdout: () => endStdout?.(),
+    emitStdout: (chunk: string | Buffer) => stdoutCbs.forEach((cb) => cb(chunk)),
     emitStderr: (chunk: string) => stderrCbs.forEach((cb) => cb(chunk)),
     emitExit: (code: number | null, signal: NodeJS.Signals | null = null) => exitCbs.forEach((cb) => cb(code, signal)),
     emitError: (err: Error) => errorCbs.forEach((cb) => cb(err)),
@@ -182,6 +184,102 @@ describe("spawnVendorBridged — TEE (terminal + relay, both directions)", () =>
 
     fake.emitExit(0);
     await p;
+  });
+});
+
+describe("BRA-338 — output split across pipe reads", () => {
+  function start() {
+    stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { fakeT, childRef, bridge } = setup();
+    const fake = fakeBridgedChild();
+    const done = spawnVendorBridged("/bin/vendor", [], { bridge, childRef, spawnImpl: () => fake.child });
+    const read = () => fakeT.postCalls.flatMap(e =>
+      e.type === "output" ? [Buffer.from(e.textB64, "base64").toString()] : [],
+    ).join("");
+    return { ...fake, read, finish: () => { fake.emitExit(0); return done; }, bridge };
+  }
+
+  it.each([
+    ["sk-abc", "defghij"],
+    ["beA", "rer\n\t", "abcde", "fghij"],
+    ["0123456789abcdef", "01234567+/_=.-XY"],
+    ["s\u200bk-abcd", "\u2068efghij"],
+  ])("withholds every fragment beginning with %s", async (...pieces) => {
+    const run = start();
+    await tick();
+    for (const piece of pieces) run.emitStdout(piece);
+    run.emitStdout(" ready\n");
+    await run.finish();
+    expect(run.read()).toMatch(/^(?:beArer\n\t)?«redacted» ready\n$/);
+    for (const piece of pieces) expect(stdoutSpy).toHaveBeenCalledWith(piece);
+  });
+
+  it("keeps streams separate, forwards complete prompts and flushes a final word at EOF", async () => {
+    const run = start();
+    await tick();
+    run.emitStdout("prompt: sk-abc");
+    run.emitStderr("warning!\n");
+    const prompt = run.read();
+    run.emitStdout("defghij done");
+    run.endStdout();
+    await run.finish();
+    expect(prompt).toBe("prompt: warning!\n");
+    expect(run.read()).toBe("prompt: warning!\n«redacted» done");
+  });
+
+  it("handles one-byte UTF-8 reads without changing local bytes", async () => {
+    const run = start();
+    await tick();
+    const input = Buffer.from("🍋 sk-abc\u200bdefghij!\n");
+    for (const byte of input) run.emitStdout(Buffer.from([byte]));
+    await run.finish();
+    expect(run.read()).toBe("🍋 «redacted»!\n");
+    expect(Buffer.concat(stdoutSpy.mock.calls.map(([buf]: [Buffer]) => buf))).toEqual(input);
+  });
+
+  it("does not replay a partial run across registration or a session change", async () => {
+    const run = start();
+    run.emitStdout("early sk-abc");
+    await tick();
+    run.emitStdout("defghij ok\nfirst");
+    const id = vi.spyOn(run.bridge, "getSessionId").mockReturnValue("replacement");
+    run.emitStdout("second next\n");
+    id.mockRestore();
+    await run.finish();
+    expect(run.read().replaceAll("«redacted»", "")).toBe(" ok\n next\n");
+  });
+
+  it("does not finish pre-registration UTF-8 on a new mirror or reveal a concealed suffix", async () => {
+    const run = start();
+    const bytes = Buffer.from("🍋");
+    run.emitStdout(bytes.subarray(0, 1));
+    run.emitStderr("Bearer\n");
+    await tick();
+    for (const byte of bytes.subarray(1)) run.emitStdout(Buffer.from([byte]));
+    run.emitStdout(" ok\n");
+    run.emitStderr("abcdefghij!\n");
+    await run.finish();
+    expect(run.read()).toBe(" ok\n«redacted»!\n");
+  });
+
+  it("keeps the bearer context even when its prefix was masked, and never flushes on exit alone", async () => {
+    const run = start();
+    await tick();
+    run.emitStdout("x".repeat(80) + "BE");
+    run.emitStdout("arer \n");
+    run.emitStdout("\t  abcdefghij! sk-abc");
+    await run.finish();
+    expect(run.read()).toBe("«redacted» \n\t  «redacted»! ");
+  });
+
+  it("suppresses continuing opaque runs of arbitrary length, then recovers", async () => {
+    const run = start();
+    await tick();
+    for (let i = 0; i < 40; i++) run.emitStdout("x".repeat(65536));
+    run.emitStdout("suffix hello\n");
+    await run.finish();
+    expect(run.read()).toBe("«redacted» hello\n");
   });
 });
 
