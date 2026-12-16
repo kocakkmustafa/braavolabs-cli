@@ -1,4 +1,4 @@
-import { redact, stripZeroWidth } from "./relay-protocol";
+import { redact, stripZeroWidth } from "./relay-redaction";
 
 // The widest alphabet in SECRET_PATTERNS includes the two narrower token
 // alphabets. Hold just the unfinished run, never a whole line or transcript.
