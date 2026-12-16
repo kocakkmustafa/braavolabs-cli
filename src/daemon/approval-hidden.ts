@@ -1,6 +1,7 @@
 import { t } from "../forge/locale";
 import { SECRET_PATTERNS, stripZeroWidth } from "../forge/relay-protocol";
-import { renderApprovalSummary } from "./approval-summary";
+import { privateApprovalText } from "./approval-privacy";
+import { hasPrivateCommand, renderApprovalSummary } from "./approval-summary";
 import type { ApprovalInfo } from "./workers";
 
 /**
@@ -71,20 +72,6 @@ export function hiddenOfTitleLine(line: string, title: string): Hidden {
 /** What `approval-ref` is: `ap_` + the first 8 characters of the id (see relay-approval.ts). */
 export function approvalRef(id: string): string { return id.slice(0, 11); }
 
-// BRA-337: the bridge's length rules miss short explicit credentials. Detect
-// field names, not values. Never rewrite a command and offer the result for
-// approval. Normalisation is for this phone-only decision, never for display.
-export function privateApprovalText(text: string): boolean {
-  // The local summary renders control and formatting characters as visible
-  // Unicode escapes. Check that representation as well as raw titles.
-  const decoded = text.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  const clean = stripZeroWidth(decoded).replace(/['"\\]/g, "");
-  return /(?:token|secret|pass(?:word|wd|phrase)?|pwd|(?:api|access|private)key|(?:\b|_)key|auth(?:orization)?|cookie|session[-_]?id|bearer)\s*[:=]/i.test(clean)
-    || /--?[\w-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|key|auth(?:orization)?|cookie|session[-_]?id|bearer)(?=\s|$)/i.test(clean)
-    || /\bBearer\s+\S/i.test(clean)
-    || /(?:^|\s)(?:-u|--(?:proxy-)?user[=\s])\s*[^\s:]*:\S/i.test(clean);
-}
-
 export interface PhoneText {
   private?: true;
   /** The "title · paths" part after the 600-character cut, the characters that cut removed, and whether an upstream clip may have cut more. */
@@ -107,7 +94,8 @@ export function phoneText(info: ApprovalInfo): PhoneText {
   // shorten away the option name. Never put raw request fields in the notice.
   const agent = String(info.agentName), tool = String(info.tool);
   const summary = info.summary;
-  if ([full, agent, tool, extra,
+  if ((summary && hasPrivateCommand(summary)) || [full, agent, tool, extra,
+    ...(summary?.request?.kind === "files" ? summary.request.files.map(f => f.path) : []),
     summary?.request?.kind === "command" ? summary.request.command : "",
     summary?.test?.state === "ran" ? summary.test.run.command ?? "" : "",
   ].some(privateApprovalText)) {

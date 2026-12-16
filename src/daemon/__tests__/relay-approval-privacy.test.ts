@@ -3,7 +3,7 @@ import { DaemonStore } from "../store";
 import { ApprovalCenter, type ApprovalInfo } from "../workers";
 import { RelayApprovals, approvalRef } from "../relay-approval";
 import { hiddenOf, markerText } from "../approval-hidden";
-import { maskCommandFull, type ApprovalSummary } from "../approval-summary";
+import { maskCommandFull, TurnLog, type ApprovalSummary } from "../approval-summary";
 
 // Synthetic values only. Capture the bridge arguments BEFORE transport redaction.
 const sample = "toy7";
@@ -44,6 +44,7 @@ async function expectPrivate(r: ReturnType<typeof request>) {
   expect(await relay.remote(info.id, "reject")).toBe("settled");
   expect(await answer).toMatchObject({ decision: "reject" });
   expect(audits.at(-1)).toContain("Rejected (phone)");
+  expect(audits.at(-1)).toContain(markerText(null));
   expect(audits.join(" ")).not.toContain(sample);
 }
 
@@ -100,6 +101,28 @@ describe("BRA-337 phone approval privacy", () => {
       test: { state: "none" },
     } });
     await expectPrivate(r);
+  });
+
+  it.each(["request", "test"])("examines the original %s command before clipping away a password option", async kind => {
+    const log = new TurnLog();
+    const command = (kind === "request" ? "cmd " : "pytest ") + "abc ".repeat(20)
+      + "--password=" + sample + (kind === "request" ? " --mode verbose" : " -q");
+    if (kind === "test") log.observe({
+      sessionUpdate: "tool_call", toolCallId: "tests", kind: "execute", rawInput: { command }, status: "completed",
+    });
+    const summary = log.summaryFor(kind === "request"
+      ? { kind: "execute", toolCallId: "run", rawInput: { command } }
+      : { kind: "fetch", toolCallId: "next" });
+    const serialized = JSON.stringify(summary);
+    expect(serialized).toContain(sample);
+    expect(serialized).not.toContain("--password");
+    expect(Object.keys(summary)).toEqual(["request", "applied", "test"]);
+    await expectPrivate(request("Run", { tool: kind === "request" ? "execute" : "fetch", summary }));
+    expect(JSON.stringify(summary)).toBe(serialized);
+  });
+
+  it("keeps URL passwords out of phone requests and decision messages", async () => {
+    await expectPrivate(request("Fetch https://user:" + sample + "@example.test/index"));
   });
 
   it.each(["local", "expiry"])("keeps the title out of a %s receipt", async how => {

@@ -1,6 +1,7 @@
 import { t } from "../forge/locale";
+import { privateApprovalText } from "./approval-privacy";
 import { insideFolder } from "./acp";
-import { approvalRef, hiddenOf, hiddenOfText, hiddenOfTitleLine, phoneText, privateApprovalText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
+import { approvalRef, hiddenOf, hiddenOfText, hiddenOfTitleLine, phoneText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
 /**
