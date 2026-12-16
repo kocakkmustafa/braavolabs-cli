@@ -92,6 +92,14 @@ describe("whole request and owner-scoped refresh deadlines", () => {
     expect(await pending).toMatchObject({ status: 408 }); expect(fetchImpl).toHaveBeenCalledTimes(3); expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps the local deadline while reading an HTTP error", async () => {
+    const fetchImpl = async () => ({ ...res(503, {}), json: forever });
+    const pending = ollamaChat("http://localhost:11434", "model", "question", { fetchImpl, timeoutMs: 10 }).catch(e => e);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await pending).toMatchObject({ name: "RequestTimeoutError" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(["direct", "local"])("bounds %s completion body parsing", async lane => {
     const fetchImpl = async () => ({ ...res(200, {}), json: forever });
     const pending = (lane === "direct"

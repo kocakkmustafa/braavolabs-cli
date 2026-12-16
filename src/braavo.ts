@@ -65,6 +65,7 @@ import {
   listOllamaModels,
   ollamaChat,
   OllamaUnreachableError,
+  OllamaDiscoveryError,
 } from "./forge/local";
 import {
   DIRECT_PROVIDERS,
@@ -258,12 +259,14 @@ export function renderSavingsTable(ui: Ui, data: any): string[] {
 
 export function renderModelsTable(
   ui: Ui,
-  data: { ollamaHost: string; ollamaReachable: boolean; ollamaModels: string[]; keyProviders: string[] },
+  data: { ollamaHost: string; ollamaReachable: boolean; ollamaError?: string; ollamaModels: string[]; keyProviders: string[] },
 ): string[] {
   const out: string[] = [];
   out.push(ui.primary(`── ${t("local (Ollama)")} ──`));
   out.push(ui.steel(`  ${t("host: {0}", data.ollamaHost)}`));
-  if (!data.ollamaReachable) {
+  if (data.ollamaError) {
+    out.push(ui.dim(`  ${data.ollamaError}`));
+  } else if (!data.ollamaReachable) {
     out.push(ui.dim(`  ${t("not reachable — is it running?")}`));
   } else if (!data.ollamaModels.length) {
     out.push(ui.dim(`  ${t("no models installed — run: ollama pull <model>")}`));
@@ -991,16 +994,18 @@ async function main(): Promise<void> {
       }
       const host = resolveOllamaHost(flag(flags, "host"));
       let ollamaReachable = true;
+      let ollamaError: string | undefined;
       let ollamaModels: string[] = [];
       try {
         ollamaModels = await listOllamaModels(host);
       } catch (e) {
         if (e instanceof OllamaUnreachableError) ollamaReachable = false;
+        else if (e instanceof OllamaDiscoveryError) ollamaError = e.message;
         else throw e;
       }
       const store = makeKeyStore();
       const keyProviders = store.list().map((k) => k.provider);
-      for (const line of renderModelsTable(ui, { ollamaHost: host, ollamaReachable, ollamaModels, keyProviders })) {
+      for (const line of renderModelsTable(ui, { ollamaHost: host, ollamaReachable, ollamaError, ollamaModels, keyProviders })) {
         console.log(line);
       }
       return;
