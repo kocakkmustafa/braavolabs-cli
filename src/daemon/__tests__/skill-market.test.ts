@@ -1,3 +1,4 @@
+import { getLocale, setLocale } from "../../forge/locale";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -102,6 +103,24 @@ describe("interrupted skill updates", () => {
     const backup = warn.mock.calls[0][0];
     expect(readFileSync(join(backup, file), "utf8")).toBe("keep me");
     expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.dir)).toEqual([target]);
+  });
+
+  it("reports the saved location in the active locale", () => {
+    const { target, install } = fixture();
+    install("1.0.0");
+    writeFileSync(join(target, "notes.txt"), "keep");
+    const locale = getLocale();
+    const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      setLocale("tr");
+      install("2.0.0");
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("Yedek konumu"));
+      const path = warning.mock.calls[0][0].split("Yedek konumu: ")[1];
+      expect(readFileSync(join(path, "notes.txt"), "utf8")).toBe("keep");
+    } finally {
+      warning.mockRestore();
+      setLocale(locale);
+    }
   });
 
   it("restores the original files and lock after a failed activation and allows retry", async () => {
