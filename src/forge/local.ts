@@ -52,9 +52,21 @@ export async function listOllamaModels(
   return withRequestScope(o, async scope => {
   const res = await scope.wait(doFetch(fetchImpl, host, "/api/tags", { signal: scope.signal }));
   if (!res.ok) throw new OllamaUnreachableError(host);
-  const body: any = await scope.wait(res.json());
-  const models: OllamaModel[] = Array.isArray(body?.models) ? body.models : [];
-  return models.map((m) => m.name).filter(Boolean);
+  const invalid = () => new Error(t("Invalid response"));
+  let body: { models?: unknown; error?: unknown };
+  try {
+    body = await scope.wait(res.json());
+  } catch {
+    if (scope.signal.aborted) throw scope.signal.reason;
+    throw invalid();
+  }
+  // Only a valid empty list warrants suggesting a model download.
+  if (!Array.isArray(body?.models) || body.error != null) throw invalid();
+  return body.models.map((model: { name?: unknown } | null) => {
+    const name = model?.name;
+    if (typeof name !== "string" || !name.trim()) throw invalid();
+    return name;
+  });
   });
 }
 
