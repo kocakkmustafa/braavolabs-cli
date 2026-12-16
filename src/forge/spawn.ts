@@ -258,9 +258,8 @@ export function makeChildRef(): ChildRef {
 /**
  * Build the `BridgeHandlers` for a `spawn --bridge` session.
  *
- *  - `onSteer`: writes the companion's message straight into the vendor
- *    child's stdin (newline-terminated, as if the user had typed it) — lets
- *    a companion mobile panel nudge a running claude/codex session.
+ *  - `onSteer`: writes one intact line into the vendor child's stdin.
+ *    Refuses masked or malformed input and tells the companion why.
  *  - `onKill`: SIGTERMs the child — lets a companion stop a runaway session
  *    remotely.
  *  - `onApprove`/`onReject`: braavo's spawn has NO local approval gate (see
@@ -290,14 +289,14 @@ export function makeSpawnBridgeHandlers(
   };
   return {
     onSteer(message: string) {
-      // The companion's message is written into the vendor CLI's stdin as if
-      // the user typed ONE line. Collapse embedded control chars (newline, CR,
-      // ESC, BEL, …) to spaces so a single steer cannot inject MULTIPLE
-      // lines/commands into the child — braavo is the last gate before the
-      // child's stdin and must not lean solely on the relay's server-side
-      // owner-binding (defence in depth). Exactly one trailing "\n" is added.
-      const oneLine = message.replace(/[\u0000-\u001F\u007F]/g, " ").trimEnd();
-      if (oneLine) ref.current?.stdin.write(`${oneLine}\n`);
+      // The relay replaces sensitive spans with «redacted». Never execute that
+      // substitute, flatten controls into spaces, or let UTF-8 encoding replace
+      // a lone surrogate. The audit must not include any part of the message.
+      if (message.includes("«redacted»") || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(message)) {
+        try { tellPhone?.(t("Steer refused. Send one line without redactions or control characters.")); } catch { /* best effort */ }
+        return;
+      }
+      if (message.trim()) ref.current?.stdin.write(`${message}\n`);
     },
     async onApprove(actionId: string) {
       ignored("approve", actionId);
