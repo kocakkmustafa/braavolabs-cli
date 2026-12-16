@@ -79,12 +79,9 @@ export const MAX_CWD_LEN = 1024;
 // KNOWN, ACCEPTED GAPS (this is a backstop, not a guarantee — do not try to
 // "fix" these here, tighten the upstream discipline instead):
 //   - a secret SHORTER than 32 chars is not caught by this pattern
-//   - a secret split across multiple `emitOutput()` calls (i.e. dribbled a
-//     few bytes at a time across separate chunks/events) is not caught —
-//     redaction runs per-event, not across a stream. For `braavo spawn
-//     --bridge`, each TEE'd chunk of vendor stdout/stderr is its own event —
-//     a secret split across a chunk boundary by the OS pipe buffer has the
-//     same gap.
+//   - the event API cannot join fragments across emitOutput() calls.
+//     spawn --bridge screens unfinished runs per pipe before this layer.
+//     Different streams and secrets outside these patterns remain gaps.
 export const SECRET_PATTERNS: readonly RegExp[] = [
   /sk-[A-Za-z0-9_-]{10,}/g,
   /Bearer\s+[A-Za-z0-9._-]{10,}/gi,

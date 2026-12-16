@@ -32,6 +32,7 @@
 import { spawn as nodeSpawn, execFileSync } from "node:child_process";
 import { existsSync as fsExistsSync } from "node:fs";
 import { homedir } from "node:os";
+import { SpawnOutput } from "./spawn-output";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "./locale";
 import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
@@ -405,16 +406,23 @@ export function spawnVendorBridged(
     // bytes until the rest arrives) — the relay mirror and its redaction always
     // see complete text. The terminal gets the RAW chunk (perfect fidelity,
     // byte-for-byte the same as the default passthrough).
-    const tee = (out: NodeJS.WritableStream) => {
+    const tee = (input: BridgedStream, out: NodeJS.WritableStream) => {
       const decoder = new StringDecoder("utf8");
-      return (chunk: Buffer | string) => {
-        out.write(chunk);
-        const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
-        if (text) void bridge.emitOutput(text);
+      const mirror = new SpawnOutput();
+      const forward = (text: string, eof = false) => {
+        const safe = mirror.read(text, bridge.getSessionId(), eof);
+        if (safe) void bridge.emitOutput(safe);
       };
+      input.on("data", (chunk) => {
+        out.write(chunk);
+        forward(typeof chunk === "string" ? chunk : decoder.write(chunk));
+      });
+      // Exit can precede EOF. Only a real stream end proves a trailing word
+      // complete. Never flush ambiguous partial output on a timer or exit.
+      input.once?.("end", () => forward(decoder.end(), true));
     };
-    child.stdout.on("data", tee(process.stdout));
-    child.stderr.on("data", tee(process.stderr));
+    tee(child.stdout, process.stdout);
+    tee(child.stderr, process.stderr);
 
     void (async () => {
       try {

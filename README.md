@@ -544,8 +544,11 @@ session remotely.
 - Requires login (`braavo login`) — registering the session with the relay needs the same bearer
   token every other authenticated command uses.
 - The mirrored output passes through client-side pattern redaction (`sk-…`/`Bearer …`/long opaque
-  tokens); the relay server redacts again independently. Short or split secrets and personal
-  content can remain. Opt in only for output you intend to send through the cloud relay.
+  tokens). The CLI screens each pipe across reads and removes invisible formatting characters
+  from the mirror. A trailing word may wait for a delimiter or stream end and can be lost on
+  exit. Long identifiers may be masked. The relay server redacts again independently. Unrecognized
+  secrets, fragments split between stdout and stderr, and personal content can remain. Opt in
+  only for output you intend to send through the cloud relay.
 - Bridge mode uses pipes and does not forward local stdin or provide a PTY. Interactive local
   vendor prompts are not supported by this path; real vendor/phone acceptance remains required.
 - A companion `steer` command sends one line to the vendor's stdin. The bridge refuses messages

@@ -380,7 +380,7 @@ export class RelayBridge {
   }
 
   /** Mirror a chunk of terminal/agent output (base64, bounded). This is what
-   * `spawn --bridge` calls with each TEE'd vendor stdout/stderr chunk. */
+   * `spawn --bridge` calls after screening each stream for split tokens. */
   emitOutput(text: string): Promise<void> {
     if (!this.sessionId) return Promise.resolve();
     // Best-effort mirror never backpressures the local terminal or accumulates
