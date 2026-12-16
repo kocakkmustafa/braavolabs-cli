@@ -58,6 +58,17 @@ export function parseSkillFile(text: string): { meta: Record<string, string>; bo
   return { meta, body: m[2].trim() };
 }
 
+/** An update or removal can race both discovery and the later read of an assigned skill. */
+function readSkill(dir: string, maxChars?: number) {
+  const file = join(dir, "SKILL.md");
+  let text: string;
+  try {
+    if (!statSync(file).isFile() || isRevokedInstall(dir)) return null;
+    text = readFileSync(file, "utf8");
+  } catch { return null; }
+  return parseSkillFile(text.slice(0, maxChars));
+}
+
 export interface SkillsConfig { projects: string[] }
 
 export class SkillRegistry {
@@ -101,11 +112,10 @@ export class SkillRegistry {
       try { entries = readdirSync(root); } catch { return; }
       for (const entry of entries.sort()) {
         if (found.size >= MAX_SKILLS) return;
+        // installPackage stages updates and keeps the previous version next to the active skill.
+        if (/^\.[a-z0-9-]+\.(?:installing|previous)-\d+$/.test(entry)) continue;
         const dir = join(root, entry);
-        const file = join(dir, "SKILL.md");
-        try { if (!statSync(dir).isDirectory() || !existsSync(file)) continue; } catch { continue; }
-        if (isRevokedInstall(dir)) continue;
-        const parsed = parseSkillFile(readFileSync(file, "utf8").slice(0, 200_000));
+        const parsed = readSkill(dir, 200_000);
         const name = parsed?.meta.name ?? "";
         if (!parsed || !NAME.test(name)) continue;
         // A project skill replaces a user skill of the same name; the first project wins among projects.
@@ -126,7 +136,9 @@ export class SkillRegistry {
   get(name: string, extraProjects: string[] = []): SkillWithBody | null {
     const skill = this.list(extraProjects).find(s => s.name === name);
     if (!skill) return null;
-    const body = parseSkillFile(readFileSync(join(skill.dir, "SKILL.md"), "utf8"))?.body ?? "";
+    const parsed = readSkill(skill.dir);
+    if (parsed?.meta.name !== name) return null;
+    const { body } = parsed;
     return { ...skill, body: body.slice(0, SKILL_BODY_MAX), truncated: body.length > SKILL_BODY_MAX };
   }
 
@@ -142,7 +154,9 @@ export class SkillRegistry {
     for (const name of names) {
       const skill = all.get(name);
       if (!skill) continue;
-      const body = (parseSkillFile(readFileSync(join(skill.dir, "SKILL.md"), "utf8"))?.body ?? "").slice(0, SKILL_BODY_MAX);
+      const parsed = readSkill(skill.dir);
+      if (parsed?.meta.name !== name) continue;
+      const body = parsed.body.slice(0, SKILL_BODY_MAX);
       const part = `### Skill: ${skill.name}\n${skill.description ? `${skill.description}\n\n` : ""}${body}`;
       if (used + part.length > SKILLS_PROMPT_MAX) break;
       parts.push(part); used += part.length;
