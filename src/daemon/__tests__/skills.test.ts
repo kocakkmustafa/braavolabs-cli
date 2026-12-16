@@ -62,6 +62,37 @@ describe("skill registry (5.3)", () => {
     expect(() => registry.addProject(join(project, "nope"))).toThrow(/not a folder/);
   });
 
+  it("ignores interrupted installs and backups when resolving the active skill", () => {
+    const { userDir, registry } = setup();
+    skill(userDir, ".report.installing-42", "name: report", "Partial update.");
+    skill(userDir, ".report.previous-42", "name: report", "Old version.");
+    expect(registry.list()).toEqual([]);
+    expect(registry.promptFor(["report"])).toBe("");
+    skill(userDir, "report", "name: report", "Current version.");
+    expect(registry.get("report")?.body).toBe("Current version.");
+    expect(registry.promptFor(["report"])).toBe("### Skill: report\nCurrent version.");
+  });
+
+  it("keeps usable skills available when another SKILL.md is a directory", () => {
+    const { userDir, project, registry } = setup();
+    skill(userDir, "report", "name: report", "Current version.");
+    registry.addProject(project);
+    mkdirSync(join(project, ".braavo", "skills", "broken", "SKILL.md"), { recursive: true });
+    expect(registry.list().map(s => s.name)).toEqual(["report"]);
+    expect(registry.get("broken")).toBeNull();
+    expect(registry.promptFor(["broken", "report"])).toBe("### Skill: report\nCurrent version.");
+  });
+
+  it("skips a skill replaced between discovery and reading the assigned instructions", () => {
+    const { userDir, registry } = setup();
+    skill(userDir, "report", "name: report", "Current version.");
+    const snapshot = registry.list();
+    vi.spyOn(registry, "list").mockReturnValue(snapshot);
+    skill(userDir, "report", "name: different", "Unassigned instructions.");
+    expect(registry.get("report")).toBeNull();
+    expect(registry.promptFor(["report"])).toBe("");
+  });
+
   it("builds the prompt in the assigned order, skips skills that are gone and caps the total", () => {
     const { userDir, registry } = setup();
     skill(userDir, "one", "name: one\ndescription: First.", "Body one.");
