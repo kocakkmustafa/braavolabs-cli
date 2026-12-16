@@ -51,7 +51,12 @@ export async function listOllamaModels(
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
   return withRequestScope(o, async scope => {
   const res = await scope.wait(doFetch(fetchImpl, host, "/api/tags", { signal: scope.signal }));
-  if (!res.ok) throw new OllamaUnreachableError(host);
+  if (!res.ok) {
+    // A responding server is reachable. Discard its diagnostic body without
+    // delaying the status report or printing a proxy's error page.
+    try { void res.body?.cancel?.().catch(() => {}); } catch { /* already closed */ }
+    throw new Error(t("Ollama request failed ({0})", res.status));
+  }
   const invalid = () => new Error(t("Invalid response"));
   let body: { models?: unknown; error?: unknown };
   try {
@@ -95,8 +100,17 @@ export async function ollamaChat(
     }),
   }));
   if (!res.ok) {
-    const body: any = await scope.wait(res.json()).catch(error => { if (scope.signal.aborted) throw scope.signal.reason; if (error instanceof SyntaxError) return {}; throw error; });
-    throw new Error(body?.error ?? t("Ollama request failed ({0})", res.status));
+    let detail: unknown;
+    try {
+      const body = await scope.wait<{ error?: unknown }>(res.json());
+      detail = body?.error;
+    } catch {
+      if (scope.signal.aborted) throw scope.signal.reason;
+    }
+    if (typeof detail === "string" && detail.trim() && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(detail)) {
+      throw new Error(detail);
+    }
+    throw new Error(t("Ollama request failed ({0})", res.status));
   }
   // A 2xx response is not necessarily a completed, displayable chat turn.
   // Do not include a parser excerpt or the returned data in the error.

@@ -53,6 +53,17 @@ describe("listOllamaModels", () => {
     expect(fetchImpl).toHaveBeenCalledWith("http://localhost:11434/api/tags", expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
+  it.each([401, 404, 429, 503])("distinguishes HTTP %i from an unreachable model server", async status => {
+    const cancel = vi.fn(async () => {});
+    const json = vi.fn(async () => ({ error: "private" }));
+    const fetchImpl = async () => ({ ...resp(status, null), body: { cancel }, json });
+    await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow(
+      `Ollama request failed (${status})`,
+    );
+    expect(json).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("throws OllamaUnreachableError when the connection is refused", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error("ECONNREFUSED");
@@ -121,6 +132,18 @@ describe("ollamaChat", () => {
     await expect(
       ollamaChat("http://localhost:11434", "llama3.1", "hi", { fetchImpl }),
     ).rejects.toBeInstanceOf(OllamaUnreachableError);
+  });
+
+  it.each([{ error: {} }, { error: "  " }, { error: ["private"] }, { error: "bad\u001b[2J" }])(
+    "uses the HTTP status for malformed chat errors (#%#)", async body => {
+      const fetchImpl = async () => resp(502, body);
+      await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "m", "hi", { fetchImpl })).rejects.toThrow("Ollama request failed (502)");
+    },
+  );
+
+  it("keeps the status when the server closes during failure body parsing", async () => {
+    const fetchImpl = async () => ({ ...resp(503, null), json: async () => { throw new TypeError("private"); } });
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "m", "hi", { fetchImpl })).rejects.toThrow("Ollama request failed (503)");
   });
 
   it("throws a descriptive error on a non-2xx response", async () => {
