@@ -32,6 +32,7 @@
 import { spawn as nodeSpawn, execFileSync } from "node:child_process";
 import { existsSync as fsExistsSync } from "node:fs";
 import { homedir } from "node:os";
+import { SpawnOutput } from "./spawn-output";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "./locale";
 import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
@@ -178,6 +179,7 @@ export function spawnVendor(
 
 /** Minimal readable-stream surface used for the stdout/stderr TEE. */
 export interface BridgedStream {
+  once?(event: "end", cb: () => void): void;
   on(event: "data", cb: (chunk: Buffer | string) => void): void;
 }
 
@@ -404,16 +406,39 @@ export function spawnVendorBridged(
     // bytes until the rest arrives) — the relay mirror and its redaction always
     // see complete text. The terminal gets the RAW chunk (perfect fidelity,
     // byte-for-byte the same as the default passthrough).
-    const tee = (out: NodeJS.WritableStream) => {
+    const tee = (input: BridgedStream, out: NodeJS.WritableStream) => {
       const decoder = new StringDecoder("utf8");
-      return (chunk: Buffer | string) => {
-        out.write(chunk);
-        const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
-        if (text) void bridge.emitOutput(text);
+      const mirror = new SpawnOutput();
+      let owner: string | null = null;
+      let skipContinuation = false;
+      const forward = (chunk?: Buffer | string) => {
+        const session = bridge.getSessionId();
+        // An incomplete UTF-8 sequence belongs to the old session. Also
+        // omit its continuation bytes, which could complete an invisible
+        // character in the middle of a token. Do not insert a delimiter.
+        if (owner !== session && decoder.end()) skipContinuation = true;
+        owner = session;
+        if (skipContinuation && Buffer.isBuffer(chunk)) {
+          let start = 0;
+          while (start < chunk.length && (chunk[start] & 0xc0) === 0x80) start++;
+          if (start === chunk.length) return;
+          chunk = chunk.subarray(start);
+        }
+        skipContinuation = false;
+        const text = chunk === undefined ? decoder.end() : typeof chunk === "string" ? chunk : decoder.write(chunk);
+        const safe = mirror.read(text, session, chunk === undefined);
+        if (safe) void bridge.emitOutput(safe);
       };
+      input.on("data", (chunk) => {
+        out.write(chunk);
+        forward(chunk);
+      });
+      // Exit can precede EOF. Only a real stream end proves a trailing word
+      // complete. Never flush ambiguous partial output on a timer or exit.
+      input.once?.("end", () => forward());
     };
-    child.stdout.on("data", tee(process.stdout));
-    child.stderr.on("data", tee(process.stderr));
+    tee(child.stdout, process.stdout);
+    tee(child.stderr, process.stderr);
 
     void (async () => {
       try {
