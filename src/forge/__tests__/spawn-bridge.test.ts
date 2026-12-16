@@ -406,6 +406,22 @@ describe("BRA-338 — steering through a closing stdin pipe", () => {
     } finally { await stop(); }
   });
 
+  it("refuses a new steer as soon as Stop begins, even before exit or a late EPIPE", async () => {
+    const { fakeT, input, write, audits, stop, fake } = await open();
+    try {
+      fakeT.emitCmd(steer);
+      const callback = write.mock.calls[0][1];
+      fakeT.emitCmd({ type: "kill" });
+      fakeT.emitCmd(steer);
+      expect(fake.killSignals).toEqual(["SIGTERM"]);
+      expect(write).toHaveBeenCalledOnce();
+      callback?.(broken);
+      input.emit("error", broken);
+      // One uncertain write and one refusal. The Stop notice is separate.
+      expect(audits().filter(e => e.type === "audit" && e.summary === notice)).toEqual([failure, failure]);
+    } finally { await stop(); }
+  });
+
   it("handles an error before the first write without inventing a failed instruction", async () => {
     const { fakeT, input, write, audits, stop } = await open();
     try {

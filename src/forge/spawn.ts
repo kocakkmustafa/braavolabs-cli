@@ -365,6 +365,9 @@ export function makeSpawnBridgeHandlers(
       // when the session itself was still alive.
       const child = ref.current;
       if (!child) return;
+      // Refuse new instructions during the grace period, but keep the
+      // child reference so an unresponsive group can still be stopped.
+      if (child.stdin) watchInput(child.stdin).close();
       signalChild(child, "SIGTERM", killImpl);
       try { tellPhone?.(t("Stopped from the phone: the session is being ended.")); } catch { /* best effort */ }
       const timer = setTimeout(() => {
