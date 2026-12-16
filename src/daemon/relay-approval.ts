@@ -1,6 +1,6 @@
 import { t } from "../forge/locale";
 import { insideFolder } from "./acp";
-import { approvalRef, hiddenOf, hiddenOfText, hiddenOfTitleLine, phoneText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
+import { approvalRef, hiddenOf, hiddenOfText, hiddenOfTitleLine, phoneText, privateApprovalText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
 /**
@@ -63,7 +63,7 @@ export { approvalRef };
 /** Is this typed text a CLI employee's approval id (`ap_<uuid>`) or the short phone reference (`ap_` + 8 hex or more)? Used for the `braavo approve` hint. */
 export function looksLikeWorkerApproval(text: string): boolean { return /^ap_[0-9a-f]{8}[0-9a-f-]{0,28}$/i.test(text); }
 
-interface Mirrored { sessionId: string; info: ApprovalInfo; local: boolean }
+interface Mirrored { sessionId: string; info: ApprovalInfo; local: boolean; private: boolean }
 
 export class RelayApprovals {
   /** approvalId → relay session it was shown on (and whether the phone may only reject it). */
@@ -86,9 +86,12 @@ export class RelayApprovals {
     // The verdict is computed from the raw request; an unreadable request counts as hidden.
     let text: PhoneText | null = null;
     let hid: Hidden = { hidden: true, n: null };
-    try { text = phoneText(info); hid = hiddenOfText(text.dialog, text.cut, text.upstreamCut, undefined, text.invisible); } catch { /* unreadable: hidden, nothing to show */ }
+    try {
+      text = phoneText(info);
+      if (!text.private) hid = hiddenOfText(text.dialog, text.cut, text.upstreamCut, undefined, text.invisible);
+    } catch { /* unreadable: hidden, nothing to show */ }
     const local = !klass.remote || hid.hidden;
-    this.mirrored.set(info.id, { sessionId, info, local });
+    this.mirrored.set(info.id, { sessionId, info, local, private: !!text?.private });
     if (!text) {
       // BRA-350: nothing can be shown, but the phone must not stay silent: one fixed line, no card, the approve stays closed (`local` above).
       this.audit(t("Approve on your computer: the request could not be shown"));
@@ -106,14 +109,20 @@ export class RelayApprovals {
   }
 
   private onSettled(info: ApprovalInfo, status: ApprovalStatus, by: string): void {
-    if (!this.mirrored.delete(info.id)) return; // the phone never heard of it
+    const entry = this.mirrored.get(info.id);
+    if (!entry) return; // the phone never heard of it
+    this.mirrored.delete(info.id);
     const from = by.startsWith("phone") ? t("phone") : t("this computer");
     // BRA-350: these lines carry the same hidden marker as the request line did; a title that cannot be read is written as empty (the line then has no marker), never a throw.
     let title = "";
     try { title = String(info.title ?? ""); } catch { /* unreadable: no title */ }
+    // A local decision, phone rejection or timeout must not echo the hidden
+    // request. The observed title can also have changed since registration.
+    const withheld = entry.private || privateApprovalText(title);
+    if (withheld) title = approvalRef(info.id);
     const line = status === "expired" ? t("Expired and rejected automatically: {0}", title)
       : t(status === "allowed" ? "Approved ({0}): {1}" : "Rejected ({0}): {1}", from, title);
-    this.audit(withMarker(line, hiddenOfTitleLine(line, title)));
+    this.audit(withMarker(line, withheld ? { hidden: true, n: null } : hiddenOfTitleLine(line, title)));
   }
 
   /** A phone `approve`/`reject`. Resolves to what happened; the phone is told about every refusal. */

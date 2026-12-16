@@ -71,7 +71,20 @@ export function hiddenOfTitleLine(line: string, title: string): Hidden {
 /** What `approval-ref` is: `ap_` + the first 8 characters of the id (see relay-approval.ts). */
 export function approvalRef(id: string): string { return id.slice(0, 11); }
 
+// BRA-337: the bridge's length rules miss short explicit credentials. Detect
+// field names, not values. Never rewrite a command and offer the result for
+// approval. Normalisation is for this phone-only decision, never for display.
+export function privateApprovalText(text: string): boolean {
+  const clean = stripZeroWidth(text)
+    .replace(/\\u00(?:0[9a-d]|20)/gi, " ") // visible whitespace on the command card
+    .replace(/['"\\]/g, "");
+  return /(?:token|secret|pass(?:word|wd|phrase)?|pwd|api[-_]?key|access[-_]?key|private[-_]?key|auth(?:orization)?|cookie|session[-_]?id|\bkey)\s*[:=]/i.test(clean)
+    || /--?[\w-]{0,64}(?:token|secret|pass(?:word|wd|phrase)?|pwd|key|auth(?:orization)?|cookie|session[-_]?id)(?=\s|$)/i.test(clean)
+    || /\bBearer\s+\S/i.test(clean);
+}
+
 export interface PhoneText {
+  private?: true;
   /** The "title · paths" part after the 600-character cut, the characters that cut removed, and whether an upstream clip may have cut more. */
   what: string; cut: number; upstreamCut: boolean;
   /** BRA-350: invisible characters in the raw request text (title, paths, agent name, report), counted before the locale adds anything. */
@@ -88,18 +101,31 @@ export function phoneText(info: ApprovalInfo): PhoneText {
   // BRA-236: the agent's own report of the change and the tests, one short line; none → the old text exactly.
   let extra = "";
   try { if (info.summary) extra = ` ${renderApprovalSummary(info.summary)}`; } catch { extra = ""; }
+  // Check before phone clipping too: a summary can retain the value but
+  // shorten away the option name. Never put raw request fields in the notice.
+  const agent = String(info.agentName), tool = String(info.tool);
+  const summary = info.summary;
+  if ([full, agent, tool, extra,
+    summary?.request?.kind === "command" ? summary.request.command : "",
+    summary?.test?.state === "ran" ? summary.test.run.command ?? "" : "",
+  ].some(privateApprovalText)) {
+    return {
+      private: true, what: "", cut: 0, upstreamCut: false, invisible: 0, dialog: "",
+      audit: t("Approve on your computer: the request could not be shown") + " (" + approvalRef(info.id) + ")",
+    };
+  }
   const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
   return {
     what, cut: full.length - what.length, upstreamCut,
-    invisible: invisibleCount(full, String(info.agentName), extra),
-    audit: t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, info.tool, approvalRef(info.id)) + extra,
-    dialog: t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", info.agentName, info.tool, what, minutes) + extra,
+    invisible: invisibleCount(full, agent, extra),
+    audit: t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, tool, approvalRef(info.id)) + extra,
+    dialog: t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", agent, tool, what, minutes) + extra,
   };
 }
 
 /** The request's hidden verdict (card text form), from the raw request. Throws never: an unreadable request is hidden. */
 export function hiddenOf(info: ApprovalInfo, server: readonly RegExp[] = SERVER_REDACT_MIRROR): Hidden {
-  try { const p = phoneText(info); return hiddenOfText(p.dialog, p.cut, p.upstreamCut, server, p.invisible); } catch { return SAFE; }
+  try { const p = phoneText(info); return p.private ? SAFE : hiddenOfText(p.dialog, p.cut, p.upstreamCut, server, p.invisible); } catch { return SAFE; }
 }
 
 /** The line the phone reads at the end of a hidden request. No number when it could not be counted. */
