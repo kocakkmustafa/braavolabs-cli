@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { Writable } from "node:stream";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   makeChildRef,
@@ -61,7 +62,7 @@ function fakeBridgedChild() {
   const child: BridgedChildLike = {
     stdout: { on: (ev, cb) => { if (ev === "data") stdoutCbs.push(cb); } },
     stderr: { on: (ev, cb) => { if (ev === "data") stderrCbs.push(cb); } },
-    stdin: { write: (data: string) => { stdinWrites.push(data); } },
+    stdin: { write: (data: string, done) => { stdinWrites.push(data); done?.(); } },
     on: (ev: "error" | "exit", cb: any) => {
       if (ev === "error") errorCbs.push(cb);
       else exitCbs.push(cb);
@@ -367,6 +368,23 @@ describe("BRA-338 — steering through a closing stdin pipe", () => {
     return { fakeT, input, write, audits, stop, fake };
   }
 
+  it("handles the asynchronous write callback and error emitted by a Node writable", async () => {
+    const { fakeT, childRef, bridge } = setup();
+    const fake = fakeBridgedChild();
+    const input = new Writable({
+      write(_chunk, _encoding, done) { queueMicrotask(() => done(broken)); },
+    });
+    fake.child.stdin = input;
+    const result = spawnVendorBridged("synthetic", [], { childRef, bridge, spawnImpl: () => fake.child });
+    try {
+      await tick();
+      const closed = new Promise<void>(resolve => input.once("close", resolve));
+      fakeT.emitCmd(steer);
+      await closed;
+      expect(fakeT.postCalls.filter(e => e.type === "audit")).toEqual([failure]);
+    } finally { fake.emitExit(0); await result; }
+  });
+
   it.each(["callback", "event", "close"])("reports a broken write once when %s arrives first and still accepts Stop", async first => {
     const { fakeT, input, write, audits, stop, fake } = await open();
     try {
@@ -376,6 +394,7 @@ describe("BRA-338 — steering through a closing stdin pipe", () => {
       expect(audits()).toEqual([]);
       if (first === "callback") callback?.(broken);
       if (first === "close") input.emit("close");
+      if (first !== "event") expect(audits()).toEqual([failure]);
       expect(() => input.emit("error", broken)).not.toThrow();
       if (first !== "callback") callback?.(broken);
       expect(audits()).toEqual([failure]);
