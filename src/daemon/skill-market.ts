@@ -205,7 +205,7 @@ const recoveryBlocked = (path: string) => new MarketError(t("Cannot safely resto
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 
 export function interruptedSkills(root: string, only?: string) {
-  const candidates = new Map<string, { work: string; pid: number }>();
+  const candidates = new Map<string, { work: string; pid: number; ambiguous: boolean }>();
   if (!stat(root)?.isDirectory()) return candidates;
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     const match = /^\.install-(?:([1-9]\d*)-)?[A-Za-z0-9]{6}$/.exec(entry.name);
@@ -216,8 +216,7 @@ export function interruptedSkills(root: string, only?: string) {
     if (!stat(old) || !stat(next)?.isDirectory() || !stat(join(next, LOCK_FILE))?.isFile()) continue;
     const name = readLock(next)?.name;
     if (!isSkillName(name) || (only && name !== only) || stat(join(root, name))) continue;
-    if (candidates.has(name)) throw recoveryBlocked(old);
-    candidates.set(name, { work, pid: Number(match[1] ?? 0) });
+    candidates.set(name, { work, pid: Number(match[1] ?? 0), ambiguous: candidates.has(name) });
   }
   return candidates;
 }
@@ -234,6 +233,7 @@ export async function recoverInterrupted(
   const old = join(work, "previous");
   const next = join(work, "next");
   const target = join(root, name);
+  if (candidate.ambiguous) throw recoveryBlocked(old);
   if (pid) {
     let exited = false;
     try { process.kill(pid, 0); }
@@ -245,7 +245,7 @@ export async function recoverInterrupted(
   const entries = await revocations();
   const current = interruptedSkills(root, name).get(name);
   const moved = stat(old);
-  if (current?.work !== work || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
+  if (current?.work !== work || current.ambiguous || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
       !pristine(old, name, key) || !pristine(next, name, key)) throw recoveryBlocked(old);
   const lock = readLock(old);
   if (!lock || lock.name !== name || lock.revoked || isRevoked(entries, lock) || stat(target)) throw recoveryBlocked(old);
