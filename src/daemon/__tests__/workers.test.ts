@@ -333,14 +333,23 @@ describe("CLI employees over the loopback API", () => {
     const task = store.createTask({ companyId: co.id, title: "x", assigneeAgentId: hired.body.agent.id, createdBy: "user" });
     store.addTaskEvent(task.id, "tool_call", { kind: "tool_call", title: "Read" });
     expect((await call("GET", `/v1/tasks/${task.id}/events`)).body.events).toMatchObject([{ seq: 1, kind: "tool_call", data: { title: "Read" } }]);
-    const waiting = approvals.ask(store.getAgent(hired.body.agent.id)!, task.id, { id: "t9", title: "npm test", tool: "execute", paths: [] });
+    const command = ["npm", "test", "a".repeat(600), "invisible-middle", "b".repeat(500)];
+    const waiting = approvals.ask(store.getAgent(hired.body.agent.id)!, task.id, { id: "t9", title: "npm test", tool: "execute", paths: [] }, command);
     const [pending] = (await call("GET", `/v1/companies/${co.id}/approvals?status=pending`)).body.approvals;
     expect(pending).toMatchObject({ title: "npm test", tool: "execute", paths: [] });
+    expect(JSON.stringify(pending)).not.toContain("invisible-middle");
+    const inspect = (ref: string, company = co.id) => call("GET", `/v1/companies/${company}/approvals/${ref}`);
+    expect((await inspect(pending.id)).body).toEqual({ id: pending.id, command });
+    expect((await inspect(pending.id.slice(0, 11))).body).toEqual({ id: pending.id, command });
+    expect((await inspect(pending.id, "other")).status).toBe(404);
+    expect((await inspect(pending.id.slice(0, 10))).status).toBe(404);
+    expect(approvals.isPending(pending.id)).toBe(true);
     expect((await call("POST", `/v1/approvals/${pending.id}`, { decision: "maybe" })).status).toBe(400);
     expect((await call("POST", `/v1/approvals/${pending.id.slice(0, 10)}`, { decision: "allow" })).status).toBe(404); // too short a reference reaches nothing
     expect((await call("POST", `/v1/approvals/${pending.id.slice(0, 11)}`, { decision: "allow" })).body.approval).toMatchObject({ id: pending.id, status: "allowed" }); // the short reference the phone shows
     expect(await waiting).toEqual({ decision: "allow", by: "user" });
     expect((await call("POST", `/v1/approvals/${pending.id}`, { decision: "reject" })).status).toBe(409);
+    expect((await inspect(pending.id)).status).toBe(404);
     // BRA-236: the list shows the summary as an object (additive field); a row without one shows null
     expect(pending.summary).toBeNull();
     const summary = { request: { kind: "no-preview" }, applied: { files: 0, added: 0, removed: 0, paths: [], more: 0 }, test: { state: "none" } };

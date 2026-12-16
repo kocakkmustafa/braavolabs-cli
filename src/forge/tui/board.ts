@@ -7,6 +7,7 @@
  * one line first and act only on Enter.
  */
 import { getLocale, statusText, t } from "../locale";
+import { inspectHint } from "../approval-inspect";
 import { wrapTerminalText } from "../terminal-text";
 import type { TuiAgent, TuiTask } from "../company-tui";
 import { SYMBOL, fitLine, kindWord, lineWidth, logoLines, paint, sanitize, sanitizeText, shorten, statusSpans, wrapPlain, type Kind, type Line, type Span, type Theme } from "./theme";
@@ -286,6 +287,7 @@ function detailLines(state: BoardState, item: Item | undefined, width: number, h
   if (item.kind === "approval") {
     const a = item.approval;
     out.push(statusSpans("approval", t("Approval needed")).map(([text, style]) => [text, style === "approval" ? "approval" : style] as Span), []);
+    if (a.tool === "execute") out.push(...wrapPlain(inspectHint(a.id, state.data?.company?.id), width).map(text => [[text, "t2"]] as Line), []);
     out.push(...wrapPlain(sanitize(a.title), width).map(text => [[text, "t1"]] as Line), []);
     out.push([[`${t("Tool")} `, "t4"], [clean(a.tool), "t2"]]);
     for (const p of a.paths.slice(0, Math.max(height - 9, 1))) out.push([[`${t("File")} `, "t4"], [clean(p), "t2"]]);

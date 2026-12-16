@@ -1722,7 +1722,7 @@ async function main(): Promise<void> {
         catch (error) { if (error instanceof DaemonRequestError) die(error.message); throw error; }
       };
       const sub = positionals[0] ?? "show";
-      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
+      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
       /** Comma list or @file (every http(s) URL in it, e.g. a KAYNAKLAR.md), deduplicated, at most 20. */
       const urlList = async (value: string | undefined): Promise<string[]> => {
         if (!value) return [];
@@ -1912,8 +1912,21 @@ async function main(): Promise<void> {
         usage(companyUsage);
       }
       if (sub === "approvals") {
+        const { inspectHint, preview, renderInspection } = await import("./forge/approval-inspect");
+        if (positionals.length > 1) {
+          const ref = positionals[2];
+          if (positionals[1] !== "show" || !ref || positionals.length !== 3 || !/^ap_[0-9a-f-]+$/.test(ref)) usage(companyUsage);
+          const detail = await call<import("./forge/approval-inspect").ApprovalInspection>(
+            "GET", `/companies/${encodeURIComponent(companyId)}/approvals/${encodeURIComponent(ref!)}`,
+          );
+          console.log(renderInspection(detail, !!flags.json));
+          return;
+        }
         const { approvals } = await call<{ approvals: Array<{ id: string; title: string; tool: string; paths: string[]; status: string; created_at: string }> }>("GET", `/companies/${companyId}/approvals?status=pending`);
-        emit(flags, approvals, () => approvals.length ? approvals.map(a => `${a.id}  ${a.tool.padEnd(8)} ${a.title.slice(0, 80)}${a.paths.length ? ` · ${a.paths.join(", ").slice(0, 80)}` : ""}  ${when(a.created_at)}`).join("\n") : t("No approvals waiting."));
+        emit(flags, approvals, () => approvals.length ? approvals.map(a => {
+          const row = `${a.id}  ${preview(a.tool).padEnd(8)} ${preview(a.title)}${a.paths.length ? " · " + preview(a.paths.join(", ")) : ""}  ${when(a.created_at)}`;
+          return a.tool === "execute" ? row + "\n  " + inspectHint(a.id, companyId) : row;
+        }).join("\n") : t("No approvals waiting."));
         return;
       }
       if (sub === "approve") {
