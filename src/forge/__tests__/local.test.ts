@@ -90,6 +90,29 @@ describe("ollamaChat", () => {
     expect(res.content).toBe("42");
   });
 
+  it.each([
+    null, {}, { message: null }, { message: {} },
+    ...[null, "", " \n\t", false, 42, ["private"], { private: true }].map(content => ({ message: { content } })),
+    { error: "private", message: { content: "partial" } },
+    { done: false, message: { content: "partial" } },
+    { done: "false", message: { content: "partial" } },
+  ])("rejects incomplete or malformed 2xx bodies (#%#) without echoing them", async body => {
+    const fetchImpl = vi.fn(async () => resp(200, body));
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "model", "hello", { fetchImpl })).rejects.toThrow(/^Invalid response$/);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("does not expose the body through JSON parser errors", async () => {
+    const fetchImpl = vi.fn(async () => ({ ...resp(200, null), json: async () => { throw new SyntaxError("private"); } }));
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "model", "hello", { fetchImpl })).rejects.toThrow(/^Invalid response$/);
+  });
+
+  it("preserves text exactly and ignores malformed model metadata", async () => {
+    const content = "  hello ☕\n";
+    const fetchImpl = vi.fn(async () => resp(200, { done: true, error: null, model: {}, message: { content } }));
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "chosen", "hello", { fetchImpl })).resolves.toEqual({ content, model: "chosen" });
+  });
+
   it("surfaces OllamaUnreachableError when the daemon is down mid-chat", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error("fetch failed");
