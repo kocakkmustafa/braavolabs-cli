@@ -89,7 +89,7 @@ export async function ollamaChat(
   // A 2xx response is not necessarily a completed, displayable chat turn.
   // Do not include a parser excerpt or the returned data in the error.
   const invalid = () => new Error(t("Invalid response"));
-  let body: { message?: { content?: unknown }; model?: unknown; error?: unknown; done?: unknown };
+  let body: { message?: { role?: unknown; content?: unknown }; model?: unknown; error?: unknown; done?: unknown };
   try {
     body = await scope.wait(res.json());
   } catch {
@@ -98,6 +98,7 @@ export async function ollamaChat(
   }
   const content = body?.message?.content;
   if (typeof content !== "string" || !content.trim() || body.error != null ||
+      (body.message?.role !== undefined && body.message.role !== "assistant") ||
       (body.done !== undefined && body.done !== true)) throw invalid();
   return { content, model: typeof body.model === "string" && body.model.trim() ? body.model : model };
   });

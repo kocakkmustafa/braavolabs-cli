@@ -94,6 +94,7 @@ describe("ollamaChat", () => {
     null, {}, { message: null }, { message: {} },
     ...[null, "", " \n\t", false, 42, ["private"], { private: true }].map(content => ({ message: { content } })),
     { error: "private", message: { content: "partial" } },
+    ...["user", "system", null].map(role => ({ message: { role, content: "private" } })),
     { done: false, message: { content: "partial" } },
     { done: "false", message: { content: "partial" } },
   ])("rejects incomplete or malformed 2xx bodies (#%#) without echoing them", async body => {
@@ -109,7 +110,7 @@ describe("ollamaChat", () => {
 
   it("preserves text exactly and ignores malformed model metadata", async () => {
     const content = "  hello ☕\n";
-    const fetchImpl = vi.fn(async () => resp(200, { done: true, error: null, model: {}, message: { content } }));
+    const fetchImpl = vi.fn(async () => resp(200, { done: true, error: null, model: {}, message: { role: "assistant", content } }));
     await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "chosen", "hello", { fetchImpl })).resolves.toEqual({ content, model: "chosen" });
   });
 
