@@ -56,8 +56,9 @@ describe("installing", () => {
     expect(readFileSync(join(target, "refs", "template.md"), "utf8")).toBe("- item\n");
     expect(installed(dir).get("weekly-report")).toMatchObject({ version: "1.0.0", sha256: p1.sha256, publisher: "acme" });
     const p2 = pkg("weekly-report", "1.1.0");
-    installPackage(dir, verifyPackage(p2, { name: "weekly-report" }, KEY), p2);
+    installPackage(dir, verifyPackage(p2, { name: "weekly-report" }, KEY), p2, undefined, undefined, KEY);
     expect(installed(dir).get("weekly-report")?.version).toBe("1.1.0");
+    expect(readdirSync(dir)).toEqual(["weekly-report"]);
     mkdirSync(join(dir, "mine")); writeFileSync(join(dir, "mine", "SKILL.md"), "---\nname: mine\ndescription: x\n---\n");
     const p3 = pkg("mine");
     expect(() => installPackage(dir, verifyPackage(p3, { name: "mine" }, KEY), p3)).toThrow(/your own skill/);
@@ -84,10 +85,24 @@ describe("interrupted skill updates", () => {
     dirs.push(dir);
     const install = (version: string, now?: () => Date) => {
       const p = pkg("weekly-report", version);
-      return installPackage(dir, verifyPackage(p, { name: p.name }, KEY), p, now);
+      return installPackage(dir, verifyPackage(p, { name: p.name }, KEY), p, now, undefined, KEY);
     };
     return { dir, target: join(dir, "weekly-report"), install };
   }
+
+  it.each(["notes.txt", "refs/template.md", ".hidden"])("reports and keeps local changes to %s on successful retry", file => {
+    const { dir, target, install } = fixture();
+    install("1.0.0");
+    writeFileSync(join(target, file), "keep me");
+    const warn = vi.fn();
+    const p = pkg("weekly-report", "2.0.0");
+    installPackage(dir, verifyPackage(p, { name: p.name }, KEY), p, undefined, warn, KEY);
+    expect(installed(dir).get(p.name)?.version).toBe("2.0.0");
+    expect(warn).toHaveBeenCalledOnce();
+    const backup = warn.mock.calls[0][0];
+    expect(readFileSync(join(backup, file), "utf8")).toBe("keep me");
+    expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.dir)).toEqual([target]);
+  });
 
   it("restores the original files and lock after a failed activation and allows retry", async () => {
     const { dir, target, install } = fixture();

@@ -90,11 +90,46 @@ export function readLock(dir: string): Lock | null {
   try { return JSON.parse(readFileSync(join(dir, LOCK_FILE), "utf8")) as Lock; } catch { return null; }
 }
 
+// Only discard a backup if every entry belongs to the signed install.
+function pristine(dir: string, name: string, key: string): boolean {
+  try {
+    if (!lstatSync(join(dir, LOCK_FILE)).isFile()) return false;
+    const lock = readLock(dir);
+    if (!lock || !verifySignature(lock.signedManifest, lock.signature, key)) return false;
+    const manifest = JSON.parse(lock.signedManifest) as Manifest;
+    if (manifest.name !== name) return false;
+    const expectedFiles = new Map(manifest.files.map(f => [f.path, f]));
+    const folders = new Set<string>();
+    for (const path of expectedFiles.keys()) {
+      for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) folders.add(path.slice(0, i));
+    }
+    const pending = [""];
+    while (pending.length) {
+      const prefix = pending.pop()!;
+      for (const entry of readdirSync(join(dir, prefix), { withFileTypes: true })) {
+        const path = prefix + entry.name;
+        if (path === LOCK_FILE) continue;
+        if (entry.isDirectory() && folders.has(path)) {
+          pending.push(path + "/");
+          continue;
+        }
+        const expected = expectedFiles.get(path);
+        if (!entry.isFile() || !expected || lstatSync(join(dir, path)).size !== expected.size) return false;
+        if (createHash("sha256").update(readFileSync(join(dir, path))).digest("hex") !== expected.sha256) return false;
+        expectedFiles.delete(path);
+      }
+    }
+    return expectedFiles.size === 0;
+  } catch { return false; }
+}
+
 /**
  * Write a verified package to <skillsDir>/<name>, replacing an earlier registry install of
  * it; a skill the user wrote by hand (no lock) is never overwritten.
  */
-export function installPackage(skillsDir: string, verified: { manifest: Manifest; files: Array<{ path: string; content: string }> }, pkg: RegistryPackage, now = () => new Date()): string {
+export function installPackage(skillsDir: string, verified: { manifest: Manifest; files: Array<{ path: string; content: string }> }, pkg: RegistryPackage, now = () => new Date(),
+  onBackup = (path: string) => console.error(`Previous skill may contain local changes. Backup kept at ${path}`),
+  key = registryKey()): string {
   const { manifest, files } = verified;
   if (!isSkillName(manifest.name)) throw new MarketError("invalid skill name");
   const target = join(skillsDir, manifest.name);
@@ -133,7 +168,12 @@ export function installPackage(skillsDir: string, verified: { manifest: Manifest
     }
     if (stat(target)) throw new MarketError(`Skill directory already exists: ${target}`);
     renameSync(stage, target);
-    displaced = false;
+    if (displaced && !pristine(old, manifest.name, key)) {
+      // Activation committed. A failed notification must never trigger rollback.
+      try { onBackup(old); } catch { /* best effort */ }
+    } else {
+      displaced = false;
+    }
     return target;
   } catch (error) {
     if (displaced) {
