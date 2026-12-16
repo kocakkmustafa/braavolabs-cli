@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
+  applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -62,6 +62,100 @@ describe("installing", () => {
     const p3 = pkg("mine");
     expect(() => installPackage(dir, verifyPackage(p3, { name: "mine" }, KEY), p3)).toThrow(/your own skill/);
     expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.name)).toEqual(["mine", "weekly-report"]);
+  });
+});
+
+// Use the real filesystem with one-shot failures at the swap boundary.
+vi.mock("node:fs", async orig => {
+  const fs = await orig<typeof import("node:fs")>();
+  return { ...fs, renameSync: vi.fn(fs.renameSync), rmSync: vi.fn(fs.rmSync) };
+});
+
+describe("interrupted skill updates", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    vi.mocked(renameSync).mockReset();
+    vi.mocked(rmSync).mockReset();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function fixture() {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-swap-"));
+    dirs.push(dir);
+    const install = (version: string, now?: () => Date) => {
+      const p = pkg("weekly-report", version);
+      return installPackage(dir, verifyPackage(p, { name: p.name }, KEY), p, now);
+    };
+    return { dir, target: join(dir, "weekly-report"), install };
+  }
+
+  it("restores the original files and lock after a failed activation and allows retry", async () => {
+    const { dir, target, install } = fixture();
+    install("1.0.0");
+    const lock = readFileSync(join(target, LOCK_FILE), "utf8");
+    writeFileSync(join(target, "local.txt"), "keep");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(renameSync).mockImplementationOnce(fs.renameSync).mockImplementationOnce(() => { throw Error("activation failed"); });
+    expect(() => install("2.0.0")).toThrow("activation failed");
+    expect(readdirSync(dir)).toEqual(["weekly-report"]);
+    expect(readFileSync(join(target, LOCK_FILE), "utf8")).toBe(lock);
+    expect(readFileSync(join(target, "local.txt"), "utf8")).toBe("keep");
+    expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.name)).toEqual(["weekly-report"]);
+    install("2.0.0");
+    expect(installed(dir).get("weekly-report")?.version).toBe("2.0.0");
+  });
+
+  it.each(["restore failure", "concurrent install"])("keeps a recoverable backup on %s", async failure => {
+    const { dir, target, install } = fixture();
+    install("1.0.0");
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const swap = vi.mocked(renameSync).mockClear().mockImplementationOnce(fs.renameSync).mockImplementationOnce(() => {
+      if (failure === "concurrent install") {
+        mkdirSync(target);
+        writeFileSync(join(target, "other"), "keep");
+      }
+      throw Error("activation failed");
+    });
+    if (failure === "restore failure") swap.mockImplementationOnce(() => { throw Error("restore failed"); });
+    const error = vi.fn(() => install("2.0.0"));
+    expect(error).toThrow(MarketError);
+    const backup = String(swap.mock.calls[0][1]);
+    expect(String(error.mock.results[0].value)).toContain(backup);
+    expect(JSON.parse(readFileSync(join(backup, LOCK_FILE), "utf8")).version).toBe("1.0.0");
+    expect(new SkillRegistry(dir, join(dir, "skills.json")).list()).toEqual([]);
+    if (failure === "concurrent install") expect(readFileSync(join(target, "other"), "utf8")).toBe("keep");
+  });
+
+  it("cleans only its own incomplete staging files and leaves pre-existing folders intact", () => {
+    const { dir, install } = fixture();
+    const folders = ["installing", "previous"].map(kind => join(dir, `.weekly-report.${kind}-${process.pid}`));
+    for (const folder of folders) {
+      mkdirSync(folder);
+      writeFileSync(join(folder, "marker"), "keep");
+    }
+    expect(() => install("1.0.0", () => { throw Error("staging failed"); })).toThrow("staging failed");
+    expect(readdirSync(dir)).toHaveLength(2);
+    install("1.0.0");
+    for (const folder of folders) expect(readFileSync(join(folder, "marker"), "utf8")).toBe("keep");
+  });
+
+  it("leaves a new hand-made skill alone if it appears while staging", () => {
+    const { target, install } = fixture();
+    expect(() => install("1.0.0", () => {
+      mkdirSync(target);
+      writeFileSync(join(target, "mine"), "keep");
+      return new Date();
+    })).toThrow(MarketError);
+    expect(readFileSync(join(target, "mine"), "utf8")).toBe("keep");
+  });
+
+  it("does not report a committed update as failed when cleanup fails", () => {
+    const { dir, target, install } = fixture();
+    install("1.0.0");
+    vi.mocked(rmSync).mockImplementationOnce(() => { throw Error("cleanup failed"); });
+    expect(install("2.0.0")).toBe(target);
+    expect(installed(dir).get("weekly-report")?.version).toBe("2.0.0");
+    expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.dir)).toEqual([target]);
   });
 });
 
