@@ -139,6 +139,19 @@ describe("resolveOllamaModel", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {}, { models: null }, { models: [null] }, { models: [{ name: 42 }] },
+    { models: [{ name: "  " }] }, { models: [{ name: "local" }], error: "private" },
+  ])("rejects malformed discovery data before choosing a model (%#)", async body => {
+    const fetchImpl = async () => resp(200, body);
+    await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow(/^Invalid response$/);
+  });
+
+  it("does not expose a model list parser excerpt", async () => {
+    const fetchImpl = async () => ({ ...resp(200, null), json: async () => { throw new SyntaxError("private"); } });
+    await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow(/^Invalid response$/);
+  });
+
   it("falls back to the first installed model when none is specified", async () => {
     const fetchImpl = vi.fn(async () => resp(200, { models: [{ name: "llama3.1" }, { name: "mistral" }] }));
     const model = await resolveOllamaModel("http://localhost:11434", undefined, { fetchImpl });
