@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseSkillFile } from "./skills";
+import { isSkillName, parseSkillFile } from "./skills";
 
 /**
  * Community skills (registry client). A package from the registry is installed only when:
@@ -96,22 +96,62 @@ export function readLock(dir: string): Lock | null {
  */
 export function installPackage(skillsDir: string, verified: { manifest: Manifest; files: Array<{ path: string; content: string }> }, pkg: RegistryPackage, now = () => new Date()): string {
   const { manifest, files } = verified;
+  if (!isSkillName(manifest.name)) throw new MarketError("invalid skill name");
   const target = join(skillsDir, manifest.name);
-  if (existsSync(target) && !readLock(target)) throw new MarketError(`${target} is your own skill; rename it or remove it first`);
-  const stage = join(skillsDir, `.${manifest.name}.installing-${process.pid}`);
-  rmSync(stage, { recursive: true, force: true });
-  for (const f of files) {
-    const path = join(stage, ...f.path.split("/"));
-    mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
-    writeFileSync(path, f.content, { mode: 0o600 });
+  const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
+  const initial = stat(target);
+  if (initial && (!initial.isDirectory() || readLock(target)?.name !== manifest.name)) {
+    throw new MarketError(`${target} is your own skill; rename it or remove it first`);
   }
-  const lock: Lock = { name: manifest.name, version: manifest.version, sha256: manifest.sha256, publisher: manifest.publisher, trust: manifest.trust, signedManifest: pkg.signedManifest, signature: pkg.signature, installedAt: now().toISOString() };
-  writeFileSync(join(stage, LOCK_FILE), `${JSON.stringify(lock, null, 2)}\n`, { mode: 0o600 });
-  const old = join(skillsDir, `.${manifest.name}.previous-${process.pid}`);
-  if (existsSync(target)) renameSync(target, old);
-  renameSync(stage, target);
-  rmSync(old, { recursive: true, force: true });
-  return target;
+
+  // Keep both versions below a private directory. Discovery only scans direct children.
+  mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
+  const work = mkdtempSync(join(skillsDir, ".install-"));
+  const stage = join(work, "next");
+  const old = join(work, "previous");
+  let displaced = false;
+  try {
+    for (const f of files) {
+      const path = join(stage, ...f.path.split("/"));
+      mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+      writeFileSync(path, f.content, { mode: 0o600 });
+    }
+    const lock: Lock = { name: manifest.name, version: manifest.version, sha256: manifest.sha256, publisher: manifest.publisher, trust: manifest.trust, signedManifest: pkg.signedManifest, signature: pkg.signature, installedAt: now().toISOString() };
+    writeFileSync(join(stage, LOCK_FILE), `${JSON.stringify(lock, null, 2)}\n`, { mode: 0o600 });
+
+    const current = stat(target);
+    if (current?.dev !== initial?.dev || current?.ino !== initial?.ino || current?.ctimeNs !== initial?.ctimeNs) {
+      throw new MarketError(`Skill directory changed during installation: ${target}`);
+    }
+    if (initial) {
+      renameSync(target, old);
+      displaced = true;
+      const moved = stat(old);
+      if (moved?.dev !== initial.dev || moved.ino !== initial.ino || readLock(old)?.name !== manifest.name) {
+        throw new MarketError(`Skill directory changed during installation: ${target}`);
+      }
+    }
+    if (stat(target)) throw new MarketError(`Skill directory already exists: ${target}`);
+    renameSync(stage, target);
+    displaced = false;
+    return target;
+  } catch (error) {
+    if (displaced) {
+      try {
+        if (stat(target)) throw new MarketError(`Skill directory already exists: ${target}`);
+        renameSync(old, target);
+        displaced = false;
+      } catch (restoreError) {
+        throw new MarketError(`Install failed. Previous skill preserved at ${old}`, {
+          cause: new AggregateError([error, restoreError]),
+        });
+      }
+    }
+    throw error;
+  } finally {
+    // Never delete an unrestored backup or turn a committed swap into a reported failure.
+    try { rmSync(displaced ? stage : work, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
 }
 
 /** Registry installs under skillsDir: name → lock. */
