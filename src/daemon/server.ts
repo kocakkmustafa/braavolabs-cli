@@ -457,6 +457,15 @@ export class Daemon {
           const status = url.searchParams.get("status") ?? undefined;
           return this.json(res, 200, { approvals: store.listApprovals(id, status).map(a => ({ ...a, paths: JSON.parse(a.paths), summary: parseSummary(a.summary) })) });
         }
+        case "GET /companies/:id/approvals/:id": {
+          // Authenticated loopback only. Apply the same unambiguous reference
+          // rules as a decision, then require company scope and a live waiter.
+          const row = store.resolveApprovalRef(parts[4]);
+          const command = row?.company_id === id && row.status === "pending"
+            ? this.o.approvals?.pendingCommand(row.id) : undefined;
+          if (!row || command === undefined) throw new HttpError(404, "pending command unavailable");
+          return this.json(res, 200, { id: row.id, command });
+        }
         case "POST /approvals/:id": {
           if (!this.o.approvals) throw new HttpError(404, "approvals are not enabled on this daemon");
           const approval = store.resolveApprovalRef(id); // a full id, or the short reference the phone was shown

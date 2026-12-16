@@ -138,6 +138,15 @@ export function toEvents(update: any): WorkerEvent[] {
 /** `summary` (BRA-236) is display data the agent reported (counts, paths): it is NOT part of `approvalActionHash`. */
 export interface PermissionRequest { id: string; title: string; tool: string; paths: string[]; summary?: ApprovalSummary }
 
+/** Only for explicit inspection while the local decision is pending. Keep
+ * argument boundaries and empty arguments. Never infer the action from a title. */
+export type PendingCommand = string | readonly string[];
+function requestedCommand(input: unknown): PendingCommand | undefined {
+  if (typeof input === "string") return input || undefined;
+  if (Array.isArray(input) && input.length && input.every(part => typeof part === "string")) return input;
+  return undefined;
+}
+
 export interface WorkerTurn {
   command: string;
   args: string[];
@@ -146,7 +155,7 @@ export interface WorkerTurn {
   prompt: string;
   onEvent(e: WorkerEvent): void;
   /** The policy already said "ask": resolve with the user's decision (or a timeout reject). */
-  ask(req: PermissionRequest): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>;
+  ask(req: PermissionRequest, localCommand?: PendingCommand): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>;
   policy: ApprovalPolicy;
   timeoutMs?: number;
   /** Hard Stop (BRA-231): aborting ends the turn as "stopped" and the whole process tree is killed (see `stopGraceMs`). */
@@ -199,7 +208,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (stopped) return { outcome: { outcome: "cancelled" } }; // Stop: nothing new is asked or allowed
     asked += 1;
     const verdict = asked > MAX_PERMISSIONS_PER_TURN ? "reject" : policyDecision(t.policy, req.tool, req.paths, t.cwd);
-    let { decision, by } = verdict === "ask" ? await t.ask(req) : { decision: verdict, by: "policy" as const };
+    let { decision, by } = verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined) : { decision: verdict, by: "policy" as const };
     // A Stop (or a task cancel) that landed while the question was open: a late Allow must not reach the agent (review O1).
     if (stopped) return { outcome: { outcome: "cancelled" } };
     // Only one-time grants: an "always" option would let the agent skip us for every later call of that tool.

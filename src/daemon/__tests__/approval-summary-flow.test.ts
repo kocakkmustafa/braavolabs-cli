@@ -49,10 +49,10 @@ const SCRIPT = [
 ];
 const ASK = { toolCallId: "e3", title: "Edit src/c.ts", kind: "edit", locations: [{ path: "src/c.ts" }], content: [diff("src/c.ts", null, "n1\nn2\n")] };
 
-async function turnRequest(script = SCRIPT, ask: object = ASK): Promise<PermissionRequest> {
+async function turnRequest(script = SCRIPT, ask: object = ASK, capture?: (command: unknown) => void): Promise<PermissionRequest> {
   const dir = mkdtempSync(join(tmpdir(), "braavo-sum-"));
   let seen: PermissionRequest | undefined;
-  await runWorkerTurn({ command: "x", args: [], cwd: dir, prompt: "p", policy: "ask", onEvent: () => {}, ask: async req => { seen = req; return { decision: "allow", by: "user" }; }, spawnImpl: () => scriptedAgent(script, ask) as never });
+  await runWorkerTurn({ command: "x", args: [], cwd: dir, prompt: "p", policy: "ask", onEvent: () => {}, ask: async (req, command) => { capture?.(command); seen = req; return { decision: "allow", by: "user" }; }, spawnImpl: () => scriptedAgent(script, ask) as never });
   return seen!;
 }
 
@@ -77,6 +77,32 @@ function setup() {
 }
 
 describe("approval summary, end to end (BRA-236 phase 1)", () => {
+  it.each([
+    { command: "x".repeat(500) + " middle-program " + "y".repeat(500) },
+    { command: ["some program", "", "x".repeat(500), "middle-program", "y".repeat(500)] },
+  ])("keeps the full command separate from the summary and observer payload", async ({ command }) => {
+    let captured: unknown;
+    const req = await turnRequest([], { toolCallId: "cmd", title: "short title", kind: "execute", rawInput: { command } }, c => { captured = c; });
+    expect(captured).toEqual(command);
+    expect(JSON.stringify(req)).not.toContain("middle-program");
+    const { store, co, agent, center, bridge } = setup();
+    const seen: unknown[] = [];
+    center.observe({ onRequest: info => seen.push(info), onSettled: info => seen.push(info) });
+    const answer = center.ask(agent, null, req, command);
+    const [row] = store.listApprovals(co.id);
+    expect(center.pendingCommand(row.id)).toEqual(command);
+    center.cancelAll();
+    await answer;
+    expect(center.pendingCommand(row.id)).toBeUndefined();
+    expect(JSON.stringify([seen, bridge.requests, bridge.audits, row])).not.toContain("middle-program");
+  });
+
+  it.each([["run", 3], [], null, 17, ""].map(command => ({ command })))("never invents a command from malformed input %j", async ({ command }) => {
+    let captured: unknown;
+    await turnRequest([], { toolCallId: "cmd", title: "irrelevant", kind: "execute", rawInput: { command } }, c => { captured = c; });
+    expect(captured).toBeUndefined();
+  });
+
   it("the permission question carries this request's counts, the edits already applied and the last test run", async () => {
     const req = await turnRequest();
     expect(req.summary).toBeDefined();

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, TaskRow } from "./store";
 import { budgetBlock } from "./budget";
-import { isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type PermissionRequest, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
+import { isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import type { RunnerDeps } from "./runner";
 
@@ -39,6 +39,9 @@ export function approvalActionHash(req: PermissionRequest): string {
 export class ApprovalCenter {
   private waiters = new Map<string, (d: "allow" | "reject", by: "user" | "timeout" | "stop") => void>();
   private pending = new Map<string, ApprovalInfo>();
+  // The unclipped command never enters SQLite, the observer payload or the phone relay.
+  private commands = new Map<string, PendingCommand>();
+  pendingCommand(id: string): PendingCommand | undefined { return this.commands.get(id); }
   private observers: ApprovalObserver[] = [];
 
   constructor(
@@ -63,13 +66,14 @@ export class ApprovalCenter {
   private settle(id: string, status: ApprovalStatus, by: string): void {
     const info = this.pending.get(id);
     this.pending.delete(id);
+    this.commands.delete(id);
     if (!info) return;
     // BRA-350: an unreadable request (a title that cannot be read) must never stop the decision from reaching its waiter and the observers.
     try { this.store.activity({ companyId: info.companyId, actor: info.agentId, verb: "approval-decided", objectType: "approval", objectId: id, summary: `${info.agentName}: ${info.tool} · ${info.title} → ${status} (${by})`.slice(0, 200) }); } catch { /* only the activity line is lost */ }
     for (const ob of this.observers) { try { ob.onSettled?.(info, status, by); } catch { /* an observer must not change a decision */ } }
   }
 
-  ask(agent: AgentRow, taskId: string | null, req: PermissionRequest): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }> {
+  ask(agent: AgentRow, taskId: string | null, req: PermissionRequest, localCommand?: PendingCommand): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }> {
     // BRA-231: after a Stop nothing may ask a person (or the phone) for anything: refuse at once, leave no pending row.
     if (this.store.stoppedAt()) return Promise.resolve({ decision: "reject", by: "stop" });
     const actionHash = approvalActionHash(req);
@@ -79,6 +83,9 @@ export class ApprovalCenter {
     const timeoutMs = this.o.timeoutMs ?? 10 * 60_000;
     const info: ApprovalInfo = { id, companyId: agent.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths, actionHash, timeoutMs, workdir: agent.workdir, ...(summaryJson ? { summary: req.summary } : {}) };
     this.pending.set(id, info);
+    if (req.tool === "execute" && localCommand !== undefined) {
+      this.commands.set(id, typeof localCommand === "string" ? localCommand : Object.freeze([...localCommand]));
+    }
     this.store.activity({ companyId: agent.company_id, actor: agent.id, verb: "approval-requested", objectType: "approval", objectId: id, summary: `${agent.name}: ${req.tool} · ${req.title}`.slice(0, 200) });
     // The waiter exists before anyone hears of the approval, so even an instant answer lands.
     const answer = new Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>(resolve => {
@@ -204,7 +211,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     const result = await (deps.turn ?? runWorkerTurn)({
       command: adapter.command, args: adapter.args, authMethod: adapter.authMethod, cwd: agent.workdir, prompt, onEvent: record,
       policy,
-      ask: req => deps.approvals.ask(agent, task.id, req),
+      ask: (req, command) => deps.approvals.ask(agent, task.id, req, command),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,
     } satisfies WorkerTurn);
