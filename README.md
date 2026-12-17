@@ -535,6 +535,8 @@ braavo spawn --list                             # which vendor CLIs are installe
 
 #### `--bridge` (opt-in companion relay)
 
+Set `BRAAVO_STEER_FEEDBACK=1` to send a brief audit notice to the companion when a steering line finishes writing to the session input pipe. The vendor may still ignore the line. Notices are best effort and contain no command text. Check the session before resending after a disconnect.
+
 By default `spawn` is the opaque `stdio:"inherit"` passthrough described below — braavo never reads
 a byte of the vendor's output. **`--bridge`** is a narrow, deliberate, opt-in exception: it TEEs the
 vendor's stdout/stderr to BOTH your terminal (unchanged — you still see everything live) AND a
