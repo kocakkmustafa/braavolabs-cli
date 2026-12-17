@@ -458,6 +458,9 @@ it("never falls back to global undo on ambiguous session or worktree arguments",
   const selected = run(["code", "undo", "--session", "alpha"], [], false, prepare);
   expect(selected.status, selected.stderr).toBe(0);
   expect(selected.calls).toEqual([]);
+  expect(selected.stdout).toContain("File undo does not restore dialogue or reverse shell and hook effects.");
+  const json = run(["code", "undo", "--session", "alpha", "--json"], [], false, prepare);
+  expect(JSON.parse(json.stdout)).toEqual({ restored: ["note.txt"] });
   expect(readFileSync(file, "utf8")).toBe("alpha");
 });
 

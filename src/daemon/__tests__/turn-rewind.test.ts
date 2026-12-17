@@ -133,3 +133,22 @@ it("rejects a replaced root after keep before requesting the next model response
   await expect(runCoder(options)).rejects.toThrow(/changed/);
   expect(history).toHaveLength(1);
 });
+
+it.each(["file", "checkpoint"])("does not continue with stale dialogue after a %s change during keep", async target => {
+  const { options, file, history, checkpointDir } = setup(["proposed"]);
+  options.reviewTurn = async () => {
+    writeFileSync(target === "file" ? file : join(checkpointDir, "trial.jsonl"), "external");
+    return "keep";
+  };
+  await expect(runCoder(options)).rejects.toThrow(/changed/);
+  expect(history).toHaveLength(1);
+  expect(readFileSync(file, "utf8")).toBe(target === "file" ? "external" : "proposed");
+});
+
+it("asks again on typos and whitespace before keeping or rewinding", async () => {
+  const { readTurnDecision } = await import("../turn-rewind");
+  const ask = vi.fn().mockResolvedValueOnce("rewid").mockResolvedValueOnce(" ").mockResolvedValueOnce("rewind").mockResolvedValueOnce("");
+  expect(await readTurnDecision(ask)).toBe("rewind");
+  expect(ask).toHaveBeenCalledTimes(3);
+  expect(await readTurnDecision(ask)).toBe("keep");
+});

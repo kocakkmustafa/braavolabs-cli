@@ -144,13 +144,26 @@ export function turnJournal(root: string, dir: string, id: string) {
       throw error;
     }
     const written = regular(target)!;
-    return () => {
+    return (decision: "keep" | "rewind" = "rewind") => {
       checkLog();
       const now = regular(target);
       if (!now || now.dev !== written.dev || now.ino !== written.ino || now.ctimeMs !== written.ctimeMs) throw conflict();
+      if (decision === "keep") {
+        if (currentText(target) !== after) throw conflict();
+        return;
+      }
       replace(target, after, before);
       pop();
     };
   };
   return { apply, checkRoot };
+}
+
+/** Keep is an explicit empty line. A typo must not advance the dialogue. */
+export async function readTurnDecision(ask: () => Promise<string>): Promise<"keep" | "rewind"> {
+  for (;;) {
+    const answer = await ask();
+    if (answer === "") return "keep";
+    if (answer.trim() === "rewind") return "rewind";
+  }
 }
