@@ -230,8 +230,9 @@ export class ChatService {
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const userId = this.store.addMessage(id, "user", content);
-      if (!c.title) this.store.updateConversation(id, { title: content.trim().replace(/\s+/g, " ").slice(0, 60) });
+      const safeContent = call.mask(content);
+      const userId = this.store.addMessage(id, "user", safeContent);
+      if (!c.title) this.store.updateConversation(id, { title: safeContent.trim().replace(/\s+/g, " ").slice(0, 60) });
       emit({ type: "message", id: userId, role: "user" });
       this.onChange(id);
 
@@ -266,7 +267,7 @@ export class ChatService {
         }
       } catch (error) {
         if (controller.signal.aborted) stopReason = "aborted";
-        else { failed = redact(error instanceof Error ? error.message : String(error), call.apiKey, 300); stopReason = "error"; }
+        else { failed = redact(error instanceof Error ? error.message : String(error), call.mask, 300); stopReason = "error"; }
       }
       if (controller.signal.aborted) stopReason = "aborted";
 

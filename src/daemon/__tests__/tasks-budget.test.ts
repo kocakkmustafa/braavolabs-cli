@@ -150,3 +150,24 @@ describe("tasks (plan 2.3)", () => {
     expect(panel.month).toMatchObject({ usd: 0, unpricedCalls: 0, budgetRatio: 0 });
   });
 });
+
+it("masks task-derived messages, activity and notifications before truncation", async () => {
+  const { store, co, ag } = setup("GROQ", "demo");
+  const title = "x".repeat(108) + KEY;
+  const task = store.createTask({ companyId: co.id, title, body: KEY, assigneeAgentId: ag.id, createdBy: "user" });
+  const notify = vi.fn();
+  const fetchImpl = async () => sse({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] });
+  expect(await runTask(store, task.id, { keys: { get: () => KEY }, fetchImpl, notify }, () => NOW)).toEqual({ outcome: "done" });
+  const id = store.getTask(task.id)!.conversation_id!;
+  expect(JSON.stringify([store.messages(id), store.getConversation(id), store.recentActivity(co.id), notify.mock.calls])).not.toContain("gsk_test");
+});
+
+it("skips credential-bearing URLs instead of fetching a rewritten destination", async () => {
+  const { store, co, ag } = setup("GROQ", "demo");
+  const task = store.createTask({ companyId: co.id, title: "read", body: "https://example.invalid/" + KEY,
+    assigneeAgentId: ag.id, createdBy: "user" });
+  const read = vi.fn();
+  const fetchImpl = async () => sse({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] });
+  await runTask(store, task.id, { keys: { get: () => KEY }, fetchImpl, browser: { read } }, () => NOW);
+  expect(read).not.toHaveBeenCalled();
+});

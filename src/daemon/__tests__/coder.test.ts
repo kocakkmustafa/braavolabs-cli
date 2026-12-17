@@ -295,3 +295,17 @@ describe("sandboxed shell (FK-15)", () => {
     expect(existsSync(join(root, ".git", "x"))).toBe(false);
   });
 });
+
+it("refuses to preview or checkpoint a file containing a selected key", async () => {
+  const root = project(); const cp = tmp();
+  const secret = "synthetic-writer-key";
+  writeFileSync(join(root, "example.txt"), secret);
+  const { call } = scripted([[tool("1", "write_file", { path: "example.txt", content: "replacement" })]]);
+  let asked = false;
+  const result = await runCoder({ root, checkpointDir: cp, sessionId: "trial", task: "change",
+    call: { ...call, mask: text => text.replace(secret, "[redacted]") }, approve: async () => { asked = true; return true; } });
+  expect(asked).toBe(false);
+  expect(result.changes).toEqual([]);
+  expect(existsSync(join(cp, "trial.jsonl"))).toBe(false);
+  expect(readFileSync(join(root, "example.txt"), "utf8")).toBe(secret);
+});

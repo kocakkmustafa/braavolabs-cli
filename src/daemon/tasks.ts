@@ -48,7 +48,9 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   if (!store.claimTask(task.id, runId)) return { outcome: "skipped", note: "already claimed" };
   store.setAgentStatus(agent.id, "running");
   const run = deps.runs?.register("task", task.id); // Hard Stop: aborted by Stop (the model call is cancelled)
-  let prompt = task.body ? `${task.title}\n\n${task.body}` : task.title;
+  const title = call.mask(task.title);
+  const original = task.body ? `${task.title}\n\n${task.body}` : task.title;
+  let prompt = call.mask(original);
   // Hard Stop: a slow page read or memory search must not keep a stopped task RUNNING, and no further read may start after Stop.
   // The browser has its own time limit and takes no signal, so the wait is raced against the run's abort (the read itself ends by its limit).
   const stoppedError = () => new Error("stopped by user");
@@ -65,7 +67,8 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     // Plan 5.1: pages the task links to are read under the browser policy and fenced as untrusted.
     if (deps.browser) {
       const pages: string[] = [];
-      for (const url of urlsIn(prompt)) {
+      for (const url of urlsIn(original)) {
+        if (call.mask(url) !== url) continue;
         if (run?.signal.aborted) throw stoppedError();
         try { pages.push(untrusted(await unlessStopped(deps.browser.read(url)))); }
         catch (error) {
@@ -80,15 +83,15 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     try { skills = deps.skills?.promptFor(store.agentSkills(agent.id)) ?? ""; } catch { /* a broken skill folder must not fail the task */ }
     try {
       snapshot = deps.memory?.snapshot(agent.id) ?? "";
-      const hybrid = deps.memory?.searchHybrid(task.company_id, `${task.title} ${task.body}`.slice(0, 500), { limit: 3, any: true });
+      const hybrid = deps.memory?.searchHybrid(task.company_id, call.mask(`${title} ${task.body}`).slice(0, 500), { limit: 3, any: true });
       related = (hybrid ? await unlessStopped(hybrid) : undefined)?.hits ?? [];
     } catch { /* memory is context, never a reason to fail the task (a Stop is caught just below) */ }
     if (run?.signal.aborted) throw stoppedError();
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const signal = run ? AbortSignal.any([timeout, run.signal]) : timeout;
     const result = await collectStream(call.stream({ system: withMemory(agent.system_prompt, snapshot, related, skills), messages: [{ role: "user", content: prompt }] }, signal));
-    const conversationId = store.createConversation({ companyId: task.company_id, agentId: agent.id, title: task.title.slice(0, 120), provider: agent.provider, model: agent.model, memorySnapshot: snapshot, skillsSnapshot: skills });
-    store.addMessage(conversationId, "user", prompt);
+    const conversationId = store.createConversation({ companyId: task.company_id, agentId: agent.id, title: title.slice(0, 120), provider: agent.provider, model: agent.model, memorySnapshot: call.mask(snapshot), skillsSnapshot: call.mask(skills) });
+    store.addMessage(conversationId, "user", call.mask(prompt));
     if (result.text) store.addMessage(conversationId, "assistant", result.text, { stopReason: result.stopReason });
     store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     const text = result.text.trim();
@@ -98,20 +101,20 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
       note: done ? (result.stopReason === "max_tokens" ? "answer cut at the token limit" : null) : `empty answer (${result.stopReason})`,
       conversationId, endedAt: now(), lockedByRunId: null,
     });
-    store.activity({ companyId: task.company_id, actor: agent.id, verb: done ? "task-done" : "task-failed", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
-    if (done) deps.memory?.journal(agent.id, task.title, text, now());
-    try { if (done) deps.notify?.(`${agent.name}: task done`, task.title.slice(0, 120)); } catch { /* best effort */ }
+    store.activity({ companyId: task.company_id, actor: agent.id, verb: done ? "task-done" : "task-failed", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
+    if (done) deps.memory?.journal(agent.id, title, text, now());
+    try { if (done) deps.notify?.(`${call.mask(agent.name)}: task done`, title.slice(0, 120)); } catch { /* best effort */ }
     checkBudgets(store, task.company_id, agent.id, now(), deps.notify);
     return done ? { outcome: "done" } : { outcome: "failed", note: "empty answer" };
   } catch (error) {
     if (run?.signal.aborted) {
       store.updateTask(task.id, { status: "CANCELLED", note: "stopped by user", endedAt: now(), lockedByRunId: null });
-      store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
+      store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
       return { outcome: "stopped", note: "stopped by user" };
     }
-    const note = redact(error instanceof Error ? error.message : String(error), call.apiKey, 200);
+    const note = redact(error instanceof Error ? error.message : String(error), call.mask, 200);
     store.updateTask(task.id, { status: "FAILED", note, endedAt: now(), lockedByRunId: null });
-    store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-failed", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
+    store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-failed", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
     return { outcome: "failed", note };
   } finally {
     run?.end();

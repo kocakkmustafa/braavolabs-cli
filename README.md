@@ -329,6 +329,19 @@ braavo keys list
 braavo keys rm openai
 ```
 
+#### Active provider credentials
+
+Native daemon and coding calls keep the selected API key inside the provider
+adapter. Authentication still uses the original key. Literal copies in model
+message text and streamed replies become `[redacted]`. Writer and reviewer
+share this protection for the current coding session. Credential-bearing
+tool calls and edits to files containing a selected key are refused. Provider
+errors retain HTTP status when available and omit raw diagnostic bodies.
+
+This protection covers the selected credentials only. It does not inspect other
+vault entries, detect transformed secrets or clean earlier records and source
+files. Keep secrets out of prompts, project files, task definitions and hooks.
+
 #### Key Storage
 
 **macOS:** Keys live in the login keychain (service "braavo-cli"), indexed by a names-only file `~/.braavo/keys-index.json`. The secret value is never stored in plaintext.
