@@ -619,3 +619,36 @@ describe("opt-in execution host", () => {
     expect(denied.stderr).not.toContain("private");
   });
 });
+
+describe("watch cost attribution", () => {
+  const source = { model: "deepseek-chat", keySource: "byok-default", payer: "tenant" };
+  const attribution = { version: "run-cost-source.v1", status: "observed", sources: [source] };
+  const body = { id: "r", status: "COMPLETED", costAttribution: attribution };
+
+  it("labels only observations, without changing JSON or requesting a second resource", () => {
+    const result = run(["watch", "r"], [{ body }]);
+    expect(result.status).toBe(EXIT.OK);
+    expect(result.calls).toHaveLength(1);
+    expect(result.stdout).toContain("Recent observations only");
+    expect(result.stdout).toContain("deepseek-chat · Key source: default BYOK · Payer: tenant");
+    const json = run(["watch", "r", "--json"], [{ body }]);
+    expect(JSON.parse(json.stdout)).toEqual({ id: "r", status: "COMPLETED", terminal: true });
+  });
+
+  it("handles each field separately and never echoes unknown values", () => {
+    const sources = [{ keySource: "byok-fallback", model: "private", key: "private" },
+      { model: source.model, keySource: ["byok-default"], payer: "private" }];
+    const result = run(["watch", "r"], [{ body: { ...body, costAttribution: { ...attribution, sources } } }]);
+    expect(result.stdout).toContain("Model: unknown · Key source: fallback BYOK · Payer: unknown");
+    expect(result.stdout).toContain("Model: deepseek-chat · Key source: unknown · Payer: unknown");
+    expect(result.stdout + result.stderr).not.toContain("private");
+  });
+
+  it.each([{ id: "other" }, { costAttribution: { ...attribution, version: "future" } },
+    { costAttribution: { ...attribution, status: "unknown" } },
+    { costAttribution: { ...attribution, sources: Array(17).fill(source) } },
+    { costAttribution: { ...attribution, sources: [source, null] } }])("ignores unsupported attribution", patch => {
+    const result = run(["watch", "r"], [{ body: { ...body, ...patch } }]);
+    expect(result.stdout).toBe(run(["watch", "r"], [{ body: { status: "COMPLETED" } }]).stdout);
+  });
+});

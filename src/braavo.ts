@@ -18,6 +18,7 @@
  *
  * ai morghulis · ai dohaeris.
  */
+import { observationText } from "./forge/run-attribution";
 import { t, getLocale, setLocale, localeArgs, numberText, moneyText, dateText, statusText, dayText } from "./forge/locale";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
@@ -1649,7 +1650,7 @@ async function main(): Promise<void> {
           onTick: status => { if (!flags.json && !terminal.has(status)) console.log(`${statusText(status)}  ${id}`); },
         }),
       );
-      emit(flags, { id, status: result.status, terminal: true }, () => `${statusText(result.status)}  ${id}`);
+      emit(flags, { id, status: result.status, terminal: true }, () => `${statusText(result.status)}  ${id}` + observationText(result, id));
       if (result.status !== "COMPLETED") process.exitCode = EXIT.GENERAL;
       return;
     }
