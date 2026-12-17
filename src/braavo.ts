@@ -1710,11 +1710,16 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--shell] [--max-turns <n>] | undo";
+      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--shell] [--max-turns <n>] | undo";
       if (Object.keys(flags).some(k => k.startsWith("preset=")) ||
           (flags.preset !== undefined && (positionals[0] === "undo" || !flag(flags, "preset") ||
             language.argv.filter(arg => arg === "--preset").length !== 1 ||
             Object.keys(flags).some(k => /^(model|effort)(=|$)/.test(k))))) usage(codeUsage);
+      const reviewTurns = flags["review-turns"] === true;
+      if (Object.keys(flags).some(k => k.startsWith("review-turns=")) ||
+          (flags["review-turns"] !== undefined && (!reviewTurns || positionals[0] === "undo" ||
+            ["shell", "plan", "project-hooks", "yes"].some(k => flags[k] !== undefined)))) usage(codeUsage);
+      if (reviewTurns && !(process.stdin.isTTY && process.stdout.isTTY)) die(t("Turn review requires an interactive terminal."));
       if (positionals[0] === "undo") {
         const restored = undoSession(checkpointDir, flag(flags, "session"));
         emit(flags, { restored }, () => (restored.length ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", ")) : t("Nothing to undo.")));
@@ -1782,7 +1787,22 @@ async function main(): Promise<void> {
       process.once("SIGINT", () => controller.abort());
       const sessionId = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       console.error(`${target!.provider}/${target!.model} · ${root}${has(flags, "plan") ? " · plan" : ""}`);
+      if (reviewTurns) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
       const result = await runCoder({
+        reviewTurn: reviewTurns ? async () => {
+          const answer = await new Promise<string>((resolve, reject) => {
+            const rl = createInterface({ input: process.stdin, output: process.stdout });
+            rl.once("SIGINT", () => rl.close());
+            rl.once("close", () => reject(new CommandInterruptedError(t("Review interrupted. The edit remains on disk."))));
+            rl.question(t("Rewind this edit and its dialogue? Type rewind, or press Enter to keep it. "), value => {
+              resolve(value.trim());
+              rl.close();
+            });
+          });
+          if (answer !== "rewind") return "keep";
+          applyAll = false;
+          return "rewind";
+        } : undefined,
         web: { allow: (flag(flags, "allow-web") ?? "").split(",").map(d => d.trim().toLowerCase().replace(/^\*\./, "")).filter(d => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) },
         reviewer: reviewer?.ok ? reviewer : undefined,
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
@@ -1795,7 +1815,8 @@ async function main(): Promise<void> {
       });
       if (result.stopReason === "sandbox_unavailable") die(result.text);
       process.stdout.write("\n");
-      if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length));
+      if (reviewTurns && !result.changes.length) console.error(t("No edits retained in this session."));
+      else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length));
       return;
     }
 
