@@ -424,6 +424,24 @@ braavo code "adjust the label" --review-turns             # interactive, one edi
 braavo code undo --session <id>                           # use the ID printed after a run
 ```
 
+Use `braavo code "your task" --evidence` for one local JSON report on stdout.
+It grants no permissions and starts no extra checks. Normal interactive approval
+still shows the proposed change or command on the terminal via stderr. Keep
+those prompts private. The report omits paths, prompts, command lines, output,
+diffs and model text. Existing checkpoints and provider requests are unchanged.
+
+- `files` numbers distinct file-tool targets in order of first write. Final bytes
+  must match the last observed write or rewind. Shell, hook and unrelated file
+  changes are outside this inventory. Missing or mismatched evidence is unverified.
+- `checks` lists shell and hook outcomes by edit revision. A denied command is
+  `not_run`. A failed hook means its runner returned failure. A successful exit
+  alone cannot prove what a command tested. An empty list means no checks were
+  observed. Compare each revision to the final revision before relying on a result.
+- `run` describes local execution only. A normal final answer with no observed
+  problems is `completed`. An incomplete run with observed writes is `partial`,
+  otherwise `failed`. Both incomplete states exit nonzero. Independent
+  `verification` remains `unverified` even if every observed check passed.
+
 For parallel jobs, prepare separate, non-nested Git worktrees and pass a different
 `--dir` to each agent. Use one writer per worktree and keep shell and hooks off.
 The CLI edits the directories you select. It does not create, reserve or remove

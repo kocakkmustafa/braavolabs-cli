@@ -1,3 +1,4 @@
+import { RunEvidence, type LocalReport } from "./run-evidence";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
@@ -67,6 +68,7 @@ export interface CoderOptions {
   approve?: (change: FileChange) => Promise<boolean>;
   reviewTurn?: () => Promise<"keep" | "rewind">;
   onEvent?: (event: CoderEvent) => void;
+  onEvidence?: (report: LocalReport) => void;
   checkpointDir: string;
   sessionId: string;
   signal?: AbortSignal;
@@ -205,7 +207,7 @@ const noted = new Set<string>();
 const noteOnce = (key: string, text: string) => { if (!noted.has(key)) { noted.add(key); process.stderr.write(`${text}\n`); } };
 
 /** `network.allow` is honoured only from `opts.userFile`; any other file's `network` is ignored with one warning. */
-export function loadHooks(files: string[], opts: { userFile?: string } = {}): Hooks {
+export function loadHooks(files: string[], opts: { userFile?: string; privateReport?: boolean } = {}): Hooks {
   const hooks: Hooks = { preWrite: [], postWrite: [] };
   for (const file of files) {
     if (!existsSync(file)) continue;
@@ -213,6 +215,7 @@ export function loadHooks(files: string[], opts: { userFile?: string } = {}): Ho
       const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<Record<keyof Hooks, unknown>>;
       if (parsed.network !== undefined) {
         if (opts.userFile !== undefined && file === opts.userFile) { const allow = parseHookNetwork(parsed.network); if (allow.length) hooks.network = allow; }
+        else if (opts.privateReport) noteOnce("project-network", "Ignoring project hook network access.");
         else noteOnce(`project-network:${file}`, `ignoring "network" in ${file}: only your own hooks file can allow network access for hooks`);
       }
       for (const k of ["preWrite", "postWrite"] as const) if (Array.isArray(parsed[k])) hooks[k].push(...(parsed[k] as unknown[]).filter((c): c is string => typeof c === "string" && c.length > 0 && c.length < 2000));
@@ -373,10 +376,11 @@ function linkedSecretTargets(home: string): string[] {
 
 function safeRealpath(p: string): string { try { return realpathSync(p); } catch { return p; } }
 
-function runSandboxed(argv: string[], root: string, home: string, timeoutMs: number): string {
+function runSandboxed(argv: string[], root: string, home: string, timeoutMs: number, evidence?: RunEvidence): string {
   // Only what a build needs: no API keys or tokens from the parent environment.
   const env = scrubbedEnv(process.env, home);
   const r = spawnSync(argv[0], argv.slice(1), { cwd: root, env, encoding: "utf8", timeout: timeoutMs, maxBuffer: 4_000_000 });
+  evidence?.check("command", r.error || r.signal || r.status === null ? "unknown" : r.status === 0 ? "passed" : "failed");
   const output = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim();
   const status = r.error ? `failed: ${r.error.message.slice(0, 120)}` : r.signal ? `killed (${r.signal})` : `exit ${r.status}`;
   return `${status}\n${output.length > 8000 ? `…${output.slice(-8000)}` : output || "(no output)"}`;
@@ -516,7 +520,22 @@ function eventRunner(root: string, platform: NodeJS.Platform, signal?: AbortSign
 }
 
 export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]; text: string; turns: number; stopReason: string }> {
-  const root = realpathSync(o.root);
+  let evidence: RunEvidence | undefined;
+  let ended = false;
+  try {
+    const root = realpathSync(o.root);
+    if (o.onEvidence) evidence = new RunEvidence(root);
+    const result = await codeLoop(o, root, evidence);
+    ended = !o.signal?.aborted;
+    return result;
+  } finally {
+    o.onEvidence?.(evidence?.report(ended) ?? {
+      scope: "local_file_tools", lastCheck: "none_observed", verification: "unverified", run: "failed", revision: 0, files: [], checks: [], toolErrors: 0,
+    });
+  }
+}
+
+async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
   const checkRoot = pinDirectory(root);
   const sbPlatform = o.sandbox?.platform ?? process.platform;
   const sbHas = o.sandbox?.has;
@@ -549,11 +568,28 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   const emit = (e: CoderEvent) => o.onEvent?.(e);
   let lastText = ""; let stopReason = "other"; let turns = 0;
 
+  const writeHook = async (kind: "preWrite" | "postWrite", command: string, rel: string) => {
+    try {
+      checkRoot();
+      const result = await runHookNet(command, root, rel, sbPlatform, { allow: hooks.network ?? [] }, sbHas);
+      evidence?.check(kind, result.ok ? "passed" : "failed");
+      return result;
+    } catch (error) {
+      evidence?.check(kind, "unknown");
+      throw error;
+    }
+  };
+
   const exec = async (call: ChatToolCall): Promise<string> => {
+    const failure = (message: string) => {
+      evidence?.error();
+      if (call.name === "run_command") evidence?.check("command", "not_run");
+      return message;
+    };
     checkRoot();
-    if (rewind) return "error: one edit per reviewed turn. Retry this tool next turn.";
+    if (rewind) return failure("error: one edit per reviewed turn. Retry this tool next turn.");
     let args: Record<string, unknown>;
-    try { args = JSON.parse(call.argumentsJson || "{}"); } catch { return "error: arguments were not valid JSON"; }
+    try { args = JSON.parse(call.argumentsJson || "{}"); } catch { return failure("error: arguments were not valid JSON"); }
     try {
       switch (call.name) {
         case "list_files": {
@@ -564,70 +600,72 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
         case "read_file": {
           const abs = insideRoot(root, args.path);
           emit({ type: "tool", name: call.name, summary: relative(root, abs) });
-          if (statSync(abs).size > MAX_READ_BYTES * 5) return "error: file is too large to read";
+          if (statSync(abs).size > MAX_READ_BYTES * 5) return failure("error: file is too large to read");
           const lines = readFileSync(abs, "utf8").split("\n");
           const offset = Math.max(Number(args.offset) || 0, 0); const limit = Math.min(Number(args.limit) || 2000, 4000);
           const slice = lines.slice(offset, offset + limit).map((l, i) => `${String(offset + i + 1).padStart(5)}\t${l}`).join("\n");
           return (slice.length > MAX_READ_BYTES ? slice.slice(0, MAX_READ_BYTES) : slice) + (offset + limit < lines.length ? `\n… ${lines.length - offset - limit} more lines` : "");
         }
         case "search": {
-          if (typeof args.text !== "string" || !args.text) return "error: text is required";
+          if (typeof args.text !== "string" || !args.text) return failure("error: text is required");
           const start = args.path ? insideRoot(root, args.path) : root;
           emit({ type: "tool", name: call.name, summary: args.text.slice(0, 60) });
           return searchFiles(root, start, args.text).join("\n") || "(no matches)";
         }
         case "web_fetch": {
-          if (!o.web?.allow.length) return "error: web access is off for this run";
+          if (!o.web?.allow.length) return failure("error: web access is off for this run");
           emit({ type: "tool", name: call.name, summary: String(args.url ?? "").slice(0, 120) });
           return await webFetch(String(args.url ?? ""), o.web, o.signal);
         }
         case "run_command": {
-          if (!shellOn || !o.shell) return "error: running commands is off for this run";
+          if (!shellOn || !o.shell) return failure("error: running commands is off for this run");
           const command = typeof args.command === "string" ? args.command.trim() : "";
-          if (!command || command.length > 4000) return "error: command is required (at most 4000 characters)";
+          if (!command || command.length > 4000) return failure("error: command is required (at most 4000 characters)");
           emit({ type: "tool", name: call.name, summary: command.slice(0, 120) });
-          if (!(o.shell.approve ? await o.shell.approve(command) : false)) return "error: the user declined this command";
-          if (o.eventHooks) o.signal?.throwIfAborted();
+          if (!(o.shell.approve ? await o.shell.approve(command) : false)) return failure("error: the user declined this command");
+          o.signal?.throwIfAborted();
           checkRoot();
           const argv = sandboxArgv(root, command, o.shell.platform ?? sbPlatform, home, sbHas);
-          if (!argv) return "error: no sandbox available";
-          return runSandboxed(argv, root, home, o.shell.timeoutMs ?? 120_000);
+          if (!argv) return failure("error: no sandbox available");
+          return runSandboxed(argv, root, home, o.shell.timeoutMs ?? 120_000, evidence);
         }
         case "edit_file":
         case "write_file": {
-          if (o.plan) return "error: plan mode is read-only";
+          if (o.plan) return failure("error: plan mode is read-only");
           const abs = insideRoot(root, args.path);
           const rel = relative(root, abs);
           const before = journal ? currentText(abs) : existsSync(abs) ? readFileSync(abs, "utf8") : null;
           let after: string;
           if (call.name === "edit_file") {
-            if (before === null) return `error: ${rel} does not exist; use write_file to create it`;
+            if (before === null) return failure(`error: ${rel} does not exist; use write_file to create it`);
             const oldS = String(args.old_string ?? ""); const newS = String(args.new_string ?? "");
-            if (!oldS) return "error: old_string is required";
+            if (!oldS) return failure("error: old_string is required");
             const count = before.split(oldS).length - 1;
-            if (count !== 1) return `error: old_string appears ${count} times in ${rel}; it must appear exactly once`;
+            if (count !== 1) return failure(`error: old_string appears ${count} times in ${rel}; it must appear exactly once`);
             after = before.replace(oldS, () => newS);
           } else {
-            if (typeof args.content !== "string") return "error: content is required";
+            if (typeof args.content !== "string") return failure("error: content is required");
             after = args.content;
           }
-          if (Buffer.byteLength(after) > MAX_WRITE_BYTES) return "error: file would be larger than 1 MB";
+          if (Buffer.byteLength(after) > MAX_WRITE_BYTES) return failure("error: file would be larger than 1 MB");
           if (after === before) return "no change";
           const change: FileChange = { path: rel, before, after, diff: unifiedDiff(rel, before, after), ...(isProtectedPath(rel) ? { protected: true } : {}) };
           if (o.reviewer) change.review = await reviewChange(o.reviewer, o.task, change, o.signal);
           // Without a human approver a risky verdict is a refusal.
+          o.signal?.throwIfAborted();
           const ok = o.approve ? await o.approve(change) : mayAutoApply(change);
+          o.signal?.throwIfAborted();
           if (!ok) emit({ type: "change", change, applied: false });
-          if (!ok) return `error: the user declined this change${change.review?.verdict === "risky" ? ` (reviewer: ${change.review.reason})` : ""}`;
+          if (!ok) return failure(`error: the user declined this change${change.review?.verdict === "risky" ? ` (reviewer: ${change.review.reason})` : ""}`);
           for (const command of hooks.preWrite) {
-            if (o.eventHooks) o.signal?.throwIfAborted();
-            checkRoot();
-            const r = await runHookNet(command, root, rel, sbPlatform, { allow: hooks.network ?? [] }, sbHas);
-            if (!r.ok) { emit({ type: "tool", name: "hook", summary: `preWrite refused ${rel}` }); return `error: a preWrite hook refused ${rel}: ${r.output || "(no output)"}`; }
+            o.signal?.throwIfAborted();
+            const r = await writeHook("preWrite", command, rel);
+            if (!r.ok) { emit({ type: "tool", name: "hook", summary: `preWrite refused ${rel}` }); return failure(`error: a preWrite hook refused ${rel}: ${r.output || "(no output)"}`); }
           }
-          if (o.eventHooks) o.signal?.throwIfAborted();
+          o.signal?.throwIfAborted();
           if (journal) {
             rewind = journal.apply(change);
+            evidence?.edit(change);
             emit({ type: "change", change, applied: true });
             changes.push(change);
             return `ok: ${rel} updated`;
@@ -640,22 +678,23 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
           if (currentText(abs) !== before) throw new Error("File changed during approval.");
           edits ??= turnJournal(root, o.checkpointDir, o.sessionId);
           edits.apply(change);
+          evidence?.edit(change);
           emit({ type: "change", change, applied: true });
           changes.push(change);
           const post: string[] = [];
           for (const command of hooks.postWrite) {
-            if (o.eventHooks) o.signal?.throwIfAborted();
-            checkRoot();
-            const r = await runHookNet(command, root, rel, sbPlatform, { allow: hooks.network ?? [] }, sbHas); emit({ type: "tool", name: "hook", summary: `${command.slice(0, 40)} → ${r.ok ? "ok" : "failed"}` }); post.push(`$ ${command}\n${r.ok ? "" : "(failed) "}${r.output}`); }
+            o.signal?.throwIfAborted();
+            const r = await writeHook("postWrite", command, rel);
+            emit({ type: "tool", name: "hook", summary: `${command.slice(0, 40)} → ${r.ok ? "ok" : "failed"}` }); post.push(`$ ${command}\n${r.ok ? "" : "(failed) "}${r.output}`); }
           return `ok: ${rel} ${before === null ? "created" : "updated"}${post.length ? `\npostWrite hooks:\n${post.join("\n")}` : ""}`;
         }
         default:
-          return `error: unknown tool ${call.name}`;
+          return failure(`error: unknown tool ${call.name}`);
       }
     } catch (error) {
-      if (o.eventHooks) o.signal?.throwIfAborted();
+      o.signal?.throwIfAborted();
       if (journal && (call.name === "write_file" || call.name === "edit_file")) throw error;
-      return `error: ${(error as Error).message.slice(0, 300)}`;
+      return failure(`error: ${(error as Error).message.slice(0, 300)}`);
     }
   };
 
@@ -668,7 +707,11 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
       o.signal?.throwIfAborted();
       if (event !== "sessionEnd" && --remaining < 0) throw new Error(t("Event hook limit reached."));
       let ok = false;
-      try { checkRoot(); ok = await run(command, event, tool); } catch { /* no raw hook errors */ }
+      try {
+        checkRoot();
+        ok = await run(command, event, tool);
+        evidence?.check(event, ok ? "passed" : "failed");
+      } catch { evidence?.check(event, "unknown"); }
       o.signal?.throwIfAborted();
       emit({ type: "tool", name: "hook", summary: ok ? event : t("Hook failed: {0}", event) });
       if (!ok && (event === "preTool" || event === "sessionStart")) return false;
@@ -678,31 +721,43 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   if (!await notify("sessionStart")) throw new Error(t("Hook failed: {0}", "sessionStart"));
   try {
     for (turns = 1; turns <= (o.maxTurns ?? 25); turns++) {
-      if (o.eventHooks) o.signal?.throwIfAborted();
+      o.signal?.throwIfAborted();
       checkRoot();
+      if (evidence) stopReason = "other";
       let text = ""; const calls: ChatToolCall[] = [];
       for await (const ev of o.call.stream({ system, messages, tools }, o.signal ?? new AbortController().signal)) {
         if (ev.type === "text") { text += ev.text; emit({ type: "text", text: ev.text }); }
         else if (ev.type === "tool_call") calls.push(ev.call);
         else if (ev.type === "done") stopReason = ev.stopReason;
       }
+      o.signal?.throwIfAborted();
       const previousText = lastText;
       const boundary = messages.length;
       lastText = text || lastText;
-      if (!calls.length) break;
+      if (!calls.length) {
+        if (evidence) evidence.finalAnswer = Boolean(text.trim()) && stopReason === "end_turn";
+        break;
+      }
       messages.push({ role: "assistant", content: text, toolCalls: calls });
       for (const c of calls) {
         const known = tools.some(tool => tool.name === c.name);
         if (o.eventHooks && !known) {
+          evidence?.error();
+          if (c.name === "run_command") evidence?.check("command", "not_run");
           messages.push({ role: "tool", toolCallId: c.id, content: "error: unknown tool" });
           continue;
         }
         if (!await notify("preTool", c.name)) {
+          evidence?.error();
+          if (c.name === "run_command") evidence?.check("command", "not_run");
           messages.push({ role: "tool", toolCallId: c.id, content: "error: refused by preTool" });
           continue;
         }
-        if (o.eventHooks) o.signal?.throwIfAborted();
-        try { messages.push({ role: "tool", toolCallId: c.id, content: await exec(c) }); }
+        o.signal?.throwIfAborted();
+        try {
+          const content = await exec(c);
+          messages.push({ role: "tool", toolCallId: c.id, content });
+        }
         finally { await notify("postTool", c.name); }
       }
       if (rewind && o.reviewTurn) {
@@ -710,6 +765,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
         checkRoot();
         if (decision === "rewind") {
           rewind();
+          evidence?.edit(changes[changes.length - 1], true);
           changes.pop();
           messages.length = boundary;
           lastText = previousText;
