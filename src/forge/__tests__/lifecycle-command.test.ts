@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT } from "../exit-codes";
@@ -421,4 +421,28 @@ it("imports external metadata only after confirmation, offline and without activ
   expect(show.calls).toEqual([]);
   expect(show.status, show.stderr).toBe(0);
   expect(show.stdout).toContain("unverified");
+});
+
+it("never falls back to global undo on ambiguous session or worktree arguments", () => {
+  let file = "";
+  const prepare = (home: string) => {
+    const dir = join(home, ".braavo", "checkpoints");
+    mkdirSync(dir, { recursive: true });
+    const root = realpathSync(home);
+    file = join(root, "note.txt");
+    writeFileSync(file, "retained");
+    writeFileSync(join(dir, "last"), "beta");
+    for (const id of ["alpha", "beta"]) {
+      writeFileSync(join(dir, id + ".jsonl"), JSON.stringify({ root, path: "note.txt", before: id }) + "\n");
+    }
+  };
+  for (const args of [["--session"], ["--session=alpha"], ["--session", "alpha", "--session", "beta"], ["--dir", "."]]) {
+    const result = run(["code", "undo", ...args], [], false, prepare);
+    expect(result.status).not.toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("retained");
+  }
+  const selected = run(["code", "undo", "--session", "alpha"], [], false, prepare);
+  expect(selected.status, selected.stderr).toBe(0);
+  expect(selected.calls).toEqual([]);
+  expect(readFileSync(file, "utf8")).toBe("alpha");
 });
