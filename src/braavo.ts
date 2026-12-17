@@ -835,6 +835,18 @@ async function main(): Promise<void> {
       const { SkillRegistry, SkillError } = await import("./daemon/skills");
       const registry = new SkillRegistry(`${CONFIG_DIR}/skills`, `${CONFIG_DIR}/skills.json`);
       const action = positionals[0] ?? "list";
+      if (action === "inspect" && has(flags, "project-formats")) {
+        const { inspectProject } = await import("./daemon/project-formats");
+        const report = inspectProject(process.cwd());
+        emit(flags, report, () => [
+          t("Local project inventory. No scripts executed."),
+          ...report.instructions.map(i => t("{0} · {1} characters", i.file, i.characters)),
+          ...report.skills.map(s => `${s.file} · ${s.name}`),
+          ...(!report.skills.length && !report.instructions.length ? [t("No readable project formats found.")] : []),
+          ...(report.limited ? [t("Skill scan incomplete.")] : []),
+        ].join("\n"));
+        return;
+      }
       // Community skills: the registry on the platform; packages are signature-checked before anything is written.
       const market = await import("./daemon/skill-market");
       const skillsUsage = market.skillsUsage();

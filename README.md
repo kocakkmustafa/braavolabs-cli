@@ -655,6 +655,12 @@ braavo mcp call fs read_file --json '{"path":"…"}' --timeout 30000
 - **stderr** from the server is streamed through verbatim in steel for debugging, and is **never** parsed as JSON-RPC — only stdout carries protocol messages.
 - A tool result with `isError: true` is printed through the molten error line and braavo exits non-zero.
 
+#### Inspect local project formats
+
+From the project root, run `braavo skills inspect --project-formats` (optionally with `--json`). This reads root `AGENTS.md` and `CLAUDE.md` and checks `SKILL.md` one directory below each of `.agents/skills`, `.claude/skills`, `.codex/skills` and `.braavo/skills`. It reports character counts and skill names. It leaves agent prompts, registrations and settings unchanged. No scripts, hooks or network requests are run.
+
+The scan checks up to 128 entries per skill root. It skips links, registry-managed packages, invalid UTF-8 and files over 256 KiB. Review the returned relative paths before sharing them.
+
 #### Community skills
 
 ```bash
