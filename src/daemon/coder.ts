@@ -67,6 +67,8 @@ export interface CoderOptions {
   maxTurns?: number;
   /** Decide each write; omitted = apply. */
   approve?: (change: FileChange) => Promise<boolean>;
+  /** Recheck simulated PR scope after yielding and immediately before effects. */
+  checkRepair?: () => void;
   reviewTurn?: () => Promise<"keep" | "rewind">;
   onEvent?: (event: CoderEvent) => void;
   onEvidence?: (report: LocalReport) => void;
@@ -685,6 +687,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
           // Approval and hooks can yield to another job. Recheck the root,
           // file identity constraints and the exact bytes shown in the diff.
           checkRoot();
+          o.checkRepair?.();
           insideRoot(root, rel);
           mkdirSync(dirname(abs), { recursive: true });
           if (currentText(abs) !== before) throw new Error("File changed during approval.");
@@ -753,6 +756,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
       }
       messages.push({ role: "assistant", content: text, toolCalls: calls });
       for (const c of calls) {
+        o.checkRepair?.();
         const known = tools.some(tool => tool.name === c.name);
         if (o.eventHooks && !known) {
           evidence?.error();
