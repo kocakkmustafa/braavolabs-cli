@@ -543,6 +543,23 @@ describe("private local coding evidence", () => {
   } }] }, "tool_calls");
   const done = response({ content: "private claim" }, "stop");
 
+  it.each(["PLAN", "SPEC"])("produces a local %s revision without a relay call", kind => {
+    const result = run([...args.slice(0, -1), "--plan", "--review-draft", kind], [done], false, prepare);
+    expect(result.status, result.stderr).toBe(EXIT.OK);
+    expect(result.stdout).toBe("private claim");
+    expect(result.stderr).toContain("Local " + kind + " draft");
+    expect(result.stderr).toContain("not sent or approved");
+    expect(result.calls).toHaveLength(1);
+  });
+
+  it.each([["--review-draft", "PLAN"], ["--plan", "--review-draft", "OTHER"],
+    ["--plan", "--review-draft", "SPEC", "--yes"], ["--plan", "--review-draft", "PLAN", "--review-draft", "SPEC"]])(
+    "rejects ambiguous draft requests before inference", (...options) => {
+      const result = run([...args.slice(0, -1), ...options], [], false, prepare);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    });
+
   it.each([
     { runState: "completed", script: [edit, done], status: 0 },
     { runState: "partial", script: [edit, { status: 500, body: { message: "private" } }], status: 1 },
