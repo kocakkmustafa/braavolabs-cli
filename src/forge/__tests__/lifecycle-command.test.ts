@@ -81,6 +81,56 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
 }
 
 describe("compiled CLI lifecycle", () => {
+  const daemonFixture = (home: string) => {
+    const dir = join(home, ".braavo", "daemon");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ pid: process.pid, port: 12345 }));
+  };
+  it.each([
+    { status: 500, body: { error: "private" } },
+    { body: { companies: [{ id: ["co_abcd"] }] } },
+    { body: { companies: [null] } },
+  ])("hides malformed or failed company discovery in risk mode", step => {
+    const result = run(["company", "approvals", "--risk-labels"], [step], false, daemonFixture);
+    expect(result.stderr).toContain("Risk unknown");
+    expect(result.stderr).not.toContain("private");
+    expect(result.calls.map(c => c.path)).toEqual(["/v1/companies"]);
+  });
+  const riskArgs = ["--company", "co_abcd", "--risk-labels"];
+  it("shows fixed labels for exact pending actions with no preview, title, paths or decisions", () => {
+    const id = "ap_12345678-abcd";
+    const result = run(["company", "approvals", ...riskArgs, "--json"], [
+      { body: { approvals: [{ id, tool: "execute", title: "private", paths: ["private"] }, { id: "ap_aaaa", tool: "execute" }, { id: ["ap_ffff"], tool: "execute" }] } },
+      { body: { id, command: ["sh", "-c", "rm .env; echo private"] } },
+      { status: 404, body: { error: "private" } },
+    ], false, daemonFixture);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      { id, risks: ["destructive", "secret"], reviewOnly: true },
+      { id: "ap_aaaa", risks: ["unknown"], reviewOnly: true },
+      { risks: ["unknown"], reviewOnly: true },
+    ]);
+    expect(result.stderr).not.toContain("private");
+    expect(result.calls.map(c => c.method)).toEqual(["GET", "GET", "GET"]);
+  });
+
+  it("uses the resolved short reference in a local review-only card", () => {
+    const id = "ap_12345678-abcd";
+    const result = run(["company", "approvals", "show", "ap_12345678", ...riskArgs],
+      [{ body: { id, command: "git reset --hard; echo private" } }], false, daemonFixture);
+    expect(result.stdout).toContain(id);
+    expect(result.stdout).toContain("Potentially destructive");
+    expect(result.stdout).not.toContain("private");
+    expect(result.calls.map(c => c.path)).toEqual(["/v1/companies/co_abcd/approvals/ap_12345678"]);
+  });
+
+  it.each([["approve", "ap_12345678", "--risk-labels"], ["approvals", "--risk-labels=false"],
+    ["approvals", "--risk-labels", "true"]])("rejects unsafe risk view arguments %j", (...args) => {
+    const result = run(["company", ...args], [], false, daemonFixture);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+  });
+
   it.each([["--project-events"], ["--event-hooks", "--plan"], ["--event-hooks", "--review-turns"], ["--event-hooks=true"], ["--event-hooks", "false", "--event-hooks"]])(
     "refuses invalid lifecycle opt-in %j before model selection", (...args) => {
       const result = run(["code", "task", ...args], [], false);
