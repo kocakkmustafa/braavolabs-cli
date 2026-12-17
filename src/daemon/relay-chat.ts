@@ -111,43 +111,44 @@ export class RelayChat {
       return this.reply(`Model: ${choice.provider}/${choice.model}`);
     }
 
-    const turn = this.turn = { cancelled: false };
+    const turn: NonNullable<RelayChat["turn"]> = { cancelled: false };
+    this.turn = turn;
     try {
-      await this.answer(message, turn);
-    } finally {
-      this.turn = undefined;
-    }
-  }
+      if (!this.current || !this.store.getConversation(this.current)) {
+        const choice = this.nextModel ?? await this.options.defaultModel().catch(() => undefined);
+        if (turn.cancelled) return this.reply(t("Stopped before model selection finished."));
+        if (!choice) return this.reply("error: setup required. Add a key on your computer (braavo keys add <provider>) or pull a local model (Ollama, LM Studio).");
+        this.current = this.chat.create({ ...choice, source: SOURCE }).id;
+        this.nextModel = undefined;
+      }
+      const id = this.current;
+      if (this.chat.isBusy(id)) return this.reply("error: still answering the previous message. Send stop first.");
 
-  private async answer(message: string, turn: { cancelled: boolean; sending?: string }): Promise<void> {
-    if (!this.current || !this.store.getConversation(this.current)) {
-      const choice = this.nextModel ?? await this.options.defaultModel().catch(() => undefined);
-      if (turn.cancelled) return this.reply(t("Stopped before model selection finished."));
-      if (!choice) return this.reply("error: setup required. Add a key on your computer (braavo keys add <provider>) or pull a local model (Ollama, LM Studio).");
-      this.current = this.chat.create({ ...choice, source: SOURCE }).id;
-      this.nextModel = undefined;
-    }
-    const id = this.current;
-    if (this.chat.isBusy(id)) return this.reply("error: still answering the previous message. Send stop first.");
-
-    this.post(b => b.setStatus("running"));
-    let pending = ""; let full = ""; let failure: string | undefined;
-    const flush = () => { if (pending) { const chunk = pending; pending = ""; this.post(b => b.emitOutput(chunk)); } };
-    const timer = setInterval(flush, this.options.flushMs ?? 250);
-    try {
-      turn.sending = id;
-      await this.chat.send(id, message, ev => {
-        if (ev.type === "delta") { pending += ev.text; full += ev.text; }
-        else if (ev.type === "error") failure = ev.error;
-      });
-    } catch (error) {
-      failure = error instanceof ChatError ? error.message : "the turn failed";
+      this.post(b => b.setStatus("running"));
+      let stopped = false; let pending = ""; let full = ""; let failure: string | undefined;
+      const flush = () => { if (pending) { const chunk = pending; pending = ""; this.post(b => b.emitOutput(chunk)); } };
+      const timer = setInterval(flush, this.options.flushMs ?? 250);
+      try {
+        turn.sending = id;
+        await this.chat.send(id, message, ev => {
+          if (ev.type === "delta") { pending += ev.text; full += ev.text; }
+          else if (ev.type === "done") stopped = ev.stopReason === "aborted";
+          else if (ev.type === "error") failure = ev.error;
+        });
+      } catch (error) {
+        failure = error instanceof ChatError ? error.message : "the turn failed";
+      } finally {
+        turn.sending = undefined;
+        clearInterval(timer);
+      }
+      flush();
+      const prefix = stopped ? t("Reply stopped.") : failure ? `error: ${failure}` : "";
+      this.post(b => b.emitAgentTurn(summary([prefix, full].filter(Boolean).join("\n\n"))));
+      return this.post(b => b.setStatus("idle"));
     } finally {
-      turn.sending = undefined;
-      clearInterval(timer);
+      // Return mirror promises without awaiting them. The next turn may
+      // begin once the final frames are queued, even on a slow relay.
+      if (this.turn === turn) this.turn = undefined;
     }
-    flush();
-    this.post(b => b.emitAgentTurn(summary(failure ? `error: ${failure}${full ? `\n\n${full}` : ""}` : full)));
-    return this.post(b => b.setStatus("idle"));
   }
 }

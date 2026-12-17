@@ -60,3 +60,29 @@ it("reserves one turn before discovery and keeps Stop bound across /new and /mod
     await Promise.all([first, duplicate]);
   }
 });
+
+it("releases the turn before the idle acknowledgement arrives", async () => {
+  const { lookup, answer, chat, relay, bridge } = fixture();
+  const idle = deferred<void>();
+  bridge.setStatus.mockImplementation(async state => { if (state === "idle") await idle.promise; });
+  lookup.resolve(choice);
+  answer.resolve();
+  const first = relay.onSteer("first");
+  await vi.waitFor(() => expect(bridge.setStatus).toHaveBeenCalledWith("idle"));
+  const next = relay.onSteer("next");
+  idle.resolve();
+  await Promise.all([first, next]);
+  expect(chat.send).toHaveBeenCalledTimes(2);
+});
+
+it("labels aborted partial answers as stopped", async () => {
+  const { lookup, chat, relay, bridge } = fixture();
+  lookup.resolve(choice);
+  chat.send.mockImplementation(async (...args: unknown[]) => {
+    const emit = args[2] as (event: unknown) => void;
+    emit({ type: "delta", text: "partial" });
+    emit({ type: "done", stopReason: "aborted" });
+  });
+  await relay.onSteer("first");
+  expect(bridge.emitAgentTurn).toHaveBeenCalledWith("Reply stopped.\n\npartial");
+});
