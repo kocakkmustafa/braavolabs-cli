@@ -19,7 +19,7 @@ function directory(root: string, parts: string[]): string | undefined {
   } catch { return; }
 }
 
-export function projectText(root: string, folders: string[], file: string): string | undefined {
+export function projectText(root: string, folders: string[], file: string, preserveBOM = false): string | undefined {
   const dir = directory(root, folders);
   if (!dir || !/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(file)) return;
   const path = join(dir, file);
@@ -41,7 +41,7 @@ export function projectText(root: string, folders: string[], file: string): stri
       used += n;
     }
     if (used !== stat.size || bytes.subarray(0, used).includes(0)) return;
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used));
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: preserveBOM }).decode(bytes.subarray(0, used));
   } catch { return; }
   finally { if (fd !== undefined) closeSync(fd); }
 }

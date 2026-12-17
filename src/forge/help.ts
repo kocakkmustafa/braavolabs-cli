@@ -20,7 +20,7 @@ export const COMMAND_HELP = [
 ["direct", "braavo direct <provider> <question> [--model <name>] [--repo]", "Ask a provider with your local key"],
 ["setup", "braavo setup [--check-local] [--host <url>] | --import-settings <tool> --dir <folder> --yes [--json]", "Check the daemon, your keys and local models"],
 ["models", "braavo models [--host <url>] [--check-local [--json]] | pull <name>", "List installed models and key providers"],
-["skills", "braavo skills [list] | inspect --project-formats | show <name> | add-dir <path> | rm-dir <path> [--json]", "List SKILL.md skills you can give agents"],
+["skills", "braavo skills [list] | catalog --import-from <tool> --dir <root> --yes | catalog --external <id> | inspect --project-formats | show <name> | add-dir <path> | rm-dir <path> [--json]", "List SKILL.md skills you can give agents"],
 ["spawn", "braavo spawn <claude|codex> [args...] [--dir <path>] [--quiet] [--bridge] | --list", "Run your own authenticated vendor CLI"],
 ["fix", "braavo fix --cmd <test-command> [--via local|direct|ask] [--provider <p>] [--repo]", "Run a test command and suggest a fix"],
 ["mcp", "braavo mcp add <name> -- <command> [args...] | list | rm <name> | tools <name> | call <name> <tool> [--json <args>] | serve", "Manage and call local MCP servers"],

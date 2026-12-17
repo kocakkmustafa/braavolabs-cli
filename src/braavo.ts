@@ -479,6 +479,28 @@ async function main(): Promise<void> {
       usage("usage: braavo company approvals [show <id>] --risk-labels [--company <id>] [--json]");
     }
   }
+  if (cmd === "skills" && positionals[0] === "catalog") {
+    const source = flag(flags, "import-from");
+    const dir = flag(flags, "dir");
+    const id = flag(flags, "external");
+    const options = language.argv.filter(arg => arg.startsWith("--"));
+    const allowed = id ? ["external", "json"] : ["import-from", "dir", "yes", "approval", "json"];
+    if (positionals.length !== 1 || new Set(options).size !== options.length ||
+        Object.keys(flags).some(k => !allowed.includes(k)) || (!id && (!dir || (source !== "claude" && source !== "codex")))) {
+      usage("usage: braavo skills catalog --import-from claude|codex --dir <root> --yes | --external <id> [--json]");
+    }
+    if (!id) requireConfirmation(flags, t("import external catalog metadata"));
+    const { importCatalog, readCatalog } = await import("./daemon/external-catalog");
+    let report: ReturnType<typeof readCatalog>;
+    try { report = id ? readCatalog(CONFIG_DIR, id) : importCatalog(dir!, CONFIG_DIR, source!); }
+    catch { die(t("Cannot read or save this external catalog. Check the format and location.")); }
+    emit(flags, report, () => [
+      t("External catalog · unverified · no installation"),
+      `${report.source} / ${report.catalog} · ${report.id}`,
+      ...report.plugins.map(p => `  ${p.name}${p.version ? " @ " + p.version : ""}`),
+    ].join("\n"));
+    return;
+  }
   if (cmd === "setup" && Object.keys(flags).some(k => k === "import-settings" || k.startsWith("import-settings="))) {
     const source = flag(flags, "import-settings");
     const dir = flag(flags, "dir");
