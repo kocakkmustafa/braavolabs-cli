@@ -42,6 +42,8 @@ export class RelayChat {
   private approvals?: Pick<RelayApprovals, "remote">;
   private queue: Promise<void> = Promise.resolve();
   private current?: string;
+  // Reserve synchronously, before discovery can yield to another phone command.
+  private turn?: { cancelled: boolean; sending?: string };
   private nextModel?: { provider: string; model: string };
 
   constructor(private readonly chat: ChatService, private readonly store: DaemonStore, private readonly options: RelayChatOptions) {
@@ -57,7 +59,12 @@ export class RelayChat {
   handlers() {
     return {
       onSteer: (message: string) => { void this.onSteer(message); },
-      onKill: async () => { if (this.current) this.chat.abort(this.current); },
+      onKill: async () => {
+        const turn = this.turn;
+        if (!turn || turn.cancelled) return;
+        turn.cancelled = true;
+        if (turn.sending) this.chat.abort(turn.sending);
+      },
       onApprove: async (actionId: string) => { await this.decide(actionId, "allow"); },
       onReject: async (actionId: string) => { await this.decide(actionId, "reject"); },
     };
@@ -84,12 +91,17 @@ export class RelayChat {
 
   async onSteer(raw: string): Promise<void> {
     const message = raw.trim();
-    if (message === "/new") { this.current = undefined; return this.reply("New conversation started."); }
     const companyCmd = /^\/(company|findings|run|pause|resume)(?:\s+(.+))?$/.exec(message);
     if (companyCmd && this.options.company) {
-      try { return this.reply((await this.options.company(companyCmd[1], (companyCmd[2] ?? "").trim())) ?? "error: unknown command"); }
-      catch (error) { return this.reply(`error: ${(error as Error).message.slice(0, 300)}`); }
+      const respond = (text: string) => this.turn ? this.post(b => b.emitAgentTurn(summary(text))) : this.reply(text);
+      try { return respond((await this.options.company(companyCmd[1], (companyCmd[2] ?? "").trim())) ?? "error: unknown command"); }
+      catch (error) { return respond(`error: ${(error as Error).message.slice(0, 300)}`); }
     }
+    if (this.turn) {
+      // Never change conversation or report idle under the active turn.
+      return this.post(b => b.emitAgentTurn("error: still answering the previous message. Send stop first."));
+    }
+    if (message === "/new") { this.current = undefined; return this.reply("New conversation started."); }
     const model = /^\/model\s+([A-Z_]+)\/(\S{1,200})$/.exec(message);
     if (model) {
       if (!isAIProvider(model[1])) return this.reply(`error: unknown provider ${model[1]}`);
@@ -99,8 +111,18 @@ export class RelayChat {
       return this.reply(`Model: ${choice.provider}/${choice.model}`);
     }
 
+    const turn = this.turn = { cancelled: false };
+    try {
+      await this.answer(message, turn);
+    } finally {
+      this.turn = undefined;
+    }
+  }
+
+  private async answer(message: string, turn: { cancelled: boolean; sending?: string }): Promise<void> {
     if (!this.current || !this.store.getConversation(this.current)) {
-      const choice = this.nextModel ?? await this.options.defaultModel();
+      const choice = this.nextModel ?? await this.options.defaultModel().catch(() => undefined);
+      if (turn.cancelled) return this.reply(t("Stopped before model selection finished."));
       if (!choice) return this.reply("error: setup required. Add a key on your computer (braavo keys add <provider>) or pull a local model (Ollama, LM Studio).");
       this.current = this.chat.create({ ...choice, source: SOURCE }).id;
       this.nextModel = undefined;
@@ -113,6 +135,7 @@ export class RelayChat {
     const flush = () => { if (pending) { const chunk = pending; pending = ""; this.post(b => b.emitOutput(chunk)); } };
     const timer = setInterval(flush, this.options.flushMs ?? 250);
     try {
+      turn.sending = id;
       await this.chat.send(id, message, ev => {
         if (ev.type === "delta") { pending += ev.text; full += ev.text; }
         else if (ev.type === "error") failure = ev.error;
@@ -120,6 +143,7 @@ export class RelayChat {
     } catch (error) {
       failure = error instanceof ChatError ? error.message : "the turn failed";
     } finally {
+      turn.sending = undefined;
       clearInterval(timer);
     }
     flush();
