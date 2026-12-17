@@ -32,6 +32,7 @@ export type ChatEvent =
   | { type: "error"; error: string; code: string };
 
 export interface ChatDeps extends ProviderDeps {
+  runs?: import("./runs").RunRegistry;
   /** Providers the user stored a key for (names only, never values). */
   keyProviders: () => string[];
   timeoutMs?: number;
@@ -218,6 +219,11 @@ export class ChatService {
     if (this.inflight.has(id)) throw new ChatError(409, "busy", "a reply is already streaming in this conversation");
     if (!c.provider || !c.model) throw new ChatError(400, "model-required", "pick a model for this conversation first");
     const agent = c.agent_id ? this.store.getAgent(c.agent_id) : undefined;
+    if (c.agent_id || c.company_id) {
+      if (this.store.stoppedAt()) throw new ChatError(409, "stopped", "stopped by the user; resume first");
+      if (!agent || agent.company_id !== c.company_id) throw new ChatError(409, "unavailable", "agent unavailable");
+      if (agent.status === "paused") throw new ChatError(409, "paused", "agent paused; resume first");
+    }
     if (agent && c.company_id) {
       const blocked = budgetBlock(this.store, c.company_id, agent.id, new Date().toISOString());
       if (blocked) throw new ChatError(402, "budget", `${blocked}; raise the budget to spend again`);
@@ -226,10 +232,19 @@ export class ChatService {
     if (!call.ok) throw new ChatError(400, call.code, call.message);
 
     const controller = new AbortController();
+    const run = agent ? this.deps.runs?.register("agent-chat") : undefined;
     this.inflight.set(id, controller);
     const onAbort = () => controller.abort();
+    const unsubscribe = agent ? this.store.onAgentPaused(key => { if (key === agent.id) onAbort(); }) : undefined;
+    run?.signal.addEventListener("abort", onAbort, { once: true });
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted || run?.signal.aborted) onAbort();
+    const checkTurn = () => {
+      if (agent && (this.store.stoppedAt() || this.store.getAgent(agent.id)?.status === "paused")) onAbort();
+      controller.signal.throwIfAborted();
+    };
     try {
+      if (controller.signal.aborted) throw new ChatError(409, "stopped", "turn cancelled");
       const safeContent = call.mask(content);
       const userId = this.store.addMessage(id, "user", safeContent);
       if (!c.title) this.store.updateConversation(id, { title: safeContent.trim().replace(/\s+/g, " ").slice(0, 60) });
@@ -241,11 +256,15 @@ export class ChatService {
       try {
         await compactIfNeeded(this.store, id, {
           complete: async (system, user) => {
+            checkTurn();
             const r = await collectStream(call.stream({ system, messages: [{ role: "user", content: user }] }, AbortSignal.any([controller.signal, AbortSignal.timeout(this.deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS)])));
             return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
           },
           journal: agent && this.deps.memory?.journal ? (title, text) => this.deps.memory!.journal!(agent.id, title, text, new Date().toISOString()) : undefined,
-          onCost: (inputTokens, outputTokens) => this.store.recordCost({ companyId: c.company_id ?? undefined, agentId: c.agent_id ?? undefined, runId: id, provider: c.provider!, model: c.model!, inputTokens, outputTokens }),
+          onCost: (inputTokens, outputTokens) => {
+            this.store.recordCost({ companyId: c.company_id ?? undefined, agentId: c.agent_id ?? undefined, runId: id, provider: c.provider!, model: c.model!, inputTokens, outputTokens });
+            checkTurn();
+          },
           limitTokens: this.deps.compactAtTokens,
         });
       } catch { /* not fatal */ }
@@ -258,8 +277,11 @@ export class ChatService {
       ].filter(Boolean).join("\n\n") || undefined;
       let text = ""; let inputTokens = 0; let outputTokens = 0; let stopReason = "other"; let failed: string | undefined;
       try {
+        checkTurn();
         const turnSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS)]);
         for await (const ev of call.stream({ system, messages: history }, turnSignal)) {
+          // Ignore late output, but account for usage already buffered by the provider.
+          if (controller.signal.aborted && ev.type !== "usage") continue;
           if (ev.type === "text") { text += ev.text; emit({ type: "delta", text: ev.text }); }
           else if (ev.type === "reasoning") emit({ type: "reasoning", text: ev.text });
           else if (ev.type === "usage") { inputTokens = ev.inputTokens; outputTokens = ev.outputTokens; }
@@ -279,6 +301,9 @@ export class ChatService {
       emit({ type: "done", messageId, stopReason });
       this.onChange(id);
     } finally {
+      unsubscribe?.();
+      run?.signal.removeEventListener("abort", onAbort);
+      run?.end();
       signal?.removeEventListener("abort", onAbort);
       this.inflight.delete(id);
     }

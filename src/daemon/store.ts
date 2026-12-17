@@ -321,6 +321,7 @@ export class DaemonStore {
         patch.budgetUsdMonthly === undefined ? cur.budget_usd_monthly : patch.budgetUsdMonthly,
         patch.reportsToAgentId === undefined ? cur.reports_to_agent_id : patch.reportsToAgentId,
         patch.department === undefined ? cur.department : patch.department, this.now(), id);
+    if (patch.status === "paused") for (const notify of this.pauseListeners) notify(id);
   }
   // ─── Triggers (plan 5.4) ──────────────────────────────────────────────
   createTrigger(t: { id: string; companyId: string; agentId: string; name: string; kind: string; config: unknown; taskTitle?: string; taskBody?: string }): TriggerRow {
@@ -432,8 +433,16 @@ export class DaemonStore {
         WHERE r.company_id = ? AND e.rowid = (SELECT x.rowid FROM routine_execution x WHERE x.routine_id = e.routine_id ORDER BY x.fired_at DESC, x.rowid DESC LIMIT 1)`)
       .all(companyId) as unknown as Array<{ routine_id: string; fired_at: string; outcome: string; note: string | null }>;
   }
+  // Latch even a brief pause for turns already in progress.
+  private readonly pauseListeners = new Set<(id: string) => void>();
+  onAgentPaused(listener: (id: string) => void): () => void {
+    this.pauseListeners.add(listener);
+    return () => this.pauseListeners.delete(listener);
+  }
+
   setAgentStatus(id: string, status: string): void {
     this.db.prepare("UPDATE agent SET status = ?, updated_at = ? WHERE id = ?").run(status, this.now(), id);
+    if (status === "paused") for (const notify of this.pauseListeners) notify(id);
   }
 
   // ─── Routines ──────────────────────────────────────────────────────────

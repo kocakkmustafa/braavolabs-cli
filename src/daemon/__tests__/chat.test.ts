@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
 import { DaemonStore } from "../store";
 import { ChatError, ChatService, type ChatEvent } from "../chat";
+import { RunRegistry, stopEverything } from "../runs";
 import { Daemon } from "../server";
 
 const KEY = "gsk_test_0123456789abcdef";
@@ -125,6 +126,77 @@ describe("chat service", () => {
 });
 
 describe("agent conversations", () => {
+  function agentChat() {
+    const fetchImpl = vi.fn().mockImplementation(async () => answer("Hello"));
+    const { store } = setup(fetchImpl);
+    const runs = new RunRegistry(() => !!store.stoppedAt());
+    const memory = { snapshot: () => "", journal: vi.fn() };
+    const chat = new ChatService(store, {
+      keys: { get: () => KEY }, keyProviders: () => ["groq"], fetchImpl, runs, memory, compactAtTokens: 100,
+    }, () => {});
+    const co = store.createCompany({ name: "Acme" });
+    const add = (name: string) => store.createAgent({ companyId: co.id, name, role: "content-social", provider: "GROQ", model: "openai/gpt-oss-20b", systemPrompt: "Write." });
+    const ag = add("Writer");
+    const cv = chat.create({ agentId: ag.id });
+    return { store, chat, runs, fetchImpl, ag, cv, add, memory };
+  }
+
+  it("rejects before saving input and keeps individual locks through global resume", async () => {
+    const { store, chat, cv, ag, fetchImpl, add } = agentChat();
+    store.setStopped("local");
+    await expect(turn(chat, cv.id, "private")).rejects.toMatchObject({ code: "stopped" });
+    store.updateAgent(ag.id, { status: "paused" });
+    store.clearStopped();
+    await expect(turn(chat, cv.id, "private")).rejects.toMatchObject({ code: "paused" });
+    expect(chat.get(cv.id).messages).toEqual([]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await turn(chat, chat.create({ agentId: add("Other").id }).id, "work");
+    store.updateAgent(ag.id, { status: "idle" });
+    await turn(chat, cv.id, "resume");
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["stop", "pause"])("does not restart a pending reply after immediate %s and resume", async mode => {
+    const { store, chat, cv, ag, runs, fetchImpl } = agentChat();
+    const pending = turn(chat, cv.id, "pending");
+    if (mode === "stop") {
+      stopEverything({ store, runs }, "local");
+      store.clearStopped();
+    } else {
+      store.setAgentStatus(ag.id, "paused");
+      store.setAgentStatus(ag.id, "idle");
+    }
+    expect((await pending).at(-1)).toMatchObject({ type: "done", stopReason: "aborted" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(runs.stopAll()).toBe(0);
+  });
+
+  it.each(["stop", "pause"])("signals active inference on %s and ignores later output", async mode => {
+    const { store, chat, cv, ag, runs, fetchImpl } = agentChat();
+    await chat.send(cv.id, "go", e => {
+      if (e.type !== "delta") return;
+      if (mode === "stop") stopEverything({ store, runs }, "local");
+      else store.updateAgent(ag.id, { status: "paused" });
+    });
+    expect(fetchImpl.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(store.agentCosts(ag.company_id, "")).toMatchObject([{ input_tokens: 10, output_tokens: 3 }]);
+    expect(chat.get(cv.id).messages.at(-1)).toMatchObject({ content: "Hell", stopReason: "aborted" });
+  });
+
+  it("never journals, summarizes or starts a reply after pause during the memory flush", async () => {
+    const { store, chat, cv, ag, fetchImpl, memory } = agentChat();
+    for (let i = 0; i < 12; i++) store.addMessage(cv.id, "user", "old ".repeat(100));
+    fetchImpl.mockImplementationOnce(async () => {
+      store.updateAgent(ag.id, { status: "paused" });
+      store.updateAgent(ag.id, { status: "idle" });
+      return answer("late notes");
+    });
+    expect((await turn(chat, cv.id, "go")).at(-1)).toMatchObject({ stopReason: "aborted" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(memory.journal).not.toHaveBeenCalled();
+    expect(store.getConversation(cv.id)?.summary).toBeNull();
+  });
+
   it("uses the agent's model and system prompt, files spend under the agent, and lists by agent", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(answer("On it, boss."));
     const { store, chat } = setup(fetchImpl);
