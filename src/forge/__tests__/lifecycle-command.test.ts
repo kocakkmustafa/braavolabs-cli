@@ -51,7 +51,7 @@ globalThis.setTimeout = (fn, ms, ...args) => {
 };
 globalThis.fetch = async (url, init = {}) => {
   const path = new URL(url).pathname;
-  fs.appendFileSync(process.env.BRAAVO_TEST_CALLS, JSON.stringify({ path, method: init.method,
+  fs.appendFileSync(process.env.BRAAVO_TEST_CALLS, JSON.stringify({ path, method: init.method, cache: init.cache,
     body: init.body ? JSON.parse(init.body) : undefined, authorization: init.headers?.Authorization }) + "\\n");
   const step = scripted[request++]; if (!step) throw new Error("Unexpected synthetic request");
   if (step.interrupt) return new Promise((resolve, reject) => {
@@ -573,5 +573,49 @@ describe("private local coding evidence", () => {
     const result = run([...args, ...extra], [], false);
     expect(result.status).not.toBe(0);
     expect(result.calls).toEqual([]);
+  });
+});
+
+describe("opt-in execution host", () => {
+  const args = ["runs", "--execution-host", "run_1", "--json"];
+  const active = { status: "RUNNING", executionHost: "server" };
+  it.each([
+    [active, "server"],
+    [{ ...active, executionHost: "unknown" }, "unknown"],
+    [{ status: "RUNNING" }, "unknown"],
+    [{ ...active, executionHost: "computer" }, "unknown"],
+    [{ ...active, executionHost: ["server"] }, "unknown"],
+    [{ ...active, status: "COMPLETED" }, "unknown"],
+    [{ ...active, id: "other" }, "unknown"],
+    [{ run: active }, "unknown"],
+  ] as const)("projects the current claim without disclosing run details %j", (value, executionHost) => {
+    const result = run(args, [{ body: { ...value, path: "private", device: "private" } }]);
+    expect(result.status, result.stderr).toBe(EXIT.OK);
+    expect(JSON.parse(result.stdout)).toEqual({ executionHost });
+    expect(result.stdout + result.stderr).not.toContain("private");
+    expect(result.calls).toEqual([{ path: "/api/v1/runs/run_1", method: "GET", cache: "no-store", authorization: "Bearer synthetic-access" }]);
+  });
+
+  it("reports unknown in plain text when the capability is off", () => {
+    const result = run(args.slice(0, -1), [{ body: { status: "RUNNING" } }]);
+    expect(result.stdout).toContain("Run location unknown");
+  });
+
+  it.each([["--execution-host"], ["--execution-host", ".."], ["--execution-host=demo"],
+    ["--execution-host", "demo", "--execution-host", "other"], ["--execution-host", "demo", "--yes"]])(
+    "refuses ambiguous requests before access", (...extra) => {
+      const result = run(["runs", ...extra], []);
+      expect(result.calls).toEqual([]);
+      expect(result.status).toBe(EXIT.USAGE);
+    });
+
+  it("refuses unauthenticated and denied requests without repeating an error body", () => {
+    const guest = run(args, [], false);
+    expect(guest.status).toBe(EXIT.AUTH);
+    expect(guest.calls).toEqual([]);
+    const denied = run(args, [{ status: 403, body: { ...active, error: "private" } }]);
+    expect(denied.status).toBe(EXIT.API);
+    expect(denied.stdout).toBe("");
+    expect(denied.stderr).not.toContain("private");
   });
 });

@@ -25,7 +25,7 @@ export const COMMAND_HELP = [
 ["fix", "braavo fix --cmd <test-command> [--via local|direct|ask] [--provider <p>] [--repo]", "Run a test command and suggest a fix"],
 ["mcp", "braavo mcp add <name> -- <command> [args...] | list | rm <name> | tools <name> | call <name> <tool> [--json <args>] | serve", "Manage and call local MCP servers"],
 ["whoami", "braavo whoami", "Show the current account"],
-["runs", "braavo runs", "List recent runs"],
+["runs", "braavo runs [--execution-host <runId> [--json]]", "List recent runs"],
 ["run", "braavo run <pipelineId> --yes [--json]", "Start a pipeline run"],
 ["steer", "braavo steer <runId> <message...>", "Send guidance to a running agent"],
 ["handoffs", "braavo handoffs [--open]", "List provider handoffs"],
