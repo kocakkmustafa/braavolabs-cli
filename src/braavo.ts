@@ -2578,6 +2578,7 @@ async function main(): Promise<void> {
         process.umask(0o077); // every file the daemon creates (db, WAL, logs) is owner-only
         const token = ensureToken(paths);
         const store = new DaemonStore(paths.db);
+        if (flags["migration-report"] === true) console.error(JSON.stringify({ localSchema: store.migrationReport }));
         // Due routines call their agent's model with the local BYOK key (never logged or stored).
         const keys = makeKeyStore();
         const { ChatService } = await import("./daemon/chat");

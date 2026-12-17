@@ -403,10 +403,23 @@ Early slice of the local AI-company runtime. Everything runs on your machine; Br
 braavo daemon start     # detached; prints pid and port
 braavo daemon status [--json]
 braavo daemon stop
-braavo daemon run [--relay]       # foreground (desktop sidecar, launchd/systemd)
+braavo daemon run [--relay] [--migration-report]       # foreground (desktop sidecar, launchd/systemd)
 braavo daemon install [--relay] [--dry-run]   # macOS: per-user LaunchAgent, starts at login
 braavo daemon uninstall
 ```
+
+Foreground startup with `--migration-report` writes one JSON line to stderr after
+opening the local database. `localSchema` contains only `from`, `to` and the ordered
+`applied` version numbers. This starts the daemon normally. Back up the stopped
+database and its side files before upgrading.
+
+| Local SQLite schema | Startup behavior |
+| --- | --- |
+| Empty | Initialize through version 16 |
+| Matching versions 1–15 | Apply missing steps in one transaction |
+| Matching version 16 | Open without replaying migrations |
+| Newer, incomplete history or unexpected structure | Refuse startup. Preserve the original and use the matching CLI or a verified backup |
+| Migration step fails | Roll back the whole batch and stop |
 
 - Local API on `127.0.0.1` only, random port, bearer token in `~/.braavo/daemon/token` (`0600`); browser origins and foreign `Host` headers are refused.
 - Data in `~/.braavo/braavo.db` (SQLite, WAL, owner-only): companies, agents with reporting lines, tasks, routines and their execution ledger, conversations (full-text search), costs and activity.
