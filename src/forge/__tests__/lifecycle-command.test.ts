@@ -20,6 +20,7 @@ beforeAll(() => {
   expect(build.error, build.stderr).toBeUndefined(); expect(build.status, build.stdout + build.stderr).toBe(0);
   writeFileSync(preload, `
 const fs = require("node:fs"); const os = require("node:os");
+os.freemem = () => 4 * 2 ** 30;
 os.homedir = () => process.env.BRAAVO_TEST_HOME;
 const scripted = JSON.parse(process.env.BRAAVO_TEST_SCRIPT); let request = 0;
 const setTimer = globalThis.setTimeout;
@@ -79,6 +80,27 @@ function run(args: string[], script: Step[], authenticated = true) {
 }
 
 describe("compiled CLI lifecycle", () => {
+  const inventory = [{ body: { models: [{ name: "large", size: 6 * 2 ** 30 }, { name: "small", size: 2 ** 30 }] } },
+      { body: { data: [{ id: "unknown" }, { id: "unsafe\x1b" }] } }];
+  it("checks only eligible local models on explicit setup opt-in", () => {
+    const result = run(["setup", "--check-local", "true", "--json"], [...inventory, { body: { capabilities: ["completion"] } }], false);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ usable: true, suggestions: { light: { model: "small" } },
+      fit: { rows: [{ fit: "insufficient" }, { fit: "estimated" }] } });
+    expect(result.stdout).not.toContain("unsafe");
+    expect(result.calls[2]).toEqual({ path: "/api/show", method: "POST", body: { model: "small" } });
+  });
+
+  it("explains missing local capability evidence", () => {
+    const unknown = run(["setup", "--check-local"], [...inventory, { offline: true }], false);
+    expect(unknown.stdout).toContain("No recommendation");
+    expect(unknown.stdout).toContain("Insufficient free RAM");
+  });
+
+  it("skips capability requests by default", () => {
+    expect(run(["setup", "--json"], inventory, false).calls).toHaveLength(2);
+  });
+
   it.each([
     { status: 503, body: { error: "private" }, diagnostic: "Ollama request failed (503)" },
     { status: 200, body: { models: [null] }, diagnostic: "Invalid response" },

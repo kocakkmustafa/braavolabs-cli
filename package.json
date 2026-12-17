@@ -31,14 +31,14 @@
     "typescript": "^5.7.0",
     "@types/node": "^22.0.0",
     "@vitest/coverage-v8": "4.1.12",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^4.1.12"
   },
   "pnpm": {
     "overrides": {
       "nanoid@3": "3.3.18",
       "postcss@8": "8.5.23",
-      "vitest>vite": "7.3.6"
+      "vitest>vite": "7.3.8"
     }
   }
 }

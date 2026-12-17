@@ -793,20 +793,32 @@ async function main(): Promise<void> {
       const host = resolveOllamaHost(flag(flags, "host"));
       const live = runningDaemon(daemonPaths());
       const keyNames = makeKeyStore().list().map(k => k.provider);
-      const user = await detectUserModels(keyNames, { ollamaHost: host });
-      const suggestions = Object.fromEntries((["strong", "mid", "light", "analysis"] as const).map(tier => [tier, suggestModel(tier, user)]));
+      const sizes = has(flags, "check-local") ? new Map<string, number>() : undefined;
+      const user = await detectUserModels(keyNames, { ollamaHost: host, sizes });
+      const { assessLocal, explainFit } = await import("./forge/model-fit");
+      if (sizes) {
+        for (const provider of ["OLLAMA", "LMSTUDIO"] as const) {
+          user.local[provider] = user.local[provider].filter(name => !/[\s\p{Cc}\p{Cf}]/u.test(name));
+        }
+      }
+      const fit = sizes && await assessLocal(host, user.local.OLLAMA, sizes);
+      // Keep the inventory intact. Only eligible models enter the tier policy.
+      const eligible = fit ? { keys: user.keys, local: { OLLAMA: fit.recommended ? [fit.recommended] : [] } } : user;
+      const suggestions = Object.fromEntries((["strong", "mid", "light", "analysis"] as const).map(tier => [tier, suggestModel(tier, eligible)]));
       const usable = Object.values(suggestions).some(x => x.status === "ok");
-      const data = { daemon: live ?? null, keys: keyNames, local: user.local, suggestions, usable };
+      const data = { daemon: live ?? null, keys: keyNames, local: user.local, suggestions, usable, ...(fit && { fit }) };
       emit(flags, data, () => {
         const ok = (b: boolean) => (b ? "✓" : "–");
         const out = [
           `${ok(Boolean(live))} ${live ? t("Daemon running · pid {0} · port {1}", live.pid, live.port) : `${t("Daemon is not running.")} braavo daemon start`}`,
           `${ok(keyNames.length > 0)} ${keyNames.length ? t("Keys: {0}", keyNames.join(", ")) : t("No keys yet: braavo keys add <provider>")}`,
           ...(["OLLAMA", "LMSTUDIO"] as const).map(p => `${ok(user.local[p].length > 0)} ${user.local[p].length ? t("Local models ({0}): {1}", p === "OLLAMA" ? "Ollama" : "LM Studio", user.local[p].slice(0, 6).join(", ")) : t("{0} is not reachable or has no models", p === "OLLAMA" ? "Ollama" : "LM Studio")}`),
+          ...(fit ? explainFit(fit, user.local.LMSTUDIO) : []),
           "", t("Suggested models"),
           ...Object.entries(suggestions).map(([tier, x]) => `  ${tier.padEnd(9)} ${x.status === "ok" ? `${x.provider}/${x.model}` : x.status === "model-required" ? `${x.provider}/? (--model)` : "—"}`),
           "",
-          usable ? t("Next: {0}", live ? 'braavo company init "<name>" --watch <urls>' : "braavo daemon start") : t("No usable model yet. Add a key or pull a local model: {0}", "braavo models pull qwen3:8b"),
+          fit && usable ? t("Estimate only. Select the model explicitly. Automatic selection is unchanged.") :
+          usable ? t("Next: {0}", live ? 'braavo company init "<name>" --watch <urls>' : "braavo daemon start") : fit ? t("No recommendation. Check memory and model capabilities.") : t("No usable model yet. Add a key or pull a local model: {0}", "braavo models pull qwen3:8b"),
         ];
         return out.join("\n");
       });

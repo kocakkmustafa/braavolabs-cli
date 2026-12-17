@@ -18,7 +18,7 @@ export const COMMAND_HELP = [
 ["voice", "braavo voice <text> [--provider <id>] [--voice <name>] [--out <path>] [--yes]", "Preview or generate speech"],
 ["local", "braavo local <question> [--model <name>] [--host <url>] [--repo]", "Ask an Ollama endpoint"],
 ["direct", "braavo direct <provider> <question> [--model <name>] [--repo]", "Ask a provider with your local key"],
-["setup", "braavo setup [--host <url>] [--json]", "Check the daemon, your keys and local models"],
+["setup", "braavo setup [--check-local] [--host <url>] [--json]", "Check the daemon, your keys and local models"],
 ["models", "braavo models [--host <url>] | pull <name>", "List installed models and key providers"],
 ["skills", "braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> [--json]", "List SKILL.md skills you can give agents"],
 ["spawn", "braavo spawn <claude|codex> [args...] [--dir <path>] [--quiet] [--bridge] | --list", "Run your own authenticated vendor CLI"],

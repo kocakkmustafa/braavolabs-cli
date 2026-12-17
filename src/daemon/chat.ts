@@ -59,19 +59,28 @@ export interface ImportConversation {
 
 const TIERS: ModelTier[] = ["strong", "mid", "light", "analysis"];
 
-async function localModels(fetchImpl: typeof fetch, url: string, pick: (body: any) => unknown[]): Promise<string[]> {
+async function localModels(fetchImpl: typeof fetch, url: string, pick: (body: any) => unknown[], strict = false): Promise<string[]> {
   try {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(2000) }); // a loaded machine answers slowly
+    const res = await fetchImpl(url, { ...(strict ? { redirect: "error" as const } : {}), signal: AbortSignal.timeout(2000) }); // a loaded machine answers slowly
     if (!res.ok) return [];
     return pick(await res.json()).filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 200).slice(0, 100);
   } catch { return []; }
 }
 
 /** The user's own keys (names only) and the models pulled into Ollama / LM Studio (K3). */
-export async function detectUserModels(keyProviders: string[], o: { fetchImpl?: typeof fetch; ollamaHost?: string; lmStudioHost?: string } = {}): Promise<{ keys: Set<AIProviderType>; local: { OLLAMA: string[]; LMSTUDIO: string[] } }> {
+export async function detectUserModels(keyProviders: string[], o: { sizes?: Map<string, number>; fetchImpl?: typeof fetch; ollamaHost?: string; lmStudioHost?: string } = {}): Promise<{ keys: Set<AIProviderType>; local: { OLLAMA: string[]; LMSTUDIO: string[] } }> {
   const f = o.fetchImpl ?? fetch;
   const [ollama, lmstudio] = await Promise.all([
-    localModels(f, `${o.ollamaHost ?? "http://localhost:11434"}/api/tags`, body => (body?.models ?? []).map((m: { name?: unknown }) => m.name)),
+    localModels(f, `${o.ollamaHost ?? "http://localhost:11434"}/api/tags`, body => {
+      if (o.sizes && body?.error != null) return [];
+      return (body?.models ?? []).map((m: { name?: unknown; size?: unknown; remote_model?: unknown; remote_host?: unknown }) => {
+        if (o.sizes && typeof m.name === "string") {
+          const valid = !o.sizes.has(m.name) && !m.remote_model && !m.remote_host && typeof m.size === "number";
+          o.sizes.set(m.name, valid ? Number(m.size) : 0);
+        }
+        return m.name;
+      });
+    }, !!o.sizes),
     localModels(f, `${o.lmStudioHost ?? "http://localhost:1234"}/v1/models`, body => (body?.data ?? []).map((m: { id?: unknown }) => m.id)),
   ]);
   return { keys: new Set(keyProviders.map(p => p.toUpperCase()).filter(isAIProvider)), local: { OLLAMA: ollama, LMSTUDIO: lmstudio } };
