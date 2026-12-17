@@ -76,6 +76,7 @@ it("does not follow an alias or overwrite edits made during approval", async () 
 it("refuses shell or hooks before the first model call", async () => {
   for (const extra of [{ shell: {} }, { hooks: { preWrite: ["echo test"], postWrite: [] } }]) {
     const { options } = setup(["new"]);
+    options.sandbox = { platform: "linux", has: () => false };
     const stream = vi.spyOn(options.call, "stream");
     await expect(runCoder({ ...options, ...extra })).rejects.toThrow(/shell/i);
     expect(stream).not.toHaveBeenCalled();

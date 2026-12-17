@@ -471,14 +471,14 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   const root = realpathSync(o.root);
   const sbPlatform = o.sandbox?.platform ?? process.platform;
   const sbHas = o.sandbox?.has;
+  if (o.reviewTurn && (o.shell || o.hooks?.preWrite.length || o.hooks?.postWrite.length)) {
+    throw new Error("Turn rewind cannot restore shell commands or hooks.");
+  }
   // Fail closed: no hook and no Linux coding run ever starts without an OS sandbox.
   const refuse = (text: string) => ({ changes: [] as FileChange[], text, turns: 0, stopReason: "sandbox_unavailable" });
   if (sbPlatform === "linux" && !(sbHas ?? onPath)("bwrap")) return refuse("Install bubblewrap (bwrap) to use the coding agent on Linux; it will not run without an OS sandbox.");
   if (((o.hooks?.preWrite.length ?? 0) + (o.hooks?.postWrite.length ?? 0)) > 0 && !sandboxArgv(root, "true", sbPlatform, o.shell?.home ?? homedir(), sbHas)) {
     return refuse("Hooks need an OS sandbox (macOS sandbox-exec or Linux bwrap); install bubblewrap or remove the hooks.");
-  }
-  if (o.reviewTurn && (o.shell || o.hooks?.preWrite.length || o.hooks?.postWrite.length)) {
-    throw new Error("Turn rewind cannot restore shell commands or hooks.");
   }
   const journal = o.reviewTurn && turnJournal(root, o.checkpointDir, o.sessionId);
   let rewind: (() => void) | undefined;
