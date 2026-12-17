@@ -81,6 +81,13 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
 }
 
 describe("compiled CLI lifecycle", () => {
+  it.each([["task"], ["undo"], ["task", "--yes"], ["task", "--shell"], ["task", "--project-hooks"]])(
+    "requires interactive, isolated turn review before model discovery %j", (...args) => {
+      const result = run(["code", ...args, "--review-turns"], [], false);
+      expect(result.status).toBe(args.length === 1 && args[0] === "task" ? EXIT.GENERAL : EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    });
+
   const importArgs = ["setup", "--import-settings", "claude", "--dir", ".", "--json"];
   const seedSettings = (home: string) => writeFileSync(join(home, "settings.json"),
     JSON.stringify({ model: "claude-sonnet-5-5", effortLevel: "low", env: { TOKEN: "private" }, hooks: ["private"] }));

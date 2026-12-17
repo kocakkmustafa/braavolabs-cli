@@ -420,7 +420,8 @@ Our own coding agent on your own key or local model. It reads, searches and edit
 braavo code "use a template string in greet()" [--dir .] [--model OLLAMA/qwen3-coder:30b]
 braavo code "how would you split this module?" --plan    # read-only tools, ends with a plan
 braavo code "…" --yes                                     # apply without asking (non-interactive)
-braavo code undo                                          # restore every file the last run changed
+braavo code "adjust the label" --review-turns             # interactive, one edit per turn
+braavo code undo                                          # restore files from the last retained checkpoint
 ```
 
 - `AGENTS.md` / `CLAUDE.md` in the directory and its parents are given to the model as project instructions.
@@ -428,6 +429,8 @@ braavo code undo                                          # restore every file t
 - `--allow-web docs.example.com,developer.mozilla.org` gives the agent a `web_fetch` tool for those domains only (redirects re-checked, private addresses refused, text marked untrusted).
 - `--review-model PROVIDER/model` has a second model review every diff first; a "risky" verdict is shown with its reason and always needs your confirmation, even with `--yes` (refused without a terminal).
 - Hooks: `~/.braavo/hooks.json` → `{"preWrite": ["<cmd>"], "postWrite": ["<cmd>"]}`. A failing `preWrite` command refuses the write; `postWrite` output (formatter, tests) goes back to the agent. The file path is in `BRAAVO_FILE`. A project's own `.braavo/hooks.json` runs only with `--project-hooks`.
+- `--review-turns`: after each approved edit, type `rewind` to restore the file and remove that assistant turn and its tool results from the active conversation. Enter keeps it. The next model call uses the restored history and still counts against the turn limit. Earlier accepted edits remain available to `code undo`. Terminal output and requests already sent to the provider cannot be recalled.
+- Turn review supports one UTF-8 text edit per turn in an existing directory. It refuses linked files and stops on conflicts. Use a separate checkpoint directory outside the project. Shell commands and hook effects cannot be rewound. This mode refuses shell, hooks, plan mode and unattended approval.
 - `--shell`: the agent may run commands (tests, builds) in an OS sandbox — macOS `sandbox-exec`, Linux `bwrap`; without one the tool is off. No network, writes only inside the project (not `.git`) and temp, credential folders (`~/.braavo`, `~/.ssh`, `~/.aws`, …) unreadable, and no API keys in the environment. You confirm every command in the terminal; `--yes` never covers commands, and files a command changes are not part of `braavo code undo`.
 - No shell tool yet; running commands waits for the daemon sandbox.
 
