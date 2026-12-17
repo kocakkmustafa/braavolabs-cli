@@ -23,6 +23,19 @@ const fs = require("node:fs"); const os = require("node:os");
 os.freemem = () => 4 * 2 ** 30;
 os.homedir = () => process.env.BRAAVO_TEST_HOME;
 const scripted = JSON.parse(process.env.BRAAVO_TEST_SCRIPT); let request = 0;
+if (scripted[0]?.interruptApproval) {
+  for (const io of [process.stdin, process.stdout, process.stderr]) Object.defineProperty(io, "isTTY", { value: true });
+  require("node:readline").createInterface = () => {
+    const rl = new (require("node:events").EventEmitter)();
+    let pending;
+    rl.question = () => {
+      pending = setTimeout(() => process.exit(99), 1500);
+      setImmediate(() => process.kill(process.pid, "SIGINT"));
+    };
+    rl.close = () => { clearTimeout(pending); rl.emit("close"); };
+    return rl;
+  };
+}
 const setTimer = globalThis.setTimeout;
 let interruptWatchBackoff = false;
 globalThis.setTimeout = (fn, ms, ...args) => {
@@ -50,6 +63,7 @@ globalThis.fetch = async (url, init = {}) => {
     }, {once:true});
     setImmediate(() => process.kill(process.pid, "SIGINT"));
   });
+  if (step.sse) return new Response(step.sse, { headers: { "Content-Type": "text/event-stream" } });
   if (step.offline) throw new TypeError("synthetic offline");
   if (step.interruptAfterResponse) interruptWatchBackoff = true;
   return new Response(JSON.stringify(step.body), { status: step.status ?? 200 });
@@ -60,7 +74,7 @@ afterAll(() => {
   if (buildRoot && !process.env.BRAAVO_LIFECYCLE_ARTIFACT_DIR) rmSync(buildRoot, { recursive: true, force: true });
 });
 
-interface Step { status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
+interface Step { interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
 function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void) {
   const home = mkdtempSync(join(buildRoot, "home-")); const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
   if (authenticated) {
@@ -515,5 +529,49 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("sample");
     expect(result.stderr).not.toContain("private");
+  });
+});
+
+describe("private local coding evidence", () => {
+  const prepare = (home: string) => mkdirSync(join(home, "project"));
+  const args = ["code", "private-task", "--dir", "project", "--model", "OLLAMA/private-model", "--evidence"];
+  const response = (delta: unknown, finish_reason: string) => ({
+    sse: "data: " + JSON.stringify({ choices: [{ delta, finish_reason }] }) + "\n\ndata: [DONE]\n\n",
+  });
+  const edit = response({ tool_calls: [{ index: 0, id: "private", function: {
+    name: "write_file", arguments: JSON.stringify({ path: "private.txt", content: "private bytes" }),
+  } }] }, "tool_calls");
+  const done = response({ content: "private claim" }, "stop");
+
+  it.each([
+    { runState: "completed", script: [edit, done], status: 0 },
+    { runState: "partial", script: [edit, { status: 500, body: { message: "private" } }], status: 1 },
+    { runState: "failed", script: [{ status: 500, body: { message: "private" } }], status: 1 },
+  ])("reports $runState without raw data", ({ runState, script, status }) => {
+    const result = run([...args, "--yes"], script, false, prepare);
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stdout + result.stderr).not.toContain("private");
+    expect(JSON.parse(result.stdout)).toMatchObject({ run: runState, verification: "unverified", checks: [],
+      files: runState === "failed" ? [] : [{ file: 1, state: "created" }] });
+  });
+
+  it("closes the pending approval on external interruption", () => {
+    const result = run(args, [{ ...edit, interruptApproval: true }], false, prepare);
+    expect(result.status, result.stderr).toBe(130);
+    expect(JSON.parse(result.stdout)).toMatchObject({ run: "failed", files: [] });
+    expect(result.calls).toHaveLength(1);
+  });
+
+  it("retains confirmation and does not print a declined diff", () => {
+    const result = run(args, [edit, done], false, prepare);
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).not.toContain("private");
+    expect(JSON.parse(result.stdout)).toMatchObject({ run: "failed", files: [], toolErrors: 1 });
+  });
+
+  it.each([["--evidence"], ["--evidence=false"]])("rejects ambiguous evidence options", extra => {
+    const result = run([...args, ...extra], [], false);
+    expect(result.status).not.toBe(0);
+    expect(result.calls).toEqual([]);
   });
 });

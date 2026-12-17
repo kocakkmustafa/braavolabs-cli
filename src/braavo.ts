@@ -1751,7 +1751,11 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      const codeUsage = "usage: braavo code <task> [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      const evidence = flags.evidence === true;
+      if (Object.keys(flags).some(k => k.startsWith("evidence=")) ||
+          (flags.evidence !== undefined && (!evidence || positionals[0] === "undo" ||
+            language.argv.filter(a => a === "--evidence").length !== 1))) usage(codeUsage);
       if ((flags.session !== undefined && !/^[A-Za-z0-9_-]{1,80}$/.test(flag(flags, "session") ?? "")) ||
           Object.keys(flags).some(k => /^(session|dir)=/.test(k)) ||
           ["session", "dir"].some(k => flags[k] !== undefined && (!flag(flags, k)?.trim() ||
@@ -1771,7 +1775,7 @@ async function main(): Promise<void> {
       if (Object.keys(flags).some(k => k.startsWith("review-turns=")) ||
           (flags["review-turns"] !== undefined && (!reviewTurns || positionals[0] === "undo" ||
             ["shell", "plan", "project-hooks", "yes"].some(k => flags[k] !== undefined)))) usage(codeUsage);
-      if (reviewTurns && !(process.stdin.isTTY && process.stdout.isTTY)) die(t("Turn review requires an interactive terminal."));
+      if (reviewTurns && !(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY))) die(t("Turn review requires an interactive terminal."));
       if (positionals[0] === "undo") {
         const restored = undoSession(checkpointDir, flag(flags, "session"));
         emit(flags, { restored }, () => (restored.length ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", ")) : t("Nothing to undo.")));
@@ -1805,15 +1809,37 @@ async function main(): Promise<void> {
       if (reviewFlag && !reviewTarget) usage(codeUsage);
       const reviewer = reviewTarget ? prepareCall(reviewTarget, { keys, maxTokens: 400 }) : undefined;
       if (reviewer && !reviewer.ok) die(reviewer.message);
-      const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+      const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY));
+      const promptOutput = evidence ? process.stderr : process.stdout;
+      const controller = new AbortController();
+      process.once("SIGINT", () => controller.abort());
+      const askApproval = (question: string, review = false) => new Promise<string>((resolve, reject) => {
+        controller.signal.throwIfAborted();
+        const rl = createInterface({ input: process.stdin, output: promptOutput });
+        let answered = false;
+        const close = () => rl.close();
+        controller.signal.addEventListener("abort", close, { once: true });
+        rl.once("SIGINT", () => controller.abort());
+        rl.once("close", () => {
+          controller.signal.removeEventListener("abort", close);
+          if (answered) return;
+          if (review) reject(new CommandInterruptedError(t("Review interrupted. The edit remains on disk.")));
+          else { controller.abort(); resolve("no"); }
+        });
+        rl.question(question, answer => { answered = true; resolve(answer.trim()); rl.close(); });
+      });
+      const preview = (line: string) => {
+        if (!evidence) console.log(line);
+        else if (interactive) console.error(line);
+      };
       // Ilık Grafit ANSI 256 (dark/light): diff add 153/25, remove 217/131, hunk + secondary 247/242, review ok 247/242, risky 179/136.
       const codeTheme = detectTheme(process.env, process.stdout);
       const color = (dark: number, light: number, text: string) => (codeTheme.color ? `\x1b[38;5;${codeTheme.light ? light : dark}m${text}\x1b[0m` : text);
       const paint = (diff: string) => diff.split("\n").map(l => (l.startsWith("+") && !l.startsWith("+++") ? color(153, 25, l) : l.startsWith("-") && !l.startsWith("---") ? color(217, 131, l) : l.startsWith("@@") ? color(247, 242, l) : l)).join("\n");
       let applyAll = has(flags, "yes"); let warned = false;
       const approve = async (change: { path: string; diff: string; protected?: boolean; review?: { verdict: string; reason: string } }): Promise<boolean> => {
-        console.log(`\n${paint(change.diff)}`);
-        if (change.review) console.log(change.review.verdict === "ok" ? color(247, 242, `review: ${change.review.verdict} · ${change.review.reason}`) : color(179, 130, `review: ${change.review.verdict} · ${change.review.reason}`));
+        preview(`\n${paint(change.diff)}`);
+        if (change.review) preview(change.review.verdict === "ok" ? color(247, 242, `review: ${change.review.verdict} · ${change.review.reason}`) : color(179, 130, `review: ${change.review.verdict} · ${change.review.reason}`));
         // A risky review always asks a human, even with --yes; without a terminal it is refused.
         const risky = change.review?.verdict === "risky";
         if (applyAll && mayAutoApply(change)) return true;
@@ -1821,9 +1847,7 @@ async function main(): Promise<void> {
           if (!warned) { warned = true; console.error(applyAll ? t("A protected path or risky change needs a human in a terminal; --yes does not cover it.") : t("Writes need confirmation: run in a terminal or pass --yes.")); }
           return false;
         }
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise<string>(r => rl.question(`${t("Apply this change? [y]es / [n]o / [a]ll")} `, r));
-        rl.close();
+        const answer = await askApproval(`${t("Apply this change? [y]es / [n]o / [a]ll")} `);
         if (/^a/i.test(answer.trim())) { applyAll = mayAutoApply(change) || applyAll; return true; }
         return /^y/i.test(answer.trim());
       };
@@ -1831,28 +1855,20 @@ async function main(): Promise<void> {
       let warnedShell = false;
       const approveCommand = async (command: string): Promise<boolean> => {
         if (!interactive) { if (!warnedShell) { warnedShell = true; console.error(t("Commands need confirmation in a terminal.")); } return false; }
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        const answer = await new Promise<string>(r => rl.question(`\n$ ${command}\n${t("Run this command in the sandbox? [y]es / [n]o")} `, r));
-        rl.close();
+        const answer = await askApproval(`\n$ ${command}\n${t("Run this command in the sandbox? [y]es / [n]o")} `);
         return /^y/i.test(answer.trim());
       };
-      const controller = new AbortController();
-      process.once("SIGINT", () => controller.abort());
       const sessionId = (await import("node:crypto")).randomUUID();
-      console.error(`${target!.provider}/${target!.model} · ${root}${has(flags, "plan") ? " · plan" : ""}`);
+      if (!evidence) console.error(`${target!.provider}/${target!.model} · ${root}${has(flags, "plan") ? " · plan" : ""}`);
       if (reviewTurns) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
       const result = await runCoder({
+        onEvidence: evidence ? report => {
+          console.log(JSON.stringify(report));
+          if (report.run !== "completed") process.exitCode = EXIT.GENERAL;
+        } : undefined,
         eventHooks,
         reviewTurn: reviewTurns ? async () => {
-          const answer = await new Promise<string>((resolve, reject) => {
-            const rl = createInterface({ input: process.stdin, output: process.stdout });
-            rl.once("SIGINT", () => rl.close());
-            rl.once("close", () => reject(new CommandInterruptedError(t("Review interrupted. The edit remains on disk."))));
-            rl.question(t("Rewind this edit and its dialogue? Type rewind, or press Enter to keep it. "), value => {
-              resolve(value.trim());
-              rl.close();
-            });
-          });
+          const answer = await askApproval(t("Rewind this edit and its dialogue? Type rewind, or press Enter to keep it. "), true);
           if (answer !== "rewind") return "keep";
           applyAll = false;
           return "rewind";
@@ -1860,13 +1876,18 @@ async function main(): Promise<void> {
         web: { allow: (flag(flags, "allow-web") ?? "").split(",").map(d => d.trim().toLowerCase().replace(/^\*\./, "")).filter(d => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) },
         reviewer: reviewer?.ok ? reviewer : undefined,
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
-        hooks: loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json") }),
+        hooks: loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
         root, task, call, plan: has(flags, "plan"), maxTurns: Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
-        onEvent: ev => {
+        onEvent: evidence ? undefined : ev => {
           if (ev.type === "text") process.stdout.write(ev.text);
           else if (ev.type === "tool") console.error(color(243, 243, `· ${ev.name} ${ev.summary}`));
         },
+      }).catch(error => {
+        if (!evidence) throw error;
+        process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
+        return undefined;
       });
+      if (!result || evidence) return;
       if (result.stopReason === "sandbox_unavailable") die(result.text);
       process.stdout.write("\n");
       if (!has(flags, "plan") && !result.changes.length) console.error(t("No edits retained in this session."));
