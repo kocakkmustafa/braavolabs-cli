@@ -666,7 +666,9 @@ braavo mcp call fs read_file --json '{"path":"…"}' --timeout 30000
 - **Config** lives in `~/.braavo/mcp.json` as `{ "<name>": { "command": "...", "args": [...] } }`. The command is always an **argument array** — never a joined string — so there is no shell-injection seam when the server is later spawned.
 - **Handshake:** `initialize` (protocolVersion `2024-11-05`, `clientInfo: { name: "braavo" }`) → `notifications/initialized` → `tools/list` | `tools/call`.
 - **Timeout:** every request has a timeout (default **10s**, override with `--timeout <ms>`) so a wedged server can't hang the CLI.
-- **stderr** from the server is streamed through verbatim in steel for debugging, and is **never** parsed as JSON-RPC — only stdout carries protocol messages.
+- Each invocation opens a fresh stdio session. If the server disconnects, times out or returns a malformed response, the CLI exits with an error. Check the registered command and protocol, then reconnect with `braavo mcp tools <name>`.
+- An interrupted tool call may already have taken effect. Check its outcome before repeating it. The CLI never automatically retries a call.
+- The CLI discards server stderr and suppresses raw JSON-RPC error messages. Valid tool results, including tool-reported errors, remain visible. Shutdown applies only to the directly launched server. Descendants may remain running.
 - A tool result with `isError: true` is printed through the molten error line and braavo exits non-zero.
 
 #### Import an agent preset

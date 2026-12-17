@@ -446,3 +446,74 @@ it("never falls back to global undo on ambiguous session or worktree arguments",
   expect(selected.calls).toEqual([]);
   expect(readFileSync(file, "utf8")).toBe("alpha");
 });
+
+describe("local MCP stdio connection failures", () => {
+  function server(mode: string, home: string) {
+    const folder = join(home, ".braavo");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "mcp.json"), JSON.stringify({
+      demo: { command: mode === "missing" ? join(home, "private-missing") : process.execPath, args: ["server.cjs", mode] },
+    }));
+    writeFileSync(join(home, "server.cjs"), `
+const mode = process.argv[2];
+const fs = require("node:fs");
+console.error("private diagnostic");
+if (mode === "exit") process.exit(0);
+if (mode === "stubborn") {
+  process.on("SIGTERM", () => {});
+  setTimeout(() => process.exit(0), 12000);
+  fs.writeFileSync("worker-pid", String(process.pid));
+}
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line);
+  if (!id) return;
+  fs.appendFileSync("requests", method + "\\n");
+  if (mode === "timeout") return;
+  if (method === "tools/call") process.exit(0);
+  if (mode === "rpc") return console.log(JSON.stringify({ jsonrpc: "2.0", id, error: { message: "private error" } }));
+  const result = method === "initialize"
+    ? { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "fixture" } }
+    : mode === "malformed" ? {} : { tools: [{ name: "sample" }] };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+});
+`);
+  }
+
+  it.each(["missing", "exit", "rpc", "malformed", "timeout"])("gives safe actionable guidance on %s", mode => {
+    const result = run(["mcp", "tools", "demo", "--timeout", mode === "timeout" ? "100" : "4000"], [], false, home => server(mode, home));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("MCP needs attention");
+    expect(result.stderr).toContain(mode === "timeout" ? "timed out" : "Check the server command");
+    expect(result.stderr + result.stdout).not.toContain("private");
+    expect(result.calls).toEqual([]);
+  });
+
+  it("does not replay an interrupted call and suggests checking its outcome", () => {
+    let file = "";
+    const result = run(["mcp", "call", "demo", "sample"], [], false, home => {
+      server("disconnect", home);
+      file = join(home, "requests");
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Check the outcome");
+    expect(result.stderr).not.toContain("private");
+    expect(readFileSync(file, "utf8")).toBe("initialize\ntools/call\n");
+  });
+
+  it("stops its own server when graceful shutdown is ignored", () => {
+    let file = "";
+    const result = run(["mcp", "tools", "demo"], [], false, home => {
+      server("stubborn", home);
+      file = join(home, "worker-pid");
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(() => process.kill(Number(readFileSync(file, "utf8")), 0)).toThrow();
+  });
+
+  it("opens a fresh session for discovery without exposing child stderr", () => {
+    const result = run(["mcp", "tools", "demo"], [], false, home => server("healthy", home));
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("sample");
+    expect(result.stderr).not.toContain("private");
+  });
+});

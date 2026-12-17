@@ -13,8 +13,7 @@ import { t, numberText } from "./locale";
  *     no shell and no injection seam when the server is later spawned.
  *   - The handshake is: initialize (request) → notifications/initialized (notify)
  *     → tools/list | tools/call. clientInfo identifies us as { name:"braavo" }.
- *   - stderr from the server is surfaced verbatim (debug, painted steel by the
- *     caller) but NEVER parsed — only stdout carries JSON-RPC.
+ *   - The CLI discards child stderr. Only stdout carries JSON-RPC.
  *   - Every request has a timeout (default 10s) so a wedged server can't hang us.
  *
  * child spawn is injectable so tests drive a mock stdio server end-to-end.
@@ -94,6 +93,8 @@ export class McpError extends Error {
   }
 }
 
+export class McpProtocolError extends McpError {}
+
 export class McpTimeoutError extends Error {
   constructor(method: string, ms: number) {
     super(t('MCP request "{0}" timed out after {1}ms', method, numberText(ms)));
@@ -103,11 +104,12 @@ export class McpTimeoutError extends Error {
 
 /** Minimal child-process surface used by the client (so tests inject a fake). */
 export interface McpChildLike {
-  stdin: { write(s: string): void };
-  stdout: { on(event: "data", cb: (data: unknown) => void): void };
-  stderr: { on(event: "data", cb: (data: unknown) => void): void };
+  stdin: { write(s: string): void; on?(event: "error", cb: () => void): void };
+  stdout: { on(event: "data", cb: (data: unknown) => void): void; once?(event: "end" | "error" | "close", cb: () => void): void };
+  stderr: { on(event: "data", cb: (data: unknown) => void): void; once?(event: "error", cb: () => void): void };
   on(event: "error", cb: (err: Error) => void): void;
   kill(): void;
+  stopped?: Promise<void>;
 }
 
 export type McpSpawn = (command: string, args: string[]) => McpChildLike;
@@ -137,7 +139,15 @@ export class McpClient {
     child.stdout.on("data", (d) => this.onData(String(d)));
     // stderr is DEBUG passthrough only — never parsed as JSON-RPC.
     child.stderr.on("data", (d) => this.opts.onStderr?.(String(d)));
-    child.on("error", (e) => this.failAll(e));
+    // A process can exit successfully before replying. Wait for stdout to
+    // drain, since the child exit event may precede a valid final frame.
+    const disconnect = () => this.close();
+    child.on("error", disconnect);
+    child.stdin.on?.("error", disconnect);
+    child.stdout.once?.("error", disconnect);
+    child.stdout.once?.("end", disconnect);
+    child.stdout.once?.("close", disconnect);
+    child.stderr.once?.("error", disconnect);
   }
 
   private onData(chunk: string): void {
@@ -162,8 +172,8 @@ export class McpClient {
       if (!p) continue;
       clearTimeout(p.timer);
       this.pending.delete(msg.id);
-      if (msg.error) {
-        p.reject(new McpError(String(msg.error?.message ?? "JSON-RPC error"), msg.error?.code));
+      if (msg.jsonrpc !== "2.0" || "error" in msg || !("result" in msg)) {
+        p.reject(new McpError("Invalid or failed MCP response"));
       } else {
         p.resolve(msg.result);
       }
@@ -192,14 +202,15 @@ export class McpClient {
         this.pending.delete(id);
         reject(new McpTimeoutError(method, this.opts.timeoutMs));
       }, this.opts.timeoutMs);
-      timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
-      this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      try { this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`); }
+      catch { this.close(); }
     });
   }
 
   /** Fire a notification (no id, no response expected). */
   notify(method: string, params?: unknown): void {
+    if (this.closed) throw new McpError(t("client closed"));
     this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
   }
 
@@ -238,15 +249,19 @@ export async function withMcpServer<T>(
     onStderr: opts.onStderr,
   });
   try {
-    await client.request("initialize", {
+    const hello = await client.request("initialize", {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
       clientInfo: CLIENT_INFO,
     });
+    if (hello?.protocolVersion !== MCP_PROTOCOL_VERSION || !hello.capabilities ||
+        typeof hello.capabilities !== "object" || Array.isArray(hello.capabilities) ||
+        typeof hello.serverInfo?.name !== "string" || !hello.serverInfo.name.trim()) throw new McpProtocolError("Invalid MCP handshake");
     client.notify("notifications/initialized");
     return await fn(client);
   } finally {
     client.close();
+    await child.stopped;
   }
 }
 
@@ -275,7 +290,9 @@ export async function listServerTools(
 ): Promise<McpTool[]> {
   return withMcpServer(def, spawnImpl, opts, async (client) => {
     const res = await client.request("tools/list");
-    return Array.isArray(res?.tools) ? (res.tools as McpTool[]) : [];
+    if (!Array.isArray(res?.tools) || res.tools.some((tool: McpTool) => typeof tool?.name !== "string" ||
+        !tool.name.trim() || (tool.description !== undefined && typeof tool.description !== "string"))) throw new McpError("Invalid MCP tool list");
+    return res.tools as McpTool[];
   });
 }
 
@@ -292,8 +309,12 @@ export async function callServerTool(
       name: toolName,
       arguments: args ?? {},
     });
+    if (!Array.isArray(res?.content) || (res.isError !== undefined && typeof res.isError !== "boolean") ||
+        res.content.some((item: McpContentBlock) => !item || typeof item.type !== "string" || !item.type.trim() ||
+          (item.type !== "text" && item.text !== undefined) ||
+          (item.type === "text" && typeof item.text !== "string"))) throw new McpError("Invalid MCP call result");
     return {
-      content: Array.isArray(res?.content) ? (res.content as McpContentBlock[]) : [],
+      content: res.content as McpContentBlock[],
       isError: Boolean(res?.isError),
     };
   });
@@ -301,5 +322,30 @@ export async function callServerTool(
 
 /** Default real spawn: node:child_process, pipes wired for line JSON-RPC. */
 export function defaultMcpSpawn(command: string, args: string[]): McpChildLike {
-  return spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] }) as unknown as McpChildLike;
+  const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+  let finish!: () => void;
+  const stopped = new Promise<void>(resolve => { finish = resolve; });
+  let force: NodeJS.Timeout | undefined;
+  let limit: NodeJS.Timeout | undefined;
+  const done = () => {
+    clearTimeout(force);
+    clearTimeout(limit);
+    finish();
+  };
+  child.once("exit", done);
+  return {
+    stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, stopped,
+    on: (event, cb) => { child.on(event, cb); },
+    kill() {
+      // Only the process this invocation started is ours. Inherited pipe
+      // handles must not keep the CLI alive after the final response.
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return done();
+      force = setTimeout(() => { child.kill("SIGKILL"); }, 250);
+      limit = setTimeout(() => { child.unref(); done(); }, 1000);
+      child.kill("SIGTERM");
+    },
+  };
 }
