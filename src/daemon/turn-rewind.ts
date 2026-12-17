@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { FileChange } from "./coder";
 
@@ -15,7 +15,20 @@ function privateText(path: string) {
   const stat = regular(path);
   if (!stat) return null;
   if (stat.size > 256) throw conflict();
-  return readFileSync(path, "utf8");
+  try { return readFileSync(path, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+// The shared last pointer is a convenience for sequential jobs. Never expose
+// a truncated ID to another process or use it to authorize session rewind.
+function publishLast(path: string, id: string) {
+  const temp = path + "." + randomUUID();
+  writeFileSync(temp, id, { mode: 0o600, flag: "wx" });
+  try { renameSync(temp, path); }
+  catch (error) { unlinkSync(temp); throw error; }
 }
 
 /** Check the exact bytes again after each interactive decision. No directory
@@ -31,7 +44,7 @@ export function currentText(path: string) {
   return text;
 }
 
-function replace(path: string, expected: string | null, next: string | null) {
+export function replace(path: string, expected: string | null, next: string | null) {
   if (currentText(path) !== expected) throw conflict();
   if (next === null) { unlinkSync(path); return; }
   if (expected === null) { writeFileSync(path, next, { flag: "wx" }); return; }
@@ -52,11 +65,20 @@ function replace(path: string, expected: string | null, next: string | null) {
   } finally { closeSync(fd); }
 }
 
-function pinDirectory(path: string) {
-  const first = lstatSync(path);
+export function rootIdentity(path: string) {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isDirectory() || realpathSync(path) !== path) throw conflict();
+  return stat.dev + "/" + stat.ino;
+}
+
+export function textDigest(text: string) {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+export function pinDirectory(path: string) {
+  const first = rootIdentity(path);
   return () => {
-    const now = lstatSync(path);
-    if (!now.isDirectory() || now.dev !== first.dev || now.ino !== first.ino || realpathSync(path) !== path) throw conflict();
+    if (rootIdentity(path) !== first) throw conflict();
   };
 }
 
@@ -93,17 +115,17 @@ export function turnJournal(root: string, dir: string, id: string) {
     if (currentText(target) !== before || after.includes("\0") || Buffer.from(after).toString() !== after) throw conflict();
     const previous = privateText(last);
     if (previous !== null && !/^[a-zA-Z0-9_-]{1,80}$/.test(previous)) throw conflict();
-    const line = JSON.stringify({ root, path, before }) + "\n";
+    const line = JSON.stringify({ root, path, before, identity: rootIdentity(root), writtenHash: textDigest(after) }) + "\n";
     const prior = size;
     const priorDigest = digest.copy();
     writeFileSync(file, line, { flag: size ? "a" : "wx", mode: 0o600 });
     digest.update(line);
     size += Buffer.byteLength(line);
     identity = regular(file);
-    writeFileSync(last, id, { mode: 0o600 });
+    publishLast(last, id);
     const pop = () => {
       checkLog();
-      if (privateText(last) !== id) throw conflict();
+
       if (prior === 0) unlinkSync(file);
       else {
         const fd = openSync(file, constants.O_RDWR | constants.O_NOFOLLOW);
@@ -111,8 +133,9 @@ export function turnJournal(root: string, dir: string, id: string) {
       }
       size = prior;
       digest = priorDigest;
+      if (privateText(last) !== id) return;
       if (previous === null) unlinkSync(last);
-      else writeFileSync(last, previous, { mode: 0o600 });
+      else publishLast(last, previous);
     };
     try { replace(target, before, after); }
     catch (error) {
@@ -124,8 +147,7 @@ export function turnJournal(root: string, dir: string, id: string) {
     return () => {
       checkLog();
       const now = regular(target);
-      if (!now || now.dev !== written.dev || now.ino !== written.ino || now.ctimeMs !== written.ctimeMs ||
-          privateText(last) !== id) throw conflict();
+      if (!now || now.dev !== written.dev || now.ino !== written.ino || now.ctimeMs !== written.ctimeMs) throw conflict();
       replace(target, after, before);
       pop();
     };

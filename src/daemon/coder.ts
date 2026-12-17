@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { ChatMessage, ChatToolCall, ChatToolDef } from "../core/providers";
@@ -8,7 +8,7 @@ import { htmlToText, stripNoise } from "../forge/monitor";
 import { BrowseError, fetchChecked, pinnedRequest, type BrowseDeps, type PinnedTransport } from "./browse";
 import { spawn, spawnSync } from "node:child_process";
 import { parseHookNetwork, startHookProxy, type HookProxyDeps } from "./hook-proxy";
-import { currentText, turnJournal } from "./turn-rewind";
+import { currentText, pinDirectory, replace, rootIdentity, textDigest, turnJournal } from "./turn-rewind";
 import type { EventHooks, EventRunner, HookEvent } from "./event-hooks";
 import { t } from "../forge/locale";
 import { isProtectedPath } from "./protected-paths";
@@ -99,12 +99,17 @@ export function insideRoot(root: string, p: unknown): string {
   const abs = resolve(realRoot, p);
   const rel = relative(realRoot, abs);
   if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) || resolve(realRoot, rel) !== abs) throw new Error(`path is outside the project: ${p}`);
-  if (rel.split(sep).includes(".git")) throw new Error("the .git directory is off limits");
-  // The nearest existing ancestor must still be inside root once symlinks are resolved.
-  let probe = abs;
-  while (!existsSync(probe)) probe = dirname(probe);
-  const realProbe = realpathSync(probe);
-  if (realProbe !== realRoot && !realProbe.startsWith(realRoot + sep)) throw new Error(`path leaves the project through a link: ${p}`);
+  let probe = realRoot;
+  for (const part of rel.split(sep)) {
+    if (part.toLowerCase() === ".git") throw new Error("the .git directory is off limits");
+    probe = join(probe, part);
+    // existsSync follows a dangling link and reports a missing file. Check
+    // each component before opening or creating anything in this worktree.
+    const entry = lstatSync(probe, { throwIfNoEntry: false });
+    if (entry && (entry.isSymbolicLink() || (!entry.isDirectory() && (!entry.isFile() || entry.nlink !== 1)))) {
+      throw new Error("path leaves the project or is linked to another file");
+    }
+  }
   return abs;
 }
 
@@ -117,7 +122,8 @@ export function projectInstructions(root: string): string {
   for (let i = 0; i < 12; i++) {
     for (const name of ["AGENTS.md", "CLAUDE.md"]) {
       const file = join(dir, name);
-      if (existsSync(file) && statSync(file).isFile()) found.unshift(`<instructions file="${file}">\n${readFileSync(file, "utf8").slice(0, MAX_INSTRUCTIONS)}\n</instructions>`);
+      const entry = lstatSync(file, { throwIfNoEntry: false });
+      if (entry?.isFile() && entry.nlink === 1) found.unshift(`<instructions file="${file}">\n${readFileSync(file, "utf8").slice(0, MAX_INSTRUCTIONS)}\n</instructions>`);
     }
     const parent = dirname(dir);
     if (parent === dir) break;
@@ -162,22 +168,27 @@ export function unifiedDiff(path: string, before: string | null, after: string):
 
 // ─── FK-3: checkpoints ──────────────────────────────────────────────────
 
-function checkpoint(dir: string, sessionId: string, root: string, path: string, before: string | null): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  appendFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({ root, path, before }) + "\n", { mode: 0o600 });
-  writeFileSync(join(dir, "last"), sessionId, { mode: 0o600 });
-}
-
-/** Restore every file a session changed, newest change first. Returns the restored paths. */
+/** Check the complete session before restoring anything. Older checkpoints
+ * lack identity and digest fields and retain their original undo semantics. */
 export function undoSession(dir: string, sessionId?: string): string[] {
   const id = sessionId ?? (existsSync(join(dir, "last")) ? readFileSync(join(dir, "last"), "utf8").trim() : "");
   const file = join(dir, `${id}.jsonl`);
   if (!id || !/^[A-Za-z0-9_-]{1,80}$/.test(id) || !existsSync(file)) return [];
-  const entries = readFileSync(file, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l) as { root: string; path: string; before: string | null });
-  const restored = new Set<string>();
+  type Entry = { root: string; path: string; before: string | null; identity?: string; writtenHash?: string };
+  const entries = readFileSync(file, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l) as Entry);
+  const pending = new Map<string, { before: string | null; current: string | null; path: string }>();
   for (const e of entries.reverse()) {
+    const identity = rootIdentity(e.root);
+    if (e.root !== entries[0].root || (e.identity !== undefined && e.identity !== identity)) throw new Error("Worktree changed before undo.");
     const abs = insideRoot(e.root, e.path);
-    if (e.before === null) rmSync(abs, { force: true }); else { mkdirSync(dirname(abs), { recursive: true }); writeFileSync(abs, e.before); }
+    const prior = pending.get(abs);
+    const value = prior ? prior.before : currentText(abs);
+    if (e.writtenHash !== undefined && (value === null || textDigest(value) !== e.writtenHash)) throw new Error("File changed before undo.");
+    pending.set(abs, { before: e.before, current: prior ? prior.current : value, path: e.path });
+  }
+  const restored = new Set<string>();
+  for (const [abs, e] of pending) {
+    if (e.current !== e.before) replace(abs, e.current, e.before);
     restored.add(e.path);
   }
   rmSync(file, { force: true });
@@ -233,8 +244,10 @@ export async function runHookNet(command: string, root: string, file: string, pl
     return runHook(command, root, file, platform, has);
   }
   if (!sandboxArgv(root, command, platform, homedir(), has)) return { ok: false, output: "no OS sandbox available; hook not run" };
+  const checkRoot = pinDirectory(realpathSync(root));
   const proxy = await startHookProxy(net);
   try {
+    checkRoot();
     const home = homedir();
     const argv = sandboxArgv(root, command, platform, home, has, proxy.port);
     if (!argv) return { ok: false, output: "no OS sandbox available; hook not run" };
@@ -453,7 +466,8 @@ function searchFiles(root: string, start: string, text: string): string[] {
       if (entry.isSymbolicLink() || SKIP_DIRS.has(entry.name)) continue;
       const abs = join(dir, entry.name);
       if (entry.isDirectory()) { walk(abs); continue; }
-      if (statSync(abs).size > MAX_READ_BYTES) continue;
+      const stat = lstatSync(abs);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_READ_BYTES) continue;
       const body = readFileSync(abs, "utf8");
       if (body.includes("\0")) continue;
       body.split("\n").forEach((line, i) => { if (hits.length < 100 && line.includes(text)) hits.push(`${relative(root, abs)}:${i + 1}: ${line.trim().slice(0, 200)}`); });
@@ -503,6 +517,7 @@ function eventRunner(root: string, platform: NodeJS.Platform, signal?: AbortSign
 
 export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]; text: string; turns: number; stopReason: string }> {
   const root = realpathSync(o.root);
+  const checkRoot = pinDirectory(root);
   const sbPlatform = o.sandbox?.platform ?? process.platform;
   const sbHas = o.sandbox?.has;
   if (o.eventHooks && (o.plan || o.reviewTurn)) throw new Error(t("Event hooks cannot run in plan or turn review mode."));
@@ -518,6 +533,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   if ((o.eventHooks || (o.hooks?.preWrite.length ?? 0) + (o.hooks?.postWrite.length ?? 0) > 0) && !sandboxArgv(root, "true", sbPlatform, o.shell?.home ?? homedir(), sbHas)) {
     return refuse("Hooks need an OS sandbox (macOS sandbox-exec or Linux bwrap); install bubblewrap or remove the hooks.");
   }
+  let edits: ReturnType<typeof turnJournal> | undefined;
   const journal = o.reviewTurn && turnJournal(root, o.checkpointDir, o.sessionId);
   let rewind: (() => void) | undefined;
   const instructions = projectInstructions(root);
@@ -534,7 +550,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   let lastText = ""; let stopReason = "other"; let turns = 0;
 
   const exec = async (call: ChatToolCall): Promise<string> => {
-    journal?.checkRoot();
+    checkRoot();
     if (rewind) return "error: one edit per reviewed turn. Retry this tool next turn.";
     let args: Record<string, unknown>;
     try { args = JSON.parse(call.argumentsJson || "{}"); } catch { return "error: arguments were not valid JSON"; }
@@ -572,6 +588,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
           emit({ type: "tool", name: call.name, summary: command.slice(0, 120) });
           if (!(o.shell.approve ? await o.shell.approve(command) : false)) return "error: the user declined this command";
           if (o.eventHooks) o.signal?.throwIfAborted();
+          checkRoot();
           const argv = sandboxArgv(root, command, o.shell.platform ?? sbPlatform, home, sbHas);
           if (!argv) return "error: no sandbox available";
           return runSandboxed(argv, root, home, o.shell.timeoutMs ?? 120_000);
@@ -600,10 +617,11 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
           if (o.reviewer) change.review = await reviewChange(o.reviewer, o.task, change, o.signal);
           // Without a human approver a risky verdict is a refusal.
           const ok = o.approve ? await o.approve(change) : mayAutoApply(change);
-          if (!journal || !ok) emit({ type: "change", change, applied: ok });
+          if (!ok) emit({ type: "change", change, applied: false });
           if (!ok) return `error: the user declined this change${change.review?.verdict === "risky" ? ` (reviewer: ${change.review.reason})` : ""}`;
           for (const command of hooks.preWrite) {
             if (o.eventHooks) o.signal?.throwIfAborted();
+            checkRoot();
             const r = await runHookNet(command, root, rel, sbPlatform, { allow: hooks.network ?? [] }, sbHas);
             if (!r.ok) { emit({ type: "tool", name: "hook", summary: `preWrite refused ${rel}` }); return `error: a preWrite hook refused ${rel}: ${r.output || "(no output)"}`; }
           }
@@ -614,13 +632,20 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
             changes.push(change);
             return `ok: ${rel} updated`;
           }
-          checkpoint(o.checkpointDir, o.sessionId, root, rel, before);
+          // Approval and hooks can yield to another job. Recheck the root,
+          // file identity constraints and the exact bytes shown in the diff.
+          checkRoot();
+          insideRoot(root, rel);
           mkdirSync(dirname(abs), { recursive: true });
-          writeFileSync(abs, after);
+          if (currentText(abs) !== before) throw new Error("File changed during approval.");
+          edits ??= turnJournal(root, o.checkpointDir, o.sessionId);
+          edits.apply(change);
+          emit({ type: "change", change, applied: true });
           changes.push(change);
           const post: string[] = [];
           for (const command of hooks.postWrite) {
             if (o.eventHooks) o.signal?.throwIfAborted();
+            checkRoot();
             const r = await runHookNet(command, root, rel, sbPlatform, { allow: hooks.network ?? [] }, sbHas); emit({ type: "tool", name: "hook", summary: `${command.slice(0, 40)} → ${r.ok ? "ok" : "failed"}` }); post.push(`$ ${command}\n${r.ok ? "" : "(failed) "}${r.output}`); }
           return `ok: ${rel} ${before === null ? "created" : "updated"}${post.length ? `\npostWrite hooks:\n${post.join("\n")}` : ""}`;
         }
@@ -643,7 +668,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
       o.signal?.throwIfAborted();
       if (event !== "sessionEnd" && --remaining < 0) throw new Error(t("Event hook limit reached."));
       let ok = false;
-      try { ok = await run(command, event, tool); } catch { /* no raw hook errors */ }
+      try { checkRoot(); ok = await run(command, event, tool); } catch { /* no raw hook errors */ }
       o.signal?.throwIfAborted();
       emit({ type: "tool", name: "hook", summary: ok ? event : t("Hook failed: {0}", event) });
       if (!ok && (event === "preTool" || event === "sessionStart")) return false;
@@ -654,7 +679,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   try {
     for (turns = 1; turns <= (o.maxTurns ?? 25); turns++) {
       if (o.eventHooks) o.signal?.throwIfAborted();
-      journal?.checkRoot();
+      checkRoot();
       let text = ""; const calls: ChatToolCall[] = [];
       for await (const ev of o.call.stream({ system, messages, tools }, o.signal ?? new AbortController().signal)) {
         if (ev.type === "text") { text += ev.text; emit({ type: "text", text: ev.text }); }
@@ -682,7 +707,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
       }
       if (rewind && o.reviewTurn) {
         const decision = await o.reviewTurn();
-        journal?.checkRoot();
+        checkRoot();
         if (decision === "rewind") {
           rewind();
           changes.pop();

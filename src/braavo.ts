@@ -1741,7 +1741,12 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo";
+      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      if ((flags.session !== undefined && !/^[A-Za-z0-9_-]{1,80}$/.test(flag(flags, "session") ?? "")) ||
+          Object.keys(flags).some(k => /^(session|dir)=/.test(k)) ||
+          ["session", "dir"].some(k => flags[k] !== undefined && (!flag(flags, k)?.trim() ||
+            language.argv.filter(a => a === "--" + k).length !== 1)) ||
+          (positionals[0] === "undo" ? positionals.length !== 1 || Object.keys(flags).some(k => k !== "session" && k !== "json") : flags.session !== undefined)) usage(codeUsage);
       if (Object.keys(flags).some(k => k.startsWith("preset=")) ||
           (flags.preset !== undefined && (positionals[0] === "undo" || !flag(flags, "preset") ||
             language.argv.filter(arg => arg === "--preset").length !== 1 ||
@@ -1823,7 +1828,7 @@ async function main(): Promise<void> {
       };
       const controller = new AbortController();
       process.once("SIGINT", () => controller.abort());
-      const sessionId = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const sessionId = (await import("node:crypto")).randomUUID();
       console.error(`${target!.provider}/${target!.model} · ${root}${has(flags, "plan") ? " · plan" : ""}`);
       if (reviewTurns) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
       const result = await runCoder({
@@ -1854,8 +1859,8 @@ async function main(): Promise<void> {
       });
       if (result.stopReason === "sandbox_unavailable") die(result.text);
       process.stdout.write("\n");
-      if (reviewTurns && !result.changes.length) console.error(t("No edits retained in this session."));
-      else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length));
+      if (!has(flags, "plan") && !result.changes.length) console.error(t("No edits retained in this session."));
+      else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length) + " --session " + sessionId);
       return;
     }
 

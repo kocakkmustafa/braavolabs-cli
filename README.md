@@ -421,11 +421,19 @@ braavo code "use a template string in greet()" [--dir .] [--model OLLAMA/qwen3-c
 braavo code "how would you split this module?" --plan    # read-only tools, ends with a plan
 braavo code "…" --yes                                     # apply without asking (non-interactive)
 braavo code "adjust the label" --review-turns             # interactive, one edit per turn
-braavo code undo                                          # restore files from the last retained checkpoint
+braavo code undo --session <id>                           # use the ID printed after a run
 ```
 
+For parallel jobs, prepare separate, non-nested Git worktrees and pass a different
+`--dir` to each agent. Use one writer per worktree and keep shell and hooks off.
+The CLI edits the directories you select. It does not create, reserve or remove
+worktrees. Use the printed session ID for undo. Bare `code undo` uses the global
+last checkpoint across all jobs. New checkpoints refuse undo if the checkout
+identity or final contents changed, including edits by formatters. Legacy logs
+lack those checks. Keep checkpoints outside the project.
+
 - `AGENTS.md` / `CLAUDE.md` in the directory and its parents are given to the model as project instructions.
-- Paths never leave the directory (no `..`, absolute paths, links out, or `.git`). Before each write the previous content is saved under `~/.braavo/checkpoints/`.
+- File tools refuse paths outside the directory, links and `.git`. Edits require UTF-8 text up to 1 MB. Before each write the previous content is saved under `~/.braavo/checkpoints/`.
 - `--allow-web docs.example.com,developer.mozilla.org` gives the agent a `web_fetch` tool for those domains only (redirects re-checked, private addresses refused, text marked untrusted).
 - `--review-model PROVIDER/model` has a second model review every diff first; a "risky" verdict is shown with its reason and always needs your confirmation, even with `--yes` (refused without a terminal).
 - `--event-hooks` enables offline lifecycle checks for this run. In `~/.braavo/hooks.json`, define commands and bind their names to events. For example, `{"eventCommands":{"check":"test -f README.md"},"events":{"sessionStart":["check"]},"projectEvents":{"preTool":["check"]}}`. With the additional `--project-events` flag a project can request that specific grant in `.braavo/hooks.json` using `{"events":{"preTool":["check"]}}`. A project cannot supply the command. The separate `--project-hooks` flag controls existing write hooks.
