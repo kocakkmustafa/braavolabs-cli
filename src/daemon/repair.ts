@@ -8,6 +8,8 @@ import { realpathSync } from "node:fs";
 export interface PullSnapshot {
   pull: string;
   eventId?: string;
+  review: "clear" | "comment" | "unknown";
+  merge: "clean" | "conflict" | "unknown";
   open: boolean;
   head: string;
   checkedHead: string;
@@ -17,6 +19,8 @@ export interface PullSnapshot {
 interface Options extends Pick<CoderOptions, "root" | "checkpointDir" | "sandbox"> {
   pull: string;
   read(): PullSnapshot;
+  /** Local change notifications only, including while waiting for approval. */
+  subscribe(listener: () => void): () => void;
   approve(change: FileChange, signal: AbortSignal): Promise<boolean>;
   signal: AbortSignal;
   maxRounds: number;
@@ -25,7 +29,7 @@ interface Options extends Pick<CoderOptions, "root" | "checkpointDir" | "sandbox
 
 // Internal simulation only. The actual coder, approvals and undo journal run
 // in one designated checkout. No provider, shell, web, GitHub or spend grant.
-export function repairSession({ root, checkpointDir, sandbox, pull, read, approve, signal, maxRounds, maxTurns }: Options) {
+export function repairSession({ root, checkpointDir, sandbox, pull, read, subscribe, approve, signal, maxRounds, maxTurns }: Options) {
   for (const n of [maxRounds, maxTurns]) {
     if (!Number.isSafeInteger(n) || n < 1 || n > 100) throw new Error("Invalid repair limit");
   }
@@ -46,25 +50,55 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, approv
     const store = acquire();
     if (!store) return report("busy");
     busy = true;
+    let unsubscribe: (() => void) | undefined;
+    let retainedEdits = 0;
+    let handoff: "resolve_conflict" | "review_comment" | "refresh_status" | undefined;
+    const stop = () => handoff ? { ...report("handoff"), handoff, retainedEdits } : report("stopped");
+    const inspect = (s: PullSnapshot) => {
+      // Never copy comment text or conflict paths into prompts or reports.
+      if (s.merge === "conflict") handoff = "resolve_conflict";
+      else if (s.review === "comment") handoff = "review_comment";
+      else if (s.review !== "clear" || s.merge !== "clean") handoff = "refresh_status";
+      if (handoff) controller.abort();
+    };
     try {
       if (abort.aborted) return report("stopped");
 
-      const snapshot = read();
+      const counts = store.counts();
+      rounds = counts?.attempts ?? 0;
+      turns = counts?.used ?? 0;
+      let snapshot: PullSnapshot;
+      try { snapshot = read(); }
+      catch { handoff = "refresh_status"; return stop(); }
       const { head, eventId } = snapshot;
       if (eventId !== undefined && (typeof eventId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(eventId))) return report("checks_required");
-      const matches = (s: PullSnapshot) => s.pull === pull && s.eventId === eventId && s.open === true && s.head === head &&
-        s.checkedHead === head && s.checks === "failed";
+      const matches = (s: PullSnapshot) => s.pull === pull && s.open === true && s.head === head;
       if (typeof head !== "string" || !/^[a-f0-9]{1,64}$/.test(head) || !matches(snapshot)) return report("checks_required");
 
-      const check = () => {
-        abort.throwIfAborted();
+      inspect(snapshot);
+      if (abort.aborted) return stop();
+      if (snapshot.checkedHead !== head || snapshot.checks !== "failed") return report("checks_required");
+      const refresh = () => {
+        if (abort.aborted) return;
         try {
           checkRoot();
           store.pin();
-          if (!matches(read())) controller.abort();
+          let latest: PullSnapshot;
+          try { latest = read(); }
+          catch { handoff = "refresh_status"; controller.abort(); return; }
+          if (!matches(latest)) controller.abort();
+          else {
+            inspect(latest);
+            if (latest.eventId !== eventId || latest.checkedHead !== head || latest.checks !== "failed") controller.abort();
+          }
           store.pin();
           checkRoot();
         } catch { controller.abort(); }
+      };
+      try { unsubscribe = subscribe(refresh); }
+      catch { handoff = "refresh_status"; return stop(); }
+      const check = () => {
+        refresh();
         abort.throwIfAborted();
       };
       check();
@@ -107,16 +141,17 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, approv
           }
         },
         checkRepair: check,
+        onEvent: event => { if (event.type === "change" && event.applied) retainedEdits++; },
       });
       check();
       if (result.stopReason === "sandbox_unavailable") return report("sandbox_unavailable");
       return report(turns >= limits.turns ? "turn_limit" : "unverified");
     } catch (error) {
-      if (abort.aborted) return report("stopped");
+      if (abort.aborted) return stop();
       throw error;
     } finally {
-      busy = false;
-      store.close();
+      try { unsubscribe?.(); }
+      finally { busy = false; store.close(); }
     }
   };
 }

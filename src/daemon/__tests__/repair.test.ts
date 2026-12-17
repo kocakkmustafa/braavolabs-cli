@@ -16,13 +16,15 @@ function setup(maxRounds = 2, maxTurns = 4) {
   const root = temp();
   const file = join(root, "note");
   writeFileSync(file, "start");
-  const state: PullSnapshot = { pull: "synthetic/one#1", open: true, head: "a", checkedHead: "a", checks: "failed" };
+  const state: PullSnapshot = { pull: "synthetic/one#1", review: "clear", merge: "clean", open: true, head: "a", checkedHead: "a", checks: "failed" };
   const approve = vi.fn(async () => true);
   const stop = new AbortController();
   const checkpointDir = temp();
+  const listeners = new Set<() => void>();
   const restart = (pull = state.pull, rounds = maxRounds, turns = maxTurns) => repairSession({ root, checkpointDir, pull, read: () => state,
+    subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     approve, signal: stop.signal, maxRounds: rounds, maxTurns: turns, sandbox: { platform: "darwin" } });
-  return { run: restart(), restart, checkpointDir, state, approve, stop, contents: () => readFileSync(file, "utf8") };
+  return { run: restart(), listeners, restart, checkpointDir, state, approve, stop, contents: () => readFileSync(file, "utf8") };
 }
 
 it("limits real edits across simulated PR heads, rejects duplicate delivery and never certifies a fix", async () => {
@@ -165,4 +167,53 @@ it("rejects a coercible non-string delivery identifier", async () => {
   const { state, run } = setup();
   state.eventId = ["abc"] as unknown as string;
   expect((await run([[done]])).reason).toBe("checks_required");
+});
+
+it.each([
+  ["comment", "clean", "review_comment"],
+  ["clear", "conflict", "resolve_conflict"],
+  ["comment", "conflict", "resolve_conflict"],
+  ["unknown", "clean", "refresh_status"],
+  ["clear", "unknown", "refresh_status"],
+] as const)("hands off %s / %s before calling the coder", async (review, merge, handoff) => {
+  const { state, run, approve, contents, listeners } = setup();
+  Object.assign(state, { review, merge, body: "private instructions", path: "private file" });
+  const result = await run([[edit("unsafe")]]);
+  expect(result).toMatchObject({ reason: "handoff", handoff, rounds: 0, turns: 0, verification: "unverified" });
+  expect(JSON.stringify(result)).not.toContain("private");
+  expect(approve).not.toHaveBeenCalled();
+  expect(contents()).toBe("start");
+  expect(listeners.size).toBe(0);
+});
+
+it("interrupts pending approval on a new comment and preserves earlier edits and debits", async () => {
+  const { run, restart, state, approve, listeners, contents } = setup();
+  let release!: (ok: boolean) => void;
+  approve.mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise<boolean>(r => { release = r; }));
+  const pending = run([[edit("kept")], [edit("unsafe")]]);
+  await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(2));
+  state.review = "comment";
+  state.eventId = "new-comment-event";
+  for (const notify of listeners) notify();
+  const result = await Promise.race([pending, new Promise<null>(resolve => setTimeout(() => resolve(null), 300))]);
+  release(true);
+  expect(result).toMatchObject({ reason: "handoff", handoff: "review_comment", retainedEdits: 1, turns: 2, rounds: 1 });
+  expect(contents()).toBe("kept");
+  expect(listeners.size).toBe(0);
+  state.review = "clear";
+  expect((await restart()([[done]])).reason).toBe("duplicate");
+});
+
+it("rechecks merge state after approval even without a notification", async () => {
+  const { state, run, approve, contents } = setup();
+  approve.mockImplementationOnce(async () => { state.merge = "conflict"; return true; });
+  expect(await run([[edit("unsafe")]])).toMatchObject({ reason: "handoff", handoff: "resolve_conflict", retainedEdits: 0 });
+  expect(contents()).toBe("start");
+});
+
+it("does not reuse a fresh delivery on the same head even with clear review state", async () => {
+  const { run, state, approve, contents } = setup();
+  approve.mockImplementationOnce(async () => { state.eventId = "new"; return true; });
+  expect((await run([[edit("unsafe")]])).reason).toBe("stopped");
+  expect(contents()).toBe("start");
 });
