@@ -215,3 +215,12 @@ describe("chat over the daemon API", () => {
     expect(JSON.parse((await call("GET", "/v1/search?q=Hello")).text).results).toEqual([]);
   });
 });
+
+it("masks an active provider key before saving the title, turn or streamed reply", async () => {
+  const { chat } = setup(async () => answer(KEY));
+  const cv = chat.create({ provider: "GROQ", model: "demo" });
+  const events = await turn(chat, cv.id, "private " + KEY);
+  expect(JSON.stringify(chat.get(cv.id))).not.toContain(KEY);
+  expect(chat.get(cv.id).messages.map(m => m.content)).toEqual(["private [redacted]", "[redacted]"]);
+  expect(events.filter(e => e.type === "delta").map(e => e.text).join("")).toBe("[redacted]");
+});

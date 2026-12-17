@@ -1801,13 +1801,14 @@ async function main(): Promise<void> {
         if (s.status !== "ok") die(t("No usable model. Add a key (braavo keys add <provider>) or pull a local model."));
         target = { provider: s.provider, model: s.model };
       }
-      const call = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") }, { keys, maxTokens: 16_000 });
+      const credentials = (await import("./daemon/credential-scope")).credentialScope();
+      const call = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") }, { keys, credentials, maxTokens: 16_000 });
       if (!call.ok) die(call.message);
       // FK-9: optional second model that reviews every diff before it is applied.
       const reviewFlag = flag(flags, "review-model");
       const reviewTarget = reviewFlag ? parseModelFlag(reviewFlag) : undefined;
       if (reviewFlag && !reviewTarget) usage(codeUsage);
-      const reviewer = reviewTarget ? prepareCall(reviewTarget, { keys, maxTokens: 400 }) : undefined;
+      const reviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: 400 }) : undefined;
       if (reviewer && !reviewer.ok) die(reviewer.message);
       const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY));
       const promptOutput = evidence ? process.stderr : process.stdout;
@@ -1859,7 +1860,7 @@ async function main(): Promise<void> {
         return /^y/i.test(answer.trim());
       };
       const sessionId = (await import("node:crypto")).randomUUID();
-      if (!evidence) console.error(`${target!.provider}/${target!.model} · ${root}${has(flags, "plan") ? " · plan" : ""}`);
+      if (!evidence) console.error(`${target!.provider}/${credentials.mask(target!.model)} · ${credentials.mask(root)}${has(flags, "plan") ? " · plan" : ""}`);
       if (reviewTurns) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
       const result = await runCoder({
         onEvidence: evidence ? report => {
@@ -1880,7 +1881,7 @@ async function main(): Promise<void> {
         root, task, call, plan: has(flags, "plan"), maxTurns: Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
         onEvent: evidence ? undefined : ev => {
           if (ev.type === "text") process.stdout.write(ev.text);
-          else if (ev.type === "tool") console.error(color(243, 243, `· ${ev.name} ${ev.summary}`));
+          else if (ev.type === "tool") console.error(color(243, 243, credentials.mask(`· ${ev.name} ${ev.summary}`)));
         },
       }).catch(error => {
         if (!evidence) throw error;

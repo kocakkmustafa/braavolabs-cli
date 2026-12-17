@@ -88,7 +88,7 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
   if (!deps.memory) return { outcome: "skipped-preflight-unsupported", note: "company memory is not enabled" };
   const call = noModel ? null : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, deps);
   const summarize = call?.ok ? async (_owner: AgentRow, text: string) => {
-    const r = await collectStream(call.stream({ system: CONSOLIDATE_SYSTEM, messages: [{ role: "user", content: text.slice(-60_000) }] }, inferenceSignal(deps)));
+    const r = await collectStream(call.stream({ system: CONSOLIDATE_SYSTEM, messages: [{ role: "user", content: call.mask(text).slice(-60_000) }] }, inferenceSignal(deps)));
     store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
     return r.text;
   } : undefined;
@@ -149,15 +149,15 @@ async function runRoutineBody(store: DaemonStore, routineId: string, deps: Runne
   try {
     result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: routine.prompt }] }, signal));
   } catch (error) {
-    return { outcome: "failed", note: redact(error instanceof Error ? error.message : String(error), call.apiKey) };
+    return { outcome: "failed", note: redact(error instanceof Error ? error.message : String(error), call.mask) };
   }
 
-  const conversationId = store.createConversation({ companyId: routine.company_id, agentId: agent.id, title: routine.name });
-  store.addMessage(conversationId, "user", routine.prompt);
+  const conversationId = store.createConversation({ companyId: routine.company_id, agentId: agent.id, title: call.mask(routine.name) });
+  store.addMessage(conversationId, "user", call.mask(routine.prompt));
   store.addMessage(conversationId, "assistant", result.text);
   store.recordCost({ companyId: routine.company_id, agentId: agent.id, runId: conversationId, provider, model: agent.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
   checkBudgets(store, routine.company_id, agent.id, new Date().toISOString(), deps.notify);
-  store.activity({ companyId: routine.company_id, actor: agent.id, verb: "ran-routine", objectType: "routine", objectId: routine.id, summary: routine.name });
+  store.activity({ companyId: routine.company_id, actor: agent.id, verb: "ran-routine", objectType: "routine", objectId: routine.id, summary: call.mask(routine.name) });
 
   const note = [conversationId, `${result.inputTokens}/${result.outputTokens} tokens`, result.stopReason !== "end_turn" ? `stop ${result.stopReason}` : undefined, effortNote(call.effort)]
     .filter(Boolean).join(" · ");
@@ -218,7 +218,7 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
       summary = r.text.trim() || undefined;
       store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
       checkBudgets(store, routine.company_id, agent.id, new Date().toISOString(), deps.notify);
-    } catch (error) { note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.apiKey, 120)}`; }
+    } catch (error) { note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.mask, 120)}`; }
   } else note = `no summary: ${call.message}`;
   // Stop (BRA-231): a cut summary is not a failed summary. Nothing is written or announced, and the seen list stays, so the posts are offered again after a resume.
   if (deps.signal?.aborted) return { outcome: "stopped", note: "stopped by the user" };
@@ -231,7 +231,7 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
     deps.memory?.commit(`${agent.id}: findings/${agent.role}.md`);
   } catch (error) {
     // Not recorded: the seen list stays as it was, so the next run offers these items again.
-    return { outcome: "failed", note: `${counts} · finding not saved: ${redact(error instanceof Error ? error.message : String(error), "", 120)}` };
+    return { outcome: "failed", note: `${counts} · finding not saved: ${redact(error instanceof Error ? error.message : String(error), call.ok ? call.mask : undefined, 120)}` };
   }
   commitSeen();
   store.activity({ companyId: routine.company_id, actor: agent.id, verb: "found-change", objectType: "routine", objectId: routine.id, summary: `${shown.length} new feed items` });
@@ -295,13 +295,13 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
       const signal = inferenceSignal(deps);
       const result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, signal));
       summary = result.text.trim() || undefined;
-      conversationId = store.createConversation({ companyId: routine.company_id, agentId: agent.id, title: routine.name, provider: agent.provider, model: agent.model });
-      store.addMessage(conversationId, "user", prompt);
+      conversationId = store.createConversation({ companyId: routine.company_id, agentId: agent.id, title: call.mask(routine.name), provider: agent.provider, model: agent.model });
+      store.addMessage(conversationId, "user", call.mask(prompt));
       if (summary) store.addMessage(conversationId, "assistant", summary, { stopReason: result.stopReason });
       store.recordCost({ companyId: routine.company_id, agentId: agent.id, runId: conversationId, provider: agent.provider, model: agent.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
       checkBudgets(store, routine.company_id, agent.id, new Date().toISOString(), deps.notify);
     } catch (error) {
-      note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.apiKey, 120)}`;
+      note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.mask, 120)}`;
     }
   } else note = `no summary: ${call.message}`;
   // Stop (BRA-231): nothing is written or announced, and the page snapshots go back to what they were, so the change is still a change after a resume.
