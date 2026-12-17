@@ -1775,7 +1775,15 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      const codeUsage = "usage: braavo code <task> [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      const kind = flag(flags, "review-draft");
+      if (Object.keys(flags).some(k => k.startsWith("review-draft=")) ||
+          (flags["review-draft"] !== undefined && ((kind !== "PLAN" && kind !== "SPEC") ||
+            flags.plan !== true || language.argv.filter(a => a === "--review-draft").length !== 1 ||
+            language.argv.filter(a => a === "--plan").length !== 1 ||
+            ["yes", "shell", "json", "evidence", "project-hooks"].some(k => flags[k] !== undefined)))) usage(codeUsage);
+      const draft = kind === "PLAN" || kind === "SPEC"
+        ? { slot: new (await import("./daemon/review-draft")).DraftSlot(), kind } as const : undefined;
       const evidence = flags.evidence === true;
       if (Object.keys(flags).some(k => k.startsWith("evidence=")) ||
           (flags.evidence !== undefined && (!evidence || positionals[0] === "undo" ||
@@ -1902,9 +1910,9 @@ async function main(): Promise<void> {
         reviewer: reviewer?.ok ? reviewer : undefined,
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
         hooks: loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
-        root, task, call, plan: has(flags, "plan"), maxTurns: Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
+        root, task, call, draft, plan: has(flags, "plan"), maxTurns: Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
         onEvent: evidence ? undefined : ev => {
-          if (ev.type === "text") process.stdout.write(ev.text);
+          if (ev.type === "text") { if (!draft) process.stdout.write(ev.text); }
           else if (ev.type === "tool") console.error(color(243, 243, credentials.mask(`· ${ev.name} ${ev.summary}`)));
         },
       }).catch(error => {
@@ -1914,6 +1922,13 @@ async function main(): Promise<void> {
       });
       if (!result || evidence) return;
       if (result.stopReason === "sandbox_unavailable") die(result.text);
+      if (draft) {
+        const item = draft.slot.current();
+        if (!item) die(t("No complete review draft. Nothing sent."));
+        process.stdout.write(result.text);
+        console.error("\n" + t("Local {0} draft · revision {1} · SHA-256 {2} · not sent or approved.", item.kind, item.revision, item.digest));
+        return;
+      }
       process.stdout.write("\n");
       if (!has(flags, "plan") && !result.changes.length) console.error(t("No edits retained in this session."));
       else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length) + " --session " + sessionId);

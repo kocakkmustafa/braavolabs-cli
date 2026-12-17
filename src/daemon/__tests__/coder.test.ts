@@ -1,3 +1,5 @@
+import { DraftSlot } from "../review-draft";
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -308,4 +310,41 @@ it("refuses to preview or checkpoint a file containing a selected key", async ()
   expect(result.changes).toEqual([]);
   expect(existsSync(join(cp, "trial.jsonl"))).toBe(false);
   expect(readFileSync(join(root, "example.txt"), "utf8")).toBe(secret);
+});
+
+describe("local review drafts", () => {
+  it.each(["PLAN", "SPEC"] as const)("binds only the final read-only %s answer and invalidates on replacement and cancellation", async kind => {
+    const slot = new DraftSlot();
+    const { call, sent } = scripted([
+      [{ type: "text", text: "interim" }, tool("1", "list_files", { path: "." })],
+      [{ type: "text", text: "answer\n" }, { type: "done", stopReason: "end_turn" }],
+    ]);
+    const o = { root: project(), checkpointDir: tmp(), sessionId: "a", plan: true, task: "t", draft: { slot, kind }, call };
+    await runCoder(o);
+    expect(sent[0].system).toContain(kind + " MODE");
+    expect(sent[0].tools.map((x: any) => x.name)).toEqual(["list_files", "read_file", "search"]);
+    const first = slot.current()!;
+    expect(first).toMatchObject({ kind, sessionId: "a", digest: createHash("sha256").update("answer\n").digest("hex") });
+    expect(JSON.stringify(first)).not.toContain("answer");
+    const controller = new AbortController();
+    await runCoder({ ...o, signal: controller.signal, call: scripted([[{ type: "text", text: "answer\n" }, { type: "done", stopReason: "end_turn" }]]).call });
+    expect(slot.current()?.revision).not.toBe(first.revision);
+    expect(slot.current()).toBeDefined();
+    controller.abort();
+    expect(slot.current()).toBeUndefined();
+  });
+
+  it("never revives a superseded draft or publishes partial tool output", async () => {
+    const slot = new DraftSlot();
+    const old = slot.begin("PLAN", "a");
+    const next = slot.begin("SPEC", "b");
+    next("new");
+    old("late");
+    expect(slot.current()?.kind).toBe("SPEC");
+    const o = { root: project(), checkpointDir: tmp(), sessionId: "a", task: "t", draft: { slot, kind: "PLAN" as const },
+      call: scripted([[{ type: "text", text: "partial" }, tool("t", "list_files", {}), { type: "done", stopReason: "end_turn" }], []]).call };
+    await runCoder({ ...o, plan: true });
+    expect(slot.current()).toBeUndefined();
+    await expect(runCoder(o)).rejects.toThrow();
+  });
 });
