@@ -39,7 +39,7 @@ export const COMMAND_HELP = [
 ["code", "braavo code <task> [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--review-turns] [--plan] [--yes] [--allow-web <domains>] [--review-model P/m] [--project-hooks] [--event-hooks [--project-events]] [--shell] | undo", "Edit code with your own model: plan, diff, undo"],
 ["company", "braavo company init <name> [--templates all|id,...] [--watch <urls>|@file] | show | tui | memory | hire | set <agent> [--model PROVIDER/model] [--effort <e>] [--pause|--resume] | watch <name> --urls <urls>|@file | run <routine> | findings | prices | approvals [show <id>] [--risk-labels]", "Run your local company: agents, panel and watch routines"],
 ["chat", "braavo chat [<message>] [--model PROVIDER/model] [--effort low|medium|high] [--continue <id>|last] [--speak] | list | show <id> | search <text> | export <id> [--format md|json] [--out <file>]", "Chat through the local daemon"],
-["daemon", "braavo daemon run [--relay] | start [--relay] | stop | status | install [--relay] [--dry-run] | uninstall [--json]", "Run the local daemon: agents, schedules and the local API"],
+["daemon", "braavo daemon run [--relay] [--migration-report] | start [--relay] | stop | status | install [--relay] [--dry-run] | uninstall [--json]", "Run the local daemon: agents, schedules and the local API"],
 ["approve", "braavo approve <approvalId> [--deny] [--reason <text>] --yes [--json]", "Approve or reject a pending action"],
 ["pause", "braavo pause <runId> --yes [--json]", "Pause a run"],
 ["stop", "braavo stop <runId> --yes [--json]", "Stop a run"],

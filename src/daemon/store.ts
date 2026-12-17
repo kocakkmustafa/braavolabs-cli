@@ -10,7 +10,7 @@ import { usdFor, type PriceOverrides } from "./pricing";
  * Schema changes are append-only numbered migrations.
  */
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: readonly string[] = Object.freeze([
   `CREATE TABLE company (
      id TEXT PRIMARY KEY, name TEXT NOT NULL, mission TEXT NOT NULL DEFAULT '',
      status TEXT NOT NULL DEFAULT 'ACTIVE', monthly_budget_usd REAL,
@@ -141,7 +141,7 @@ const MIGRATIONS: string[] = [
   // 16: a digest of the note text the recorded origin vouches for (BRA-293). Additive; NULL (every row from before this) means
   // "cannot vouch for the current text", so a trusted origin without a digest is not trusted.
   `ALTER TABLE memory_origin ADD COLUMN content_sha TEXT;`,
-];
+]);
 
 export interface TaskRow {
   id: string; company_id: string; title: string; body: string; assignee_agent_id: string | null; created_by: string; status: string;
@@ -193,28 +193,69 @@ export interface ConversationRow {
 export interface ConversationSummary extends ConversationRow { message_count: number; last_message: string | null }
 export interface MessageRow { id: string; conversation_id: string; role: string; content: string; at: string; stop_reason: string | null }
 
+const historySql = "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)";
+const expected = new Map<number, string>();
+
+function structure(db: DatabaseSync) {
+  const objects = db.prepare("SELECT type, name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name").all();
+  return JSON.stringify(objects);
+}
+
+// Compare against this binary's own DDL, including the approval, Stop and
+// search tables. Build each reference once, without opening another user file.
+function reference(version: number) {
+  if (!expected.has(version)) {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(historySql);
+      for (const sql of MIGRATIONS.slice(0, version)) db.exec(sql);
+      expected.set(version, structure(db));
+    } finally { db.close(); }
+  }
+  return expected.get(version);
+}
+
 export class DaemonStore {
   /** User price overrides (~/.braavo/prices.json); built-in prices cover Anthropic and local runtimes. */
   priceOverrides: PriceOverrides = {};
   readonly db: DatabaseSync;
+  readonly migrationReport: { from: number; to: number; applied: number[] };
   constructor(path: string, private readonly now: () => string = () => new Date().toISOString()) {
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-    // Conversations and company data are private to this OS user (WAL side files too).
-    if (path !== ":memory:") for (const file of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(file)) chmodSync(file, 0o600);
-    this.migrate();
+    try {
+      this.db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+      if (path !== ":memory:") chmodSync(path, 0o600);
+      this.migrationReport = this.migrate();
+      this.db.exec("PRAGMA journal_mode = WAL");
+      if (path !== ":memory:") for (const file of [`${path}-wal`, `${path}-shm`]) if (existsSync(file)) chmodSync(file, 0o600);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
-  private migrate(): void {
-    this.db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
-    const row = this.db.prepare("SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations").get() as { v: number };
-    for (let i = row.v; i < MIGRATIONS.length; i++) {
-      this.db.exec("BEGIN");
-      try {
-        this.db.exec(MIGRATIONS[i]);
-        this.db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)").run(i + 1, this.now());
-        this.db.exec("COMMIT");
-      } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  private migrate() {
+    const db = this.db;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()) db.exec(historySql);
+      const history = db.prepare("SELECT type, sql FROM sqlite_schema WHERE name = 'schema_migrations'").get();
+      if (history?.type !== "table" || history.sql !== historySql) throw new Error("invalid migration history");
+      const rows = db.prepare("SELECT version FROM schema_migrations ORDER BY version LIMIT ?").all(MIGRATIONS.length + 1);
+      const from = rows.length;
+      if (from > MIGRATIONS.length || rows.some((row, i) => row.version !== i + 1) ||
+          structure(db) !== reference(from)) throw new Error("incompatible");
+      const applied: number[] = [];
+      for (let i = from; i < MIGRATIONS.length; i++) {
+        db.exec(MIGRATIONS[i]);
+        db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)").run(i + 1, this.now());
+        applied.push(i + 1);
+      }
+      db.exec("COMMIT");
+      return { from, to: MIGRATIONS.length, applied };
+    } catch {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw new Error("Local schema incompatible or migration failed. Preserve the database and use a compatible CLI.");
     }
   }
 
