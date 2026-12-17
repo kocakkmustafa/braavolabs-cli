@@ -121,3 +121,14 @@ it.each(["root", "checkpointDir"] as const)("pins the %s directory across approv
   expect(existsSync(file)).toBe(false);
   expect(existsSync(join(checkpointDir, "last"))).toBe(false);
 });
+
+it("rejects a replaced root after keep before requesting the next model response", async () => {
+  const { options, history } = setup(["new"]);
+  options.reviewTurn = async () => {
+    renameSync(options.root, options.root + "-old");
+    mkdirSync(options.root);
+    return "keep";
+  };
+  await expect(runCoder(options)).rejects.toThrow(/changed/);
+  expect(history).toHaveLength(1);
+});

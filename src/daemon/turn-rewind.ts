@@ -85,7 +85,7 @@ export function turnJournal(root: string, dir: string, id: string) {
         createHash("sha256").update(readFileSync(file)).digest("hex") !== digest.copy().digest("hex")) throw conflict();
   };
   checkLog();
-  return (change: FileChange) => {
+  const apply = (change: FileChange) => {
     const { path, before, after } = change;
     checkLog();
     if (isAbsolute(path) || path.split(sep).some(p => !p || p === ".." || p === "." || p.toLowerCase() === ".git")) throw conflict();
@@ -130,4 +130,5 @@ export function turnJournal(root: string, dir: string, id: string) {
       pop();
     };
   };
+  return { apply, checkRoot };
 }

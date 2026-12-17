@@ -496,6 +496,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   let lastText = ""; let stopReason = "other"; let turns = 0;
 
   const exec = async (call: ChatToolCall): Promise<string> => {
+    journal?.checkRoot();
     if (rewind) return "error: one edit per reviewed turn. Retry this tool next turn.";
     let args: Record<string, unknown>;
     try { args = JSON.parse(call.argumentsJson || "{}"); } catch { return "error: arguments were not valid JSON"; }
@@ -567,7 +568,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
             if (!r.ok) { emit({ type: "tool", name: "hook", summary: `preWrite refused ${rel}` }); return `error: a preWrite hook refused ${rel}: ${r.output || "(no output)"}`; }
           }
           if (journal) {
-            rewind = journal(change);
+            rewind = journal.apply(change);
             emit({ type: "change", change, applied: true });
             changes.push(change);
             return `ok: ${rel} updated`;
@@ -590,6 +591,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   };
 
   for (turns = 1; turns <= (o.maxTurns ?? 25); turns++) {
+    journal?.checkRoot();
     let text = ""; const calls: ChatToolCall[] = [];
     for await (const ev of o.call.stream({ system, messages, tools }, o.signal ?? new AbortController().signal)) {
       if (ev.type === "text") { text += ev.text; emit({ type: "text", text: ev.text }); }
@@ -603,7 +605,9 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
     messages.push({ role: "assistant", content: text, toolCalls: calls });
     for (const c of calls) messages.push({ role: "tool", toolCallId: c.id, content: await exec(c) });
     if (rewind && o.reviewTurn) {
-      if (await o.reviewTurn() === "rewind") {
+      const decision = await o.reviewTurn();
+      journal?.checkRoot();
+      if (decision === "rewind") {
         rewind();
         changes.pop();
         messages.length = boundary;
