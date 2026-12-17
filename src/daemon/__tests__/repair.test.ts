@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { repairSession, type PullSnapshot } from "../repair";
@@ -19,9 +19,10 @@ function setup(maxRounds = 2, maxTurns = 4) {
   const state: PullSnapshot = { pull: "synthetic/one#1", open: true, head: "a", checkedHead: "a", checks: "failed" };
   const approve = vi.fn(async () => true);
   const stop = new AbortController();
-  const run = repairSession({ root, checkpointDir: temp(), pull: state.pull, read: () => state,
-    approve, signal: stop.signal, maxRounds, maxTurns, sandbox: { platform: "darwin" } });
-  return { run, state, approve, stop, contents: () => readFileSync(file, "utf8") };
+  const checkpointDir = temp();
+  const restart = (pull = state.pull, rounds = maxRounds, turns = maxTurns) => repairSession({ root, checkpointDir, pull, read: () => state,
+    approve, signal: stop.signal, maxRounds: rounds, maxTurns: turns, sandbox: { platform: "darwin" } });
+  return { run: restart(), restart, checkpointDir, state, approve, stop, contents: () => readFileSync(file, "utf8") };
 }
 
 it("limits real edits across simulated PR heads, rejects duplicate delivery and never certifies a fix", async () => {
@@ -90,4 +91,78 @@ it.each(["error", "deny"])("stops all subsequent tools on approval %s", async mo
   expect((await run([[edit("one"), edit("two")], [done]])).reason).toBe("stopped");
   expect(approve).toHaveBeenCalledTimes(1);
   expect(contents()).toBe("start");
+});
+
+it("reopens durable counters, folds repository case and never widens the original limits", async () => {
+  const { run, restart, state, contents } = setup(2, 3);
+  await run([[edit("one")], [done]]);
+  state.pull = "Synthetic/ONE#1";
+  expect(await restart()([[edit("replay")]])).toMatchObject({ reason: "duplicate", rounds: 1, turns: 2 });
+  state.head = state.checkedHead = "b";
+  expect(await restart(state.pull, 99, 99)([[edit("two")], [edit("extra")]])).toMatchObject({ turns: 3, reason: "turn_limit" });
+  state.head = state.checkedHead = "c";
+  expect((await restart()([[edit("three")]])).reason).toBe("repair_limit");
+  expect(contents()).toBe("two");
+});
+
+it("isolates repo and pull number, refuses ambiguous identities", async () => {
+  const { restart, state } = setup(1, 2);
+  for (const pull of ["org/one#1", "org/one#2", "org/two#1", "other/one#1"]) {
+    state.pull = pull;
+    expect(await restart()([[done]])).toMatchObject({ rounds: 1, turns: 1 });
+  }
+  for (const bad of ["org/one#01", "org/one#0", "../one#1", "org/one#1 ", "org/one#1/2"]) expect(() => restart(bad)).toThrow();
+});
+
+it("rejects delivery replay even if the event claims a different head", async () => {
+  const { restart, state } = setup();
+  state.eventId = "e1";
+  await restart()([[done]]);
+  state.head = state.checkedHead = "b";
+  expect((await restart()([[done]])).reason).toBe("duplicate");
+  state.eventId = "e2";
+  expect(await restart()([[done]])).toMatchObject({ turns: 2, rounds: 2 });
+});
+
+it("excludes a second session while approval is pending and preserves the debit on cancellation", async () => {
+  const { run, restart, approve, state, contents } = setup();
+  let release!: (ok: boolean) => void;
+  approve.mockImplementationOnce(() => new Promise<boolean>(r => { release = r; }));
+  const first = run([[edit("stale")]]);
+  await vi.waitFor(() => expect(approve).toHaveBeenCalled());
+  state.head = state.checkedHead = "b";
+  const second = restart();
+  const blocked = await second([[edit("competing")]]);
+  release(true);
+  expect((await first).reason).toBe("stopped");
+  expect(blocked.reason).toBe("busy");
+  expect(contents()).toBe("start");
+  expect(await second([[done]])).toMatchObject({ turns: 2, rounds: 2 });
+});
+
+it("persists a reduced limit below usage without refunding earlier calls", async () => {
+  const { run, restart, state } = setup();
+  await run([[edit("first")], [done]]);
+  state.head = state.checkedHead = "b";
+  expect((await restart(state.pull, 2, 1)([[done]])).reason).toBe("turn_limit");
+  expect((await restart()([[done]])).reason).toBe("turn_limit");
+});
+
+it.each(["repair-lock.sqlite", "repair-v1.sqlite"])("refuses replaced %s during approval and after restart", async name => {
+  const { run, checkpointDir, approve, restart, contents } = setup();
+  approve.mockImplementationOnce(async () => {
+    const path = join(checkpointDir, name);
+    renameSync(path, path + ".old");
+    writeFileSync(path, "");
+    return true;
+  });
+  expect((await run([[edit("unsafe")]])).reason).toBe("stopped");
+  await expect(restart()([[edit("retry")]])).rejects.toThrow();
+  expect(contents()).toBe("start");
+});
+
+it("rejects a coercible non-string delivery identifier", async () => {
+  const { state, run } = setup();
+  state.eventId = ["abc"] as unknown as string;
+  expect((await run([[done]])).reason).toBe("checks_required");
 });

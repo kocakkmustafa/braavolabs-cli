@@ -1,3 +1,4 @@
+import { repairStore } from "./repair-state";
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "../core/providers";
 import { runCoder, type CoderOptions, type FileChange } from "./coder";
@@ -6,6 +7,7 @@ import { realpathSync } from "node:fs";
 
 export interface PullSnapshot {
   pull: string;
+  eventId?: string;
   open: boolean;
   head: string;
   checkedHead: string;
@@ -30,42 +32,56 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, approv
   if (!pull.trim() || !signal || typeof approve !== "function") throw new Error("Invalid repair scope");
   root = realpathSync(root);
   const checkRoot = pinDirectory(root);
-  const attempted = new Set<string>();
+  const acquire = repairStore(checkpointDir, root, pull);
+  checkpointDir = realpathSync(checkpointDir);
+  let rounds = 0;
   let turns = 0;
   let busy = false;
-  const report = (reason: string) => ({ reason, rounds: attempted.size, turns, verification: "unverified" as const });
+  const report = (reason: string) => ({ reason, rounds, turns, verification: "unverified" as const });
 
   return async (script: readonly (readonly StreamEvent[])[]) => {
     if (busy) return report("busy");
-    busy = true;
     const controller = new AbortController();
     const abort = AbortSignal.any([signal, controller.signal]);
+    const store = acquire();
+    if (!store) return report("busy");
+    busy = true;
     try {
       if (abort.aborted) return report("stopped");
-      if (attempted.size >= maxRounds) return report("repair_limit");
-      if (turns >= maxTurns) return report("turn_limit");
+
       const snapshot = read();
-      const { head } = snapshot;
-      const matches = (s: PullSnapshot) => s.pull === pull && s.open === true && s.head === head &&
+      const { head, eventId } = snapshot;
+      if (eventId !== undefined && (typeof eventId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(eventId))) return report("checks_required");
+      const matches = (s: PullSnapshot) => s.pull === pull && s.eventId === eventId && s.open === true && s.head === head &&
         s.checkedHead === head && s.checks === "failed";
-      if (typeof head !== "string" || !head.trim() || !matches(snapshot)) return report("checks_required");
-      if (attempted.has(head)) return report("duplicate");
+      if (typeof head !== "string" || !/^[a-f0-9]{1,64}$/.test(head) || !matches(snapshot)) return report("checks_required");
+
       const check = () => {
         abort.throwIfAborted();
         try {
           checkRoot();
+          store.pin();
           if (!matches(read())) controller.abort();
+          store.pin();
+          checkRoot();
         } catch { controller.abort(); }
         abort.throwIfAborted();
       };
       check();
-      attempted.add(head);
+      const limits = store.load(maxRounds, maxTurns);
+      rounds = limits.attempts;
+      turns = limits.used;
+      if (rounds >= limits.rounds) return report("repair_limit");
+      if (turns >= limits.turns) return report("turn_limit");
+      if (!store.claim(head, eventId)) return report("duplicate");
+      rounds++;
       let index = 0;
       const result = await runCoder({
         root, checkpointDir, sandbox, sessionId: randomUUID(), signal: abort,
-        task: "Propose a local repair for the failed checks.", maxTurns: maxTurns - turns,
+        task: "Propose a local repair for the failed checks.", maxTurns: limits.turns - turns,
         call: { ok: true, async *stream() {
           check();
+          store.debit();
           turns++;
           const events = script[index++];
           if (!events) { controller.abort(); return; }
@@ -94,12 +110,13 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, approv
       });
       check();
       if (result.stopReason === "sandbox_unavailable") return report("sandbox_unavailable");
-      return report(turns >= maxTurns ? "turn_limit" : "unverified");
+      return report(turns >= limits.turns ? "turn_limit" : "unverified");
     } catch (error) {
       if (abort.aborted) return report("stopped");
       throw error;
     } finally {
       busy = false;
+      store.close();
     }
   };
 }
