@@ -470,6 +470,15 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  const riskView = flags["risk-labels"] === true;
+  if (Object.keys(flags).some(k => k === "risk-labels" || k.startsWith("risk-labels="))) {
+    if (!riskView || cmd !== "company" || positionals[0] !== "approvals" ||
+        language.argv.filter(a => a === "--risk-labels").length !== 1 ||
+        Object.keys(flags).some(k => !["company", "json", "risk-labels"].includes(k)) ||
+        (flags.company !== undefined && !flag(flags, "company"))) {
+      usage("usage: braavo company approvals [show <id>] --risk-labels [--company <id>] [--json]");
+    }
+  }
   if (cmd === "setup" && Object.keys(flags).some(k => k === "import-settings" || k.startsWith("import-settings="))) {
     const source = flag(flags, "import-settings");
     const dir = flag(flags, "dir");
@@ -1855,7 +1864,11 @@ async function main(): Promise<void> {
       const pickCompany = async (): Promise<string> => {
         const explicit = flag(flags, "company");
         if (explicit) return explicit;
-        const { companies } = await call<{ companies: Array<{ id: string }> }>("GET", "/companies");
+        const response = riskView
+          ? await client.json<{ companies: Array<{ id: string }> }>("GET", "/companies").catch(() => die(t("Risk unknown")))
+          : await call<{ companies: Array<{ id: string }> }>("GET", "/companies");
+        if (riskView && (!Array.isArray(response?.companies) || response.companies.some(c => typeof c?.id !== "string"))) die(t("Risk unknown"));
+        const { companies } = response;
         if (!companies.length) die(t("No company yet. Create one: braavo company init <name>"));
         if (companies.length > 1) die(t("Several companies; pass --company <id>."));
         return companies[0].id;
@@ -2029,6 +2042,36 @@ async function main(): Promise<void> {
         if (action === "on" || action === "off") { await call("PATCH", `/triggers/${tr.id}`, { enabled: action === "on" }); emit(flags, { id: tr.id, enabled: action === "on" }, () => `${tr.name}: ${action}`); return; }
         if (action === "rm") { await call("DELETE", `/triggers/${tr.id}`); emit(flags, { id: tr.id, removed: true }, () => `${tr.name}: ✗`); return; }
         usage(companyUsage);
+      }
+      if (sub === "approvals" && riskView) {
+        const { riskCard, riskLabels } = await import("./forge/command-risk");
+        if (!/^co_[0-9a-f-]{1,80}$/.test(companyId)) die(t("Risk unknown"));
+        const path = `/companies/${encodeURIComponent(companyId)}/approvals`;
+        const read = async (ref: string) => {
+          if (typeof ref !== "string" || !/^ap_[0-9a-f-]{1,80}$/.test(ref)) return riskCard("", undefined);
+          try {
+            const detail = await client.json<{ id: string; command: unknown }>("GET", path + "/" + ref);
+            // The daemon resolves unique short references. A list row must match exactly.
+            const resolved = positionals.length === 3 && /^ap_[0-9a-f]{8}[0-9a-f-]*$/.test(ref) &&
+              typeof detail.id === "string" && detail.id.startsWith(ref) ? detail.id : ref;
+            return riskCard(resolved, detail);
+          } catch { return riskCard(ref, undefined); }
+        };
+        const cards: ReturnType<typeof riskCard>[] = [];
+        if (positionals.length === 1) {
+          const result = await client.json<{ approvals: Array<{ id: string; tool: string }> }>("GET", path + "?status=pending")
+            .catch(() => die(t("Risk unknown")));
+          if (!Array.isArray(result?.approvals) || result.approvals.length > 100) die(t("Risk unknown"));
+          for (const row of result.approvals) cards.push(row?.tool === "execute" ? await read(row.id) : riskCard(row?.id, undefined));
+        } else {
+          if (positionals.length !== 3 || positionals[1] !== "show" || !/^ap_[0-9a-f-]{1,80}$/.test(positionals[2])) usage(companyUsage);
+          cards.push(await read(positionals[2]));
+        }
+        emit(flags, cards, () => cards.length ? [
+          t("Review only. Check the exact command before deciding."),
+          ...cards.map(card => `${card.id ?? "?"}  ${riskLabels(card.risks)}`),
+        ].join("\n") : t("No approvals waiting."));
+        return;
       }
       if (sub === "approvals") {
         const { inspectHint, preview, renderInspection } = await import("./forge/approval-inspect");
