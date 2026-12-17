@@ -655,6 +655,21 @@ braavo mcp call fs read_file --json '{"path":"…"}' --timeout 30000
 - **stderr** from the server is streamed through verbatim in steel for debugging, and is **never** parsed as JSON-RPC — only stdout carries protocol messages.
 - A tool result with `isError: true` is printed through the molten error line and braavo exits non-zero.
 
+#### Import an agent preset
+
+Run `braavo setup --import-settings claude --dir ./settings-folder --yes` to save a local model preset in one step. Supply the folder containing the source file. The command works offline and leaves the source and current defaults unchanged. Use `--json` for the preset ID and saved fields.
+
+| Tool | File | Read from the file |
+| --- | --- | --- |
+| `claude` | `settings.json` | exact Anthropic model ID and optional `effortLevel` |
+| `codex` | `config.toml` | top-level `model` and optional `model_reasoning_effort` before any tables, simple scalar assignments only |
+| `cursor` | `cli-config.json` | `selectedModel.modelId` and optional `reasoning_effort` parameter |
+| `opencode` | `opencode.json` | exact `provider/model` identifier |
+
+Only recognized model IDs and optional low, medium or high effort can be saved. For example, `claude-sonnet-5-5` and `gpt-5.4` are recognized. JSON must be plain JSON. Model aliases, credentials, custom endpoints, hooks, prompts and permissions are never copied. Source files are limited to 256 KiB.
+
+Check the printed provider and model. To use that provider with your own Braavolabs key, explicitly run `braavo code "your task" --preset <id>`. Existing provider support and costs apply. A requested effort takes effect only on profiled models. Invalid presets fail without selecting another model.
+
 #### Inspect local project formats
 
 From the project root, run `braavo skills inspect --project-formats` (optionally with `--json`). This reads root `AGENTS.md` and `CLAUDE.md` and checks `SKILL.md` one directory below each of `.agents/skills`, `.claude/skills`, `.codex/skills` and `.braavo/skills`. It reports character counts and skill names. It leaves agent prompts, registrations and settings unchanged. No scripts, hooks or network requests are run.

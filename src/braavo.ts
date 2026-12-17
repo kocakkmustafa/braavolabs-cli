@@ -470,6 +470,27 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  if (cmd === "setup" && Object.keys(flags).some(k => k === "import-settings" || k.startsWith("import-settings="))) {
+    const source = flag(flags, "import-settings");
+    const dir = flag(flags, "dir");
+    const options = language.argv.filter(a => a.startsWith("--"));
+    if (!source || !dir || new Set(options).size !== options.length || positionals.length || Object.keys(flags).some(k => !["import-settings", "dir", "yes", "json", "approval"].includes(k))) {
+      usage("usage: braavo setup --import-settings claude|codex|cursor|opencode --dir <settings-folder> --yes [--json]");
+    }
+    const { importSettings, savePreset } = await import("./daemon/settings-import");
+    const preset = importSettings(dir, source);
+    if (!preset) die(t("No supported settings found. Check the source folder, model and effort."));
+    requireConfirmation(flags, t("save a local preset for {0}", preset.model));
+    let id: string;
+    try { id = savePreset(CONFIG_DIR, preset); }
+    catch { die(t("Could not save the local preset. Existing settings were preserved.")); }
+    emit(flags, { id, ...preset }, () => [
+      t("Saved local preset for {0}. No credentials imported.", preset.model),
+      ...(preset.effort ? [t("Requested effort: {0}. Unsupported models use their default.", preset.effort)] : []),
+      `braavo code <task> --preset ${id}`,
+    ].join("\n"));
+    return;
+  }
   const cfg = loadConfig();
   const requestedApi = flag(flags, "api");
   const allowCustomHost = flags["allow-custom-host"] === true;
@@ -1689,20 +1710,27 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
+      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--shell] [--max-turns <n>] | undo";
+      if (Object.keys(flags).some(k => k.startsWith("preset=")) ||
+          (flags.preset !== undefined && (positionals[0] === "undo" || !flag(flags, "preset") ||
+            language.argv.filter(arg => arg === "--preset").length !== 1 ||
+            Object.keys(flags).some(k => /^(model|effort)(=|$)/.test(k))))) usage(codeUsage);
       if (positionals[0] === "undo") {
         const restored = undoSession(checkpointDir, flag(flags, "session"));
         emit(flags, { restored }, () => (restored.length ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", ")) : t("Nothing to undo.")));
         return;
       }
-      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model] [--effort low|medium|high] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--shell] [--max-turns <n>] | undo";
       const task = positionals.join(" ").trim();
       if (!task) usage(codeUsage);
       const { parseModelFlag } = await import("./forge/daemon-client");
       const { detectUserModels } = await import("./daemon/chat");
       const { suggestModel } = await import("./core/templates");
       const { prepareCall } = await import("./daemon/provider");
+      const preset = flags.preset === undefined ? undefined :
+        (await import("./daemon/settings-import")).loadPreset(CONFIG_DIR, flag(flags, "preset")!);
+      if (flags.preset !== undefined && !preset) die(t("Unknown or invalid local preset."));
       const keys = makeKeyStore();
-      const modelFlag = flag(flags, "model");
+      const modelFlag = preset?.model ?? flag(flags, "model");
       let target = modelFlag ? parseModelFlag(modelFlag) : undefined;
       if (modelFlag && !target) usage(codeUsage);
       if (!target) {
@@ -1710,7 +1738,7 @@ async function main(): Promise<void> {
         if (s.status !== "ok") die(t("No usable model. Add a key (braavo keys add <provider>) or pull a local model."));
         target = { provider: s.provider, model: s.model };
       }
-      const call = prepareCall({ ...target!, effort: flag(flags, "effort") }, { keys, maxTokens: 16_000 });
+      const call = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") }, { keys, maxTokens: 16_000 });
       if (!call.ok) die(call.message);
       // FK-9: optional second model that reviews every diff before it is applied.
       const reviewFlag = flag(flags, "review-model");

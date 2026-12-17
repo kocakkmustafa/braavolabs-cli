@@ -81,6 +81,47 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
 }
 
 describe("compiled CLI lifecycle", () => {
+  const importArgs = ["setup", "--import-settings", "claude", "--dir", ".", "--json"];
+  const seedSettings = (home: string) => writeFileSync(join(home, "settings.json"),
+    JSON.stringify({ model: "claude-sonnet-5-5", effortLevel: "low", env: { TOKEN: "private" }, hooks: ["private"] }));
+  it("imports only normalized preferences offline, then selects the saved model without provider fallback", () => {
+    let folder = "";
+    const result = run([...importArgs, "--yes"], [], false, home => { folder = home; seedSettings(home); });
+    expect(result.status, result.stderr).toBe(0);
+    const data = JSON.parse(result.stdout);
+    expect(data).toEqual({ id: expect.stringMatching(/^[a-f0-9]{32}$/), model: "ANTHROPIC/claude-sonnet-5-5", effort: "low" });
+    expect(result.calls).toEqual([]);
+    expect(result.stderr).not.toContain("private");
+    const file = data.id + ".json";
+    const code = run(["code", "synthetic", "--preset", data.id], [], false, home => {
+      mkdirSync(join(home, ".braavo", "presets"), { recursive: true });
+      copyFileSync(join(folder, ".braavo", "presets", file), join(home, ".braavo", "presets", file));
+    });
+    expect(code.stderr).toContain("no anthropic key");
+    expect(code.calls).toEqual([]);
+  });
+
+  it.each([[], ["--yes", "true"], ["--approval", "private"]])("refuses unconfirmed settings import %j", (...extra) => {
+    let folder = "";
+    const result = run([...importArgs, ...extra], [], false, home => { folder = home; seedSettings(home); });
+    expect(result.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(existsSync(join(folder, ".braavo", "presets"))).toBe(false);
+    expect(result.calls).toEqual([]);
+  });
+
+  it.each([["undo"], ["task", "--model=OLLAMA/local"], ["task", "--effort=high"], ["task", "--preset", "other"]])(
+    "rejects ambiguous preset use before dispatch %j", (...args) => {
+      const result = run(["code", ...args, "--preset", "a".repeat(32)], [], false);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    });
+
+  it("does not fall back to automatic discovery on an absent preset", () => {
+    const result = run(["code", "synthetic", "--preset", "a".repeat(32)], [], false);
+    expect(result.stderr).toContain("Unknown or invalid local preset");
+    expect(result.calls).toEqual([]);
+  });
+
   it("inspects project metadata offline only with explicit opt-in", () => {
     const seed = (home: string) => {
       writeFileSync(join(home, "AGENTS.md"), "private");
