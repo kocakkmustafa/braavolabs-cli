@@ -82,6 +82,10 @@ export function repairStore(folder: string, root: string, pull: string) {
       pin();
       return {
         close, pin,
+        counts() {
+          return state.prepare(`SELECT used, (SELECT count(*) FROM attempts WHERE scope=?) AS attempts
+            FROM limits WHERE scope=?`).get(scope, scope) as { used: number; attempts: number } | undefined;
+        },
         load(rounds: number, turns: number) {
           state.prepare(`INSERT INTO limits(scope, rounds, turns) VALUES (?, ?, ?)
             ON CONFLICT(scope) DO UPDATE SET rounds=min(rounds,excluded.rounds), turns=min(turns,excluded.turns)`)
