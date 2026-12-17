@@ -491,6 +491,29 @@ async function main(): Promise<void> {
       usage("usage: braavo company approvals [show <id>] --risk-labels [--company <id>] [--json]");
     }
   }
+  if (cmd === "runs" && Object.keys(flags).some(k => k === "execution-host" || k.startsWith("execution-host="))) {
+    const id = flag(flags, "execution-host");
+    if (!id || !/^[A-Za-z0-9_-]{1,160}$/.test(id) || positionals.length ||
+        Object.keys(flags).some(k => k !== "execution-host" && k !== "json") ||
+        language.argv.filter(a => a === "--execution-host").length !== 1 ||
+        (flags.json !== undefined && (flags.json !== true || language.argv.filter(a => a === "--json").length !== 1))) {
+      usage("usage: braavo runs --execution-host <runId> [--json]");
+    }
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const result = await apiFetch(`/runs/${encodeURIComponent(id)}`, {
+      cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }),
+    });
+    if (result.status !== 200) throw new ApiError(result.status, t("Could not read the current run location."));
+    // G21: only an explicit, current API claim is evidence. A missing
+    // capability or a completed run cannot identify a computer.
+    const run = result.body;
+    const server = run?.status === "RUNNING" && run.executionHost === "server" &&
+      (run.id === undefined || run.id === id);
+    emit(flags, { executionHost: server ? "server" : "unknown" },
+      () => server ? t("Running on the server.") : t("Run location unknown."));
+    return;
+  }
   if (cmd === "skills" && positionals[0] === "catalog") {
     const source = flag(flags, "import-from");
     const dir = flag(flags, "dir");

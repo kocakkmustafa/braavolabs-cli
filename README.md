@@ -921,6 +921,12 @@ retrieval            $1.27
 
 ### braavo runs
 
+Use `braavo runs --execution-host <runId> [--json]` for a fresh location
+lookup. Only an explicit server claim for a running job returns `server`.
+Missing, unrecognized or unavailable evidence returns `unknown`. A denied
+request exits with an error. This lookup never starts a job or identifies
+a device. It cannot determine whether a computer should stay awake.
+
 ```
 COMPLETED     run_abc123def456  pipeline_web_scraper
 PENDING       run_xyz789uv      pipeline_email_summarize
