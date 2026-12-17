@@ -28,9 +28,9 @@ const hang = (state: { aborted: boolean }) => vi.fn(async (_url: unknown, init?:
 
 function setup() {
   const store = new DaemonStore(":memory:"); closers.push(() => store.close());
-  const co = store.createCompany({ name: "Acme" });
-  const gm = store.createAgent({ companyId: co.id, name: "GM", role: "ceo", provider: "GROQ", model: "openai/gpt-oss-20b" });
-  const writer = store.createAgent({ companyId: co.id, name: "Writer", role: "content-social", provider: "GROQ", model: "x", reportsToAgentId: gm.id });
+  const co = store.createCompany({ name: "Acme", monthlyBudgetUsd: 10 });
+  const gm = store.createAgent({ companyId: co.id, name: "GM", role: "ceo", provider: "OLLAMA", budgetUsdMonthly: 5, model: "openai/gpt-oss-20b" });
+  const writer = store.createAgent({ companyId: co.id, name: "Writer", role: "content-social", provider: "OLLAMA", budgetUsdMonthly: 5, model: "x", reportsToAgentId: gm.id });
   const goal = store.createGoal({ id: newGoalId(), companyId: co.id, managerAgentId: gm.id, title: "Launch the product page", body: "By Monday." });
   const runs = new RunRegistry(() => store.stoppedAt() !== null);
   return { store, co, gm, writer, goal, runs };
@@ -61,7 +61,7 @@ describe("goals", () => {
     store.clearStopped();
     const finisher = vi.fn(async (taskId: string) => { store.updateTask(taskId, { status: "DONE", result: "ok" }); return { outcome: "done" }; });
     const again = await runGoal(store, goal.id, goalDeps(fetchImpl, finisher, runs));
-    expect(again.status).toBe("DONE");
+    expect(again.status).toBe("WAITING");
     expect(finisher).toHaveBeenCalledTimes(1);
     expect(store.getGoal(goal.id)!.ledger).toContain("Draft the page");
   });
@@ -87,7 +87,7 @@ describe("goals", () => {
     const runB = vi.fn();
     const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
     expect(runB).not.toHaveBeenCalled();                                    // "Publish the draft" was decided against, and stays unrun
-    expect(again.status).toBe("DONE");
+    expect(again.status).toBe("WAITING");
     expect(store.getGoal(goal.id)!.result).toContain("drafted");
   }, 20_000);
 
@@ -111,7 +111,7 @@ describe("goals", () => {
     fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));   // fresh body per call
     const runB = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "published" }); return { outcome: "done" }; });
     const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
-    expect(again.status).toBe("DONE");
+    expect(again.status).toBe("WAITING");
     expect(runB).toHaveBeenCalledTimes(1);
     expect(titles).toEqual(["Draft the page", "Publish the draft"]);          // step 1 once, step 2 once
     expect(JSON.parse(store.getGoal(goal.id)!.ledger!).progress.map((p: { step: number }) => p.step)).toEqual([1, 2]);
@@ -134,7 +134,7 @@ describe("goals", () => {
     fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));   // the check asked again says: finished
     const runB = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "published" }); return { outcome: "done" }; });
     const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
-    expect(again.status).toBe("DONE");
+    expect(again.status).toBe("WAITING");
     expect(runB).not.toHaveBeenCalled();                                      // the manager decided to finish: step 2 never runs
     expect(titles).toEqual(["Draft the page"]);
     const progress = JSON.parse(store.getGoal(goal.id)!.ledger!).progress;
@@ -181,7 +181,7 @@ describe("goals", () => {
     fetchImpl.mockImplementation(async () => sse(verdict(true, "finish")));
     const runB = vi.fn(async (taskId: string) => { titles.push(store.getTask(taskId)!.title); store.updateTask(taskId, { status: "DONE", result: "ok" }); return { outcome: "done" }; });
     const again = await runGoal(store, goal.id, goalDeps(fetchImpl, runB, runs));
-    expect(again.status).toBe("DONE");
+    expect(again.status).toBe("WAITING");
     expect(titles).toEqual(["Draft the page", "Rewrite the headline"]);       // "Publish the draft" (old plan) never ran
   }, 20_000);
 

@@ -7,7 +7,7 @@ import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
 import { DEFAULT_ADAPTERS, runWorkerTurn } from "../acp";
-import { ApprovalCenter, type WorkerDeps } from "../workers";
+import { ApprovalCenter, runWorkerTask, type WorkerDeps } from "../workers";
 import { RunRegistry, stopAuditText, stopEverything } from "../runs";
 
 // BRA-231 (MOB-07, BIL-06): Stop is a HARD stop in every mode. Every case below is "the work does not go on".
@@ -210,7 +210,12 @@ describe("Stop in every mode: policy x task origin", () => {
         process.env.FAKE_ACP_SCENARIO = "silent";
         const { store, workdir, runs, approvals, deps, newTask } = setup({ policy });
         const task = newTask(origin);
-        const running = runTask(store, task.id, deps);
+        // Goal admission now refuses ACP. Also exercise the lower layer directly
+        // so the original cancellation assertions still cover a running worker.
+        if (origin === "goal") expect((await runTask(store, task.id, deps)).outcome).toBe("skipped");
+        const running = origin === "goal"
+          ? runWorkerTask(store, task, store.getAgent(task.assignee_agent_id!)!, deps.worker)
+          : runTask(store, task.id, deps);
         expect(await waitUntil(() => runs.size === 1)).toBe(true);
         const r = stopEverything({ store, runs, approvals }, "test");
         expect(r.runs).toBe(1);

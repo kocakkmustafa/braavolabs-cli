@@ -3,7 +3,7 @@ import type { DaemonStore } from "./store";
 import { budgetBlock, checkBudgets } from "./budget";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
-import { prepareCall, redact } from "./provider";
+import { goalProvider, prepareCall, redact } from "./provider";
 import type { RunnerDeps } from "./runner";
 import { withMemory } from "./memory";
 import { UNTRUSTED_NOTE, untrusted, urlsIn } from "./browse";
@@ -26,7 +26,7 @@ const MAX_RESULT = 20_000;
 
 export interface TaskRunResult { outcome: "done" | "failed" | "waiting" | "skipped" | "stopped"; note?: string }
 
-export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDeps, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
+export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDeps & { checkGoal?: () => void }, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
   const task = store.getTask(taskId);
   if (!task) return { outcome: "failed", note: "task not found" };
   if (task.status !== "OPEN") return { outcome: "skipped", note: `task is ${task.status}` };
@@ -35,13 +35,17 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   const agent = task.assignee_agent_id ? store.getAgent(task.assignee_agent_id) : undefined;
   const wait = (note: string): TaskRunResult => { store.updateTask(task.id, { note }); return { outcome: "waiting", note }; };
   if (!agent) return wait("no agent assigned");
+  if (task.origin === "goal") {
+    if (!deps.checkGoal || agent.engine !== "native") return { outcome: "skipped", note: "run this step through its goal" };
+    deps.checkGoal();
+  }
   if (agent.status === "paused") return wait(`${agent.name} is paused`);
   // Plan 3.1: a CLI employee works through its own Claude Code / Codex / Gemini CLI over ACP.
   if (agent.engine !== "native") return deps.worker ? runWorkerTask(store, task, agent, { ...deps.worker, runs: deps.worker.runs ?? deps.runs }, now) : wait("CLI employees are not enabled on this daemon");
   if (agent.status === "error") return wait(`${agent.name} needs setup: add a key or pull a local model (braavo setup)`);
   const blocked = budgetBlock(store, task.company_id, agent.id, now());
   if (blocked) return wait(blocked);
-  const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, deps);
+  const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, task.origin === "goal" ? goalProvider(deps) : deps);
   if (!call.ok) return wait(call.message);
 
   const runId = `tr_${randomUUID()}`;
@@ -83,13 +87,25 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     try { skills = deps.skills?.promptFor(store.agentSkills(agent.id)) ?? ""; } catch { /* a broken skill folder must not fail the task */ }
     try {
       snapshot = deps.memory?.snapshot(agent.id) ?? "";
-      const hybrid = deps.memory?.searchHybrid(task.company_id, call.mask(`${title} ${task.body}`).slice(0, 500), { limit: 3, any: true });
-      related = (hybrid ? await unlessStopped(hybrid) : undefined)?.hits ?? [];
+      const query = call.mask(`${title} ${task.body}`).slice(0, 500);
+      const options = { limit: 3, any: true };
+      if (task.origin === "goal") {
+        // Embedding calls are outside the goal turn allowance.
+        related = deps.memory?.search(task.company_id, query, options) ?? [];
+      } else {
+        const hybrid = deps.memory?.searchHybrid(task.company_id, query, options);
+        related = (hybrid ? await unlessStopped(hybrid) : undefined)?.hits ?? [];
+      }
     } catch { /* memory is context, never a reason to fail the task (a Stop is caught just below) */ }
     if (run?.signal.aborted) throw stoppedError();
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const signal = run ? AbortSignal.any([timeout, run.signal]) : timeout;
+    deps.checkGoal?.();
     const result = await collectStream(call.stream({ system: withMemory(agent.system_prompt, snapshot, related, skills), messages: [{ role: "user", content: prompt }] }, signal));
+    if (task.origin === "goal" && (run?.signal.aborted || store.stoppedAt())) {
+      store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
+      throw stoppedError();
+    }
     const conversationId = store.createConversation({ companyId: task.company_id, agentId: agent.id, title: title.slice(0, 120), provider: agent.provider, model: agent.model, memorySnapshot: call.mask(snapshot), skillsSnapshot: call.mask(skills) });
     store.addMessage(conversationId, "user", call.mask(prompt));
     if (result.text) store.addMessage(conversationId, "assistant", result.text, { stopReason: result.stopReason });
