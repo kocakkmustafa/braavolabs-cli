@@ -157,7 +157,7 @@ describe("bounded MCP output", () => {
     const client = new McpClient(server.child, { timeoutMs: 1000 });
     const a = client.request("tools/call"); const b = client.request("tools/call");
     const content = "界".repeat(200_000);
-    server.emitStdout([1, 2].map(id => JSON.stringify({ id, result: { content } }) + "\n").join(""));
+    server.emitStdout([1, 2].map(id => JSON.stringify({ jsonrpc: "2.0", id, result: { content } }) + "\n").join(""));
     expect((await a).content).toBe(content); expect((await b).content).toBe(content);
     expect(server.killed).toBe(false); client.close();
   });
@@ -292,4 +292,30 @@ describe("mcp renderers", () => {
     expect(joined).toContain("38;5;174"); // molten
     assertNoGreen(joined);
   });
+});
+
+it.each([{ id: 1, result: {} }, { jsonrpc: "2.0", id: 1 }, { jsonrpc: "2.0", id: 1, error: null, result: {} }])(
+  "rejects an invalid response envelope", async frame => {
+    const server = makeFakeServer({ respond: false });
+    const client = new McpClient(server.child, { timeoutMs: 1000 });
+    const request = client.request("tools/list");
+    server.emitStdout(JSON.stringify(frame) + "\n");
+    await expect(request).rejects.toThrow("Invalid or failed MCP response");
+    client.close();
+  });
+
+it("never dispatches a call after an incompatible handshake", async () => {
+  const server = makeFakeServer({ respond: false });
+  const call = callServerTool(DEF, "demo", {}, () => server.child);
+  server.emitStdout(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
+    capabilities: {}, protocolVersion: "unknown", serverInfo: { name: "demo" },
+  } }) + "\n");
+  await expect(call).rejects.toThrow("Invalid MCP handshake");
+  expect(server.sent.map(msg => msg.method)).toEqual(["initialize"]);
+  expect(server.killed).toBe(true);
+});
+
+it("rejects text smuggled through an invalid content block", async () => {
+  const server = makeFakeServer({ callResult: { content: [{ type: "other", text: "private" }] } });
+  await expect(callServerTool(DEF, "demo", {}, () => server.child)).rejects.toThrow("Invalid MCP call result");
 });

@@ -119,6 +119,9 @@ import {
   listServerTools,
   callServerTool,
   defaultMcpSpawn,
+  McpTimeoutError,
+  McpProtocolError,
+  MCP_PROTOCOL_VERSION,
   type McpConfig,
   type McpTool,
   type McpCallResult,
@@ -330,6 +333,15 @@ export function renderFixLines(ui: Ui, outcome: FixOutcome): string[] {
 }
 
 // ── mcp (P-C4) renderers ──────────────────────────────────────────────────────
+function mcpFailure(error: unknown, call: boolean): string {
+  if (error instanceof RangeError && error.message === t("timeoutMs must be a finite positive number no greater than 2147483647")) return error.message;
+  if (error instanceof McpProtocolError) return t("MCP needs attention. Check that the server supports stdio and protocol {0}.", MCP_PROTOCOL_VERSION);
+  const message = error instanceof McpTimeoutError
+    ? t("MCP needs attention. The server timed out. Check the server and timeout setting.")
+    : t("MCP needs attention. Check the server command and stdio protocol, then reconnect with braavo mcp tools <name>.");
+  return call ? message + " " + t("Check the outcome before repeating the call. The CLI did not retry it.") : message;
+}
+
 export function renderMcpList(ui: Ui, cfg: McpConfig): string[] {
   const names = Object.keys(cfg).sort();
   if (!names.length) {
@@ -358,7 +370,7 @@ export function renderMcpTools(ui: Ui, server: string, tools: McpTool[]): string
 }
 
 export function renderMcpCallResult(ui: Ui, result: McpCallResult): string[] {
-  const texts = result.content.filter((c) => typeof c.text === "string").map((c) => String(c.text));
+  const texts = result.content.filter((c) => c.type === "text" && typeof c.text === "string").map((c) => String(c.text));
   const body = texts.length ? texts.join("\n") : t("(no textual content)");
   if (result.isError) {
     return [ui.fail(t("tool reported an error:")), body];
@@ -1286,13 +1298,12 @@ async function main(): Promise<void> {
           try {
             const tools = await listServerTools(def, defaultMcpSpawn, {
               timeoutMs,
-              onStderr: (c) => process.stderr.write(errorUi.steel(c)),
             });
             spin.stop();
             for (const line of renderMcpTools(ui, name, tools)) console.log(line);
           } catch (e) {
             spin.stop();
-            throw e;
+            die(mcpFailure(e, false));
           }
           return;
         }
@@ -1316,14 +1327,13 @@ async function main(): Promise<void> {
           try {
             const result = await callServerTool(def, tool, toolArgs, defaultMcpSpawn, {
               timeoutMs,
-              onStderr: (c) => process.stderr.write(errorUi.steel(c)),
             });
             spin.stop();
             for (const line of renderMcpCallResult(ui, result)) console.log(line);
             if (result.isError) process.exitCode = 1;
           } catch (e) {
             spin.stop();
-            throw e;
+            die(mcpFailure(e, true));
           }
           return;
         }
