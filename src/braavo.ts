@@ -1085,7 +1085,8 @@ async function main(): Promise<void> {
         // auth at all, since it never talks to braavolabs's own API.
         requireAuth(cfg);
         const childRef = makeChildRef();
-        const handlers = makeSpawnBridgeHandlers(childRef, undefined, text => { void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined); });
+        const handlers = makeSpawnBridgeHandlers(childRef, undefined, text => { void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined); },
+          {}, process.env.BRAAVO_STEER_FEEDBACK === "1" ? () => bridge.getSessionId() : undefined);
         // zod + the relay contract load only on this opt-in path (and `daemon run --relay`).
         const { createRelayTransport } = await import("./forge/relay-transport");
         const { RelayBridge } = await import("./forge/relay-bridge");

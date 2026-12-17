@@ -316,6 +316,7 @@ export function makeSpawnBridgeHandlers(
   /** BRA-228: the phone is told too (a redacted audit line), so an ignored approval is never silent there. */
   tellPhone?: (text: string) => void,
   kill: KillOptions = {},
+  feedbackSession?: () => string | null,
 ): BridgeHandlers {
   const killImpl = kill.killImpl ?? defaultKill;
   const ignored = (kind: "approve" | "reject", actionId: string) => {
@@ -332,7 +333,9 @@ export function makeSpawnBridgeHandlers(
         return;
       }
       if (!message.trim()) return;
+      const session = feedbackSession?.();
       const report = () => {
+        if (feedbackSession && (!session || session !== feedbackSession())) return;
         try { tellPhone?.(t("Steer delivery could not be confirmed. Check the session.")); } catch { /* best effort */ }
       };
       const input = ref.current?.stdin;
@@ -351,7 +354,9 @@ export function makeSpawnBridgeHandlers(
         // write, and a partially written line must never be retried.
         input.write(`${message}\n`, error => {
           if (error) state.close();
-          else state.pending.delete(report);
+          else if (state.pending.delete(report) && session && session === feedbackSession?.()) {
+            try { tellPhone?.(t("Queued on session input. Execution is not confirmed.")); } catch { /* best effort */ }
+          }
         });
       } catch { state.close(); }
     },
