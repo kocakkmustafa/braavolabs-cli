@@ -19,7 +19,7 @@ export const COMMAND_HELP = [
 ["local", "braavo local <question> [--model <name>] [--host <url>] [--repo]", "Ask an Ollama endpoint"],
 ["direct", "braavo direct <provider> <question> [--model <name>] [--repo]", "Ask a provider with your local key"],
 ["setup", "braavo setup [--check-local] [--host <url>] [--json]", "Check the daemon, your keys and local models"],
-["models", "braavo models [--host <url>] | pull <name>", "List installed models and key providers"],
+["models", "braavo models [--host <url>] [--check-local [--json]] | pull <name>", "List installed models and key providers"],
 ["skills", "braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> [--json]", "List SKILL.md skills you can give agents"],
 ["spawn", "braavo spawn <claude|codex> [args...] [--dir <path>] [--quiet] [--bridge] | --list", "Run your own authenticated vendor CLI"],
 ["fix", "braavo fix --cmd <test-command> [--via local|direct|ask] [--provider <p>] [--repo]", "Run a test command and suggest a fix"],
