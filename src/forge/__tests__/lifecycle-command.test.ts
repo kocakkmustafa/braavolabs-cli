@@ -389,3 +389,36 @@ describe("compiled CLI lifecycle", () => {
     expect(result.status).toBe(EXIT.API); expect(result.stdout).toBe(""); expect(result.calls).toHaveLength(1);
   });
 });
+
+it("imports external metadata only after confirmation, offline and without activating skills", () => {
+  const args = ["skills", "catalog", "--import-from", "claude", "--dir", ".", "--json"];
+  let home = "";
+  const prepare = (path: string) => {
+    home = path;
+    mkdirSync(join(home, ".claude-plugin"));
+    writeFileSync(join(home, ".claude-plugin", "marketplace.json"), JSON.stringify({
+      name: "demo", plugins: [{ name: "sample", source: "./private", hooks: ["private"] }],
+    }));
+  };
+  for (const extra of [[], ["--yes", "--install"], ["--yes", "--yes"]]) {
+    const denied = run([...args, ...extra], [], false, prepare);
+    expect(denied.status).not.toBe(0);
+    expect(denied.calls).toEqual([]);
+    expect(existsSync(join(home, ".braavo", "external-catalogs"))).toBe(false);
+  }
+  const result = run([...args, "--yes"], [], false, prepare);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.calls).toEqual([]);
+  expect(result.stdout).not.toContain("private");
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({ trust: "external-unverified", plugins: [{ name: "sample" }] });
+  expect(existsSync(join(home, ".braavo", "skills"))).toBe(false);
+  const saved = join(home, ".braavo", "external-catalogs", report.id + ".json");
+  const show = run(["skills", "catalog", "--external", report.id], [], false, path => {
+    mkdirSync(join(path, ".braavo", "external-catalogs"), { recursive: true });
+    copyFileSync(saved, join(path, ".braavo", "external-catalogs", report.id + ".json"));
+  });
+  expect(show.calls).toEqual([]);
+  expect(show.status, show.stderr).toBe(0);
+  expect(show.stdout).toContain("unverified");
+});

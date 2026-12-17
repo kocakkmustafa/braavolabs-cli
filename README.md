@@ -682,6 +682,18 @@ From the project root, run `braavo skills inspect --project-formats` (optionally
 
 The scan checks up to 128 entries per skill root. It skips links, registry-managed packages, invalid UTF-8 and files over 256 KiB. Review the returned relative paths before sharing them.
 
+#### External catalog inventory
+
+Use `braavo skills catalog --import-from claude --dir <root> --yes` to save
+names and optional numeric x.y.z versions from `.claude-plugin/marketplace.json`.
+For `.agents/plugins/marketplace.json`, use `--import-from codex` with local plugin entries.
+Read a saved snapshot with `braavo skills catalog --external <id>`. Both support `--json`.
+
+This offline inventory accepts up to 500 distinct plugin names in the CLI skill
+name format. Snapshots live under `~/.braavo/external-catalogs` and always carry
+`external-unverified` trust. The ID hashes only the saved metadata. Import never
+fetches sources, installs plugins, runs hooks or changes the trusted registry.
+
 #### Community skills
 
 ```bash
