@@ -52,3 +52,17 @@ export function explainFit(check: Awaited<ReturnType<typeof assessLocal>>, lmStu
     ...lmStudio.map(m => `  LM Studio/${m} · ${labels.unknown}`),
   ];
 }
+
+export type ToolSupport = "declared" | "not-declared" | "unknown";
+
+/** Metadata only. No inference or tool execution. Share one timeout across the inventory. */
+export async function toolSupport(host: string, models: string[], request = fetch) {
+  const result = new Map<string, ToolSupport>();
+  const signal = AbortSignal.timeout(2500);
+  for (const name of models) {
+    if (result.has(name)) continue;
+    const caps = signal.aborted ? undefined : await capabilities(host, name, signal, request);
+    result.set(name, !caps ? "unknown" : caps.has("tools") ? "declared" : "not-declared");
+  }
+  return result;
+}

@@ -80,6 +80,30 @@ function run(args: string[], script: Step[], authenticated = true) {
 }
 
 describe("compiled CLI lifecycle", () => {
+  const toolsInventory = [
+    { body: { models: [{ name: "a" }, { name: "b" }, { name: "c-tools" }] } },
+    { body: { capabilities: ["completion", "tools"] } }, { body: { capabilities: ["completion"] } },
+    { status: 503, body: { error: "private" } },
+  ];
+  it("labels reported tool support without claiming live verification", () => {
+    const result = run(["models", "--check-local"], toolsInventory, false);
+    expect(result.stdout).toContain("metadata only, unverified");
+    expect(result.stdout).toContain("a | Declared");
+    expect(result.stdout).toContain("b | Not declared");
+    expect(result.stdout).toContain("c-tools | Unknown support");
+    expect(result.stdout).not.toContain("private");
+    expect(result.stdout).toContain("direct (BYOK)");
+    expect(result.calls.map(c => c.path)).toEqual(["/api/tags", "/api/show", "/api/show", "/api/show"]);
+  });
+  it("exposes tool declarations as unverified JSON", () => {
+    const result = run(["models", "--check-local", "--json"], toolsInventory, false);
+    expect(JSON.parse(result.stdout)).toEqual({ ollamaReachable: true, verified: false,
+      models: [{ model: "a", tools: "declared" }, { model: "b", tools: "not-declared" }, { model: "c-tools", tools: "unknown" }] });
+  });
+  it("does not probe capabilities by default", () => {
+    expect(run(["models"], toolsInventory, false).calls).toEqual([{ path: "/api/tags" }]);
+  });
+
   const inventory = [{ body: { models: [{ name: "large", size: 6 * 2 ** 30 }, { name: "small", size: 2 ** 30 }] } },
       { body: { data: [{ id: "unknown" }, { id: "unsafe\x1b" }] } }];
   it("checks only eligible local models on explicit setup opt-in", () => {

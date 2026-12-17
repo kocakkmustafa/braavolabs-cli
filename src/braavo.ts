@@ -259,7 +259,7 @@ export function renderSavingsTable(ui: Ui, data: any): string[] {
 
 export function renderModelsTable(
   ui: Ui,
-  data: { ollamaHost: string; ollamaReachable: boolean; ollamaError?: string; ollamaModels: string[]; keyProviders: string[] },
+  data: { ollamaHost: string; ollamaReachable: boolean; ollamaError?: string; ollamaModels: string[]; tools?: Map<string, import("./forge/model-fit").ToolSupport>; keyProviders: string[] },
 ): string[] {
   const out: string[] = [];
   out.push(ui.primary(`── ${t("local (Ollama)")} ──`));
@@ -271,7 +271,11 @@ export function renderModelsTable(
   } else if (!data.ollamaModels.length) {
     out.push(ui.dim(`  ${t("no models installed — run: ollama pull <model>")}`));
   } else {
-    for (const m of data.ollamaModels) out.push(`  ${ui.primary(m)}`);
+    if (data.tools) {
+      out.push(ui.steel(t("Model · Tool calling (metadata only, unverified)")));
+      const labels = { declared: t("Declared"), "not-declared": t("Not declared"), unknown: t("Unknown support") };
+      for (const [name, support] of data.tools) out.push(`  ${ui.primary(name)} | ${labels[support]}`);
+    } else for (const m of data.ollamaModels) out.push(`  ${ui.primary(m)}`);
   }
   out.push("");
   out.push(ui.primary(`── ${t("direct (BYOK)")} ──`));
@@ -1015,9 +1019,20 @@ async function main(): Promise<void> {
         else if (e instanceof OllamaDiscoveryError) ollamaError = e.message;
         else throw e;
       }
+      const check = has(flags, "check-local");
+      if (check && ollamaModels.some(name => name.length > 200 || /[\s\p{Cc}\p{Cf}]/u.test(name))) {
+        ollamaModels = [];
+        ollamaError = t("Invalid response");
+      }
+      const tools = check ? await (await import("./forge/model-fit")).toolSupport(host, ollamaModels) : undefined;
+      if (tools && has(flags, "json")) {
+        emit(flags, { ollamaReachable, ollamaError, verified: false,
+          models: Array.from(tools, ([model, support]) => ({ model, tools: support })) }, () => "");
+        return;
+      }
       const store = makeKeyStore();
       const keyProviders = store.list().map((k) => k.provider);
-      for (const line of renderModelsTable(ui, { ollamaHost: host, ollamaReachable, ollamaError, ollamaModels, keyProviders })) {
+      for (const line of renderModelsTable(ui, { ollamaHost: host, ollamaReachable, ollamaError, ollamaModels, tools, keyProviders })) {
         console.log(line);
       }
       return;
