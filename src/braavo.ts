@@ -2651,7 +2651,7 @@ async function main(): Promise<void> {
         };
         // Plan 4.5: goals run through the manager's ledger; steps go through the same task runner.
         const { runGoal } = await import("./daemon/ledger");
-        const runTaskNow = (taskId: string) => runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });
+        const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs, checkGoal });
         const goals = (goalId: string) => runGoal(store, goalId, {
           keys, memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
           onChange: id => { const g = store.getGoal(id); if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id }); },

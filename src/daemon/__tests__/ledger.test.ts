@@ -29,10 +29,10 @@ function setup() {
   const store = new DaemonStore(":memory:");
   closers.push(() => store.close());
   const memory = new CompanyMemory(mkdtempSync(join(tmpdir(), "braavo-ledger-")), store, { git: false });
-  const co = store.createCompany({ name: "Acme" });
-  const gm = store.createAgent({ companyId: co.id, name: "GM", role: "ceo", provider: "GROQ", model: "openai/gpt-oss-20b" });
-  const writer = store.createAgent({ companyId: co.id, name: "Writer", role: "content-social", provider: "GROQ", model: "x", reportsToAgentId: gm.id });
-  const analyst = store.createAgent({ companyId: co.id, name: "Analyst", role: "market-analyst", provider: "GROQ", model: "x", reportsToAgentId: gm.id });
+  const co = store.createCompany({ name: "Acme", monthlyBudgetUsd: 10 });
+  const gm = store.createAgent({ companyId: co.id, name: "GM", role: "ceo", provider: "OLLAMA", budgetUsdMonthly: 5, model: "openai/gpt-oss-20b" });
+  const writer = store.createAgent({ companyId: co.id, name: "Writer", role: "content-social", provider: "OLLAMA", budgetUsdMonthly: 5, model: "x", reportsToAgentId: gm.id });
+  const analyst = store.createAgent({ companyId: co.id, name: "Analyst", role: "market-analyst", provider: "OLLAMA", budgetUsdMonthly: 5, model: "x", reportsToAgentId: gm.id });
   const goal = store.createGoal({ id: newGoalId(), companyId: co.id, managerAgentId: gm.id, title: "Launch the product page", body: "By Monday." });
   return { store, memory, co, gm, writer, analyst, goal };
 }
@@ -76,9 +76,9 @@ describe("the manager runs a goal", () => {
       "The page is drafted with rival prices in mind.",
     );
     const run = scriptedRun(store, ["done:Rivals charge $19-29", "done:Draft ready"]);
-    expect(await runGoal(store, goal.id, deps(fetchImpl, run.runTask, memory))).toEqual({ status: "DONE" });
+    expect(await runGoal(store, goal.id, deps(fetchImpl, run.runTask, memory))).toEqual({ status: "WAITING", note: "independent verification required" });
     const g = store.getGoal(goal.id)!;
-    expect(g).toMatchObject({ status: "DONE", result: "The page is drafted with rival prices in mind.", replans: 0 });
+    expect(g).toMatchObject({ status: "WAITING", result: "Unverified manager summary: The page is drafted with rival prices in mind.", replans: 0 });
     const ledger = JSON.parse(g.ledger!);
     expect(ledger.facts).toEqual(["Launch is Monday"]);
     expect(ledger.progress.map((p: any) => [p.step, p.assignee, p.outcome, p.next])).toEqual([[1, "Analyst", "done", "continue"], [2, "Writer", "done", "finish"]]);
@@ -102,7 +102,7 @@ describe("the manager runs a goal", () => {
       "Done after re-planning.",
     );
     const run = scriptedRun(store, ["failed", "failed", "done:Customers ask for pricing"]);
-    expect((await runGoal(store, goal.id, deps(fetchImpl, run.runTask))).status).toBe("DONE");
+    expect((await runGoal(store, goal.id, deps(fetchImpl, run.runTask))).status).toBe("WAITING");
     const ledger = JSON.parse(store.getGoal(goal.id)!.ledger!);
     expect(ledger.plan.map((s: any) => s.instruction)).toEqual(["Draft A", "Draft B", "Find what customers ask for"]);
     expect(ledger.progress.map((p: any) => p.next)).toEqual(["continue", "replan", "finish"]);
@@ -155,7 +155,110 @@ describe("goals over the loopback API", () => {
     await vi.waitFor(() => expect(runGoalImpl).toHaveBeenCalledTimes(1));
     expect((await call("GET", `/v1/goals/${created.body.goal.id}`)).body).toMatchObject({ goal: { id: created.body.goal.id }, tasks: [] });
     expect((await call("GET", `/v1/companies/${co.id}/goals`)).body.goals.length).toBe(2);
+    store.setCompanyBudget(co.id, null);
+    runGoalImpl.mockImplementationOnce(() => runGoal(store, created.body.goal.id, deps(vi.fn(), vi.fn())));
+    expect((await call("POST", `/v1/goals/${created.body.goal.id}/run`)).status).toBe(409);
     const empty = store.createCompany({ name: "Empty" });
     expect((await call("POST", `/v1/companies/${empty.id}/goals`, { title: "x" })).status).toBe(400);
   });
+});
+
+describe("goal execution boundary", () => {
+  it.each(["company", "manager", "paused", "cloud", "alias", "stop", "legacy"])("does not start with absent authority or limits: %s", async mode => {
+    const { store, co, gm, goal } = setup();
+    if (mode === "company") store.setCompanyBudget(co.id, null);
+    if (mode === "manager") store.updateAgent(gm.id, { budgetUsdMonthly: null });
+    if (mode === "paused") store.setAgentStatus(gm.id, "paused");
+    if (mode === "cloud") store.updateAgent(gm.id, { provider: "GROQ" });
+    if (mode === "alias") store.updateAgent(gm.id, { model: "demo:cloud" });
+    if (mode === "stop") store.setStopped("local");
+    if (mode === "legacy") store.updateGoal(goal.id, { ledger: JSON.stringify({ progress: [], plan: [] }) });
+    const fetch = answers(plan(["Writer", "work"]));
+    expect((await runGoal(store, goal.id, deps(fetch, vi.fn()))).status).toBe("WAITING");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("will not dispatch a paid assignee or create an orphan step", async () => {
+    const { store, writer, goal } = setup();
+    store.updateAgent(writer.id, { provider: "GROQ" });
+    const run = vi.fn();
+    const fetch = answers(plan(["Writer", "work"]));
+    await runGoal(store, goal.id, deps(fetch, run));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(store.goalTasks(goal.id)).toEqual([]);
+  });
+
+  it("rechecks budget before assessment and never certifies or repeats an unverified result", async () => {
+    const { store, co, goal } = setup();
+    const run = vi.fn(async () => {
+      store.setCompanyBudget(co.id, 0);
+      return { outcome: "done" };
+    });
+    const fetch = answers(plan(["Writer", "work"]), verdict(true, true, "finish"), "Done!");
+    const d = deps(fetch, run);
+    expect((await runGoal(store, goal.id, d)).status).toBe("WAITING");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    store.setCompanyBudget(co.id, 10);
+    for (let i = 0; i < 2; i++) {
+      expect(await runGoal(store, goal.id, d)).toEqual({ status: "WAITING", note: "independent verification required" });
+    }
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(store.getGoal(goal.id)?.result).toBe("Unverified manager summary: Done!");
+  });
+
+  it("counts failed planning attempts across resumes and stops at the persisted limit", async () => {
+    const { store, goal } = setup();
+    const { MAX_GOAL_TURNS } = await import("../ledger");
+    const fetch = vi.fn(async () => sse("bad plan"));
+    for (let i = 0; i < MAX_GOAL_TURNS; i++) await runGoal(store, goal.id, deps(fetch, vi.fn()));
+    expect((await runGoal(store, goal.id, deps(fetch, vi.fn()))).note).toContain("turn limit");
+    expect(fetch).toHaveBeenCalledTimes(MAX_GOAL_TURNS);
+  });
+});
+
+it("runs bounded local steps without embedding calls or redirects and blocks direct goal task replay", async () => {
+  const { runTask } = await import("../tasks");
+  const { store, goal, memory } = setup();
+  const hybrid = vi.spyOn(memory, "searchHybrid");
+  const fetch = answers(plan(["Writer", "draft"]), "draft", verdict(true, true, "finish"), "summary");
+  const d = deps(fetch, (id, checkGoal) => runTask(store, id, { keys: { get: () => undefined }, fetchImpl: fetch as never, memory, checkGoal }));
+  expect((await runGoal(store, goal.id, d)).status).toBe("WAITING");
+  expect(hybrid).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(4);
+  for (const [, init] of fetch.mock.calls) expect(init.redirect).toBe("error");
+  const task = store.goalTasks(goal.id)[0];
+  store.updateTask(task.id, { status: "OPEN" });
+  expect((await runTask(store, task.id, { keys: { get: () => undefined }, fetchImpl: fetch as never })).outcome).toBe("skipped");
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it("parks a completed step before a concurrent Stop so resume only assesses it", async () => {
+  const { store, goal } = setup();
+  const fetch = answers(plan(["Writer", "work"]), verdict(true, true, "finish"), "summary");
+  const run = vi.fn(async (id: string) => {
+    store.updateTask(id, { status: "DONE", result: "done" });
+    store.setStopped("local");
+    return { outcome: "done" };
+  });
+  await runGoal(store, goal.id, deps(fetch, run));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  store.clearStopped();
+  await runGoal(store, goal.id, deps(fetch, run));
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("does not journal or complete a late goal reply after Stop", async () => {
+  const { runTask } = await import("../tasks");
+  const { store, goal, memory } = setup();
+  const journal = vi.spyOn(memory, "journal");
+  const fetch = answers(plan(["Writer", "work"]));
+  fetch.mockImplementationOnce(async () => { store.setStopped("local"); return sse("late"); });
+  await runGoal(store, goal.id, deps(fetch, (id, checkGoal) =>
+    runTask(store, id, { keys: { get: () => undefined }, fetchImpl: fetch as never, memory, checkGoal })));
+  expect(store.goalTasks(goal.id)[0].status).not.toBe("DONE");
+  expect(journal).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

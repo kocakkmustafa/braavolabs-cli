@@ -447,7 +447,9 @@ export class Daemon {
           // A goal takes many steps: it runs in the background and reports through goal.changed events.
           this.goalBusy = true;
           void this.o.runGoal(id).catch(() => undefined).finally(() => { this.goalBusy = false; this.emit({ type: "goal.changed", goalId: id, companyId: goal.company_id }); });
-          return this.json(res, 202, { goal: { ...store.getGoal(id)!, ledger: undefined }, running: true });
+          const current = store.getGoal(id)!;
+          if (current.status === "WAITING") throw new HttpError(409, current.note || "goal waiting");
+          return this.json(res, 202, { goal: { ...current, ledger: undefined }, running: true });
         }
         case "GET /tasks/:id/events": {
           if (!store.getTask(id)) throw new HttpError(404, "task not found");

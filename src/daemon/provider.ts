@@ -21,6 +21,12 @@ export interface ProviderDeps {
   maxTokens?: number;
 }
 
+/** A local goal must not follow a model server redirect to a remote endpoint. */
+export function goalProvider(deps: ProviderDeps): ProviderDeps {
+  const send = deps.fetchImpl ?? fetch;
+  return { ...deps, fetchImpl: (url, init) => send(url, { ...init, redirect: "error" }) };
+}
+
 export interface ProviderTarget { provider: string; model: string; effort?: string | null; effortRounding?: string | null }
 
 type Mask = (value: string) => string;

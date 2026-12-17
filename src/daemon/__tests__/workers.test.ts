@@ -8,7 +8,7 @@ import { Daemon } from "../server";
 import { runTask } from "../tasks";
 import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
-import { ApprovalCenter, effectivePolicy, type WorkerDeps } from "../workers";
+import { ApprovalCenter, effectivePolicy, runWorkerTask, type WorkerDeps } from "../workers";
 import { CompanyMemory } from "../memory";
 
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
@@ -193,7 +193,11 @@ describe("CLI employee tasks over ACP", () => {
     const task = store.createTask({ companyId: co.id, title: "Run from the phone", assigneeAgentId: worker.id, createdBy: "user", origin });
     const asked: string[] = [];
     const approvals: ApprovalCenter = new ApprovalCenter(store, { timeoutMs: 200, onRequest: id => asked.push(store.getApproval(id)!.tool) });
-    await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) });
+    if (origin === "goal") {
+      expect((await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) })).outcome).toBe("skipped");
+      // Preserve the worker policy regression even though goal dispatch is gated.
+      await runWorkerTask(store, task, worker, deps(store, { approvals }));
+    } else await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) });
     const edit = store.taskEvents(task.id).find(e => e.kind === "permission" && (e.data as { tool: string }).tool === "edit")!.data;
     expect(edit).toMatchObject({ decision: "reject", by: "timeout" });
     expect(asked[0]).toBe("edit");
