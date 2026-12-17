@@ -81,6 +81,23 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
 }
 
 describe("compiled CLI lifecycle", () => {
+  it.each([["--project-events"], ["--event-hooks", "--plan"], ["--event-hooks", "--review-turns"], ["--event-hooks=true"], ["--event-hooks", "false", "--event-hooks"]])(
+    "refuses invalid lifecycle opt-in %j before model selection", (...args) => {
+      const result = run(["code", "task", ...args], [], false);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    });
+
+  it("fails closed on a project event without a user grant", () => {
+    const result = run(["code", "task", "--dir", "project", "--event-hooks", "--project-events"], [], false, home => {
+      mkdirSync(join(home, "project", ".braavo"), { recursive: true });
+      writeFileSync(join(home, "project", ".braavo", "hooks.json"), '{"events":{"sessionStart":["private"]}}');
+    });
+    expect(result.stderr).toContain("Invalid or unauthorized event hooks");
+    expect(result.stderr).not.toContain("private");
+    expect(result.calls).toEqual([]);
+  });
+
   it.each([["task"], ["undo"], ["task", "--yes"], ["task", "--shell"], ["task", "--project-hooks"]])(
     "requires interactive, isolated turn review before model discovery %j", (...args) => {
       const result = run(["code", ...args, "--review-turns"], [], false);

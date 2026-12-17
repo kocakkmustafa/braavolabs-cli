@@ -1710,11 +1710,17 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--shell] [--max-turns <n>] | undo";
+      const codeUsage = "usage: braavo code <task> [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo";
       if (Object.keys(flags).some(k => k.startsWith("preset=")) ||
           (flags.preset !== undefined && (positionals[0] === "undo" || !flag(flags, "preset") ||
             language.argv.filter(arg => arg === "--preset").length !== 1 ||
             Object.keys(flags).some(k => /^(model|effort)(=|$)/.test(k))))) usage(codeUsage);
+      const events = flags["event-hooks"] === true;
+      if (["--event-hooks", "--project-events"].some(opt => language.argv.filter(a => a === opt).length > 1) ||
+          Object.keys(flags).some(k => /^(event-hooks|project-events)=/.test(k)) ||
+          (flags["event-hooks"] !== undefined && !events) ||
+          (flags["project-events"] !== undefined && (!events || flags["project-events"] !== true)) ||
+          (events && (positionals[0] === "undo" || flags.plan !== undefined || flags["review-turns"] !== undefined))) usage(codeUsage);
       const reviewTurns = flags["review-turns"] === true;
       if (Object.keys(flags).some(k => k.startsWith("review-turns=")) ||
           (flags["review-turns"] !== undefined && (!reviewTurns || positionals[0] === "undo" ||
@@ -1727,6 +1733,8 @@ async function main(): Promise<void> {
       }
       const task = positionals.join(" ").trim();
       if (!task) usage(codeUsage);
+      const root = resolve(flag(flags, "dir") ?? process.cwd());
+      const eventHooks = events ? (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true) : undefined;
       const { parseModelFlag } = await import("./forge/daemon-client");
       const { detectUserModels } = await import("./daemon/chat");
       const { suggestModel } = await import("./core/templates");
@@ -1751,7 +1759,6 @@ async function main(): Promise<void> {
       if (reviewFlag && !reviewTarget) usage(codeUsage);
       const reviewer = reviewTarget ? prepareCall(reviewTarget, { keys, maxTokens: 400 }) : undefined;
       if (reviewer && !reviewer.ok) die(reviewer.message);
-      const root = resolve(flag(flags, "dir") ?? process.cwd());
       const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
       // Ilık Grafit ANSI 256 (dark/light): diff add 153/25, remove 217/131, hunk + secondary 247/242, review ok 247/242, risky 179/136.
       const codeTheme = detectTheme(process.env, process.stdout);
@@ -1789,6 +1796,7 @@ async function main(): Promise<void> {
       console.error(`${target!.provider}/${target!.model} · ${root}${has(flags, "plan") ? " · plan" : ""}`);
       if (reviewTurns) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
       const result = await runCoder({
+        eventHooks,
         reviewTurn: reviewTurns ? async () => {
           const answer = await new Promise<string>((resolve, reject) => {
             const rl = createInterface({ input: process.stdin, output: process.stdout });
