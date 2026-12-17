@@ -61,7 +61,7 @@ afterAll(() => {
 });
 
 interface Step { status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
-function run(args: string[], script: Step[], authenticated = true) {
+function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void) {
   const home = mkdtempSync(join(buildRoot, "home-")); const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
   if (authenticated) {
     mkdirSync(join(home, ".braavo"), { mode: 0o700 });
@@ -69,6 +69,7 @@ function run(args: string[], script: Step[], authenticated = true) {
       apiUrl: "https://braavolabs.com/api/v1", token: "synthetic-access", defaultCompany: "synthetic-company",
     }), { mode: 0o600 });
   }
+  prepare?.(home);
   const result = spawnSync(process.execPath, ["--require", preload, bin, ...args], {
     cwd: home, encoding: "utf8", timeout: 8000,
     env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home, BRAAVO_NO_KEYCHAIN: "1",
@@ -80,6 +81,22 @@ function run(args: string[], script: Step[], authenticated = true) {
 }
 
 describe("compiled CLI lifecycle", () => {
+  it("inspects project metadata offline only with explicit opt-in", () => {
+    const seed = (home: string) => {
+      writeFileSync(join(home, "AGENTS.md"), "private");
+      mkdirSync(join(home, ".agents", "skills", "demo"), { recursive: true });
+      writeFileSync(join(home, ".agents", "skills", "demo", "SKILL.md"), "---\nname: demo\n---\nprivate");
+    };
+    const result = run(["skills", "inspect", "--project-formats", "--json"], [], false, seed);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ instructions: [{ file: "AGENTS.md", characters: 7 }],
+      skills: [{ file: ".agents/skills/demo/SKILL.md", name: "demo" }], limited: false });
+    expect(result.calls).toEqual([]);
+    const off = run(["skills", "inspect", "--json"], [], false, seed);
+    expect(off.status).not.toBe(0);
+    expect(off.calls).toEqual([]);
+  });
+
   const toolsInventory = [
     { body: { models: [{ name: "a" }, { name: "b" }, { name: "c-tools" }] } },
     { body: { capabilities: ["completion", "tools"] } }, { body: { capabilities: ["completion"] } },
