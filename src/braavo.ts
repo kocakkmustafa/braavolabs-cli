@@ -2601,7 +2601,10 @@ async function main(): Promise<void> {
           read: (url: string) => browse.readPage(url, browse.loadPolicy(policyFile)),
         };
         let daemon: InstanceType<typeof Daemon> | undefined;
-        const chat = new ChatService(store, { keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
+        // BRA-231: hard Stop. Runs register here; the persistent gate (store.stoppedAt) is checked at the same moment they register.
+        const { RunRegistry, stopAuditText } = await import("./daemon/runs");
+        const runs = new RunRegistry(() => store.stoppedAt() !== null);
+        const chat = new ChatService(store, { runs, keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
           conversationId => daemon?.emit({ type: "conversation.changed", conversationId }));
         // Findings reach the user as a macOS notification (osascript, argv only — no shell) and over the relay.
         let relayAudit: ((text: string) => void) | undefined;
@@ -2624,9 +2627,6 @@ async function main(): Promise<void> {
         // RelayApprovals owns the phone notice. Mirroring the local notification
         // here would send the raw title before the approval privacy checks.
         const approvals = new ApprovalCenter(store, { notify: notifyLocal, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
-        // BRA-231: hard Stop. Runs register here; the persistent gate (store.stoppedAt) is checked at the same moment they register.
-        const { RunRegistry, stopAuditText } = await import("./daemon/runs");
-        const runs = new RunRegistry(() => store.stoppedAt() !== null);
         const worker = {
           keys, notify, memory, approvals, runs, adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
           context: (agent: { id: string }) => [memory.snapshot(agent.id), skills.promptFor(store.agentSkills(agent.id))].filter(Boolean).join("\n\n"),
