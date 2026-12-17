@@ -1810,7 +1810,7 @@ async function main(): Promise<void> {
       if (reviewTurns && !(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY))) die(t("Turn review requires an interactive terminal."));
       if (positionals[0] === "undo") {
         const restored = undoSession(checkpointDir, flag(flags, "session"));
-        emit(flags, { restored }, () => (restored.length ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", ")) : t("Nothing to undo.")));
+        emit(flags, { restored }, () => t("File undo does not restore dialogue or reverse shell and hook effects.") + "\n" + (restored.length ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", ")) : t("Nothing to undo.")));
         return;
       }
       const task = positionals.join(" ").trim();
@@ -1859,7 +1859,7 @@ async function main(): Promise<void> {
           if (review) reject(new CommandInterruptedError(t("Review interrupted. The edit remains on disk.")));
           else { controller.abort(); resolve("no"); }
         });
-        rl.question(question, answer => { answered = true; resolve(answer.trim()); rl.close(); });
+        rl.question(question, answer => { answered = true; resolve(review ? answer : answer.trim()); rl.close(); });
       });
       const preview = (line: string) => {
         if (!evidence) console.log(line);
@@ -1888,7 +1888,7 @@ async function main(): Promise<void> {
       let warnedShell = false;
       const approveCommand = async (command: string): Promise<boolean> => {
         if (!interactive) { if (!warnedShell) { warnedShell = true; console.error(t("Commands need confirmation in a terminal.")); } return false; }
-        const answer = await askApproval(`\n$ ${command}\n${t("Run this command in the sandbox? [y]es / [n]o")} `);
+        const answer = await askApproval(`\n${t("File undo cannot reverse this command or its side effects.")}\n$ ${command}\n${t("Run this command in the sandbox? [y]es / [n]o")} `);
         return /^y/i.test(answer.trim());
       };
       const sessionId = (await import("node:crypto")).randomUUID();
@@ -1901,10 +1901,11 @@ async function main(): Promise<void> {
         } : undefined,
         eventHooks,
         reviewTurn: reviewTurns ? async () => {
-          const answer = await askApproval(t("Rewind this edit and its dialogue? Type rewind, or press Enter to keep it. "), true);
-          if (answer !== "rewind") return "keep";
-          applyAll = false;
-          return "rewind";
+          const { readTurnDecision } = await import("./daemon/turn-rewind");
+          const decision = await readTurnDecision(() =>
+            askApproval(t("Rewind this edit and its dialogue? Type rewind, or press Enter to keep it. "), true));
+          if (decision === "rewind") applyAll = false;
+          return decision;
         } : undefined,
         web: { allow: (flag(flags, "allow-web") ?? "").split(",").map(d => d.trim().toLowerCase().replace(/^\*\./, "")).filter(d => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) },
         reviewer: reviewer?.ok ? reviewer : undefined,
