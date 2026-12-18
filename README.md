@@ -796,6 +796,17 @@ From the project root, run `braavo skills inspect --project-formats` (optionally
 
 The scan checks up to 128 entries per skill root. It skips links, registry-managed packages, invalid UTF-8 and files over 256 KiB. Review the returned relative paths before sharing them.
 
+#### Preview requested access before import
+
+Run `braavo skills catalog --import-from micro-app --dir <root>` to preview
+a local `manifest.json` up to 256 KiB. Add `--json` for machine output.
+Version 2 lists the declared permissions of each skill and plugin, connector
+scopes and tools by agent. The identifiers are unverified. Empty lists mean
+no requests were declared in that group. Version 1 reports unknown access
+and is never upgraded. Invalid or unsafe bundles fail as a whole.
+This read-only mode never saves a catalog, fetches packages, verifies
+signatures, installs software or grants access.
+
 #### External catalog inventory
 
 Use `braavo skills catalog --import-from claude --dir <root> --yes` to save
