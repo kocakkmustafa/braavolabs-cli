@@ -567,6 +567,65 @@ it("imports external metadata only after confirmation, offline and without activ
   expect(show.stdout).toContain("unverified");
 });
 
+describe("workspace-bound undo", () => {
+  function setup() {
+    const home = mkdtempSync(join(buildRoot, "undo-root-"));
+    const root = join(home, "project");
+    const dir = join(home, ".braavo", "checkpoints");
+    mkdirSync(root); mkdirSync(dir, { recursive: true });
+    const file = join(root, "note.txt");
+    writeFileSync(file, "first");
+    const journal = turnJournal(realpathSync(root), dir, "scope");
+    journal.apply({ path: "note.txt", before: "first", after: "second", diff: "" })("keep");
+    const undo = (options: string[], script: Step[] = []) => run(["code", "undo", ...options], script, false, undefined, home);
+    return { home, root, dir, file, journal, undo };
+  }
+  const selected = ["--session", "scope", "--dir", "project"];
+  it("refuses foreign last and named sessions, allows explicit matching root", () => {
+    const { undo, file } = setup();
+    for (const args of [[], ["--session", "scope"], [...selected, "--dir", "."], ["--dir", "project"]]) {
+      expect(undo(args).status).not.toBe(0);
+      expect(readFileSync(file, "utf8")).toBe("second");
+    }
+    const result = undo([...selected, "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ restored: ["note.txt"] });
+    expect(readFileSync(file, "utf8")).toBe("first");
+  });
+  it("does not reveal protected configuration contents before confirmation", () => {
+    const { root, journal, undo } = setup();
+    writeFileSync(join(root, ".npmrc"), "synthetic-private-token");
+    journal.apply({ path: ".npmrc", before: "synthetic-private-token", after: "other", diff: "" })("keep");
+    const declined = undo(selected, [{ reply: "no" }]);
+    expect(declined.status).not.toBe(0);
+    expect(declined.stderr).toContain(".npmrc");
+    expect(declined.stderr + declined.stdout).not.toContain("synthetic-private-token");
+    expect(readFileSync(join(root, ".npmrc"), "utf8")).toBe("other");
+  });
+  it.each([["--json", "wrong-id"], ["--json", "--json"]])("refuses ambiguous undo output options %s", (...args) => {
+    const { undo, file } = setup();
+    expect(undo([...selected, ...args]).status).toBe(EXIT.USAGE);
+    expect(readFileSync(file, "utf8")).toBe("second");
+  });
+  it("requires fresh protected review before changing any file in a mixed session", () => {
+    const { root, journal, undo, file } = setup();
+    mkdirSync(join(root, "nested"));
+    const path = "nested/package.json";
+    journal.apply({ path, before: null, after: "private value", diff: "" })("keep");
+    for (const result of [undo(selected), undo([...selected, "--yes"]), undo(selected, [{ reply: "no" }])]) {
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toBe("");
+      expect(readFileSync(file, "utf8")).toBe("second");
+      expect(readFileSync(join(root, path), "utf8")).toBe("private value");
+    }
+    const ok = undo(selected, [{ reply: "yes" }]);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stderr).toContain(path);
+    expect(readFileSync(file, "utf8")).toBe("first");
+    expect(existsSync(join(root, path))).toBe(false);
+  });
+});
+
 it("never falls back to global undo on ambiguous session or worktree arguments", () => {
   let file = "";
   const prepare = (home: string) => {
@@ -679,6 +738,33 @@ describe("private local coding evidence", () => {
   const save = [...args.slice(0, -1), "--save-review", "work"];
   const reopen = ["code", "--reopen-review", "work", "--dir", "project"];
   const reviewed = { ...edit, answers: ["yes", ""] };
+
+  it("binds protected paired rewind to its workspace and a fresh decision", () => {
+    const home = mkdtempSync(join(buildRoot, "paired-scope-"));
+    prepare(home);
+    const file = join(home, "project", "package.json");
+    const result = run(save, [{ ...reviewed, sse: edit.sse.replace("private.txt", "package.json") }, done], false, undefined, home);
+    expect(result.status, result.stderr).toBe(0);
+    const view = () => run(reopen, [], false, undefined, home);
+    const original = view().stdout;
+    const rewind = [...reopen, "--rewind", JSON.parse(original).revision];
+    const unattended = run(rewind, [], false, undefined, home);
+    expect(unattended.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(unattended.stderr).toContain("terminal confirmation");
+    for (const attempt of [unattended,
+      run(rewind.map(a => a === "project" ? "." : a), [{ reply: "yes" }], false, undefined, home),
+      run(rewind, [{ reply: "no" }], false, undefined, home)]) {
+      expect(attempt.status).not.toBe(0);
+      expect(attempt.stdout).toBe("");
+    }
+    expect(view().stdout).toBe(original);
+    expect(readFileSync(file, "utf8")).toBe("private bytes");
+    const ok = run(rewind, [{ reply: "yes" }], false, undefined, home);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stderr).toContain("package.json");
+    expect(JSON.parse(ok.stdout).edits).toBe(0);
+    expect(existsSync(file)).toBe(false);
+  }, 20000);
 
   it("reopens paired dialogue, rewinds once and continues from the retained conversation", () => {
     const home = mkdtempSync(join(buildRoot, "paired-"));
