@@ -67,6 +67,7 @@ export interface CoderOptions {
   maxTurns?: number;
   /** Decide each write; omitted = apply. */
   approve?: (change: FileChange) => Promise<boolean>;
+  localSession?: ReturnType<typeof import("./code-session").codeSession>;
   /** Recheck simulated PR scope after yielding and immediately before effects. */
   checkRepair?: () => void;
   reviewTurn?: () => Promise<"keep" | "rewind">;
@@ -687,12 +688,14 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
           // Approval and hooks can yield to another job. Recheck the root,
           // file identity constraints and the exact bytes shown in the diff.
           checkRoot();
+          o.localSession?.check();
           o.checkRepair?.();
           insideRoot(root, rel);
           mkdirSync(dirname(abs), { recursive: true });
           if (currentText(abs) !== before) throw new Error("File changed during approval.");
           edits ??= turnJournal(root, o.checkpointDir, o.sessionId);
           edits.apply(change);
+          o.localSession?.record(change);
           evidence?.edit(change);
           emit({ type: "change", change, applied: true });
           changes.push(change);
@@ -738,6 +741,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
     for (turns = 1; turns <= (o.maxTurns ?? 25); turns++) {
       o.signal?.throwIfAborted();
       checkRoot();
+      o.localSession?.turn();
       if (evidence || o.draft) stopReason = "other";
       let text = ""; const calls: ChatToolCall[] = [];
       for await (const ev of o.call.stream({ system, messages, tools }, o.signal ?? new AbortController().signal)) {
