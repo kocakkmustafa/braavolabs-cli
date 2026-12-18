@@ -1960,11 +1960,19 @@ async function main(): Promise<void> {
         return /^y/i.test(answer.trim());
       };
       const sessionId = (await import("node:crypto")).randomUUID();
+      const session = localId ? await import("./daemon/code-session").then(({ codeSession, SessionLocked }) => {
+        try { return codeSession(checkpointDir, root, localId, task, modelFlag!, resume); }
+        catch (error) {
+          if (error instanceof SessionLocked) {
+            if (error.status === "present") die(t("The local writer may still be active. Wait for it to exit. Keep the lock."));
+            if (error.status === "missing") die(t("The recorded writer process was not found. Edits or turns may be unrecorded. Keep the lock and inspect the project changes before starting a separate session."));
+            die(t("Cannot verify the local writer. Keep the lock. Check the original session before continuing."));
+          }
+          die(t("Cannot open session. Check the ID, task, model, directory and remaining turns."));
+        }
+      }) : undefined;
       if (!evidence) console.error(`${target!.provider}/${credentials.mask(target!.model)} · ${credentials.mask(root)}${has(flags, "plan") ? " · plan" : ""}`);
       if (reviewTurns) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
-      const session = localId ? await import("./daemon/code-session")
-        .then(({ codeSession }) => codeSession(checkpointDir, root, localId, task, modelFlag!, resume))
-        .catch(() => die(t("Cannot open session. Check the ID, task, model, directory and remaining turns."))) : undefined;
       const store = track ? (await import("./daemon/draft-state")).draftState(CONFIG_DIR, root, track) : undefined;
       let reserved: string | undefined;
       const draft = kind === "PLAN" || kind === "SPEC"

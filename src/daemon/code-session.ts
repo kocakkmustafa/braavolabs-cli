@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -22,6 +23,31 @@ function snapshot(path: string) {
   } finally { closeSync(fd); }
 }
 
+export class SessionLocked extends Error {
+  constructor(readonly status: "present" | "missing" | "unknown") { super("Local session locked"); }
+}
+
+// Diagnostic only. PIDs can be reused or namespaced. Neither a missing
+// process nor the age of the marker can authorize removing it.
+function diagnose(path: string, binding: string): SessionLocked {
+  try {
+    const before = snapshot(path);
+    if (!before) return new SessionLocked("unknown");
+    const { version, nonce, pid, scope } = JSON.parse(before.text);
+    if (version !== 1 || typeof nonce !== "string" || !Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff ||
+        scope !== textDigest(JSON.stringify([nonce, hostname(), pid, binding]))) return new SessionLocked("unknown");
+    let status: "present" | "missing" = "present";
+    try { process.kill(pid, 0); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return new SessionLocked("unknown");
+      status = "missing";
+    }
+    const after = snapshot(path);
+    if (after?.identity === before.identity && after.text === before.text) return new SessionLocked(status);
+  } catch { /* Old, changing or unreadable markers remain locked. */ }
+  return new SessionLocked("unknown");
+}
+
 // Only controlled exits release the exclusive marker. A killed writer may have
 // edited files without recording them, so never steal or time out its lock.
 export function codeSession(folder: string, project: string, id: string, task: string, model: string, resume: boolean) {
@@ -41,8 +67,14 @@ export function codeSession(folder: string, project: string, id: string, task: s
   const busy = join(dir, "busy");
   const state = join(dir, "state");
   const binding = textDigest(JSON.stringify([id, root, rootIdentity(root), task, model]));
-  const owner = randomUUID();
-  writeFileSync(busy, owner, { flag: "wx", mode: 0o600 });
+  const nonce = randomUUID();
+  const owner = JSON.stringify({ version: 1, nonce, pid: process.pid,
+    scope: textDigest(JSON.stringify([nonce, hostname(), process.pid, binding])) });
+  try { writeFileSync(busy, owner, { flag: "wx", mode: 0o600 }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw diagnose(busy, binding);
+    throw error;
+  }
   const owned = () => {
     checkDir();
     if (realpathSync(folder) !== base) refuse();

@@ -473,7 +473,13 @@ It checks retained edits and does not replay dialogue or restore permissions.
 Each attempt has its own undo journal. Session state under the private
 checkpoints directory keeps fingerprints, edited paths, counts and completion
 state. Keep this directory intact. A killed writer or changed file can block
-recovery. A clean model finish closes the session before one local notice.
+recovery. When a writer lock remains, `--resume-code` checks whether the
+recorded process is visible on this host. A process ID can be reused. Wait
+for a possible active writer. If the process is missing, inspect project
+changes for edits that never reached the checkpoint. If ownership is unknown,
+check the original session first. Keep the lock in all three cases. The CLI
+never takes over a locked session or repeats its completion notice.
+A clean model finish closes the session before one local notice.
 A crash can lose that notice. No remote delivery or work verification is implied.
 
 Use `braavo code "your task" --evidence` for one local JSON report on stdout.
