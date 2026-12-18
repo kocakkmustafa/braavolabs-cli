@@ -1,7 +1,7 @@
 import { redact, stripZeroWidth } from "./relay-redaction";
 import { t } from "./locale";
 
-type Risk = "destructive" | "secret" | "unknown";
+export type Risk = "destructive" | "secret" | "unknown";
 const limit = 65536;
 
 /** Advisory indicators on the pending action itself. No shell expansion,

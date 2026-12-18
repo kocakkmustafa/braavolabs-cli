@@ -1,3 +1,4 @@
+import { commandRisk, type Risk } from "../forge/command-risk";
 import { t } from "../forge/locale";
 import { privateApprovalText } from "./approval-privacy";
 import { insideFolder } from "./acp";
@@ -21,6 +22,7 @@ import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
  */
 export interface ApprovalRelayBridge {
   getSessionId(): string | null;
+  emitCommandReview?(ref: string, risks: Risk[]): Promise<void>;
   emitApprovalRequest(actionId: string, kind: string, dialogText: string): Promise<void>;
   emitAudit(summary: string): Promise<void>;
 }
@@ -82,6 +84,16 @@ export class RelayApprovals {
   private onRequest(info: ApprovalInfo): void {
     const sessionId = this.bridge.getSessionId();
     if (!sessionId) return; // not on the relay: nobody can answer from the phone, the request times out to a reject
+    // Never derive indicators from a title, transcript, path or clipped summary.
+    // Withhold the title on settlement too. An old bridge gets its legacy audit.
+    if (info.tool === "execute" && this.bridge.emitCommandReview) {
+      if (!this.approvals.isPending(info.id)) return;
+      this.mirrored.set(info.id, { sessionId, info, local: true, private: true });
+      const risks = commandRisk(this.approvals.pendingCommand(info.id));
+      void this.bridge.emitCommandReview(approvalRef(info.id), risks.length ? risks : ["unknown"])
+        .catch(() => { /* best effort, no fallback to raw text */ });
+      return;
+    }
     const klass = remoteClass(info);
     // BRA-339: a request whose phone text hides something (bridge filter, server filter, a cut) is told so and cannot be approved from the phone.
     // The verdict is computed from the raw request; an unreadable request counts as hidden.

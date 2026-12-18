@@ -94,14 +94,20 @@ export type SessionRegistration = z.infer<typeof SessionRegistrationSchema>;
 // ─── SessionEvent (this LOCAL session → companion) ─────────────────────
 // Governed-action approval mirror. `kind` here is the governed action's OWN
 // kind (e.g. "browser.navigate"), unrelated to the outer union discriminant.
-// braavo has no local gate that produces these today (see relay-bridge.ts) —
-// carried for contract parity only.
+// Advisory only. The reference lives outside the decision id namespace.
+const CommandRisks = z.array(z.enum(["destructive", "secret", "unknown"]))
+  .min(1).max(3).refine(values => new Set(values).size === values.length);
 export const ApprovalRequestEventSchema = z.object({
   type: z.literal("approval-request"),
   actionId: z.string().trim().min(1).max(MAX_ACTION_ID_LEN),
   kind: z.string().trim().min(1).max(MAX_ACTION_KIND_LEN),
   dialogText: z.string().trim().min(1).max(MAX_TEXT_LEN),
-});
+  commandRisks: CommandRisks.optional(),
+}).refine(event => {
+  if (!event.kind.startsWith("command-review.") && event.commandRisks === undefined) return true;
+  return event.kind === "command-review.v1" && /^review_ap_[0-9a-f]{8}$/.test(event.actionId) &&
+    event.dialogText === "Review on computer only: " + event.actionId.slice(7) && !!event.commandRisks;
+}, "Invalid command review");
 
 // Redacted turn summary — never the raw transcript.
 export const AgentTurnEventSchema = z.object({

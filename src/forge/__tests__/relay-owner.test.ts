@@ -153,3 +153,14 @@ it.each([301, 400, 401, 403, 404, 429, 503])("never reissues after %i", async st
   expect(await owner.open(password)).toBe(false);
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+it("does not attach a pairing handle to read-only command warnings", async () => {
+  const { transport, calls, stop } = setup();
+  try {
+    await transport.openOwner(password);
+    await transport.postEvent("relay", { type: "approval-request", actionId: "review_ap_12345678",
+      kind: "command-review.v1", dialogText: "Review on computer only: ap_12345678", commandRisks: ["unknown"] });
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls[1])).not.toContain(handle);
+  } finally { stop(); }
+});
