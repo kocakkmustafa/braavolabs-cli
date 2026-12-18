@@ -1797,7 +1797,15 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      const codeUsage = "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      const resume = flags["resume-code"] !== undefined;
+      const localId = flag(flags, resume ? "resume-code" : "start-code");
+      if (Object.keys(flags).some(k => /^(start|resume)-code=/.test(k)) ||
+          ((resume || flags["start-code"] !== undefined) &&
+            (!localId || !/^[A-Za-z0-9_-]{1,64}$/.test(localId) || positionals[0] === "undo" ||
+              !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") || /cloud/i.test(flag(flags, "model") ?? "") ||
+              Object.keys(flags).some(k => !["dir", "model", resume ? "resume-code" : "start-code"].includes(k) ||
+                language.argv.filter(a => a === "--" + k).length !== 1)))) usage(codeUsage);
       const kind = flag(flags, "review-draft");
       if (Object.keys(flags).some(k => k.startsWith("review-draft=")) ||
           (flags["review-draft"] !== undefined && ((kind !== "PLAN" && kind !== "SPEC") ||
@@ -1842,7 +1850,7 @@ async function main(): Promise<void> {
       const { parseModelFlag } = await import("./forge/daemon-client");
       const { detectUserModels } = await import("./daemon/chat");
       const { suggestModel } = await import("./core/templates");
-      const { prepareCall } = await import("./daemon/provider");
+      const { prepareCall, goalProvider } = await import("./daemon/provider");
       const preset = flags.preset === undefined ? undefined :
         (await import("./daemon/settings-import")).loadPreset(CONFIG_DIR, flag(flags, "preset")!);
       if (flags.preset !== undefined && !preset) die(t("Unknown or invalid local preset."));
@@ -1856,7 +1864,9 @@ async function main(): Promise<void> {
         target = { provider: s.provider, model: s.model };
       }
       const credentials = (await import("./daemon/credential-scope")).credentialScope();
-      const call = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") }, { keys, credentials, maxTokens: 16_000 });
+      const deps = { keys, credentials, maxTokens: 16_000 };
+      const call = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
+        localId ? { ...goalProvider(deps), requireFinish: true } : deps);
       if (!call.ok) die(call.message);
       // FK-9: optional second model that reviews every diff before it is applied.
       const reviewFlag = flag(flags, "review-model");
@@ -1897,11 +1907,17 @@ async function main(): Promise<void> {
         if (change.review) preview(change.review.verdict === "ok" ? color(247, 242, `review: ${change.review.verdict} · ${change.review.reason}`) : color(179, 130, `review: ${change.review.verdict} · ${change.review.reason}`));
         // A risky review always asks a human, even with --yes; without a terminal it is refused.
         const risky = change.review?.verdict === "risky";
+        if (localId && !interactive) {
+          if (!warned) console.error(t("Local session edits need a terminal."));
+          warned = true;
+          return false;
+        }
         if (applyAll && mayAutoApply(change)) return true;
         if (!interactive) {
           if (!warned) { warned = true; console.error(applyAll ? t("A protected path or risky change needs a human in a terminal; --yes does not cover it.") : t("Writes need confirmation: run in a terminal or pass --yes.")); }
           return false;
         }
+        if (localId) return /^(y|yes)$/i.test(await askApproval(t("Apply this change? [y/N] ")));
         const answer = await askApproval(`${t("Apply this change? [y]es / [n]o / [a]ll")} `);
         if (/^a/i.test(answer.trim())) { applyAll = mayAutoApply(change) || applyAll; return true; }
         return /^y/i.test(answer.trim());
@@ -1916,11 +1932,17 @@ async function main(): Promise<void> {
       const sessionId = (await import("node:crypto")).randomUUID();
       if (!evidence) console.error(`${target!.provider}/${credentials.mask(target!.model)} · ${credentials.mask(root)}${has(flags, "plan") ? " · plan" : ""}`);
       if (reviewTurns) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
+      const session = localId ? await import("./daemon/code-session")
+        .then(({ codeSession }) => codeSession(checkpointDir, root, localId, task, modelFlag!, resume))
+        .catch(() => die(t("Cannot open session. Check the ID, task, model, directory and remaining turns."))) : undefined;
+      let completed = false;
+      let edited = false;
       const result = await runCoder({
+        localSession: session,
         onEvidence: evidence ? report => {
           console.log(JSON.stringify(report));
           if (report.run !== "completed") process.exitCode = EXIT.GENERAL;
-        } : undefined,
+        } : session ? report => { completed = report.run === "completed"; } : undefined,
         eventHooks,
         reviewTurn: reviewTurns ? async () => {
           const { readTurnDecision } = await import("./daemon/turn-rewind");
@@ -1932,19 +1954,32 @@ async function main(): Promise<void> {
         web: { allow: (flag(flags, "allow-web") ?? "").split(",").map(d => d.trim().toLowerCase().replace(/^\*\./, "")).filter(d => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) },
         reviewer: reviewer?.ok ? reviewer : undefined,
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
-        hooks: loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
-        root, task, call, draft, plan: has(flags, "plan"), maxTurns: Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
+        hooks: session ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
+        root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task : task,
+        call, draft, plan: has(flags, "plan"), maxTurns: session?.remaining ?? Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
         onEvent: evidence ? undefined : ev => {
+          if (ev.type === "change" && ev.applied) edited = true;
           if (ev.type === "text") { if (!draft) process.stdout.write(ev.text); }
           else if (ev.type === "tool") console.error(color(243, 243, credentials.mask(`· ${ev.name} ${ev.summary}`)));
         },
       }).catch(error => {
-        if (!evidence) throw error;
+        if (!evidence && !session) throw error;
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
       });
+      if (session) {
+        completed = Boolean(result && completed && !controller.signal.aborted);
+        session.finish(completed);
+        if (completed) console.error("\n" + t("Local session finished. Work unverified. No remote notice sent."));
+        else {
+          process.exitCode ||= EXIT.GENERAL;
+          console.error(t("Session incomplete. Resume with the same task, model and directory if turns remain.") + " --resume-code " + localId);
+        }
+        if (edited) console.error("braavo code undo --session " + sessionId);
+      }
       if (!result || evidence) return;
       if (result.stopReason === "sandbox_unavailable") die(result.text);
+      if (session) return;
       if (draft) {
         const item = draft.slot.current();
         if (!item) die(t("No complete review draft. Nothing sent."));

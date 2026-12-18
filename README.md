@@ -457,6 +457,25 @@ braavo code --compare-runs <idA> <dirA> <idB> <dirB> [--json]
 braavo code undo --session <id>                           # use the ID printed after a run
 ```
 
+For an interruptible local session, choose a unique ID and repeat the task,
+directory and model exactly when continuing after Ctrl+C or a stream failure.
+
+```bash
+braavo code "adjust the label" --model OLLAMA/qwen3-coder:30b --start-code label1
+braavo code "adjust the label" --model OLLAMA/qwen3-coder:30b --resume-code label1
+```
+
+Use a trusted local Ollama or LM Studio server. Only `--dir` and `--model`
+can accompany this mode. Hooks, commands, web access and automatic approvals
+are off. Confirm each edit with `y` or `yes`. The session shares 25 model
+turns across attempts. A continuation uses current files and fresh context.
+It checks retained edits and does not replay dialogue or restore permissions.
+Each attempt has its own undo journal. Session state under the private
+checkpoints directory keeps fingerprints, edited paths, counts and completion
+state. Keep this directory intact. A killed writer or changed file can block
+recovery. A clean model finish closes the session before one local notice.
+A crash can lose that notice. No remote delivery or work verification is implied.
+
 Use `braavo code "your task" --evidence` for one local JSON report on stdout.
 It grants no permissions and starts no extra checks. Normal interactive approval
 still shows the proposed change or command on the terminal via stderr. Keep

@@ -115,7 +115,7 @@ const OPENAI_STOP: Record<string, ChatStopReason> = { stop: "end_turn", tool_cal
 export async function* streamOpenAICompatible(
   config: OpenAICompatibleConfig,
   request: StreamRequest,
-  o: { fetchImpl: FetchLike; signal?: AbortSignal },
+  o: { fetchImpl: FetchLike; signal?: AbortSignal; requireFinish?: boolean },
 ): AsyncGenerator<StreamEvent> {
   const base = (config.baseUrl?.trim() || PROVIDER_BASE_URLS[config.provider]).replace(/\/+$/, "");
   if (!base) throw new ProviderHttpError(0, config.provider, "base URL required");
@@ -143,17 +143,33 @@ export async function* streamOpenAICompatible(
   for await (const message of parseSse(res.body)) {
     if (message.data === "[DONE]") break;
     let chunk: any;
-    try { chunk = JSON.parse(message.data); } catch { continue; }
+    try { chunk = JSON.parse(message.data); } catch {
+      if (o.requireFinish) throw new Error("Malformed model stream");
+      continue;
+    }
+    if (o.requireFinish && (!chunk || chunk.error != null || !Array.isArray(chunk.choices) ||
+        chunk.choices.length > 1 || (chunk.choices.length ? !chunk.choices[0] : !chunk.usage))) throw new Error("Invalid model stream");
     if (chunk?.usage && typeof chunk.usage.prompt_tokens === "number") {
       yield { type: "usage", inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens ?? 0 };
     }
     const choice = chunk?.choices?.[0];
     if (!choice) continue;
+    if (o.requireFinish && (stop || typeof choice !== "object" || Array.isArray(choice) ||
+        (choice.index != null && choice.index !== 0) ||
+        (choice.delta != null && (typeof choice.delta !== "object" || Array.isArray(choice.delta))) ||
+        (choice.finish_reason != null && typeof choice.finish_reason !== "string") ||
+        (choice.delta?.content != null && typeof choice.delta.content !== "string") ||
+        (choice.delta?.tool_calls != null && !Array.isArray(choice.delta.tool_calls)))) throw new Error("Invalid model choice");
     const delta = choice.delta ?? {};
     const reasoning = delta.reasoning_content ?? delta.reasoning;
     if (typeof reasoning === "string" && reasoning) yield { type: "reasoning", text: reasoning };
     if (typeof delta.content === "string" && delta.content) yield { type: "text", text: delta.content };
     for (const part of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
+      if (o.requireFinish && (!part || typeof part !== "object" || Array.isArray(part) ||
+          (part.index != null && (!Number.isSafeInteger(part.index) || part.index < 0)) ||
+          (part.id != null && typeof part.id !== "string") ||
+          (part.function?.name != null && typeof part.function.name !== "string") ||
+          (part.function?.arguments != null && typeof part.function.arguments !== "string"))) throw new Error("Invalid tool stream");
       const index = typeof part.index === "number" ? part.index : calls.size;
       const call = calls.get(index) ?? { id: "", name: "", argumentsJson: "" };
       if (part.id) call.id = part.id;
@@ -163,6 +179,7 @@ export async function* streamOpenAICompatible(
     }
     if (choice.finish_reason) stop = OPENAI_STOP[choice.finish_reason] ?? "other";
   }
+  if (o.requireFinish && (!stop || (calls.size && stop !== "tool_use"))) throw new Error("Incomplete model turn");
   for (const [, call] of [...calls].sort((a, b) => a[0] - b[0])) yield { type: "tool_call", call };
   yield { type: "done", stopReason: stop ?? (calls.size ? "tool_use" : "end_turn") };
 }

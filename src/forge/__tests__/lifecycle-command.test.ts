@@ -24,12 +24,13 @@ const fs = require("node:fs"); const os = require("node:os");
 os.freemem = () => 4 * 2 ** 30;
 os.homedir = () => process.env.BRAAVO_TEST_HOME;
 const scripted = JSON.parse(process.env.BRAAVO_TEST_SCRIPT); let request = 0;
-if (scripted[0]?.interruptApproval) {
+if (scripted[0]?.interruptApproval || scripted[0]?.reply) {
   for (const io of [process.stdin, process.stdout, process.stderr]) Object.defineProperty(io, "isTTY", { value: true });
   require("node:readline").createInterface = () => {
     const rl = new (require("node:events").EventEmitter)();
     let pending;
-    rl.question = () => {
+    rl.question = (_, answer) => {
+      if (scripted[0].reply) return setImmediate(() => answer(scripted[0].reply));
       pending = setTimeout(() => process.exit(99), 1500);
       setImmediate(() => process.kill(process.pid, "SIGINT"));
     };
@@ -75,9 +76,10 @@ afterAll(() => {
   if (buildRoot && !process.env.BRAAVO_LIFECYCLE_ARTIFACT_DIR) rmSync(buildRoot, { recursive: true, force: true });
 });
 
-interface Step { interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
-function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void) {
-  const home = mkdtempSync(join(buildRoot, "home-")); const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
+interface Step { reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
+function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void,
+  home = mkdtempSync(join(buildRoot, "home-"))) {
+  const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
   if (authenticated) {
     mkdirSync(join(home, ".braavo"), { mode: 0o700 });
     writeFileSync(join(home, ".braavo", "config.json"), JSON.stringify({
@@ -546,6 +548,56 @@ describe("private local coding evidence", () => {
     name: "write_file", arguments: JSON.stringify({ path: "private.txt", content: "private bytes" }),
   } }] }, "tool_calls");
   const done = response({ content: "private claim" }, "stop");
+
+  it("continues a cancelled local session once without replay or fresh turns", () => {
+    const home = mkdtempSync(join(buildRoot, "continue-"));
+    const start = [...args.slice(0, -1), "--start-code", "one"];
+    const resume = [...args.slice(0, -1), "--resume-code", "one"];
+    const first = run(start, [{ interrupt: true }], false, prepare, home);
+    expect(first.aborted).toBe(true);
+    expect(first.stderr).not.toContain("Local session finished");
+    for (const bad of [start, resume.map(x => x === "private-task" ? "other" : x), [...resume, "--yes"]]) {
+      const blocked = run(bad, [done], false, undefined, home);
+      expect(blocked.status).not.toBe(0);
+      expect(blocked.calls).toHaveLength(1);
+    }
+    const partial = run(resume, [response({ content: "lost" }, "")], false, undefined, home);
+    expect(partial.status).not.toBe(0);
+    expect(partial.stderr).not.toContain("Local session finished");
+    const last = run(resume, [done], false, undefined, home);
+    expect(last.status, last.stderr).toBe(0);
+    expect(last.stderr.match(/Local session finished/g)).toHaveLength(1);
+    expect(last.calls).toHaveLength(3);
+    expect(JSON.stringify(last.calls.at(-1).body.messages)).not.toContain("lost");
+    const duplicate = run(resume, [done], false, undefined, home);
+    expect(duplicate.calls).toHaveLength(3);
+    expect(duplicate.status).not.toBe(0);
+    expect(duplicate.stderr).not.toContain("Local session finished");
+  }, 20000);
+
+  it.each(['data: broken', 'data: {"error":"failure"}', 'data: {"choices":[{"finish_reason":["stop"]}]}'])(
+    "keeps malformed streams incomplete (%s)", line => {
+      const result = run([...args.slice(0, -1), "--start-code", "strict"], [{ sse: line + "\n\n" + done.sse }], false, prepare);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).not.toContain("Local session finished");
+    });
+
+  it.each(["abort", "all", "yes"])("keeps local approval explicit for %s", reply => {
+    const home = mkdtempSync(join(buildRoot, "approval-"));
+    const first = run([...args.slice(0, -1), "--start-code", "review"], [{ ...edit, reply }, { interrupt: true }], false, prepare, home);
+    expect(first.aborted).toBe(true);
+    expect(existsSync(join(home, "project", "private.txt"))).toBe(reply === "yes");
+    expect(first.stderr).not.toContain("Local session finished");
+    const next = run([...args.slice(0, -1), "--resume-code", "review"], [done], false, undefined, home);
+    expect(next.stderr).toContain("Local session finished");
+    expect(JSON.stringify(next.calls.at(-1).body)).not.toContain("private bytes");
+  });
+
+  it.each(["OPENAI/remote", "OLLAMA/example:cloud"])("refuses resume model %s before calling", model => {
+    const result = run(["code", "task", "--model", model, "--start-code", "one"], [], false, prepare);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+  });
 
   it.each(["PLAN", "SPEC"])("produces a local %s revision without a relay call", kind => {
     const result = run([...args.slice(0, -1), "--plan", "--review-draft", kind], [done], false, prepare);

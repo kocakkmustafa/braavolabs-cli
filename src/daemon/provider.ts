@@ -19,6 +19,7 @@ export interface ProviderDeps {
   /** Builds the official SDK client for Anthropic; injected in tests. */
   anthropicClient?: (apiKey: string) => Promise<AnthropicStreamingClient>;
   maxTokens?: number;
+  requireFinish?: boolean;
 }
 
 /** A local goal must not follow a model server redirect to a remote endpoint. */
@@ -69,7 +70,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         const full = credentials.protect({ ...request, maxTokens: deps.maxTokens ?? DEFAULT_MAX_TOKENS, ...extra }, target.model);
         const source = provider === "ANTHROPIC"
           ? streamAnthropic(await (deps.anthropicClient ?? defaultAnthropicClient)(apiKey!), target.model, full, { signal })
-          : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal });
+          : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal, requireFinish: deps.requireFinish });
         yield* credentials.filter(source);
       } catch (error) {
         // Provider bodies can be truncated mid-secret before reaching us.
