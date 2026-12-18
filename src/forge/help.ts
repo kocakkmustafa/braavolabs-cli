@@ -45,7 +45,7 @@ export const COMMAND_HELP = [
 ["stop", "braavo stop <runId> --yes [--json]", "Stop a run"],
 ["cost", "braavo cost [--days <n>] [--json]", "Show usage and costs"],
 ["policy", "braavo policy test [--json]", "Show governance settings and risks"],
-["audit", "braavo audit verify [--run <runId>] --anchor-count <n> --anchor-genesis <sha256> --anchor-head <sha256> [--json]", "Verify an evidence chain against anchors"],
+["audit", "braavo audit verify [--run <runId>] --anchor-count <n> --anchor-genesis <sha256> --anchor-head <sha256> [--json] | braavo audit evidence --run <runId> [--json]", "Verify an evidence chain against anchors"],
 ["connect", "braavo connect [--json]", "List external connections"],
 ["agent", "braavo agent --company <id> [--json]", "List company agents"],
 ["session", "braavo session [--json]", "List active relay sessions"],
