@@ -440,6 +440,32 @@ function promptHidden(question: string): Promise<string> {
 
 const HELP = (ui: Ui): string => renderHelp(ui);
 
+async function reviewedRestore<T>(restore: (reply?: string) => T): Promise<T> {
+  const { RestoreReview } = await import("./daemon/restore-review");
+  try { return restore(); }
+  catch (error) {
+    if (!(error instanceof RestoreReview)) throw error;
+    if (!process.stdin.isTTY || !process.stderr.isTTY) throw new ConfirmationRequiredError(t("Protected undo requires terminal confirmation."));
+    for (const { path, before } of error.paths) {
+      const preview = JSON.stringify({ path, action: before === null ? "delete" : "restore", bytes: Buffer.byteLength(before ?? "") });
+      console.error(preview.replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, c =>
+        "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+    }
+    console.error("SHA-256 " + error.fingerprint);
+    const yes = await new Promise<boolean>(resolve => {
+      const rl = createInterface({ input: process.stdin, output: process.stderr });
+      rl.once("close", () => resolve(false));
+      rl.once("SIGINT", () => rl.close());
+      rl.question(t("Undo these protected changes? [y/N] "), answer => {
+        resolve(/^(y|yes)$/i.test(answer.trim()));
+        rl.close();
+      });
+    });
+    if (!yes) throw new ConfirmationRequiredError(t("Protected undo declined."));
+    return restore(error.fingerprint);
+  }
+}
+
 async function main(): Promise<void> {
   const language = localeArgs(process.argv.slice(2));
   setLocale(language.locale);
@@ -680,11 +706,14 @@ async function main(): Promise<void> {
         const saved = savedReview(CONFIG_DIR, dir ?? process.cwd(), id, false);
         try {
           const revision = flag(flags, "rewind");
-          if (revision) saved.rewind(revision);
+          if (revision) await reviewedRestore(reply => saved.rewind(revision, reply));
           console.log(JSON.stringify(saved.view()).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, c =>
             "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
         } finally { saved.close(); }
-      } catch { die(t("Review unavailable. Check files, history and revision before retrying.")); }
+      } catch (error) {
+        if (error instanceof ConfirmationRequiredError) throw error;
+        die(t("Review unavailable. Check files, history and revision before retrying."));
+      }
       return;
     }
   }
@@ -1905,7 +1934,7 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC [--track-draft <name>]]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      const codeUsage = "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC [--track-draft <name>]]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id> [--dir <path>]]";
       const resume = flags["resume-code"] !== undefined;
       const localId = flag(flags, resume ? "resume-code" : "start-code");
       if (Object.keys(flags).some(k => /^(start|resume)-code=/.test(k)) ||
@@ -1934,7 +1963,10 @@ async function main(): Promise<void> {
           Object.keys(flags).some(k => /^(session|dir)=/.test(k)) ||
           ["session", "dir"].some(k => flags[k] !== undefined && (!flag(flags, k)?.trim() ||
             language.argv.filter(a => a === "--" + k).length !== 1)) ||
-          (positionals[0] === "undo" ? positionals.length !== 1 || Object.keys(flags).some(k => k !== "session" && k !== "json") : flags.session !== undefined)) usage(codeUsage);
+          (positionals[0] === "undo" ? positionals.length !== 1 ||
+            (flags.json !== undefined && (flags.json !== true || language.argv.filter(a => a === "--json").length !== 1)) ||
+            language.argv.some(k => k.startsWith("--") && k !== "--session" && k !== "--json" &&
+              !(k === "--dir" && flags.session)) : flags.session !== undefined)) usage(codeUsage);
       if (Object.keys(flags).some(k => k.startsWith("preset=")) ||
           (flags.preset !== undefined && (positionals[0] === "undo" || !flag(flags, "preset") ||
             language.argv.filter(arg => arg === "--preset").length !== 1 ||
@@ -1952,7 +1984,7 @@ async function main(): Promise<void> {
             ["shell", "plan", "project-hooks", "yes"].some(k => flags[k] !== undefined)))) usage(codeUsage);
       if (reviewTurns && !(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY))) die(t("Turn review requires an interactive terminal."));
       if (positionals[0] === "undo") {
-        const restored = undoSession(checkpointDir, flag(flags, "session"));
+        const restored = await reviewedRestore(reply => undoSession(checkpointDir, flag(flags, "session"), flag(flags, "dir") ?? process.cwd(), reply));
         emit(flags, { restored }, () => t("File undo does not restore dialogue or reverse shell and hook effects.") + "\n" + (restored.length ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", ")) : t("Nothing to undo.")));
         return;
       }

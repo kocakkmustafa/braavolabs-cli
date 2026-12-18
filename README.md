@@ -454,7 +454,7 @@ braavo code "how would you split this module?" --plan    # read-only tools, ends
 braavo code "…" --yes                                     # apply without asking (non-interactive)
 braavo code "adjust the label" --review-turns             # interactive, one edit per turn
 braavo code --compare-runs <idA> <dirA> <idB> <dirB> [--json]
-braavo code undo --session <id>                           # use the ID printed after a run
+braavo code undo --session <id> [--dir <project>]         # use the ID printed after a run
 ```
 
 #### Reopen a local review and rewind one edit
@@ -537,7 +537,12 @@ For parallel jobs, prepare separate, non-nested Git worktrees and pass a differe
 `--dir` to each agent. Use one writer per worktree and keep shell and hooks off.
 The CLI edits the directories you select. It does not create, reserve or remove
 worktrees. Use the printed session ID for undo. Bare `code undo` uses the global
-last checkpoint across all jobs. New checkpoints refuse undo if the checkout
+last checkpoint across all jobs and refuses it if it belongs to another
+working directory. To select a different project supply both `--session`
+and `--dir`. Protected paths such as nested package manifests require a
+fresh terminal decision before any file changes. This also applies to
+`--reopen-review` with `--rewind`. Automated confirmation is disabled.
+New checkpoints refuse undo if the checkout
 identity or final contents changed, including edits by formatters. Legacy logs
 lack those checks. Keep checkpoints outside the project.
 

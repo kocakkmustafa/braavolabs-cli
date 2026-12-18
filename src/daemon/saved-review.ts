@@ -4,6 +4,7 @@ import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, lin
 import { dirname, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { reviewRestore } from "./restore-review";
 import { insideRoot, type FileChange } from "./coder";
 import { currentText, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
 
@@ -204,18 +205,20 @@ export function savedReview(config: string, project: string, id: string, create:
       settle();
       if (state.active.revision !== next.revision) conflict();
     };
-    const rewind = (revision: string) => {
+    const rewind = (revision: string, live: boolean, reply?: string) => {
       const { edits, messages } = state.active;
       const edit = edits.at(-1) ?? conflict();
       if (revision !== state.active.revision) conflict();
       const current = currentText(target(edit.path));
       if (digest(current) !== edit.after) conflict();
+      // A live turn already has a human decision on this exact diff.
+      if (!live) reviewRestore(root, revision, [{ path: edit.path, current, before: edit.before }], reply);
       change(edit.path, current, edit.before, {
         revision: randomUUID(), edits: edits.slice(0, -1), messages: messages.slice(0, edit.boundary),
       });
     };
     return {
-      close, check, rewind,
+      close, check, rewind: (revision: string, reply?: string) => rewind(revision, false, reply),
       view() { check(); return structuredClone({ revision: state.active.revision, messages: state.active.messages, edits: state.active.edits.length }); },
       append(role: "user" | "assistant", content: string) {
         check();
@@ -230,7 +233,7 @@ export function savedReview(config: string, project: string, id: string, create:
           edits: [...edits, { path: edit.path, before: edit.before, after: textDigest(edit.after), fileId: "", boundary: messages.length }],
           messages: text ? [...messages, { role: "assistant", content: text }] : messages,
         });
-        return (decision: "keep" | "rewind") => decision === "keep" ? check() : rewind(revision);
+        return (decision: "keep" | "rewind") => decision === "keep" ? check() : rewind(revision, true);
       },
     };
   } catch (error) { close(); throw error; }
