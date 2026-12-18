@@ -412,6 +412,47 @@ describe("compiled CLI lifecycle", () => {
   });
 });
 
+describe("offline pre-import permissions", () => {
+  const args = ["skills", "catalog", "--import-from", "micro-app", "--dir", "."];
+  // EK3-06 #642 synthetic CLI fixture with its optional plugin.
+  const bundle = {
+    schemaVersion: "2", name: "Example", description: null, version: "1.0.0", syntheticDataRef: null,
+    agents: [{ handle: "agent-1", name: "Reporter", role: "writer", model: "local", maxTokens: 256, toolNames: ["list"] }],
+    pipelines: [], connectorRequests: [{ provider: "demo", scopes: ["items:read"] }],
+    skillRequests: [{ name: "summary", version: "1.0.0", permissions: ["items:read"] }],
+    pluginRequests: [{ name: "formatter", version: "1.0.0", permissions: ["items:read"] }],
+  };
+  const prepare = (home: string) => writeFileSync(join(home, "manifest.json"), JSON.stringify(bundle));
+  it("shows four request groups without writes, credentials or a grant", () => {
+    const home = mkdtempSync(join(buildRoot, "preview-"));
+    const result = run(args, [], false, prepare, home);
+    expect(result.status, result.stderr).toBe(0);
+    for (const term of ["Skill", "Plugin", "Connector", "Agent", "items:read", "formatter", "summary", "demo", "list", "No access granted"])
+      expect(result.stdout).toContain(term);
+    expect(result.stdout).not.toMatch(/Example|Reporter|writer/);
+    expect(result.calls).toEqual([]);
+    expect(existsSync(join(home, ".braavo", "external-catalogs"))).toBe(false);
+    const json = run([...args, "--json"], [], false, undefined, home);
+    expect(JSON.parse(json.stdout)).toMatchObject({ schemaVersion: "2", access: "requested", authorized: false,
+      skillRequests: bundle.skillRequests, pluginRequests: bundle.pluginRequests, connectorRequests: bundle.connectorRequests,
+      agents: [{ handle: "agent-1", toolNames: ["list"] }] });
+  });
+  it.each([["--yes"], ["--install"], ["--external", "x"], ["--import-from", "claude"], ["--json", "true"]])(
+    "rejects mixed preview modes %s", (...extra) => {
+      const result = run([...args, ...extra], [], false, prepare);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    });
+  it("withholds invalid display text and partial results", () => {
+    const result = run([...args, "--json"], [], false, home => writeFileSync(join(home, "manifest.json"),
+      JSON.stringify({ ...bundle, name: "token=private" })));
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("private");
+    expect(result.calls).toEqual([]);
+  });
+});
+
 it("imports external metadata only after confirmation, offline and without activating skills", () => {
   const args = ["skills", "catalog", "--import-from", "claude", "--dir", ".", "--json"];
   let home = "";
