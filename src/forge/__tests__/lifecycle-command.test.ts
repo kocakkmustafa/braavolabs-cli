@@ -1,6 +1,7 @@
 import { turnJournal } from "../../daemon/turn-rewind";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,6 +57,10 @@ globalThis.fetch = async (url, init = {}) => {
   fs.appendFileSync(process.env.BRAAVO_TEST_CALLS, JSON.stringify({ path, method: init.method, cache: init.cache,
     body: init.body ? JSON.parse(init.body) : undefined, authorization: init.headers?.Authorization }) + "\\n");
   const step = scripted[request++]; if (!step) throw new Error("Unexpected synthetic request");
+  if (step.hold) {
+    process.send("waiting");
+    return new Promise(() => setInterval(() => {}, 1000));
+  }
   if (step.interrupt) return new Promise((resolve, reject) => {
     if (!init.signal) return reject(new Error("Missing request cancellation signal"));
     const keepAlive = setTimer(() => reject(new Error("Synthetic signal was not delivered")), 1000);
@@ -548,6 +553,42 @@ describe("private local coding evidence", () => {
     name: "write_file", arguments: JSON.stringify({ path: "private.txt", content: "private bytes" }),
   } }] }, "tool_calls");
   const done = response({ content: "private claim" }, "stop");
+
+  it("distinguishes a live local writer from a killed writer without taking over either lock", async () => {
+    const home = mkdtempSync(join(buildRoot, "killed-"));
+    prepare(home);
+    const base = args.slice(0, -1);
+    const start = [...base, "--start-code", "owned"];
+    const resume = [...base, "--resume-code", "owned"];
+    const child = spawn(process.execPath, ["--require", preload, bin, ...start], {
+      cwd: home, stdio: ["ignore", "ignore", "pipe", "ipc"], timeout: 12000,
+      env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home,
+        BRAAVO_NO_KEYCHAIN: "1", BRAAVO_TEST_CALLS: join(home, "calls.jsonl"),
+        BRAAVO_TEST_SCRIPT: JSON.stringify([{ ...edit, reply: "yes" }, { hold: true }]) },
+    });
+    const exit = once(child, "exit");
+    const denied = (argv: string[]) => {
+      const result = run(argv, [done], false, undefined, home);
+      expect(result.status).not.toBe(0);
+      expect(result.calls).toHaveLength(2);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).not.toContain("Local session finished");
+      expect(result.stderr).not.toContain("private");
+      return result.stderr;
+    };
+    try {
+      expect(await Promise.race([once(child, "message"), exit])).toEqual(["waiting", undefined]);
+      expect(denied(resume)).toContain("writer may still be active");
+    } finally {
+      child.kill("SIGKILL");
+      await exit;
+    }
+    expect(child.signalCode).toBe("SIGKILL");
+    expect(denied(resume)).toContain("writer process was not found");
+    expect(denied(resume)).toContain("Keep the lock");
+    denied(start);
+    expect(readFileSync(join(home, "project", "private.txt"), "utf8")).toBe("private bytes");
+  }, 20000);
 
   it("continues a cancelled local session once without replay or fresh turns", () => {
     const home = mkdtempSync(join(buildRoot, "continue-"));

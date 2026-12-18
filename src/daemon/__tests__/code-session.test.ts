@@ -76,3 +76,17 @@ it("rejects linked state", () => {
   symlinkSync(join(dir, "busy"), join(dir, "state"));
   expect(() => open()).toThrow();
 });
+
+it("leaves old, malformed and differently scoped writer markers untouched", () => {
+  const { open, dir } = fixture();
+  const busy = join(dir, "busy");
+  const owner = readFileSync(busy, "utf8");
+  const unknown = expect.objectContaining({ status: "unknown" });
+  expect(() => open(true, "OLLAMA/other")).toThrow(unknown);
+  expect(readFileSync(busy, "utf8")).toBe(owner);
+  for (const marker of [JSON.parse(owner).nonce, "", '{"pid":0}', JSON.stringify({ ...JSON.parse(owner), pid: -1 })]) {
+    writeFileSync(busy, marker);
+    expect(() => open()).toThrow(unknown);
+    expect(readFileSync(busy, "utf8")).toBe(marker);
+  }
+});
