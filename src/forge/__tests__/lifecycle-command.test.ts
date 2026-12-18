@@ -1218,3 +1218,20 @@ describe("approval conflict feedback", () => {
     expect(result.stderr).toContain("Do not resend");
   });
 });
+
+const receipt = { id: "rc1", runId: "r1", outcome: "COMPLETED", resultStatus: "UNVERIFIED",
+  contentHash: "a".repeat(64), createdAt: "2026-01-01T00:00:00Z", approvalIds: [], evidence: [] };
+const missing = { status:"unavailable", source:null, value:null, reason:"no calls" };
+const pack = { version:1, receipt, runId:"r1", packHash:"b".repeat(64), truncated:false,
+  code:{ commits:missing, pullRequest:{...missing, reason:"yalnız dry-run: gerçek PR açılmadı"}, tests:missing, diff:missing, ci:missing } };
+it("reads only the requested server evidence and never upgrades a dry run", () => {
+  const args = ["audit","evidence","--run","r1"];
+  const result = run(args, [{body:receipt},{body:pack}]);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("UNVERIFIED");
+  expect(result.stdout).toContain("UNAVAILABLE · yalnız dry-run");
+  expect(result.calls.map(c => c.path)).toEqual(["/api/v1/runs/r1/receipt","/api/v1/runs/r1/evidence"]);
+  const absent = run([...args,"--json"], [{status:404,body:{error:"private"}}]);
+  expect(absent.status).toBe(1);
+  expect(JSON.parse(absent.stdout)).toEqual({status:"UNAVAILABLE",reason:"receipt_missing"});
+});

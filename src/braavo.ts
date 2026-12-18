@@ -20,6 +20,7 @@
  */
 import { observationText } from "./forge/run-attribution";
 import { t, getLocale, setLocale, localeArgs, numberText, moneyText, dateText, statusText, dayText } from "./forge/locale";
+import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
@@ -3234,6 +3235,15 @@ async function main(): Promise<void> {
     case "audit": {
       requireAuth(cfg);
       const sub = positionals[0];
+      if (sub === "evidence") {
+        const runId = flag(flags, "run");
+        if (!runId) usage("usage: braavo audit evidence --run <runId> [--json]");
+        const report = await readEvidence(runId, part =>
+          apiFetch(`/runs/${encodeURIComponent(runId)}/${part}`, { cfg }));
+        emit(flags, report, () => evidenceText(report));
+        if (report.status === "UNAVAILABLE") process.exitCode = 1;
+        return;
+      }
       if (sub !== "verify") usage("usage: braavo audit verify [--run <runId>] [--json]");
       const runId = flag(flags, "run");
       const path = runId ? `/runs/${runId}` : "/dashboard/activity";
