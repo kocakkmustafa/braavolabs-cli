@@ -483,6 +483,28 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  if (cmd === "code" && language.argv.some(a => a === "--compare-runs" || a.startsWith("--compare-runs="))) {
+    const [, mode, left, leftDir, right, rightDir, json] = language.argv;
+    if (mode !== "--compare-runs" || ![6, 7].includes(language.argv.length) ||
+        language.argv.slice(2, 6).some(a => a.startsWith("--") || !a.trim()) ||
+        (json !== undefined && json !== "--json")) {
+      usage("usage: braavo code --compare-runs <sessionA> <dirA> <sessionB> <dirB> [--json]");
+    }
+    const { compareRuns } = await import("./daemon/compare-runs");
+    const { join } = await import("node:path");
+    try {
+      const result = compareRuns(join(CONFIG_DIR, "checkpoints"), left, leftDir, right, rightDir);
+      const line = (side: string, r: typeof result.left) =>
+        t("{0} · created {1}, modified {2}, unchanged {3}, unverified {4}", side, r.created, r.modified, r.unchanged, r.unverified);
+      const s = result.shared;
+      emit(flags, result, () => [
+        line("A", result.left), line("B", result.right),
+        t("Shared paths · same {0}, different {1}, different base {2}, unverified {3}", s.same, s.different, s.differentBase, s.unverified),
+        t("Checkpointed text only. Task identity, model and cost are unverified."),
+      ].join("\n"));
+    } catch { die(t("Cannot compare these sessions. Check both IDs and their separate worktrees.")); }
+    return;
+  }
   const riskView = flags["risk-labels"] === true;
   if (Object.keys(flags).some(k => k === "risk-labels" || k.startsWith("risk-labels="))) {
     if (!riskView || cmd !== "company" || positionals[0] !== "approvals" ||

@@ -1,3 +1,4 @@
+import { turnJournal } from "../../daemon/turn-rewind";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -671,4 +672,83 @@ describe("watch cost attribution", () => {
     const result = run(["watch", "r"], [{ body: { ...body, ...patch } }]);
     expect(result.stdout).toBe(run(["watch", "r"], [{ body: { status: "COMPLETED" } }]).stdout);
   });
+});
+
+describe("read-only coding run comparison", () => {
+  const args = ["code", "--compare-runs", "alpha", "left", "beta", "right"];
+  const prepare = (home: string) => {
+    const folder = join(home, ".braavo", "checkpoints");
+    for (const [side, id] of [["left", "alpha"], ["right", "beta"]]) {
+      const root = realpathSync(mkdirSync(join(home, side), { recursive: true })!);
+      const journal = turnJournal(root, folder, id);
+      for (const [path, before, after] of [
+        ["private-same", null, "one"], ["private-change", "old", side],
+        ["private-base", side, "same"], ["private-" + side, null, "new"],
+      ] as const) {
+        if (before !== null) writeFileSync(join(root, path), before);
+        journal.apply({ path, before, after, diff: "" });
+      }
+      journal.apply({ path: "private-same", before: "one", after: "two", diff: "" });
+    }
+  };
+
+  it("compares final checked bytes, counts unique paths and never invents costs", () => {
+    let dir = "";
+    const result = run([...args, "--json"], [], false, home => { prepare(home); dir = home; });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual([]);
+    expect(result.stdout + result.stderr).not.toContain("private");
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      left: { created: 2, modified: 2, costMicroUsd: null },
+      right: { created: 2, modified: 2, costMicroUsd: null },
+      shared: { same: 1, different: 1, differentBase: 1, unverified: 0 },
+    });
+    expect(readFileSync(join(dir, ".braavo/checkpoints/last"), "utf8")).toBe("beta");
+    expect(readFileSync(join(dir, "left/private-same"), "utf8")).toBe("two");
+    expect(readFileSync(join(dir, "right/private-change"), "utf8")).toBe("right");
+  });
+
+  it("does not compare a file changed after its last edit", () => {
+    const result = run([...args, "--json"], [], false, home => {
+      prepare(home);
+      writeFileSync(join(home, "right/private-same"), "private drift");
+    });
+    expect(JSON.parse(result.stdout)).toMatchObject({ right: { unverified: 1 }, shared: { same: 0, unverified: 1 } });
+    expect(result.stdout + result.stderr).not.toContain("private");
+  });
+
+  it.each(["legacy", "broken", "partial"])("refuses %s history without leaking raw data", mode => {
+    const result = run(args, [], false, home => {
+      prepare(home);
+      const path = join(home, ".braavo/checkpoints/alpha.jsonl");
+      const rows = readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      if (mode === "legacy") delete rows[0].identity;
+      if (mode === "broken") rows.at(-1).before = "private";
+      writeFileSync(path, rows.map(row => JSON.stringify(row)).join("\n") + (mode === "partial" ? "" : "\n"));
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Cannot compare");
+    expect(result.stdout + result.stderr).not.toContain("private");
+    expect(result.calls).toEqual([]);
+  });
+
+  it("ignores an injected cost and prints no amount", () => {
+    const result = run(args, [], false, home => {
+      prepare(home);
+      const path = join(home, ".braavo/checkpoints/alpha.jsonl");
+      writeFileSync(path, readFileSync(path, "utf8").replace("{", '{"costMicroUsd":123456789,'));
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("cost are unverified");
+    expect(result.stdout).not.toContain("123456789");
+  });
+
+  it.each([["alpha", "left", "alpha", "left"], ["alpha", "left", "beta", "left"], ["alpha", "right", "beta", "left"],
+    ["../private", "left", "beta", "right"], ["alpha", "left", "beta", "right", "--yes"]])(
+    "refuses invalid or mismatched sessions without dispatch", (...options) => {
+      const result = run(["code", "--compare-runs", ...options], [], false, prepare);
+      expect(result.status).not.toBe(0);
+      expect(result.calls).toEqual([]);
+      expect(result.stdout + result.stderr).not.toContain("private");
+    });
 });
