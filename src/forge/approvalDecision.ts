@@ -26,3 +26,20 @@ export function parseApprovalDecision(value: unknown, expected: ApprovalDecision
     ...(typeof result.error === "string" && result.error.trim() ? { error: result.error.trim() } : {}),
   };
 }
+
+/** The platform uses 409 for several different races. A conflict never
+ * establishes the winning decision, even when a response also says success. */
+export function approvalConflict(body: unknown) {
+  const data = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
+  switch (data.error ?? data.message) {
+    case "Approval expired":
+      return { reason: "expired", message: t("Approval expired.") };
+    case "Approval already decided":
+    case "Approval was just decided by another admin":
+      return { reason: "already_decided", message: t("Approval already decided.") };
+    case "Approval was closed by the system (the run was stopped or the approval expired)":
+      return { reason: "closed", message: t("The system closed this approval.") };
+    default:
+      return { reason: "conflict", message: t("Approval conflict. The outcome is unknown.") };
+  }
+}

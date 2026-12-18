@@ -24,7 +24,7 @@ import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 import { Config, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
-import { parseApprovalDecision } from "./forge/approvalDecision";
+import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
@@ -2872,11 +2872,23 @@ async function main(): Promise<void> {
       requireConfirmation(flags, getLocale() === "en" ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}` : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id));
       let d;
       try {
-        d = await apiFetch(`/approvals/${id}/decide`, {
+        const response = await apiFetch(`/approvals/${id}/decide`, {
           method: "POST",
           body: { decision, reason: flag(flags, "reason") ?? "via braavo cli" },
-          cfg,
+          cfg, raw: true,
         });
+        if (response.status === 409) {
+          const conflict = approvalConflict(response.body);
+          console.error(flags.json
+            ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: false, next: "refresh" })
+            : errorUi.fail(`API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`));
+          process.exitCode = EXIT.API;
+          return;
+        }
+        if (response.status < 200 || response.status >= 300) {
+          throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText);
+        }
+        d = response.body;
       } catch (error) {
         // BRA-228: a CLI employee's approval ("ap_<uuid>") lives in the local daemon, not on the platform.
         // (the full id or the short reference the phone shows)
