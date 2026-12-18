@@ -68,6 +68,7 @@ it("uses the v1 digest, fresh decision, original status and another live proof o
   const done = f.open();
   await f.active;
   expect(f.screens[1]).toContain(qrText);
+  expect(f.screens.join("")).not.toContain(link);
   expect(f.screens[2]).not.toContain(fingerprint);
   expect(f.prompts).toHaveBeenCalledTimes(2);
   expect(f.calls[2].body).toEqual({ challengeHash });
@@ -210,5 +211,37 @@ it.each(["issue", "review", "decide", "status", "revoke"])("no retry after refus
   expect(await f.open()).toBe(false);
   expect(f.ops().filter(op => op === step)).toHaveLength(1);
   expect(f.ops().at(-1)).toBe(step);
+  f.detach();
+});
+
+it("presents LINK only on request and keeps the original proof and fresh confirmation", async () => {
+  const f = fixture(["LINK", ...answers.slice(1)]);
+  const done = f.open();
+  await f.active;
+  expect(f.screens[0]).toContain("LINK");
+  expect(f.screens[1].split("\n").at(-1)).toBe(link);
+  expect(f.screens.filter(s => s.includes(link))).toHaveLength(1);
+  expect(f.screens.join("")).not.toContain(qrText);
+  expect(f.screens[2]).not.toContain(fingerprint);
+  expect(f.calls[2].body).toEqual({ challengeHash });
+  expect(f.calls[3].body).toEqual({ decision: "APPROVE", intentId, fingerprint, password: "fresh" });
+  expect(f.ops()).toEqual(["pairing-session", "issue", "review", "decide", "status"]);
+  expect(JSON.stringify(f.calls)).not.toContain(link);
+  f.answer("STOP");
+  expect(await done).toBe(true);
+  f.detach();
+});
+
+it.each(["wrong", "expired", "switch", "cancel", "detach"])("retires LINK on %s", async reason => {
+  const f = fixture(reason === "detach" ? ["LINK"] : ["LINK", "CANCEL"]);
+  if (reason === "wrong") f.replies.issue = { qrText, link: link.replace("ab".repeat(32), "cd".repeat(32)), expiresAtMs: Date.now() + 60000 };
+  if (reason === "expired") f.replies.issue = { qrText, link, expiresAtMs: Date.now() - 1 };
+  if (reason === "switch") f.hook(op => { if (op === "issue") invalidateSession(f.cfg); });
+  const done = f.open();
+  if (reason === "detach") { await f.active; f.detach(); }
+  expect(await done).toBe(false);
+  expect(f.screens.join("").includes(link)).toBe(["cancel", "detach"].includes(reason));
+  if (reason === "wrong") expect(f.screens).toHaveLength(1);
+  expect(f.ops()).toEqual(["pairing-session", "issue"]);
   f.detach();
 });

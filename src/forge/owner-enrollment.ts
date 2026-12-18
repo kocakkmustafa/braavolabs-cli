@@ -71,7 +71,7 @@ export async function enrollOwner(options: {
     const response = binding.parse(await call("revoke", { deviceId: device.deviceId, keyId: device.keyId, confirmed: true }));
     requireMatch(label(response) === label(device));
   }
-  const action = await ask("PAIR / LIST / CANCEL");
+  const action = await ask("PAIR / LINK / LIST / CANCEL");
   if (action === "LIST") {
     // An inventory entry cannot authorize a mirror.
     const { devices } = z.strictObject({ devices: binding.array().max(100) }).parse(await call("list", {}));
@@ -85,12 +85,15 @@ export async function enrollOwner(options: {
     await revoke(device);
     return;
   }
-  requireMatch(action === "PAIR");
+  requireMatch(action === "PAIR" || action === "LINK");
   const qr = issue.parse(await call("issue", {}));
   const expiry = qr.expiresAtMs;
   requireMatch(qr.link === "braavolabs://pair/v1#" + qr.qrText.slice(-64) && expiry <= Date.now() + 120_000);
   const challengeHash = createHash("sha256").update(qr.qrText, "ascii").digest("hex");
-  requireMatch(await ask(t("Enter this code on your phone, then type REVIEW.") + "\n" + qr.qrText, expiry) === "REVIEW");
+  // readOwner clears its alternate TTY screen on answer, abort and timeout.
+  // Only the explicit LINK command may present the verified one-time URI.
+  requireMatch(await ask(t("Enter this code on your phone, then type REVIEW.") + "\n" +
+    (action === "LINK" ? qr.link : qr.qrText), expiry) === "REVIEW");
   const row = review.parse(await call("delegation/review", { challengeHash }, expiry));
   requireMatch(row.expiresAtMs === expiry);
   const { intentId, fingerprint } = row;
