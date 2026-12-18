@@ -108,7 +108,8 @@ export async function enrollOwner(options: {
   }
   const { validUntil } = z.strictObject({ decision: z.literal("APPROVE"), validUntil: instant }).parse(outcome);
   requireMatch(validUntil <= Math.min(expiry, Date.now() + 60_000));
-  requireMatch(await ask(t("Finish enrollment on your phone, then type CHECK."), validUntil) === "CHECK");
+  check(validUntil);
+  requireMatch(await ask(t("Finish enrollment on your phone, then type CHECK.")) === "CHECK");
 
   // validUntil bounds phone enrollment. Only status proves both original sessions.
   const verify = async (deadline?: number) => {

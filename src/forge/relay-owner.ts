@@ -77,9 +77,13 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
     clear = close;
     const current = () => !signal.aborted && active === id && company === cfg.defaultCompany &&
       isCurrentSession(cfg, auth) && isConfigOwnerCurrent(cfg);
+    // Revocation retains the management session while cancelling any mirror
+    // and status requests that began before the explicit unlink action.
+    const delivery = new AbortController();
     const post = (path: string, body: string, credential?: string) => request(base + path, {
       method: "POST", redirect: "error", credentials: "omit",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000),
+        ...(path.endsWith("/events") || path.endsWith("/delegation/status") ? [delivery.signal] : [])]),
       headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json",
         ...(credential ? { "X-Braavo-Pairing-Handle": credential } : {}) },
       body,
@@ -137,14 +141,14 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
           const result = await post(path, JSON.stringify(approval), handle);
           // 202 acknowledges only this mirror. Consume no delivery claim or error payload.
           void result.body?.cancel().catch(() => {});
-          if (result.redirected || result.status !== 202 || (result.url && result.url !== base + path) || !valid()) throw new Error();
+          if (!armed || result.redirected || result.status !== 202 || (result.url && result.url !== base + path) || !valid()) throw new Error();
         } catch {
-          close();
+          if (armed) close();
           throw new Error("Owner mirror unavailable");
         }
       };
       if (enrollment) {
-        await enrollment.manage(() => { armed = false; mirror = undefined; });
+        await enrollment.manage(() => { armed = false; mirror = undefined; delivery.abort(); });
         close();
       }
       return true;

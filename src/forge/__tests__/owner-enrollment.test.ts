@@ -48,8 +48,8 @@ function fixture(input = answers) {
       if (op === "commands") return new Response(new ReadableStream());
       calls.push({ op, url, init, body: JSON.parse(init.body) });
       hook(op);
-      if (op === "events") return Response.json({}, { status: 202 });
-      const reply = replies[op];
+      if (op === "events" && !replies.events) return Response.json({}, { status: 202 });
+      const reply = await replies[op];
       if (reply instanceof Response) return reply;
       return Response.json(reply, { status: op === "pairing-session" ? 201 : 200 });
     },
@@ -153,5 +153,62 @@ it("revokes the current pair and erases the owner session", async () => {
   expect(await f.open()).toBe(true);
   expect(f.ops().slice(-2)).toEqual(["status", "revoke"]);
   expect(await f.open()).toBe(false);
+  f.detach();
+});
+it("a stale status read cannot cancel confirmed revocation or authorize a late mirror", async () => {
+  const f = fixture();
+  const done = f.open();
+  await f.active;
+  const live = f.replies.status;
+  let release!: () => void;
+  f.replies.status = new Promise(resolve => { release = () => resolve(live); });
+  const sending = expect(f.send()).rejects.toThrow("Owner mirror unavailable");
+  expect(f.ops().at(-1)).toBe("status");
+  f.answer("REVOKE");
+  await vi.waitFor(() => expect(f.screens).toHaveLength(7));
+  release();
+  await sending;
+  f.answer("REVOKE");
+  expect(await done).toBe(true);
+  expect(f.ops().filter(op => op === "revoke")).toHaveLength(1);
+  expect(f.ops()).not.toContain("events");
+  f.detach();
+});
+it("cancels an in-flight mirror independently from the revoke request", async () => {
+  const f = fixture();
+  const done = f.open();
+  await f.active;
+  let release!: () => void;
+  f.replies.events = new Promise(resolve => { release = () => resolve(Response.json({}, { status: 202 })); });
+  const sending = expect(f.send()).rejects.toThrow("Owner mirror unavailable");
+  await vi.waitFor(() => expect(f.ops().at(-1)).toBe("events"));
+  const request = f.calls.at(-1)!;
+  f.answer("REVOKE");
+  await vi.waitFor(() => expect(request.init.signal?.aborted).toBe(true));
+  release();
+  await sending;
+  f.answer("REVOKE");
+  expect(await done).toBe(true);
+  expect(f.ops().at(-1)).toBe("revoke");
+  f.detach();
+});
+it("uses live session status after a completed enrollment grant window", async () => {
+  const f = fixture();
+  f.hook(step => { if (step === "prompt5") vi.setSystemTime(Date.now() + 130_000); });
+  const done = f.open();
+  await f.active;
+  await f.send();
+  expect(f.ops().slice(-2)).toEqual(["status", "events"]);
+  f.answer("STOP");
+  expect(await done).toBe(true);
+  f.detach();
+});
+it.each(["issue", "review", "decide", "status", "revoke"])("no retry after refused %s", async step => {
+  const f = fixture([...answers, "REVOKE", "REVOKE"]);
+  f.replies[step] = new Response(null, { status: 403 });
+  expect(await f.open()).toBe(false);
+  expect(await f.open()).toBe(false);
+  expect(f.ops().filter(op => op === step)).toHaveLength(1);
+  expect(f.ops().at(-1)).toBe(step);
   f.detach();
 });
