@@ -635,6 +635,30 @@ async function main(): Promise<void> {
     ].join("\n"));
     return;
   }
+  if (cmd === "mcp" && positionals[0] === "restrictions") {
+    if (process.env.BRAAVO_MCP_AUTHORITY_PREVIEW !== "1") die(t("Platform MCP restriction preview is disabled."));
+    const { authorityTarget, readRestrictions } = await import("./forge/mcp-authority");
+    const target = authorityTarget.safeParse({
+      toolName: positionals[1], tenantId: flags.tenant, accountId: flags.account, companyId: flags.company,
+      agentId: flags.agent, installationId: flags.installation, expectedRevision: flags.revision,
+    });
+    const options = language.argv.filter(a => a.startsWith("--"));
+    if (!target.success || language.argv[1] !== "restrictions" || positionals.length !== 2 ||
+        (flags.json !== undefined && flags.json !== true) || new Set(options).size !== options.length ||
+        options.some(k => !["--tenant", "--account", "--company", "--agent", "--installation", "--revision", "--json"].includes(k))) {
+      usage("usage: braavo mcp restrictions <tool> --tenant <id> --account <id> --company <id> --agent <id> --installation <id> [--revision <sha256>] [--json]");
+    }
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const report = await readRestrictions(cfg, target.data).catch(() =>
+      die(t("Current MCP restrictions could not be verified. No tool was run."), EXIT.VERIFICATION_FAILED));
+    const label = (value: typeof report.effective) => value === "deny" ? t("Blocked") : t("Approval required");
+    emit(flags, report, () => [
+      t("Platform tool {0} · Baseline {1} · Effective {2}", report.toolName, label(report.baseline), label(report.effective)),
+      t("Revision {0} · No access granted. No tool was run.", report.authorizationRevision),
+    ].join("\n"));
+    return;
+  }
   const cfg = loadConfig();
   const requestedApi = flag(flags, "api");
   const allowCustomHost = flags["allow-custom-host"] === true;

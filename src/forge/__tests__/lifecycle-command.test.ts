@@ -54,9 +54,14 @@ globalThis.setTimeout = (fn, ms, ...args) => {
 };
 globalThis.fetch = async (url, init = {}) => {
   const path = new URL(url).pathname;
+  if (path.endsWith("/tool-authority")) {
+    const expected = "?companyId=c_demo&agentId=a_demo&installationId=i_demo&toolName=mcp_demo_read";
+    if (new URL(url).search !== expected || init.redirect !== "manual") throw new Error("Unexpected target");
+  }
   fs.appendFileSync(process.env.BRAAVO_TEST_CALLS, JSON.stringify({ path, method: init.method, cache: init.cache,
     body: init.body ? JSON.parse(init.body) : undefined, authorization: init.headers?.Authorization }) + "\\n");
   const step = scripted[request++]; if (!step) throw new Error("Unexpected synthetic request");
+  if (step.changeSession) fs.writeFileSync(require("node:path").join(os.homedir(), ".braavo", "config.json"), "{}");
   if (step.hold) {
     process.send("waiting");
     return new Promise(() => setInterval(() => {}, 1000));
@@ -73,7 +78,8 @@ globalThis.fetch = async (url, init = {}) => {
   if (step.sse) return new Response(step.sse, { headers: { "Content-Type": "text/event-stream" } });
   if (step.offline) throw new TypeError("synthetic offline");
   if (step.interruptAfterResponse) interruptWatchBackoff = true;
-  return new Response(JSON.stringify(step.body), { status: step.status ?? 200 });
+  return new Response(JSON.stringify(step.body), { status: step.status ?? 200,
+    headers: step.snapshot ? { "Content-Type": "application/json", "Cache-Control": "private, no-store" } : {} });
 };
 `);
 }, 40000);
@@ -81,9 +87,9 @@ afterAll(() => {
   if (buildRoot && !process.env.BRAAVO_LIFECYCLE_ARTIFACT_DIR) rmSync(buildRoot, { recursive: true, force: true });
 });
 
-interface Step { reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
+interface Step { snapshot?: boolean; changeSession?: boolean; reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
 function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void,
-  home = mkdtempSync(join(buildRoot, "home-")), input?: string) {
+  home = mkdtempSync(join(buildRoot, "home-")), input?: string, preview = false) {
   const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
   if (authenticated) {
     mkdirSync(join(home, ".braavo"), { mode: 0o700 });
@@ -95,6 +101,7 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
   const result = spawnSync(process.execPath, ["--require", preload, bin, ...args], {
     cwd: home, encoding: "utf8", timeout: 8000, input,
     env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home, BRAAVO_NO_KEYCHAIN: "1",
+      ...(preview ? { BRAAVO_MCP_AUTHORITY_PREVIEW: "1" } : {}),
       BRAAVO_TEST_CALLS: calls, BRAAVO_TEST_ABORTED: aborted, BRAAVO_TEST_SCRIPT: JSON.stringify(script) },
   });
   expect(result.error).toBeUndefined();
@@ -409,6 +416,66 @@ describe("compiled CLI lifecycle", () => {
   it("watch rejects malformed status instead of waiting forever", () => {
     const result = run(["watch", "run", "--json"], [{ body: {} }]);
     expect(result.status).toBe(EXIT.API); expect(result.stdout).toBe(""); expect(result.calls).toHaveLength(1);
+  });
+});
+
+describe("read-only platform MCP restrictions", () => {
+  const args = ["mcp", "restrictions", "mcp_demo_read", "--tenant", "t_demo", "--account", "u_demo",
+    "--company", "c_demo", "--agent", "a_demo", "--installation", "i_demo"];
+  const body = { version: "mcp-authority.v1", tenantId: "t_demo", accountId: "u_demo", companyId: "c_demo",
+    agentId: "a_demo", installationId: "i_demo", toolName: "mcp_demo_read", authorizationRevision: "a".repeat(64),
+    baseline: "require-approval", effective: "require-approval" };
+  const step = { snapshot: true, body };
+  const read = (script: Step[], extra: string[] = [], prepare?: (home: string) => void) =>
+    run([...args, ...extra], script, true, prepare, undefined, undefined, true);
+
+  it("is off by default and refuses ambiguous targets before HTTP", () => {
+    const off = run(args, [step, step]);
+    expect(off.status).not.toBe(0);
+    expect(off.calls).toEqual([]);
+    for (const flags of [["--agent", "other"], ["--api", "https://example.org"], ["--yes"], ["--revision", "bad"]]) {
+      const result = read([], flags);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    }
+  });
+
+  it("shows matching #652 restrictions without returning credentials or dispatch authority", () => {
+    const result = read([step, step], ["--json", "--revision", body.authorizationRevision]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ version: body.version, toolName: body.toolName, baseline: body.baseline,
+      effective: body.effective, authorizationRevision: body.authorizationRevision, authorized: false });
+    expect(result.calls).toEqual(Array(2).fill({ path: "/api/v1/marketplace/tool-authority",
+      method: "GET", cache: "no-store", authorization: "Bearer synthetic-access" }));
+    const deny = { ...step, body: { ...body, effective: "deny" } };
+    const human = read([deny, deny]);
+    expect(human.stdout).toContain("Blocked");
+    expect(human.stdout).toContain("Approval required");
+    expect(human.stdout).toContain("No tool was run");
+  });
+
+  it.each([400, 401, 404])("never reuses an earlier snapshot after HTTP %i", status => {
+    const result = read([step, { status, body: { error: "private" } }], ["--json"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("private");
+    expect(result.calls).toHaveLength(2);
+  });
+
+  it.each([{ authorizationRevision: "b".repeat(64) }, { effective: "deny" }, { accountId: "other" }])(
+    "discards a changed snapshot %#", patch => {
+      const result = read([step, { ...step, body: { ...body, ...patch } }]);
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toBe("");
+    });
+
+  it("rejects a stale pin, cacheable snapshot or concurrent logout", () => {
+    for (const result of [read([step, step], ["--revision", "b".repeat(64)]),
+      read([{ body }, step]), read([{ ...step, changeSession: true }, step])]) {
+      expect(result.status).not.toBe(0);
+      expect(result.calls).toHaveLength(1);
+      expect(result.stdout).toBe("");
+    }
   });
 });
 

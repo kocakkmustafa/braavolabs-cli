@@ -767,6 +767,21 @@ braavo mcp call fs read_file --json '{"path":"/tmp/notes.txt"}'
 braavo mcp call fs read_file --json '{"path":"…"}' --timeout 30000
 ```
 
+The platform restriction preview is disabled by default. In the synthetic
+HTTP test environment, `BRAAVO_MCP_AUTHORITY_PREVIEW=1` enables a separate
+read-only command for a platform connector tool.
+
+```bash
+braavo mcp restrictions mcp_demo_read --tenant t_demo --account u_demo --company c_demo --agent a_demo --installation i_demo
+```
+
+Supply the exact platform user and target IDs. Add `--revision <sha256>`
+to require a known authorization revision or `--json` for machine output.
+The CLI checks two uncached authenticated responses from the default platform
+API. Missing or changed scope, session, revision or restrictions leave no
+result. This snapshot only describes a restriction at read time. It grants
+no access, accepts no package declarations and never contacts a tool server.
+
 - **Config** lives in `~/.braavo/mcp.json` as `{ "<name>": { "command": "...", "args": [...] } }`. The command is always an **argument array** — never a joined string — so there is no shell-injection seam when the server is later spawned.
 - **Handshake:** `initialize` (protocolVersion `2024-11-05`, `clientInfo: { name: "braavo" }`) → `notifications/initialized` → `tools/list` | `tools/call`.
 - **Timeout:** every request has a timeout (default **10s**, override with `--timeout <ms>`) so a wedged server can't hang the CLI.
