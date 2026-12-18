@@ -1,6 +1,6 @@
 import { RunEvidence, type LocalReport } from "./run-evidence";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { ChatMessage, ChatToolCall, ChatToolDef } from "../core/providers";
 import type { PreparedCall } from "./provider";
@@ -12,6 +12,7 @@ import { parseHookNetwork, startHookProxy, type HookProxyDeps } from "./hook-pro
 import { currentText, pinDirectory, replace, rootIdentity, textDigest, turnJournal } from "./turn-rewind";
 import type { EventHooks, EventRunner, HookEvent } from "./event-hooks";
 import { t } from "../forge/locale";
+import { reviewRestore } from "./restore-review";
 import { isProtectedPath } from "./protected-paths";
 /**
  * Our own coding agent (plan 3.2, first slice; fark kapatma FK-1–FK-3): a tool loop on
@@ -178,22 +179,41 @@ export function unifiedDiff(path: string, before: string | null, after: string):
 
 /** Check the complete session before restoring anything. Older checkpoints
  * lack identity and digest fields and retain their original undo semantics. */
-export function undoSession(dir: string, sessionId?: string): string[] {
+export function undoSession(dir: string, sessionId?: string, workspace?: string, reply?: string): string[] {
+  const selected = workspace === undefined ? undefined : realpathSync(workspace);
+  const assertFile = (path: string) => {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1 || !lstatSync(dir).isDirectory() ||
+        realpathSync(path) !== join(realpathSync(dir), basename(path))) throw new Error("Unsafe undo checkpoint.");
+  };
+  if (existsSync(join(dir, "last"))) assertFile(join(dir, "last"));
   const id = sessionId ?? (existsSync(join(dir, "last")) ? readFileSync(join(dir, "last"), "utf8").trim() : "");
   const file = join(dir, `${id}.jsonl`);
   if (!id || !/^[A-Za-z0-9_-]{1,80}$/.test(id) || !existsSync(file)) return [];
+  assertFile(file);
   type Entry = { root: string; path: string; before: string | null; identity?: string; writtenHash?: string };
-  const entries = readFileSync(file, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l) as Entry);
+  const log = readFileSync(file, "utf8");
+  const entries = log.split("\n").filter(Boolean).map(l => JSON.parse(l) as Entry);
   const pending = new Map<string, { before: string | null; current: string | null; path: string }>();
+  if (!entries.length || (selected !== undefined && entries[0].root !== selected)) {
+    throw new Error(t("Undo belongs to another workspace. Select the original directory and session."));
+  }
+  const workspaceRoot = entries[0].root;
+  const pin = pinDirectory(workspaceRoot);
   for (const e of entries.reverse()) {
     const identity = rootIdentity(e.root);
     if (e.root !== entries[0].root || (e.identity !== undefined && e.identity !== identity)) throw new Error("Worktree changed before undo.");
     const abs = insideRoot(e.root, e.path);
+    if (!e.path || relative(workspaceRoot, abs) !== e.path ||
+        (e.before !== null && typeof e.before !== "string")) throw new Error("Invalid undo checkpoint.");
     const prior = pending.get(abs);
     const value = prior ? prior.before : currentText(abs);
     if (e.writtenHash !== undefined && (value === null || textDigest(value) !== e.writtenHash)) throw new Error("File changed before undo.");
     pending.set(abs, { before: e.before, current: prior ? prior.current : value, path: e.path });
   }
+  reviewRestore(workspaceRoot, id + "/" + textDigest(log), [...pending.values()], reply);
+  pin();
+  if (selected && realpathSync(workspace!) !== selected) throw new Error("Worktree changed before undo.");
   const restored = new Set<string>();
   for (const [abs, e] of pending) {
     if (e.current !== e.before) replace(abs, e.current, e.before);

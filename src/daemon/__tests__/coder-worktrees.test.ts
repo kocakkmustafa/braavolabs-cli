@@ -126,3 +126,22 @@ it("rewinds an earlier pending review without changing the other job's last chec
   expect(undoSession(checkpointDir)).toEqual(["same.txt"]);
   expect(read(b)).toBe("original");
 });
+
+it("binds a protected restore to the full preflight across human review", async () => {
+  const { RestoreReview } = await import("../restore-review");
+  const { a, b, checkpointDir } = fixture();
+  const journal = turnJournal(a, checkpointDir, "protected");
+  journal.apply({ path: "package.json", before: null, after: "new", diff: "" })("keep");
+  let reply = "";
+  try { undoSession(checkpointDir, "protected", a); }
+  catch (error) {
+    if (!(error instanceof RestoreReview)) throw error;
+    reply = error.fingerprint;
+  }
+  expect(reply).toHaveLength(64);
+  expect(() => undoSession(checkpointDir, "protected", b, reply)).toThrow();
+  journal.apply({ path: "same.txt", before: "original", after: "changed", diff: "" })("keep");
+  expect(() => undoSession(checkpointDir, "protected", a, reply)).toThrow();
+  expect(readFileSync(join(a, "package.json"), "utf8")).toBe("new");
+  expect(readFileSync(join(a, "same.txt"), "utf8")).toBe("changed");
+});
