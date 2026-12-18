@@ -97,3 +97,59 @@ it("discards issuance across a detach even on same-id reconnect", async () => {
   expect(await owner.open(password)).toBe(false);
   expect(owner.mirror).toBeUndefined();
 });
+it.each(['{"handle":"bad","handle":"' + handle + '"}', " ".repeat(513) + JSON.stringify({ handle })])("rejects ambiguous or oversized JSON", async body => {
+  const owner = createOwnerSession({ apiUrl, token: "token" }, async () =>
+    new Response(body, { status: 201, headers: { "Content-Type": "application/json" } }));
+  owner.attach("relay");
+  expect(await owner.open(password)).toBe(false);
+});
+it("cancels a pending password prompt on detach before sending", async () => {
+  const request = vi.fn();
+  const owner = createOwnerSession({ apiUrl, token: "token" }, request);
+  const stop = owner.attach("relay");
+  const opening = owner.open(signal => new Promise((_, reject) => signal.addEventListener("abort", reject)));
+  stop();
+  expect(await opening).toBe(false);
+  expect(request).not.toHaveBeenCalled();
+});
+it("clears the credential at timeout, revocation or end", async () => {
+  for (const reason of ["expiry", "revocation", "end"]) {
+    vi.useFakeTimers();
+    const { transport, calls, revoke, stop } = setup();
+    expect(await transport.openOwner(password)).toBe(true);
+    await transport.postEvent("relay", event);
+    if (reason === "expiry") vi.advanceTimersByTime(300_000);
+    if (reason === "revocation") revoke.abort();
+    if (reason === "end") await transport.postEvent("relay", { type: "status", state: "ended" });
+    await transport.postEvent("relay", { ...event, actionId: "next" });
+    expect(JSON.stringify(calls.at(-1))).not.toContain(handle);
+    expect(await transport.openOwner(password)).toBe(false);
+    stop();
+    vi.useRealTimers();
+  }
+});
+it("keeps the daemon's ordinary mirror unprivileged even after successful standalone issuance", async () => {
+  const cfg = { apiUrl, token: "token" };
+  const request = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("/commands")) return new Response(new ReadableStream());
+    if (url.endsWith("/pairing-session")) return Response.json({ handle }, { status: 201 });
+    return Response.json({}, { status: 202 });
+  });
+  const transport = createRelayTransport({ cfg, owner: {}, fetchImpl: request });
+  const stop = transport.subscribeCommands("relay", () => {});
+  expect(await transport.openOwner(password)).toBe(true);
+  await transport.postEvent("relay", event);
+  const last = request.mock.calls.at(-1)!;
+  expect(last[0]).toBe(apiUrl + "/relay/sessions/relay/events");
+  expect(JSON.stringify(last)).not.toContain(handle);
+  expect(JSON.stringify(last)).not.toContain("Pairing-Handle");
+  stop();
+});
+it.each([301, 400, 401, 403, 404, 429, 503])("never reissues after %i", async status => {
+  const request = vi.fn(async () => Response.json({ handle }, { status }));
+  const owner = createOwnerSession({ apiUrl, token: "token" }, request);
+  owner.attach("relay");
+  expect(await owner.open(password)).toBe(false);
+  expect(await owner.open(password)).toBe(false);
+  expect(request).toHaveBeenCalledTimes(1);
+});

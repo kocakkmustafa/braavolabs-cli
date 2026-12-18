@@ -11,6 +11,21 @@ export interface EnrolledPair {
   readonly lifetime: AbortSignal;
 }
 
+export type OwnerPrompt = (signal: AbortSignal, origin: string) => Promise<string>;
+
+// Parse the tiny canonical response before JSON decoding can collapse duplicate keys.
+async function readHandle(response: Response) {
+  if (!response.body || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    if ((size += chunk.length) > 512) return;
+    chunks.push(Buffer.from(chunk));
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  return /^\s*\{\s*"handle"\s*:\s*"([a-f0-9]{64})"\s*\}\s*$/.exec(text)?.[1];
+}
+
 const ttl = 300_000;
 
 export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?: () => EnrolledPair | undefined) {
@@ -33,7 +48,7 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
   }
   let currentDetach: () => void;
 
-  async function open(prompt: () => Promise<string>): Promise<boolean> {
+  async function open(prompt: OwnerPrompt): Promise<boolean> {
     if (attempted) return false;
     attempted = true;
     const id = active;
@@ -70,7 +85,7 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
     });
     try {
       if (!current()) return false;
-      const password = await prompt();
+      const password = await prompt(signal, new URL(base).origin);
       if (!password || !current()) return false;
       const start = Date.now();
       const monotonic = performance.now();
@@ -79,11 +94,16 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
       const valid = () => current() && Date.now() >= start && Date.now() - start < ttl &&
         performance.now() - monotonic < ttl;
       const response = await post("/auth/pairing-session", JSON.stringify({ side: "owner", password }));
-      if (response.redirected || response.status !== 201 || !valid()) return false;
-      const data = await response.json() as { handle?: unknown };
-      if (!valid() || !data || Object.keys(data).length !== 1 || typeof data.handle !== "string" ||
-          !/^[a-f0-9]{64}$/.test(data.handle)) return false;
-      handle = data.handle;
+      if (response.redirected || response.status !== 201 || !valid() ||
+          (response.url && response.url !== base + "/auth/pairing-session")) {
+        void response.body?.cancel().catch(() => {});
+        return false;
+      }
+      const issued = await readHandle(response);
+      if (!issued || !valid()) return false;
+      // With no trusted enrollment flow wired, discard the credential immediately.
+      if (!enrolled) return true;
+      handle = issued;
 
       mirror = async (session, event) => {
         try {
@@ -97,10 +117,11 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
           }
           if (seen.has(approval.actionId)) throw new Error();
           seen.add(approval.actionId);
-          const result = await post("/relay/sessions/" + id + "/events", JSON.stringify(approval), handle);
+          const path = "/relay/sessions/" + id + "/events";
+          const result = await post(path, JSON.stringify(approval), handle);
           // 202 acknowledges only this mirror. Consume no delivery claim or error payload.
           void result.body?.cancel().catch(() => {});
-          if (result.redirected || result.status !== 202 || !valid()) throw new Error();
+          if (result.redirected || result.status !== 202 || (result.url && result.url !== base + path) || !valid()) throw new Error();
         } catch {
           close();
           throw new Error("Owner mirror unavailable");

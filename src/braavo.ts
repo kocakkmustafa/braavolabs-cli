@@ -487,6 +487,11 @@ async function main(): Promise<void> {
   // `braavo --no-tui` alone is the plain no-argument behaviour (help); anything else parses as before.
   const bareNoTui = language.argv.length === 1 && language.argv[0] === "--no-tui";
   const { cmd, positionals, flags } = parseArgs(bareNoTui ? [] : language.argv);
+  const pairOwner = cmd === "daemon" && process.argv.slice(2).some(arg => /^--pair-owner(?:=|$)/.test(arg));
+  if (pairOwner && (process.argv.slice(2).join("\0") !== "daemon\0run\0--relay\0--pair-owner" ||
+      process.env.BRAAVO_PAIRING_OWNER !== "1" || !process.stdin.isTTY || !process.stdout.isTTY)) {
+    usage("usage: BRAAVO_PAIRING_OWNER=1 braavo daemon run --relay --pair-owner (TTY)");
+  }
   if (language.missing) usage(t("--lang requires a language code."));
   if (language.unsupported) console.error(ui.fail(t("Unsupported language {0}; using en.", language.unsupported)));
   if (Object.keys(flags).some(key => key.startsWith("reasoning-effort="))) usage(t("Use --reasoning-effort low|medium|high (separate flag and value)"));
@@ -2831,12 +2836,6 @@ async function main(): Promise<void> {
       // foreground (desktop sidecar, launchd/systemd); `start` detaches it.
       const paths = daemonPaths();
       const sub = positionals[0];
-      const pairOwner = flags["pair-owner"] === true;
-      if ("pair-owner" in flags && (!pairOwner || process.env.BRAAVO_PAIRING_OWNER !== "1" ||
-          sub !== "run" || !has(flags, "relay") || !process.stdin.isTTY || !process.stdout.isTTY ||
-          "password" in flags || "json" in flags)) {
-        die(t("Owner session requires enabled interactive daemon run --relay --pair-owner."));
-      }
       const version = (require("../package.json") as { version: string }).version;
       if (sub === "run") {
         if (runningDaemon(paths)) die(t("Daemon running · pid {0} · port {1}", runningDaemon(paths)!.pid, runningDaemon(paths)!.port));
@@ -3023,20 +3022,27 @@ async function main(): Promise<void> {
           };
           void connect(30).then(async () => {
             if (!pairOwner || stopped || !bridge.getSessionId()) return;
-            const issued = await transport.openOwner(async () => {
+            const issued = await transport.openOwner(async (signal, origin) => {
               const { Writable } = await import("node:stream");
               const { createInterface } = await import("node:readline/promises");
+              signal.throwIfAborted();
               const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
               const rl = createInterface({ input: process.stdin, output: silent, terminal: true });
+              const cancel = new AbortController();
+              rl.once("close", () => cancel.abort());
+              rl.once("SIGINT", () => {
+                cancel.abort();
+                process.emit("SIGINT", "SIGINT");
+              });
               try {
-                process.stdout.write(t("Owner password for {0}: ", cfg.apiUrl));
-                return await rl.question("", { signal: AbortSignal.timeout(60_000) });
+                process.stdout.write(origin + " · " + t("Password: "));
+                return await rl.question("", { signal: AbortSignal.any([signal, cancel.signal]) });
               } finally {
                 rl.close();
                 process.stdout.write("\n");
               }
             });
-            console.log(issued ? t("Owner session opened. No verified phone enrollment. Private notification sending remains off.")
+            if (!stopped) console.log(issued ? t("Owner session opened. No verified phone enrollment. Private notification sending remains off.")
               : t("Owner session unavailable. No automatic retry."));
           });
           relayStop = async () => { stopped = true; if (retry) clearTimeout(retry); await bridge.stop(); };

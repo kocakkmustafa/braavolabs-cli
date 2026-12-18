@@ -31,7 +31,7 @@ import { isConfigOwnerCurrent, UntrustedHostError, type Config } from "./config"
 import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
 import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
-import { createOwnerSession, type EnrolledPair } from "./relay-owner";
+import { createOwnerSession, type EnrolledPair, type OwnerPrompt } from "./relay-owner";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -144,7 +144,7 @@ export function parseSseEvent(block: string): unknown | null {
 
 // ── the real transport ────────────────────────────────────────────────
 
-export function createRelayTransport(opts: RelayTransportOptions): RelayTransport & { openOwner(prompt: () => Promise<string>): Promise<boolean> } {
+export function createRelayTransport(opts: RelayTransportOptions): RelayTransport & { openOwner(prompt: OwnerPrompt): Promise<boolean> } {
   const { cfg } = opts;
   const pairing = opts.owner && createOwnerSession(cfg, opts.fetchImpl as typeof fetch ?? globalThis.fetch, opts.owner.enrolled);
 
