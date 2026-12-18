@@ -31,6 +31,7 @@ import { isConfigOwnerCurrent, UntrustedHostError, type Config } from "./config"
 import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
 import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
+import type { PairingInput } from "./owner-enrollment";
 import { createOwnerSession, type EnrolledPair, type OwnerPrompt } from "./relay-owner";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
@@ -94,8 +95,8 @@ function parseCommandFrame(block: string, sessionId: string) {
 
 export interface RelayTransportOptions {
   cfg: Config;
-  /** Explicit foreground opt-in. No production enrollment provider yet. */
-  owner?: { enrolled?: () => EnrolledPair | undefined };
+  /** Explicit foreground opt-in. The interactive path always requires live server proof. */
+  owner?: { input?: PairingInput; enrolled?: () => EnrolledPair | undefined };
   /** Injectable for tests; defaults to global fetch. */
   fetchImpl?: FetchLike;
   /** Persist cfg after a refresh; defaults to apiFetch's own default (see client.ts). */
@@ -146,7 +147,7 @@ export function parseSseEvent(block: string): unknown | null {
 
 export function createRelayTransport(opts: RelayTransportOptions): RelayTransport & { openOwner(prompt: OwnerPrompt): Promise<boolean> } {
   const { cfg } = opts;
-  const pairing = opts.owner && createOwnerSession(cfg, opts.fetchImpl as typeof fetch ?? globalThis.fetch, opts.owner.enrolled);
+  const pairing = opts.owner && createOwnerSession(cfg, opts.fetchImpl as typeof fetch ?? globalThis.fetch, opts.owner.enrolled, opts.owner.input);
 
   return {
     async openOwner(prompt) { return pairing ? pairing.open(prompt) : false; },
@@ -169,7 +170,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
     async postEvent(sessionId: string, ev: SessionEventInput) {
       if (ev.type === "status" && ev.state === "ended") pairing?.end(sessionId);
       // Dedicated single attempt. Never refresh or fall back after sending a handle.
-      if (ev.type === "approval-request" && opts.owner?.enrolled && pairing) {
+      if (ev.type === "approval-request" && pairing) {
         if (pairing.mirror) return pairing.mirror(sessionId, ev);
         if (pairing.attempted(ev.actionId)) throw new Error("Owner mirror unavailable");
       }

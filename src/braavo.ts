@@ -2983,7 +2983,27 @@ async function main(): Promise<void> {
           // BRA-095: one relay session per daemon, kept across restarts; a new one only when the server forgets it.
           const { RelaySessionStore } = await import("./daemon/relay-session-store");
           const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
-          const transport = createRelayTransport({ cfg, owner: pairOwner ? {} : undefined });
+          const readOwner = async (signal: AbortSignal, screen: string) => {
+            const { Writable } = await import("node:stream");
+            const { createInterface } = await import("node:readline/promises");
+            signal.throwIfAborted();
+            const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
+            const rl = createInterface({ input: process.stdin, output: silent, terminal: true });
+            const cancel = new AbortController();
+            rl.once("close", () => cancel.abort());
+            rl.once("SIGINT", () => {
+              cancel.abort();
+              process.emit("SIGINT", "SIGINT");
+            });
+            try {
+              process.stdout.write("\x1b[?1049h\x1b[2J\x1b[H" + screen + "\n> ");
+              return await rl.question("", { signal: AbortSignal.any([signal, cancel.signal]) });
+            } finally {
+              rl.close();
+              process.stdout.write("\x1b[2J\x1b[H\x1b[?1049l");
+            }
+          };
+          const transport = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined });
           const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
             onSessionId: id => { if (id) sessionStore.save(id, 0, cfg.apiUrl); else sessionStore.clear(); },
@@ -3022,28 +3042,8 @@ async function main(): Promise<void> {
           };
           void connect(30).then(async () => {
             if (!pairOwner || stopped || !bridge.getSessionId()) return;
-            const issued = await transport.openOwner(async (signal, origin) => {
-              const { Writable } = await import("node:stream");
-              const { createInterface } = await import("node:readline/promises");
-              signal.throwIfAborted();
-              const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
-              const rl = createInterface({ input: process.stdin, output: silent, terminal: true });
-              const cancel = new AbortController();
-              rl.once("close", () => cancel.abort());
-              rl.once("SIGINT", () => {
-                cancel.abort();
-                process.emit("SIGINT", "SIGINT");
-              });
-              try {
-                process.stdout.write(origin + " · " + t("Password: "));
-                return await rl.question("", { signal: AbortSignal.any([signal, cancel.signal]) });
-              } finally {
-                rl.close();
-                process.stdout.write("\n");
-              }
-            });
-            if (!stopped) console.log(issued ? t("Owner session opened. No verified phone enrollment. Private notification sending remains off.")
-              : t("Owner session unavailable. No automatic retry."));
+            const finished = await transport.openOwner((signal, origin) => readOwner(signal, origin + " · " + t("Password: ")));
+            if (!stopped) console.log(finished ? t("Owner session ended.") : t("Owner session unavailable. No automatic retry."));
           });
           relayStop = async () => { stopped = true; if (retry) clearTimeout(retry); await bridge.stop(); };
         }

@@ -1,0 +1,157 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createRelayTransport } from "../relay-transport";
+import { invalidateSession } from "../client";
+
+const base = "https://braavolabs.com/api/v1";
+const handle = "19".repeat(32);
+const qrText = "BRAAVO-PAIR|1|" + "ab".repeat(32);
+const link = "braavolabs://pair/v1#" + "ab".repeat(32);
+const challengeHash = "262f0680ca73afd9dd2d50e514ee02eb3df617d2ace1252a167a586efb6d1f2b";
+const fingerprint = "bafa52ea561cd9d79975130a8e818c06ddf4ae3d82b108c561caf1aa11ffeb33";
+const intentId = "45".repeat(32);
+const device = { deviceId: "phone3", keyId: "key3" };
+const event = { type: "approval-request", actionId: "local", kind: "edit", dialogText: "Review" } as const;
+const answers = ["PAIR", "REVIEW", fingerprint, "APPROVE", "CHECK"];
+
+function fixture(input = answers) {
+  const cfg = { apiUrl: base, token: "test" };
+  const now = Date.now();
+  const expiresAtMs = now + 120_000;
+  const row = { ...device, fingerprint, intentId, expiresAtMs };
+  const replies: Record<string, unknown> = {
+    "pairing-session": { handle }, issue: { qrText, link, expiresAtMs }, review: row,
+    decide: { decision: "APPROVE", validUntil: now + 60_000 }, status: { ...row, expiresAtMs: now + 250_000 },
+    list: { devices: [device] }, revoke: device,
+  };
+  const calls: Array<{ url: string; op: string; body: any; init: RequestInit }> = [];
+  const screens: string[] = [];
+  const prompts = vi.fn(async () => prompts.mock.calls.length === 1 ? "initial" : "fresh");
+  const responses = [...input];
+  let ready!: () => void;
+  const active = new Promise<void>(resolve => { ready = resolve; });
+  let answer: (value: string) => void;
+  let hook = (_: string) => {};
+  const transport = createRelayTransport({
+    cfg,
+    owner: { input: async (signal, screen) => {
+      screens.push(screen);
+      hook("prompt" + screens.length);
+      if (responses.length) return responses.shift()!;
+      ready();
+      return new Promise<string>((resolve, reject) => {
+        answer = resolve;
+        signal.addEventListener("abort", () => reject(new Error()), { once: true });
+      });
+    } },
+    fetchImpl: async (url, init) => {
+      const op = url.split("/").pop()!;
+      if (op === "commands") return new Response(new ReadableStream());
+      calls.push({ op, url, init, body: JSON.parse(init.body) });
+      hook(op);
+      if (op === "events") return Response.json({}, { status: 202 });
+      const reply = replies[op];
+      if (reply instanceof Response) return reply;
+      return Response.json(reply, { status: op === "pairing-session" ? 201 : 200 });
+    },
+  });
+  const detach = transport.subscribeCommands("relay", () => {});
+  return {
+    open: () => transport.openOwner(prompts), send: (actionId = "local") => transport.postEvent("relay", { ...event, actionId }),
+    detach, cfg, screens, replies, calls, prompts, active, answer: (value: string) => answer(value),
+    hook: (fn: typeof hook) => { hook = fn; }, ops: () => calls.map(c => c.op),
+  };
+}
+afterEach(() => vi.useRealTimers());
+
+it("uses the v1 digest, fresh decision, original status and another live proof on each mirror", async () => {
+  const f = fixture();
+  const done = f.open();
+  await f.active;
+  expect(f.screens[1]).toContain(qrText);
+  expect(f.screens[2]).not.toContain(fingerprint);
+  expect(f.prompts).toHaveBeenCalledTimes(2);
+  expect(f.calls[2].body).toEqual({ challengeHash });
+  expect(f.calls[3].body).toEqual({ decision: "APPROVE", intentId, fingerprint, password: "fresh" });
+  expect(f.calls[4].body).toEqual({ challengeHash, intentId });
+  await f.send();
+  await f.send("next");
+  expect(f.ops()).toEqual(["pairing-session", "issue", "review", "decide", "status", "status", "events", "status", "events"]);
+  expect(f.calls[6].body).toEqual(event);
+  for (const { op, url, body, init } of f.calls.slice(1)) {
+    expect(init.headers).toEqual({ Authorization: "Bearer test", "Content-Type": "application/json", "X-Braavo-Pairing-Handle": handle });
+    expect(init.redirect).toBe("error");
+    expect(init.method).toBe("POST");
+    expect(url).toBe(base + (op === "events" ? "/relay/sessions/relay/events" :
+      "/device-pairing/v1/" + (op === "issue" ? op : "delegation/" + op)));
+    expect(JSON.stringify(body)).not.toContain(handle);
+  }
+  f.answer("STOP");
+  expect(await done).toBe(true);
+  await f.send("ordinary");
+  expect(JSON.stringify(f.calls.at(-1)?.init.headers)).not.toContain(handle);
+  f.detach();
+});
+it("allows explicit denial with its own password and no grant", async () => {
+  const f = fixture([...answers.slice(0, 3), "DENY"]);
+  f.replies.decide = { decision: "DENY" };
+  expect(await f.open()).toBe(true);
+  expect(f.calls.at(-1)?.body).toEqual({ intentId, fingerprint, decision: "DENY", password: "fresh" });
+  expect(f.ops()).not.toContain("status");
+  f.detach();
+});
+it.each(["wrong", "CANCEL", "", fingerprint.toUpperCase()])("refuses an unverified phone fingerprint %s", async bad => {
+  const f = fixture(["PAIR", "REVIEW", bad, "APPROVE"]);
+  expect(await f.open()).toBe(false);
+  expect(f.ops()).toEqual(["pairing-session", "issue", "review"]);
+  expect(f.prompts).toHaveBeenCalledTimes(1);
+  f.detach();
+});
+it.each(["link", "review", "expiry", "intent", "fingerprint", "deviceId", "keyId", "grant", "status", "extra", "duplicate", "switch", "cancel"])("fails closed on %s", async reason => {
+  const f = fixture();
+  const live = f.replies.status as Record<string, unknown>;
+  if (reason === "link") f.replies.issue = { ...(f.replies.issue as object), link: link + "x" };
+  if (reason === "review") f.replies.review = { ...live, deviceId: "bad\u001b" };
+  if (reason === "expiry") live.expiresAtMs = Date.now();
+  if (reason === "intent") live.intentId = "cd".repeat(32);
+  if (["deviceId", "keyId", "fingerprint"].includes(reason)) live[reason] = "cd".repeat(32);
+  if (reason === "extra") live.extra = "bad";
+  if (reason === "duplicate") f.replies.status = new Response('{"keyId":"other",' + JSON.stringify(live).slice(1), { headers: { "Content-Type": "application/json" } });
+  if (reason === "status") f.replies.status = new Response("", { status: 403 });
+  if (reason === "grant") f.replies.decide = { decision: "APPROVE", validUntil: Date.now() - 1 };
+  if (reason === "switch") f.hook(op => { if (op === "prompt4") invalidateSession(f.cfg); });
+  if (reason === "cancel") f.hook(op => { if (op === "review") f.detach(); });
+  expect(await f.open()).toBe(false);
+  expect(await f.open()).toBe(false);
+  expect(f.ops()).not.toContain("events");
+  if (["switch", "cancel"].includes(reason)) expect(f.ops()).not.toContain("decide");
+  f.detach();
+});
+it.each(["expiry", "logout", "revocation", "changed", "end"])("does not mirror after %s", async change => {
+  const f = fixture();
+  const done = f.open();
+  await f.active;
+  if (change === "expiry") vi.setSystemTime(Date.now() + 255_000);
+  if (change === "logout") invalidateSession(f.cfg);
+  if (change === "revocation") f.replies.status = new Response(null, { status: 403 });
+  if (change === "changed") (f.replies.status as any).expiresAtMs += 1;
+  if (change === "end") f.hook(op => { if (op === "status") f.detach(); });
+  await expect(f.send()).rejects.toThrow("Owner mirror unavailable");
+  expect(await done).toBe(false);
+  expect(f.ops()).not.toContain("events");
+  f.detach();
+});
+it.each(["REVOKE", "CANCEL"])("requires exact revoke confirmation %s", async confirmation => {
+  const f = fixture(["LIST", "REVOKE 1", confirmation]);
+  expect(await f.open()).toBe(confirmation === "REVOKE");
+  if (confirmation === "REVOKE") expect(f.calls.at(-1)?.body).toEqual({ ...device, confirmed: true });
+  else expect(f.ops()).not.toContain("revoke");
+  expect(f.ops()).not.toContain("status");
+  f.detach();
+});
+it("revokes the current pair and erases the owner session", async () => {
+  const f = fixture([...answers, "REVOKE", "REVOKE"]);
+  expect(await f.open()).toBe(true);
+  expect(f.ops().slice(-2)).toEqual(["status", "revoke"]);
+  expect(await f.open()).toBe(false);
+  f.detach();
+});
