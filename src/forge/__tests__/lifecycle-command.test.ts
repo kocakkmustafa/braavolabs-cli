@@ -752,3 +752,34 @@ describe("read-only coding run comparison", () => {
       expect(result.stdout + result.stderr).not.toContain("private");
     });
 });
+
+describe("approval conflict feedback", () => {
+  it.each([
+    ["Approval expired", "expired"],
+    ["Approval already decided", "already_decided"],
+    ["Approval was just decided by another admin", "already_decided"],
+    ["Approval was closed by the system (the run was stopped or the approval expired)", "closed"],
+    ["unknown private text", "conflict"],
+    [["Approval expired"], "conflict"],
+  ] as const)("classifies a single refused decision without reporting success (%j)", (error, reason) => {
+    for (const deny of [true, false]) {
+      const result = run(["approve", "approval1", ...(deny ? ["--deny"] : []), "--yes", "--json"], [
+        { status: 409, body: { error, success: true, decision: "APPROVED", private: "private" } },
+      ]);
+      expect(result.status).toBe(EXIT.API);
+      expect(result.stdout).toBe("");
+      expect(JSON.parse(result.stderr)).toEqual({ status: 409, reason, retryable: false, next: "refresh" });
+      expect(result.calls).toHaveLength(1);
+      expect(result.calls[0].method).toBe("POST");
+    }
+  });
+
+  it.each(["Approval expired", "Approval was just decided by another admin"])("advises a fresh check for %s", error => {
+    const result = run(["approve", "approval1", "--yes"], [{ status: 409, body: { error } }]);
+    expect(result.status).toBe(EXIT.API);
+    expect(result.calls).toHaveLength(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(error === "Approval expired" ? "expired" : "already decided");
+    expect(result.stderr).toContain("Do not resend");
+  });
+});

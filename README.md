@@ -97,6 +97,12 @@ provider-specific and legacy runtime errors may use the general code 1.
 use stderr. A refused command may have empty stdout, so inspect the exit status
 before attempting to parse a result.
 
+If `braavo approve` receives HTTP 409, refresh the approval list and check the
+run before taking further action. The CLI never retries the conflict. With
+`--json`, stdout stays empty and stderr reports `status: 409`, `retryable: false`,
+`next: "refresh"` and a reason (`expired`, `already_decided`, `closed` or
+`conflict`). No reason identifies a winning decision.
+
 ### Language and bounded waiting
 
 `braavo --lang tr help` selects Turkish. Supported codes are `tr`, `en`,
