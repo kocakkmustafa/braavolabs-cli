@@ -1,0 +1,134 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { t } from "./locale";
+
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const identifier = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
+const instant = z.number().int().positive();
+const binding = z.strictObject({ deviceId: identifier, keyId: identifier });
+const review = binding.extend({ intentId: digest, fingerprint: digest, expiresAtMs: instant });
+const issue = z.strictObject({
+  qrText: z.string().regex(/^BRAAVO-PAIR\|1\|[a-f0-9]{64}$/),
+  link: z.string().regex(/^braavolabs:\/\/pair\/v1#[a-f0-9]{64}$/), expiresAtMs: instant,
+});
+type Device = z.infer<typeof binding>;
+type Operation = "issue" | "delegation/review" | "delegation/decide" | "delegation/status" | "list" | "revoke";
+export type PairingInput = (signal: AbortSignal, screen: string) => Promise<string>;
+
+function requireMatch(ok: unknown): asserts ok {
+  if (!ok) throw new Error("Pairing unavailable");
+}
+
+// Every string in these responses is an ASCII identifier, QR, link or literal.
+// Reject escaped keys and duplicates before exposing any field to the terminal.
+async function read(response: Response, url: string): Promise<unknown> {
+  if (response.status !== 200 || response.redirected || (response.url && response.url !== url) ||
+      response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error("Pairing unavailable");
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const bytes of response.body) {
+    requireMatch((size += bytes.length) <= 65536);
+    chunks.push(Buffer.from(bytes));
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  requireMatch(!text.includes("\\"));
+  const value = JSON.parse(text);
+  const keys = /"[^"]*"\s*:/g;
+  requireMatch(text.match(keys)?.length === JSON.stringify(value).match(keys)?.length);
+  return value;
+}
+
+export async function enrollOwner(options: {
+  base: string;
+  signal: AbortSignal;
+  current: () => boolean;
+  post: (path: string, body: string) => Promise<Response>;
+  input: PairingInput;
+  password: (signal: AbortSignal) => Promise<string>;
+}) {
+  const { base, current, signal, post, input } = options;
+  const check = (until = Infinity) => requireMatch(current() && Date.now() < until);
+  async function call(operation: Operation, payload: object, until?: number) {
+    const path = "/device-pairing/v1/" + operation;
+    check(until);
+    const result = await read(await post(path, JSON.stringify(payload)), base + path);
+    check(until);
+    return result;
+  }
+  async function ask(message: string, until?: number) {
+    check(until);
+    const abort = until === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, until - Date.now()))]);
+    const reply = await input(abort, message);
+    abort.throwIfAborted();
+    check(until);
+    return reply;
+  }
+  const label = (d: Device) => JSON.stringify({ deviceId: d.deviceId, keyId: d.keyId });
+  async function revoke(device: Device) {
+    const response = binding.parse(await call("revoke", { deviceId: device.deviceId, keyId: device.keyId, confirmed: true }));
+    requireMatch(label(response) === label(device));
+  }
+  const action = await ask("PAIR / LIST / CANCEL");
+  if (action === "LIST") {
+    // An inventory entry cannot authorize a mirror.
+    const { devices } = z.strictObject({ devices: binding.array().max(100) }).parse(await call("list", {}));
+    requireMatch(new Set(devices.map(label)).size === devices.length);
+    const selection = await ask([...devices.map((d, i) => (i + 1) + " " + label(d)), "REVOKE <#> / CANCEL"].join("\n"));
+    if (selection === "CANCEL") return;
+    const n = /^REVOKE ([1-9][0-9]{0,2})$/.exec(selection);
+    requireMatch(n);
+    const device = devices[Number(n[1]) - 1];
+    requireMatch(device && await ask(label(device) + "\nREVOKE / CANCEL") === "REVOKE");
+    await revoke(device);
+    return;
+  }
+  requireMatch(action === "PAIR");
+  const qr = issue.parse(await call("issue", {}));
+  const expiry = qr.expiresAtMs;
+  requireMatch(qr.link === "braavolabs://pair/v1#" + qr.qrText.slice(-64) && expiry <= Date.now() + 120_000);
+  const challengeHash = createHash("sha256").update(qr.qrText, "ascii").digest("hex");
+  requireMatch(await ask(t("Enter this code on your phone, then type REVIEW.") + "\n" + qr.qrText, expiry) === "REVIEW");
+  const row = review.parse(await call("delegation/review", { challengeHash }, expiry));
+  requireMatch(row.expiresAtMs === expiry);
+  const { intentId, fingerprint } = row;
+  // No local fingerprint is displayed until the user supplies the independent value.
+  const typed = await ask(label(row) + "\n" + t("Enter the SHA-256 fingerprint shown on your phone."), expiry);
+  requireMatch(typed === fingerprint);
+  const decision = await ask(label(row) + "\nSHA-256 " + fingerprint + "\nAPPROVE / DENY / CANCEL", expiry);
+  requireMatch(decision === "APPROVE" || decision === "DENY");
+  const password = await options.password(AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, expiry - Date.now()))]));
+  requireMatch(password && Buffer.byteLength(password) <= 72);
+  const outcome = await call("delegation/decide", { intentId, decision, fingerprint, password }, expiry);
+  if (decision === "DENY") {
+    z.strictObject({ decision: z.literal("DENY") }).parse(outcome);
+    return;
+  }
+  const { validUntil } = z.strictObject({ decision: z.literal("APPROVE"), validUntil: instant }).parse(outcome);
+  requireMatch(validUntil <= Math.min(expiry, Date.now() + 60_000));
+  check(validUntil);
+  requireMatch(await ask(t("Finish enrollment on your phone, then type CHECK.")) === "CHECK");
+
+  // validUntil bounds phone enrollment. Only status proves both original sessions.
+  const verify = async (deadline?: number) => {
+    const live = review.parse(await call("delegation/status", { intentId, challengeHash }, deadline));
+    requireMatch(live.intentId === intentId && live.fingerprint === fingerprint && label(live) === label(row));
+    requireMatch(live.expiresAtMs > Date.now() && live.expiresAtMs <= Date.now() + 300_000);
+    if (deadline !== undefined) requireMatch(live.expiresAtMs === deadline);
+    return live.expiresAtMs;
+  };
+  const deadline = await verify();
+  return {
+    deadline,
+    verify: () => verify(deadline),
+    async manage(disarm: () => void) {
+      const choice = await ask(label(row) + "\n" + t("Pair verified. Type REVOKE to unlink or STOP to end this session."), deadline);
+      disarm();
+      if (choice !== "REVOKE") return;
+      requireMatch(await ask(label(row) + "\nREVOKE / CANCEL", deadline) === "REVOKE");
+      await revoke(row);
+    },
+  };
+}

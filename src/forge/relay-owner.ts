@@ -1,3 +1,4 @@
+import { enrollOwner, type PairingInput } from "./owner-enrollment";
 import { captureSession, isCurrentSession } from "./client";
 import { OFFICIAL_API_HOSTS, isConfigOwnerCurrent, type Config } from "./config";
 import { ApprovalRequestEventSchema, type SessionEventInput } from "./relay-protocol";
@@ -28,7 +29,7 @@ async function readHandle(response: Response) {
 
 const ttl = 300_000;
 
-export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?: () => EnrolledPair | undefined) {
+export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?: () => EnrolledPair | undefined, input?: PairingInput) {
   let active: string | undefined;
   let clear = () => {};
   let mirror: ((session: string, event: SessionEventInput) => Promise<void>) | undefined;
@@ -76,9 +77,13 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
     clear = close;
     const current = () => !signal.aborted && active === id && company === cfg.defaultCompany &&
       isCurrentSession(cfg, auth) && isConfigOwnerCurrent(cfg);
+    // Revocation retains the management session while cancelling any mirror
+    // and status requests that began before the explicit unlink action.
+    const delivery = new AbortController();
     const post = (path: string, body: string, credential?: string) => request(base + path, {
       method: "POST", redirect: "error", credentials: "omit",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000),
+        ...(path.endsWith("/events") || path.endsWith("/delegation/status") ? [delivery.signal] : [])]),
       headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json",
         ...(credential ? { "X-Braavo-Pairing-Handle": credential } : {}) },
       body,
@@ -101,34 +106,54 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
       }
       const issued = await readHandle(response);
       if (!issued || !valid()) return false;
-      // With no trusted enrollment flow wired, discard the credential immediately.
-      if (!enrolled) return true;
+      if (!input && !enrolled) return true;
       handle = issued;
 
+      const enrollment = input && await enrollOwner({
+        base, signal, current: valid, input,
+        post: (path, body) => post(path, body, handle),
+        password: abort => prompt(abort, new URL(base).origin),
+      });
+      if (input && !enrollment) {
+        close();
+        return true;
+      }
+      if (!valid()) { close(); return false; }
+      let armed = true;
       mirror = async (session, event) => {
         try {
           const approval = ApprovalRequestEventSchema.strict().parse(event);
-          const live = enrolled?.();
-          if (!valid() || session !== id || !handle || !live || live.ownerHandle !== handle ||
-              live.relaySessionId !== id || live.lifetime.aborted || (pair && live !== pair)) throw new Error();
-          if (!pair) {
-            pair = live;
-            pair.lifetime.addEventListener("abort", close, { once: true });
-          }
-          if (seen.has(approval.actionId)) throw new Error();
+          if (!armed || !valid() || session !== id || !handle || seen.has(approval.actionId)) throw new Error();
           seen.add(approval.actionId);
+          if (enrollment) {
+            const until = await enrollment.verify();
+            if (!armed || !valid() || !handle || Date.now() >= until) throw new Error();
+          } else {
+            const live = enrolled?.();
+            if (!live || live.ownerHandle !== handle || live.relaySessionId !== id ||
+                live.lifetime.aborted || (pair && live !== pair)) throw new Error();
+            if (!pair) {
+              pair = live;
+              pair.lifetime.addEventListener("abort", close, { once: true });
+            }
+          }
           const path = "/relay/sessions/" + id + "/events";
           const result = await post(path, JSON.stringify(approval), handle);
           // 202 acknowledges only this mirror. Consume no delivery claim or error payload.
           void result.body?.cancel().catch(() => {});
-          if (result.redirected || result.status !== 202 || (result.url && result.url !== base + path) || !valid()) throw new Error();
+          if (!armed || result.redirected || result.status !== 202 || (result.url && result.url !== base + path) || !valid()) throw new Error();
         } catch {
-          close();
+          if (armed) close();
           throw new Error("Owner mirror unavailable");
         }
       };
+      if (enrollment) {
+        await enrollment.manage(() => { armed = false; mirror = undefined; delivery.abort(); });
+        close();
+      }
       return true;
     } catch {
+      close();
       return false;
     } finally {
       if (!handle) close();
