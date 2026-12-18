@@ -63,7 +63,7 @@ export interface CoderOptions {
   task: string;
   call: Extract<PreparedCall, { ok: true }>;
   plan?: boolean;
-  draft?: { slot: import("./review-draft").DraftSlot; kind: import("./review-draft").DraftKind };
+  draft?: { slot: import("./review-draft").DraftSlot; kind: import("./review-draft").DraftKind; checkPending?: () => void };
   maxTurns?: number;
   /** Decide each write; omitted = apply. */
   approve?: (change: FileChange) => Promise<boolean>;
@@ -741,6 +741,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
     for (turns = 1; turns <= (o.maxTurns ?? 25); turns++) {
       o.signal?.throwIfAborted();
       checkRoot();
+      o.draft?.checkPending?.();
       o.localSession?.turn();
       if (evidence || o.draft) stopReason = "other";
       let text = ""; const calls: ChatToolCall[] = [];
@@ -760,6 +761,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
       }
       messages.push({ role: "assistant", content: text, toolCalls: calls });
       for (const c of calls) {
+        o.draft?.checkPending?.();
         o.checkRepair?.();
         const known = tools.some(tool => tool.name === c.name);
         if (o.eventHooks && !known) {

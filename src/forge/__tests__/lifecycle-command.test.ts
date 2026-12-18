@@ -78,7 +78,7 @@ afterAll(() => {
 
 interface Step { reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
 function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void,
-  home = mkdtempSync(join(buildRoot, "home-"))) {
+  home = mkdtempSync(join(buildRoot, "home-")), input?: string) {
   const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
   if (authenticated) {
     mkdirSync(join(home, ".braavo"), { mode: 0o700 });
@@ -88,7 +88,7 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
   }
   prepare?.(home);
   const result = spawnSync(process.execPath, ["--require", preload, bin, ...args], {
-    cwd: home, encoding: "utf8", timeout: 8000,
+    cwd: home, encoding: "utf8", timeout: 8000, input,
     env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home, BRAAVO_NO_KEYCHAIN: "1",
       BRAAVO_TEST_CALLS: calls, BRAAVO_TEST_ABORTED: aborted, BRAAVO_TEST_SCRIPT: JSON.stringify(script) },
   });
@@ -598,6 +598,38 @@ describe("private local coding evidence", () => {
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
   });
+
+  it("checks exact local draft bytes, replaces and cancels across processes without accepting receipts", () => {
+    const home = mkdtempSync(join(buildRoot, "draft-"));
+    prepare(home);
+    const generate = (kind: string, step = done) => run([...args.slice(0, -1), "--plan", "--review-draft", kind,
+      "--track-draft", "work"], [step], false, undefined, home);
+    const local = (mode: string, extra: string[] = [], input?: string) =>
+      run(["code", "--draft-" + mode, "work", "project", ...extra], [], false, undefined, home, input);
+    const text = "Review the local release plan. No dispatch.";
+    const first = generate("PLAN", response({ content: text }, "stop"));
+    expect(first.stdout).toBe(text);
+    const revision = first.stderr.match(/revision ([a-f0-9-]+)/)?.[1]!;
+    expect(revision).toBeTruthy();
+    const old = ["PLAN", revision];
+    const check = local("check", old, text);
+    expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout).toContain("6d7324abe67817d9cf79257daabc5822acace5b5491d7dc7246a224eb118e747");
+    expect(check.stdout).not.toContain(text);
+    expect(local("check", old, text + "\n").status).not.toBe(0);
+    expect(local("check", ["SPEC", revision], text).status).not.toBe(0);
+    expect(local("check", old, '{"protocol":"braavo.decision-audit","decision":"APPROVED"}').status).not.toBe(0);
+    const second = generate("SPEC", response({ content: text }, "stop"));
+    const fresh = ["SPEC", second.stderr.match(/revision ([a-f0-9-]+)/)?.[1]!];
+    expect(local("check", old, text).status).not.toBe(0);
+    expect(local("cancel", old).status).not.toBe(0);
+    expect(local("check", fresh, text).status).toBe(0);
+    expect(local("cancel", fresh).status).toBe(0);
+    expect(local("check", fresh, text).status).not.toBe(0);
+    const status = local("state");
+    expect(status.stdout).toContain("cancelled");
+    expect(status.calls).toHaveLength(2);
+  }, 20000);
 
   it.each(["PLAN", "SPEC"])("produces a local %s revision without a relay call", kind => {
     const result = run([...args.slice(0, -1), "--plan", "--review-draft", kind], [done], false, prepare);
