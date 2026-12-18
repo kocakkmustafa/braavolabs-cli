@@ -487,6 +487,11 @@ async function main(): Promise<void> {
   // `braavo --no-tui` alone is the plain no-argument behaviour (help); anything else parses as before.
   const bareNoTui = language.argv.length === 1 && language.argv[0] === "--no-tui";
   const { cmd, positionals, flags } = parseArgs(bareNoTui ? [] : language.argv);
+  const pairOwner = cmd === "daemon" && process.argv.slice(2).some(arg => /^--pair-owner(?:=|$)/.test(arg));
+  if (pairOwner && (process.argv.slice(2).join("\0") !== "daemon\0run\0--relay\0--pair-owner" ||
+      process.env.BRAAVO_PAIRING_OWNER !== "1" || !process.stdin.isTTY || !process.stdout.isTTY)) {
+    usage("usage: BRAAVO_PAIRING_OWNER=1 braavo daemon run --relay --pair-owner (TTY)");
+  }
   if (language.missing) usage(t("--lang requires a language code."));
   if (language.unsupported) console.error(ui.fail(t("Unsupported language {0}; using en.", language.unsupported)));
   if (Object.keys(flags).some(key => key.startsWith("reasoning-effort="))) usage(t("Use --reasoning-effort low|medium|high (separate flag and value)"));
@@ -2978,7 +2983,8 @@ async function main(): Promise<void> {
           // BRA-095: one relay session per daemon, kept across restarts; a new one only when the server forgets it.
           const { RelaySessionStore } = await import("./daemon/relay-session-store");
           const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
-          const bridge = new RelayBridge(createRelayTransport({ cfg }), relayChat.handlers(), {
+          const transport = createRelayTransport({ cfg, owner: pairOwner ? {} : undefined });
+          const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
             onSessionId: id => { if (id) sessionStore.save(id, 0, cfg.apiUrl); else sessionStore.clear(); },
             onCommandSeq: (id, seq) => sessionStore.save(id, seq, cfg.apiUrl),
@@ -3014,7 +3020,31 @@ async function main(): Promise<void> {
               retry = setTimeout(() => { void connect(Math.min(delayS * 2, 300)); }, delayS * 1000);
             }
           };
-          void connect(30);
+          void connect(30).then(async () => {
+            if (!pairOwner || stopped || !bridge.getSessionId()) return;
+            const issued = await transport.openOwner(async (signal, origin) => {
+              const { Writable } = await import("node:stream");
+              const { createInterface } = await import("node:readline/promises");
+              signal.throwIfAborted();
+              const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
+              const rl = createInterface({ input: process.stdin, output: silent, terminal: true });
+              const cancel = new AbortController();
+              rl.once("close", () => cancel.abort());
+              rl.once("SIGINT", () => {
+                cancel.abort();
+                process.emit("SIGINT", "SIGINT");
+              });
+              try {
+                process.stdout.write(origin + " · " + t("Password: "));
+                return await rl.question("", { signal: AbortSignal.any([signal, cancel.signal]) });
+              } finally {
+                rl.close();
+                process.stdout.write("\n");
+              }
+            });
+            if (!stopped) console.log(issued ? t("Owner session opened. No verified phone enrollment. Private notification sending remains off.")
+              : t("Owner session unavailable. No automatic retry."));
+          });
           relayStop = async () => { stopped = true; if (retry) clearTimeout(retry); await bridge.stop(); };
         }
         await new Promise<void>(resolve => {

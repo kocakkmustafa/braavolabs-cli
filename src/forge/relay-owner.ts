@@ -1,0 +1,139 @@
+import { captureSession, isCurrentSession } from "./client";
+import { OFFICIAL_API_HOSTS, isConfigOwnerCurrent, type Config } from "./config";
+import { ApprovalRequestEventSchema, type SessionEventInput } from "./relay-protocol";
+
+// Internal dependency of the enrollment flow. Only the original verified pair
+// can supply this live lease. Never populate it from a relay id or CLI input.
+// The provider must abort on revocation, account switch or either side ending.
+export interface EnrolledPair {
+  readonly ownerHandle: string;
+  readonly relaySessionId: string;
+  readonly lifetime: AbortSignal;
+}
+
+export type OwnerPrompt = (signal: AbortSignal, origin: string) => Promise<string>;
+
+// Parse the tiny canonical response before JSON decoding can collapse duplicate keys.
+async function readHandle(response: Response) {
+  if (!response.body || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    if ((size += chunk.length) > 512) return;
+    chunks.push(Buffer.from(chunk));
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  return /^\s*\{\s*"handle"\s*:\s*"([a-f0-9]{64})"\s*\}\s*$/.exec(text)?.[1];
+}
+
+const ttl = 300_000;
+
+export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?: () => EnrolledPair | undefined) {
+  let active: string | undefined;
+  let clear = () => {};
+  let mirror: ((session: string, event: SessionEventInput) => Promise<void>) | undefined;
+  let attempted = false;
+  const seen = new Set<string>();
+
+  function attach(id: string) {
+    clear();
+    active = id;
+    const detach = () => {
+      if (detach !== currentDetach) return;
+      active = undefined;
+      clear();
+    };
+    currentDetach = detach;
+    return detach;
+  }
+  let currentDetach: () => void;
+
+  async function open(prompt: OwnerPrompt): Promise<boolean> {
+    if (attempted) return false;
+    attempted = true;
+    const id = active;
+    const auth = captureSession(cfg);
+    const company = cfg.defaultCompany;
+    const base = auth.apiUrl;
+    if (!id || !/^[a-zA-Z0-9_-]{1,200}$/.test(id) || !auth.token ||
+        !OFFICIAL_API_HOSTS.some(host => base === "https://" + host + "/api/v1")) return false;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: NodeJS.Timeout | undefined;
+    let handle: string | undefined;
+    let pair: EnrolledPair | undefined;
+    const close = () => {
+      if (signal.aborted) return;
+      clearTimeout(timer);
+      pair?.lifetime.removeEventListener("abort", close);
+      pair = undefined;
+      handle = undefined;
+      mirror = undefined;
+      clear = () => {};
+      controller.abort();
+    };
+    clear = close;
+    const current = () => !signal.aborted && active === id && company === cfg.defaultCompany &&
+      isCurrentSession(cfg, auth) && isConfigOwnerCurrent(cfg);
+    const post = (path: string, body: string, credential?: string) => request(base + path, {
+      method: "POST", redirect: "error", credentials: "omit",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json",
+        ...(credential ? { "X-Braavo-Pairing-Handle": credential } : {}) },
+      body,
+    });
+    try {
+      if (!current()) return false;
+      const password = await prompt(signal, new URL(base).origin);
+      if (!password || !current()) return false;
+      const start = Date.now();
+      const monotonic = performance.now();
+      timer = setTimeout(close, ttl);
+      timer.unref();
+      const valid = () => current() && Date.now() >= start && Date.now() - start < ttl &&
+        performance.now() - monotonic < ttl;
+      const response = await post("/auth/pairing-session", JSON.stringify({ side: "owner", password }));
+      if (response.redirected || response.status !== 201 || !valid() ||
+          (response.url && response.url !== base + "/auth/pairing-session")) {
+        void response.body?.cancel().catch(() => {});
+        return false;
+      }
+      const issued = await readHandle(response);
+      if (!issued || !valid()) return false;
+      // With no trusted enrollment flow wired, discard the credential immediately.
+      if (!enrolled) return true;
+      handle = issued;
+
+      mirror = async (session, event) => {
+        try {
+          const approval = ApprovalRequestEventSchema.strict().parse(event);
+          const live = enrolled?.();
+          if (!valid() || session !== id || !handle || !live || live.ownerHandle !== handle ||
+              live.relaySessionId !== id || live.lifetime.aborted || (pair && live !== pair)) throw new Error();
+          if (!pair) {
+            pair = live;
+            pair.lifetime.addEventListener("abort", close, { once: true });
+          }
+          if (seen.has(approval.actionId)) throw new Error();
+          seen.add(approval.actionId);
+          const path = "/relay/sessions/" + id + "/events";
+          const result = await post(path, JSON.stringify(approval), handle);
+          // 202 acknowledges only this mirror. Consume no delivery claim or error payload.
+          void result.body?.cancel().catch(() => {});
+          if (result.redirected || result.status !== 202 || (result.url && result.url !== base + path) || !valid()) throw new Error();
+        } catch {
+          close();
+          throw new Error("Owner mirror unavailable");
+        }
+      };
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (!handle) close();
+    }
+  }
+  function end(id: string) { if (active === id) currentDetach(); }
+  return { attach, open, end, attempted: (id: string) => seen.has(id.trim()), get mirror() { return mirror; } };
+}

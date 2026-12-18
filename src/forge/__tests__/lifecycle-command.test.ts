@@ -124,6 +124,15 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
 }
 
 describe("compiled CLI lifecycle", () => {
+  it.each([
+    ["--pair-owner"], ["--pair-owner=secret"], ["--pair-owner", "--password=secret"],
+    ["--pair-owner", "--pair-owner"], ["--pair-owner", "secret"],
+  ].map(args => ({ args })))("refuses disabled or ambiguous owner arguments $args before startup", ({ args }) => {
+    const result = run(["daemon", "run", "--relay", ...args], []);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+    expect(result.stderr + result.stdout).not.toContain("secret");
+  });
   const daemonFixture = (home: string) => {
     const dir = join(home, ".braavo", "daemon");
     mkdirSync(dir, { recursive: true });
