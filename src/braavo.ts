@@ -483,6 +483,32 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  if (cmd === "code" && language.argv.some(a => a.startsWith("--draft-"))) {
+    const [, mode, name, dir, kind, revision] = language.argv;
+    const stateOnly = mode === "--draft-state";
+    if (language.argv.slice(2).some(a => a.startsWith("--") || !a.trim()) ||
+        (stateOnly ? language.argv.length !== 4 : language.argv.length !== 6 ||
+          !["--draft-check", "--draft-cancel"].includes(mode) || (kind !== "PLAN" && kind !== "SPEC"))) {
+      usage("usage: braavo code --draft-state <name> <dir> | --draft-check|--draft-cancel <name> <dir> PLAN|SPEC <revision>");
+    }
+    const { draftState, draftInput } = await import("./daemon/draft-state");
+    try {
+      const store = draftState(CONFIG_DIR, dir, name);
+      try {
+        if (stateOnly) console.log(JSON.stringify(store.read()));
+        else if (kind === "PLAN" || kind === "SPEC") {
+          if (mode === "--draft-check") {
+            if (process.stdin.isTTY) throw new Error();
+            console.log(JSON.stringify(store.match(kind, revision, await draftInput(process.stdin))));
+          } else {
+            if (!store.cancel(kind, revision)) throw new Error();
+            console.log(JSON.stringify({ kind, revision, phase: "cancelled", localOnly: true, authorized: false }));
+          }
+        }
+      } finally { store.close(); }
+    } catch { die(t("Local draft unavailable or changed. Nothing sent or approved.")); }
+    return;
+  }
   if (cmd === "code" && language.argv.some(a => a === "--compare-runs" || a.startsWith("--compare-runs="))) {
     const [, mode, left, leftDir, right, rightDir, json] = language.argv;
     if (mode !== "--compare-runs" || ![6, 7].includes(language.argv.length) ||
@@ -1797,7 +1823,7 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
+      const codeUsage = "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC [--track-draft <name>]]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id>]";
       const resume = flags["resume-code"] !== undefined;
       const localId = flag(flags, resume ? "resume-code" : "start-code");
       if (Object.keys(flags).some(k => /^(start|resume)-code=/.test(k)) ||
@@ -1812,8 +1838,12 @@ async function main(): Promise<void> {
             flags.plan !== true || language.argv.filter(a => a === "--review-draft").length !== 1 ||
             language.argv.filter(a => a === "--plan").length !== 1 ||
             ["yes", "shell", "json", "evidence", "project-hooks"].some(k => flags[k] !== undefined)))) usage(codeUsage);
-      const draft = kind === "PLAN" || kind === "SPEC"
-        ? { slot: new (await import("./daemon/review-draft")).DraftSlot(), kind } as const : undefined;
+      const track = flag(flags, "track-draft");
+      if (Object.keys(flags).some(k => k.startsWith("track-draft=")) ||
+          (flags["track-draft"] !== undefined && (!kind || !track || !/^[A-Za-z0-9_-]{1,64}$/.test(track) ||
+            !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") || /cloud/i.test(flag(flags, "model") ?? "") ||
+            Object.keys(flags).some(k => !["dir", "model", "plan", "review-draft", "track-draft"].includes(k) ||
+              language.argv.filter(a => a === "--" + k).length !== 1)))) usage(codeUsage);
       const evidence = flags.evidence === true;
       if (Object.keys(flags).some(k => k.startsWith("evidence=")) ||
           (flags.evidence !== undefined && (!evidence || positionals[0] === "undo" ||
@@ -1866,7 +1896,7 @@ async function main(): Promise<void> {
       const credentials = (await import("./daemon/credential-scope")).credentialScope();
       const deps = { keys, credentials, maxTokens: 16_000 };
       const call = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
-        localId ? { ...goalProvider(deps), requireFinish: true } : deps);
+        localId || track ? { ...goalProvider(deps), requireFinish: true } : deps);
       if (!call.ok) die(call.message);
       // FK-9: optional second model that reviews every diff before it is applied.
       const reviewFlag = flag(flags, "review-model");
@@ -1935,6 +1965,17 @@ async function main(): Promise<void> {
       const session = localId ? await import("./daemon/code-session")
         .then(({ codeSession }) => codeSession(checkpointDir, root, localId, task, modelFlag!, resume))
         .catch(() => die(t("Cannot open session. Check the ID, task, model, directory and remaining turns."))) : undefined;
+      const store = track ? (await import("./daemon/draft-state")).draftState(CONFIG_DIR, root, track) : undefined;
+      let reserved: string | undefined;
+      const draft = kind === "PLAN" || kind === "SPEC"
+        ? {
+          kind,
+          slot: new (await import("./daemon/review-draft")).DraftSlot(store ? k => reserved = store.begin(k) : undefined),
+          checkPending: store ? () => {
+            const live = store.read();
+            if (live.phase !== "pending" || live.kind !== kind || live.revision !== reserved) throw new Error("Draft superseded");
+          } : undefined,
+        } as const : undefined;
       let completed = false;
       let edited = false;
       const result = await runCoder({
@@ -1942,7 +1983,7 @@ async function main(): Promise<void> {
         onEvidence: evidence ? report => {
           console.log(JSON.stringify(report));
           if (report.run !== "completed") process.exitCode = EXIT.GENERAL;
-        } : session ? report => { completed = report.run === "completed"; } : undefined,
+        } : session || store ? report => { completed = report.run === "completed"; } : undefined,
         eventHooks,
         reviewTurn: reviewTurns ? async () => {
           const { readTurnDecision } = await import("./daemon/turn-rewind");
@@ -1954,7 +1995,7 @@ async function main(): Promise<void> {
         web: { allow: (flag(flags, "allow-web") ?? "").split(",").map(d => d.trim().toLowerCase().replace(/^\*\./, "")).filter(d => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) },
         reviewer: reviewer?.ok ? reviewer : undefined,
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
-        hooks: session ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
+        hooks: session || store ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
         root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task : task,
         call, draft, plan: has(flags, "plan"), maxTurns: session?.remaining ?? Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
         onEvent: evidence ? undefined : ev => {
@@ -1963,10 +2004,24 @@ async function main(): Promise<void> {
           else if (ev.type === "tool") console.error(color(243, 243, credentials.mask(`· ${ev.name} ${ev.summary}`)));
         },
       }).catch(error => {
-        if (!evidence && !session) throw error;
+        if (!evidence && !session && !store) throw error;
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
       });
+      if (store && draft) {
+        let published = false;
+        try {
+          const item = draft.slot.current();
+          if (result && completed && item && item.revision === reserved && !controller.signal.aborted) {
+            published = store.finish(item.kind, item.revision, result.text);
+          }
+        } finally {
+          try { if (!published && reserved) store.cancel(draft.kind, reserved); }
+          finally { store.close(); }
+        }
+        if (!published) die(t("Local draft unavailable or changed. Nothing sent or approved."),
+          controller.signal.aborted ? EXIT.INTERRUPTED : EXIT.GENERAL);
+      }
       if (session) {
         completed = Boolean(result && completed && !controller.signal.aborted);
         session.finish(completed);

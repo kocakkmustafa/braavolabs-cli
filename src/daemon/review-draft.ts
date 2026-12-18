@@ -6,6 +6,7 @@ type Draft = Readonly<{ kind: DraftKind; sessionId: string; revision: string; di
 // Process-local only. No wire format, stored content or decision capability.
 // Starting a replacement invalidates even a still-running generation.
 export class DraftSlot {
+  constructor(private readonly reserve?: (kind: DraftKind) => string) {}
   private generation?: symbol;
   private draft?: Draft;
   private signal?: AbortSignal;
@@ -19,9 +20,10 @@ export class DraftSlot {
     this.draft = undefined;
     this.signal = signal;
     if ((kind !== "PLAN" && kind !== "SPEC") || !sessionId.trim()) throw new Error("Invalid review draft");
+    const revision = this.reserve?.(kind) ?? randomUUID();
     return (text: string) => {
       if (token !== this.generation || signal?.aborted || this.draft || !text.trim()) return;
-      this.draft = Object.freeze({ kind, sessionId, revision: randomUUID(),
+      this.draft = Object.freeze({ kind, sessionId, revision,
         digest: createHash("sha256").update(text, "utf8").digest("hex") });
     };
   }

@@ -519,6 +519,24 @@ logs over 8 MB or 1,000 edits are refused. No provider call or Git action occurs
 - Lifecycle checks receive `BRAAVO_EVENT` and `BRAAVO_TOOL` (empty for session events). They run in a sandbox with read-only project access, a fixed executable search path, no network and no output forwarding. Use trusted commands only. The sandbox allows file reads, including project contents. Each command has five seconds, with 64 starts per run plus closing checks. A failing `sessionStart` prevents the first model call. A failing `preTool` blocks the tool. Failures in `postTool` and `sessionEnd` are reported. Cancellation stops further checks. Plan and turn review modes refuse these hooks.
 - Hooks: `~/.braavo/hooks.json` → `{"preWrite": ["<cmd>"], "postWrite": ["<cmd>"]}`. A failing `preWrite` command refuses the write; `postWrite` output (formatter, tests) goes back to the agent. The file path is in `BRAAVO_FILE`. A project's own `.braavo/hooks.json` runs only with `--project-hooks`.
 - `--plan --review-draft PLAN` or `--plan --review-draft SPEC` produces a local read-only draft. Standard output contains only the final answer. Standard error identifies the kind, fresh revision and SHA-256 of the exact UTF-8 answer. A replacement or cancellation invalidates the previous draft in the current process. Nothing is saved for later approval or sent to a phone. The configured model still receives the task and tool context.
+- Add `--track-draft NAME` with an explicit local Ollama or LM Studio model
+  to keep one review slot per project and name. Use a trusted local server.
+  No hooks, web tools or remote approvals are enabled. Each generation replaces
+  the previous revision before the first model call, even for identical text.
+  A failed replacement leaves no usable predecessor. The private local database
+  stores fingerprints and revision metadata only. Keep the exact stdout bytes
+  yourself for comparison. A hard stop may leave a pending revision.
+  Cancellation blocks publication and subsequent turns and tools at their next
+  check. An in-flight local request can still finish. A match is a local snapshot.
+  No receipt is accepted, no phone request is sent and no work resumes.
+
+```bash
+braavo code "plan the change" --plan --review-draft PLAN --track-draft feature --model OLLAMA/qwen3-coder:30b > plan.txt
+braavo code --draft-state feature .
+braavo code --draft-check feature . PLAN "$REVISION" < plan.txt
+braavo code --draft-cancel feature . PLAN "$REVISION"
+```
+
 - `--review-turns`: after each approved edit, type `rewind` to restore the file and remove that assistant turn and its tool results from the active conversation. Enter keeps it. The next model call uses the restored history and still counts against the turn limit. If the edited file or its checkpoint changes during review, the session stops before sending another turn. Earlier accepted edits remain available to `code undo`. This later command restores checkpointed files only. It cannot restore dialogue or reverse shell commands, hooks or their side effects. Terminal output and requests already sent to the provider cannot be recalled.
 - Turn review supports one UTF-8 text edit per turn in an existing directory. It refuses linked files and stops on conflicts. Use a separate checkpoint directory outside the project. Shell commands and hook effects cannot be rewound. This mode refuses shell, hooks, plan mode and unattended approval.
 - `--shell`: the agent may run commands (tests, builds) in an OS sandbox — macOS `sandbox-exec`, Linux `bwrap`; without one the tool is off. No network, writes only inside the project (not `.git`) and temp, credential folders (`~/.braavo`, `~/.ssh`, `~/.aws`, …) unreadable, and no API keys in the environment. You confirm every command in the terminal; `--yes` never covers commands, and files a command changes are not part of `braavo code undo`.
