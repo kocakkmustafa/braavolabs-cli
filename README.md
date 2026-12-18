@@ -457,6 +457,39 @@ braavo code --compare-runs <idA> <dirA> <idB> <dirB> [--json]
 braavo code undo --session <id>                           # use the ID printed after a run
 ```
 
+#### Reopen a local review and rewind one edit
+
+Choose a new ID to save your dialogue and text checkpoints. Use a trusted
+local Ollama or LM Studio model. Run these commands in the same project.
+
+```bash
+braavo code "edit the heading" --save-review heading --model OLLAMA/qwen3-coder:30b
+braavo code --reopen-review heading
+braavo code --reopen-review heading --rewind "$REVISION"
+braavo code "try a shorter heading" --reopen-review heading --model OLLAMA/qwen3-coder:30b
+```
+
+Reopening alone prints the saved conversation, edit count and current
+`revision` as JSON. Use that exact value for `REVISION`. Rewind restores
+the last edited file and drops the assistant turn that made the edit and
+all subsequent dialogue. Read the new revision before rewinding again.
+Viewing and rewinding do not call a model. A follow-up explicitly sends
+the remaining conversation and new task to the same local model.
+
+Saving is opt-in. Treat the private database under `~/.braavo/reviews`
+as sensitive. It contains user and assistant text and file snapshots in
+plaintext. Tool results and approval choices are excluded. Earlier sessions
+without saved dialogue still have file-only undo. Shell commands and hooks
+are disabled in saved reviews. Their past effects cannot be reversed.
+
+Interactive edits require individual confirmation. One text edit per turn
+is supported, up to 1 MB per file and 15 MB of active history. Space for a pending
+rewind is reserved separately. Use ordinary files on the same filesystem as the database.
+Replacement preserves permission bits, but inode, ownership, ACLs and
+extended metadata may change. Keep other writers stopped. If interrupted,
+reopen to reconcile the file and dialogue. Conflicting history or file
+identity stops recovery. Inspect both before continuing.
+
 For an interruptible local session, choose a unique ID and repeat the task,
 directory and model exactly when continuing after Ctrl+C or a stream failure.
 

@@ -659,6 +659,35 @@ async function main(): Promise<void> {
     ].join("\n"));
     return;
   }
+  if (cmd === "code" && language.argv.some(a => /^--(save-review|reopen-review|rewind)(=|$)/.test(a))) {
+    const opening = flags["reopen-review"] !== undefined;
+    const key = opening ? "reopen-review" : "save-review";
+    const id = flag(flags, key);
+    const dir = flag(flags, "dir");
+    const view = opening && !positionals.length;
+    const opts = language.argv.filter(a => a.startsWith("--"));
+    if (!id || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || (flags.dir !== undefined && !dir?.trim()) ||
+        new Set(opts).size !== opts.length || opts.some(k => !["--" + key, "--dir", view ? "--rewind" : "--model"].includes(k)) ||
+        (view ? flags.rewind !== undefined && !flag(flags, "rewind") :
+          positionals[0] === "undo" || !positionals.join(" ").trim() ||
+          !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") || /cloud/i.test(flag(flags, "model") ?? ""))) {
+      usage("usage: braavo code <task> --save-review <id> --model PROVIDER/model | code [task] --reopen-review <id> [--rewind <revision> | --model PROVIDER/model] [--dir <path>]");
+    }
+    if (view) {
+      console.error(t("Rewind restores the last edit and removes dialogue from that turn onward. Shell and hook effects cannot be undone."));
+      const { savedReview } = await import("./daemon/saved-review");
+      try {
+        const saved = savedReview(CONFIG_DIR, dir ?? process.cwd(), id, false);
+        try {
+          const revision = flag(flags, "rewind");
+          if (revision) saved.rewind(revision);
+          console.log(JSON.stringify(saved.view()).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, c =>
+            "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+        } finally { saved.close(); }
+      } catch { die(t("Review unavailable. Check files, history and revision before retrying.")); }
+      return;
+    }
+  }
   const cfg = loadConfig();
   const requestedApi = flag(flags, "api");
   const allowCustomHost = flags["allow-custom-host"] === true;
@@ -1916,7 +1945,8 @@ async function main(): Promise<void> {
           (flags["event-hooks"] !== undefined && !events) ||
           (flags["project-events"] !== undefined && (!events || flags["project-events"] !== true)) ||
           (events && (positionals[0] === "undo" || flags.plan !== undefined || flags["review-turns"] !== undefined))) usage(codeUsage);
-      const reviewTurns = flags["review-turns"] === true;
+      const reviewId = flag(flags, "save-review") ?? flag(flags, "reopen-review");
+      const reviewTurns = !!reviewId || flags["review-turns"] === true;
       if (Object.keys(flags).some(k => k.startsWith("review-turns=")) ||
           (flags["review-turns"] !== undefined && (!reviewTurns || positionals[0] === "undo" ||
             ["shell", "plan", "project-hooks", "yes"].some(k => flags[k] !== undefined)))) usage(codeUsage);
@@ -1949,7 +1979,7 @@ async function main(): Promise<void> {
       const credentials = (await import("./daemon/credential-scope")).credentialScope();
       const deps = { keys, credentials, maxTokens: 16_000 };
       const call = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
-        localId || track ? { ...goalProvider(deps), requireFinish: true } : deps);
+        localId || track || reviewId ? { ...goalProvider(deps), requireFinish: true } : deps);
       if (!call.ok) die(call.message);
       // FK-9: optional second model that reviews every diff before it is applied.
       const reviewFlag = flag(flags, "review-model");
@@ -2000,7 +2030,7 @@ async function main(): Promise<void> {
           if (!warned) { warned = true; console.error(applyAll ? t("A protected path or risky change needs a human in a terminal; --yes does not cover it.") : t("Writes need confirmation: run in a terminal or pass --yes.")); }
           return false;
         }
-        if (localId) return /^(y|yes)$/i.test(await askApproval(t("Apply this change? [y/N] ")));
+        if (localId || reviewId) return /^(y|yes)$/i.test(await askApproval(t("Apply this change? [y/N] ")));
         const answer = await askApproval(`${t("Apply this change? [y]es / [n]o / [a]ll")} `);
         if (/^a/i.test(answer.trim())) { applyAll = mayAutoApply(change) || applyAll; return true; }
         return /^y/i.test(answer.trim());
@@ -2025,7 +2055,7 @@ async function main(): Promise<void> {
         }
       }) : undefined;
       if (!evidence) console.error(`${target!.provider}/${credentials.mask(target!.model)} · ${credentials.mask(root)}${has(flags, "plan") ? " · plan" : ""}`);
-      if (reviewTurns) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
+      if (reviewTurns && !reviewId) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
       const store = track ? (await import("./daemon/draft-state")).draftState(CONFIG_DIR, root, track) : undefined;
       let reserved: string | undefined;
       const draft = kind === "PLAN" || kind === "SPEC"
@@ -2038,8 +2068,13 @@ async function main(): Promise<void> {
           } : undefined,
         } as const : undefined;
       let completed = false;
+      if (reviewId) console.error(t("Saving local dialogue and file checkpoints. Shell and hook effects cannot be undone."));
+      const saved = reviewId ? await import("./daemon/saved-review")
+        .then(({ savedReview }) => savedReview(CONFIG_DIR, root, reviewId, flags["save-review"] !== undefined, modelFlag))
+        .catch(() => die(t("Review unavailable. Check files, history and revision before retrying."))) : undefined;
       let edited = false;
       const result = await runCoder({
+        savedReview: saved,
         localSession: session,
         onEvidence: evidence ? report => {
           console.log(JSON.stringify(report));
@@ -2056,7 +2091,7 @@ async function main(): Promise<void> {
         web: { allow: (flag(flags, "allow-web") ?? "").split(",").map(d => d.trim().toLowerCase().replace(/^\*\./, "")).filter(d => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) },
         reviewer: reviewer?.ok ? reviewer : undefined,
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
-        hooks: session || store ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
+        hooks: saved || session || store ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
         root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task : task,
         call, draft, plan: has(flags, "plan"), maxTurns: session?.remaining ?? Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
         onEvent: evidence ? undefined : ev => {
@@ -2065,10 +2100,11 @@ async function main(): Promise<void> {
           else if (ev.type === "tool") console.error(color(243, 243, credentials.mask(`· ${ev.name} ${ev.summary}`)));
         },
       }).catch(error => {
+        if (saved && controller.signal.aborted) throw new CommandInterruptedError(t("Review interrupted. Check the saved session before continuing."));
         if (!evidence && !session && !store) throw error;
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
-      });
+      }).finally(() => saved?.close());
       if (store && draft) {
         let published = false;
         try {
@@ -2095,6 +2131,10 @@ async function main(): Promise<void> {
       }
       if (!result || evidence) return;
       if (result.stopReason === "sandbox_unavailable") die(result.text);
+      if (saved) {
+        console.error("\nbraavo code --reopen-review " + reviewId);
+        return;
+      }
       if (session) return;
       if (draft) {
         const item = draft.slot.current();

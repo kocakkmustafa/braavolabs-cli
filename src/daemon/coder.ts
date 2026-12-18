@@ -70,6 +70,7 @@ export interface CoderOptions {
   localSession?: ReturnType<typeof import("./code-session").codeSession>;
   /** Recheck simulated PR scope after yielding and immediately before effects. */
   checkRepair?: () => void;
+  savedReview?: ReturnType<typeof import("./saved-review").savedReview>;
   reviewTurn?: () => Promise<"keep" | "rewind">;
   onEvent?: (event: CoderEvent) => void;
   onEvidence?: (report: LocalReport) => void;
@@ -563,7 +564,9 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
     return refuse("Hooks need an OS sandbox (macOS sandbox-exec or Linux bwrap); install bubblewrap or remove the hooks.");
   }
   let edits: ReturnType<typeof turnJournal> | undefined;
-  const journal = o.reviewTurn && turnJournal(root, o.checkpointDir, o.sessionId);
+  const saved = o.savedReview;
+  if (saved && (!o.reviewTurn || o.reviewer || o.plan || o.web?.allow.length)) throw new Error("Invalid saved review options");
+  const journal = o.reviewTurn && !saved && turnJournal(root, o.checkpointDir, o.sessionId);
   let finishEdit: ((decision: "keep" | "rewind") => void) | undefined;
   const instructions = projectInstructions(root, o.call.mask);
   const system = [SYSTEM(Boolean(o.plan), o.draft?.kind === "SPEC"), instructions ? `Project instructions:\n${instructions}` : ""].filter(Boolean).join("\n\n");
@@ -573,7 +576,10 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
   const shellTool: ChatToolDef[] = shellOn ? [{ name: "run_command", description: "Run one shell command in the project root (tests, builds, linters, git status). Sandboxed: no network, writes only inside the project; the user approves each command. Returns exit status and the output tail.", inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }] : [];
   const tools = [...READ_TOOLS, ...webTool, ...(o.plan ? [] : WRITE_TOOLS), ...shellTool];
   const hooks = o.hooks ?? { preWrite: [], postWrite: [] };
-  const messages: ChatMessage[] = [{ role: "user", content: o.task }];
+  const messages: ChatMessage[] = saved?.view().messages ?? [];
+  messages.push({ role: "user", content: o.task });
+  saved?.append("user", o.task);
+  let turnText = "";
   const changes: FileChange[] = [];
   const emit = (e: CoderEvent) => o.onEvent?.(e);
   let finalDraft: string | undefined;
@@ -645,7 +651,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
           if (o.plan) return failure("error: plan mode is read-only");
           const abs = insideRoot(root, args.path);
           const rel = relative(root, abs);
-          const before = journal ? currentText(abs) : existsSync(abs) ? readFileSync(abs, "utf8") : null;
+          const before = journal || saved ? currentText(abs) : existsSync(abs) ? readFileSync(abs, "utf8") : null;
           // A masked view cannot safely represent the original file. Never
           // show its diff, send it for review or checkpoint its raw bytes.
           if (before !== null && o.call.mask && o.call.mask(before) !== before) return failure("error: selected credential in file");
@@ -678,8 +684,8 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
             if (!r.ok) { emit({ type: "tool", name: "hook", summary: `preWrite refused ${rel}` }); return failure(`error: a preWrite hook refused ${rel}: ${r.output || "(no output)"}`); }
           }
           o.signal?.throwIfAborted();
-          if (journal) {
-            finishEdit = journal.apply(change);
+          if (journal || saved) {
+            finishEdit = journal ? journal.apply(change) : saved!.apply(change, turnText);
             evidence?.edit(change);
             emit({ type: "change", change, applied: true });
             changes.push(change);
@@ -711,7 +717,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
       }
     } catch (error) {
       o.signal?.throwIfAborted();
-      if (journal && (call.name === "write_file" || call.name === "edit_file")) throw error;
+      if ((journal || saved) && (call.name === "write_file" || call.name === "edit_file")) throw error;
       return failure(`error: ${(error as Error).message.slice(0, 300)}`);
     }
   };
@@ -742,6 +748,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
       o.signal?.throwIfAborted();
       checkRoot();
       o.draft?.checkPending?.();
+      saved?.check();
       o.localSession?.turn();
       if (evidence || o.draft) stopReason = "other";
       let text = ""; const calls: ChatToolCall[] = [];
@@ -751,10 +758,12 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
         else if (ev.type === "done") stopReason = ev.stopReason;
       }
       o.signal?.throwIfAborted();
+      turnText = text;
       const previousText = lastText;
       const boundary = messages.length;
       lastText = text || lastText;
       if (!calls.length) {
+        if (stopReason === "end_turn") saved?.append("assistant", text);
         if (o.draft && stopReason === "end_turn") finalDraft = text;
         if (evidence) evidence.finalAnswer = Boolean(text.trim()) && stopReason === "end_turn";
         break;
@@ -783,6 +792,7 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
         }
         finally { await notify("postTool", c.name); }
       }
+      if (!finishEdit) saved?.append("assistant", text);
       if (finishEdit && o.reviewTurn) {
         const decision = await o.reviewTurn();
         checkRoot();

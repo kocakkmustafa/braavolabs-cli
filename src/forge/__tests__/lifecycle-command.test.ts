@@ -25,12 +25,26 @@ const fs = require("node:fs"); const os = require("node:os");
 os.freemem = () => 4 * 2 ** 30;
 os.homedir = () => process.env.BRAAVO_TEST_HOME;
 const scripted = JSON.parse(process.env.BRAAVO_TEST_SCRIPT); let request = 0;
-if (scripted[0]?.interruptApproval || scripted[0]?.reply) {
+if (scripted[0]?.crash) {
+  const link = fs.linkSync;
+  fs.linkSync = (source, target) => {
+    link(source, target);
+    if (scripted[0].crash === "linked" && String(source).includes(".braavo-review-")) process.kill(process.pid, "SIGKILL");
+  };
+  const rename = fs.renameSync;
+  fs.renameSync = (source, target) => {
+    if (!String(source).includes(".braavo-review-")) return rename(source, target);
+    if (scripted[0].crash === "after") rename(source, target);
+    process.kill(process.pid, "SIGKILL");
+  };
+}
+if (scripted[0]?.interruptApproval || scripted[0]?.reply || scripted[0]?.answers) {
   for (const io of [process.stdin, process.stdout, process.stderr]) Object.defineProperty(io, "isTTY", { value: true });
   require("node:readline").createInterface = () => {
     const rl = new (require("node:events").EventEmitter)();
     let pending;
     rl.question = (_, answer) => {
+      if (scripted[0].answers) return setImmediate(() => answer(scripted[0].answers.shift() ?? ""));
       if (scripted[0].reply) return setImmediate(() => answer(scripted[0].reply));
       pending = setTimeout(() => process.exit(99), 1500);
       setImmediate(() => process.kill(process.pid, "SIGINT"));
@@ -87,7 +101,7 @@ afterAll(() => {
   if (buildRoot && !process.env.BRAAVO_LIFECYCLE_ARTIFACT_DIR) rmSync(buildRoot, { recursive: true, force: true });
 });
 
-interface Step { snapshot?: boolean; changeSession?: boolean; reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
+interface Step { answers?: string[]; crash?: string; snapshot?: boolean; changeSession?: boolean; reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
 function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void,
   home = mkdtempSync(join(buildRoot, "home-")), input?: string, preview = false) {
   const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
@@ -661,6 +675,99 @@ describe("private local coding evidence", () => {
     name: "write_file", arguments: JSON.stringify({ path: "private.txt", content: "private bytes" }),
   } }] }, "tool_calls");
   const done = response({ content: "private claim" }, "stop");
+
+  const save = [...args.slice(0, -1), "--save-review", "work"];
+  const reopen = ["code", "--reopen-review", "work", "--dir", "project"];
+  const reviewed = { ...edit, answers: ["yes", ""] };
+
+  it("reopens paired dialogue, rewinds once and continues from the retained conversation", () => {
+    const home = mkdtempSync(join(buildRoot, "paired-"));
+    const execute = (argv: string[], script: Step[] = []) => run(argv, script, false, undefined, home);
+    prepare(home);
+    const file = join(home, "project", "private.txt");
+    writeFileSync(file, "before");
+    const first = execute(save, [reviewed, done]);
+    expect(first.status, first.stderr).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("private bytes");
+    const opened = execute(reopen);
+    expect(opened.status, opened.stderr).toBe(0);
+    expect(opened.stderr).toContain("Shell");
+    expect(opened.stdout).toContain("private claim");
+    expect(opened.stdout).not.toContain("private bytes");
+    const rewind = [...reopen, "--rewind", JSON.parse(opened.stdout).revision];
+    expect(execute([...reopen, "--rewind", "stale"]).status).not.toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("private bytes");
+    const restored = execute(rewind);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(JSON.parse(restored.stdout)).toMatchObject({ edits: 0, messages: [{ role: "user", content: "private-task" }] });
+    expect(readFileSync(file, "utf8")).toBe("before");
+    expect(execute(rewind).status).not.toBe(0);
+    const next = execute(["code", "continue", ...reopen.slice(1), "--model", "OLLAMA/private-model"], [{ ...done, answers: [] }]);
+    expect(next.status, next.stderr).toBe(0);
+    expect(next.calls).toHaveLength(3);
+    const sent = JSON.stringify(next.calls.at(-1).body.messages);
+    expect(sent).toContain("private-task");
+    expect(sent).not.toContain("private claim");
+    expect(sent).not.toContain("private bytes");
+  }, 20000);
+
+  it("keeps paired history on interruption and refuses the wrong model or a changed project", () => {
+    const home = mkdtempSync(join(buildRoot, "paired-"));
+    prepare(home);
+    const first = run(save, [reviewed, { interrupt: true }], false, undefined, home);
+    expect(first.status).toBe(EXIT.INTERRUPTED);
+    const view = run(reopen, [], false, undefined, home);
+    expect(view.status).toBe(0);
+    const wrong = run(["code", "continue", ...reopen.slice(1), "--model", "OLLAMA/other"],
+      [{ ...done, answers: [] }], false, undefined, home);
+    expect(wrong.status).not.toBe(0);
+    expect(wrong.calls).toHaveLength(2);
+    const file = join(home, "project", "private.txt");
+    writeFileSync(file, "user change");
+    const conflict = run([...reopen, "--rewind", JSON.parse(view.stdout).revision], [], false, undefined, home);
+    expect(conflict.status).not.toBe(0);
+    expect(conflict.stdout).toBe("");
+    expect(readFileSync(file, "utf8")).toBe("user change");
+  });
+
+  it("reconciles a paired creation killed before removal of its staging link", () => {
+    const home = mkdtempSync(join(buildRoot, "paired-"));
+    prepare(home);
+    const first = run(save, [{ ...reviewed, crash: "linked" }], false, undefined, home);
+    expect(first.signal).toBe("SIGKILL");
+    const opened = run(reopen, [], false, undefined, home);
+    expect(opened.status, opened.stderr).toBe(0);
+    expect(JSON.parse(opened.stdout).edits).toBe(1);
+    const result = run([...reopen, "--rewind", JSON.parse(opened.stdout).revision], [], false, undefined, home);
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(join(home, "project", "private.txt"))).toBe(false);
+  });
+
+  it.each([["--shell"], ["--yes"], ["--project-hooks"], ["--model", "OPENAI/example"], ["--rewind", "stale"]])(
+    "refuses incompatible paired options %s before a call", (...extra) => {
+      const result = run([...save, ...extra], [reviewed], false, prepare);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    });
+
+  it.each(["before", "after"])("recovers paired history on process death %s the rewind swap", crash => {
+    const home = mkdtempSync(join(buildRoot, "paired-"));
+    prepare(home);
+    const file = join(home, "project", "private.txt");
+    writeFileSync(file, "before");
+    const execute = (argv: string[], script: Step[] = []) => run(argv, script, false, undefined, home);
+    expect(execute(save, [reviewed, done]).status).toBe(0);
+    const revision = JSON.parse(execute(reopen).stdout).revision;
+    const rewind = [...reopen, "--rewind", revision];
+    expect(execute(rewind, [{ crash }]).signal).toBe("SIGKILL");
+    const again = execute(reopen);
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.calls).toHaveLength(2);
+    expect(again.stdout.includes("private claim")).toBe(crash === "before");
+    expect(readFileSync(file, "utf8")).toBe(crash === "before" ? "private bytes" : "before");
+    if (crash === "before") expect(execute(rewind).status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("before");
+  }, 20000);
 
   it("distinguishes a live local writer from a killed writer without taking over either lock", async () => {
     const home = mkdtempSync(join(buildRoot, "killed-"));
