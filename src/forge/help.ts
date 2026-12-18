@@ -45,7 +45,7 @@ export const COMMAND_HELP = [
 ["stop", "braavo stop <runId> --yes [--json]", "Stop a run"],
 ["cost", "braavo cost [--days <n>] [--json]", "Show usage and costs"],
 ["policy", "braavo policy test [--json]", "Show governance settings and risks"],
-["audit", "braavo audit verify [--run <runId>] --anchor-count <n> --anchor-genesis <sha256> --anchor-head <sha256> [--json] | braavo audit evidence --run <runId> [--json]", "Verify an evidence chain against anchors"],
+["audit", "braavo audit verify [--run <runId>] --anchor-count <n> --anchor-genesis <sha256> --anchor-head <sha256> [--json]", "Verify an evidence chain against anchors"],
 ["connect", "braavo connect [--json]", "List external connections"],
 ["agent", "braavo agent --company <id> [--json]", "List company agents"],
 ["session", "braavo session [--json]", "List active relay sessions"],
@@ -57,6 +57,8 @@ export function renderHelp(ui: Ui, command?: string, width = process.stdout.isTT
   for (const [_name, usage, description] of commands) {
     const text = width ? wrapTerminalText(t(description), Math.max(4, width - 2)) : t(description);
     lines.push(ui.primary(usage), text.split("\n").map(line => `  ${line}`).join("\n"));
+    if (_name === "audit") lines.push(ui.primary("braavo audit evidence --run <runId> [--json]"),
+      "  Show matched server receipts and evidence sources (no independent verification).");
   }
   lines.push("", ui.primary(t("Options")), `--lang <${LOCALES.join("|")}> · BRAAVO_LOCALE`, "--help · --version · --json · NO_COLOR · BRAAVO_REDUCED_MOTION", "BRAAVO_THEME=light|dark|system · COLORFGBG", "",
     t("Commands that require confirmation accept only a bare --yes; --approval is not supported. Exit 4 means refused."),
