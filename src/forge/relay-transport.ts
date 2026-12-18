@@ -31,6 +31,8 @@ import { isConfigOwnerCurrent, UntrustedHostError, type Config } from "./config"
 import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
 import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
+import { createOwnerSession, type EnrolledPair } from "./relay-owner";
+
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
 // A plain relay request (register/postEvent) must not hang forever — a
@@ -92,6 +94,8 @@ function parseCommandFrame(block: string, sessionId: string) {
 
 export interface RelayTransportOptions {
   cfg: Config;
+  /** Explicit foreground opt-in. No production enrollment provider yet. */
+  owner?: { enrolled?: () => EnrolledPair | undefined };
   /** Injectable for tests; defaults to global fetch. */
   fetchImpl?: FetchLike;
   /** Persist cfg after a refresh; defaults to apiFetch's own default (see client.ts). */
@@ -140,10 +144,13 @@ export function parseSseEvent(block: string): unknown | null {
 
 // ── the real transport ────────────────────────────────────────────────
 
-export function createRelayTransport(opts: RelayTransportOptions): RelayTransport {
+export function createRelayTransport(opts: RelayTransportOptions): RelayTransport & { openOwner(prompt: () => Promise<string>): Promise<boolean> } {
   const { cfg } = opts;
+  const pairing = opts.owner && createOwnerSession(cfg, opts.fetchImpl as typeof fetch ?? globalThis.fetch, opts.owner.enrolled);
 
   return {
+    async openOwner(prompt) { return pairing ? pairing.open(prompt) : false; },
+
     async register(reg: SessionRegistration) {
       const res = await apiFetch("/relay/sessions", {
           method: "POST",
@@ -160,6 +167,12 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
     },
 
     async postEvent(sessionId: string, ev: SessionEventInput) {
+      if (ev.type === "status" && ev.state === "ended") pairing?.end(sessionId);
+      // Dedicated single attempt. Never refresh or fall back after sending a handle.
+      if (ev.type === "approval-request" && opts.owner?.enrolled && pairing) {
+        if (pairing.mirror) return pairing.mirror(sessionId, ev);
+        if (pairing.attempted(ev.actionId)) throw new Error("Owner mirror unavailable");
+      }
       await apiFetch(`/relay/sessions/${encodeURIComponent(sessionId)}/events`, {
           method: "POST",
           body: ev,
@@ -171,6 +184,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
     },
 
     subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, subscribeOptions: SubscribeOptions = {}) {
+      const detach = pairing?.attach(sessionId);
       const { onGone, onSeq } = subscribeOptions;
       const controller = new AbortController();
       const owner = captureSession(cfg);
@@ -246,12 +260,14 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
           await waitForReconnect(retryDelay, controller.signal);
           retryDelay = Math.min(RECONNECT_MAX_MS, retryDelay * 2);
         }
+        detach?.();
         if (gone && !controller.signal.aborted) {
           try { onGone?.(gone); } catch { /* a recovery hook must never break the transport */ }
         }
       })();
 
       return () => {
+        detach?.();
         stopped = true;
         controller.abort();
       };

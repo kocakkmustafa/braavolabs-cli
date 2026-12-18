@@ -2831,6 +2831,12 @@ async function main(): Promise<void> {
       // foreground (desktop sidecar, launchd/systemd); `start` detaches it.
       const paths = daemonPaths();
       const sub = positionals[0];
+      const pairOwner = flags["pair-owner"] === true;
+      if ("pair-owner" in flags && (!pairOwner || process.env.BRAAVO_PAIRING_OWNER !== "1" ||
+          sub !== "run" || !has(flags, "relay") || !process.stdin.isTTY || !process.stdout.isTTY ||
+          "password" in flags || "json" in flags)) {
+        die(t("Owner session requires enabled interactive daemon run --relay --pair-owner."));
+      }
       const version = (require("../package.json") as { version: string }).version;
       if (sub === "run") {
         if (runningDaemon(paths)) die(t("Daemon running · pid {0} · port {1}", runningDaemon(paths)!.pid, runningDaemon(paths)!.port));
@@ -2978,7 +2984,8 @@ async function main(): Promise<void> {
           // BRA-095: one relay session per daemon, kept across restarts; a new one only when the server forgets it.
           const { RelaySessionStore } = await import("./daemon/relay-session-store");
           const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
-          const bridge = new RelayBridge(createRelayTransport({ cfg }), relayChat.handlers(), {
+          const transport = createRelayTransport({ cfg, owner: pairOwner ? {} : undefined });
+          const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
             onSessionId: id => { if (id) sessionStore.save(id, 0, cfg.apiUrl); else sessionStore.clear(); },
             onCommandSeq: (id, seq) => sessionStore.save(id, seq, cfg.apiUrl),
@@ -3014,7 +3021,24 @@ async function main(): Promise<void> {
               retry = setTimeout(() => { void connect(Math.min(delayS * 2, 300)); }, delayS * 1000);
             }
           };
-          void connect(30);
+          void connect(30).then(async () => {
+            if (!pairOwner || stopped || !bridge.getSessionId()) return;
+            const issued = await transport.openOwner(async () => {
+              const { Writable } = await import("node:stream");
+              const { createInterface } = await import("node:readline/promises");
+              const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
+              const rl = createInterface({ input: process.stdin, output: silent, terminal: true });
+              try {
+                process.stdout.write(t("Owner password for {0}: ", cfg.apiUrl));
+                return await rl.question("", { signal: AbortSignal.timeout(60_000) });
+              } finally {
+                rl.close();
+                process.stdout.write("\n");
+              }
+            });
+            console.log(issued ? t("Owner session opened. No verified phone enrollment. Private notification sending remains off.")
+              : t("Owner session unavailable. No automatic retry."));
+          });
           relayStop = async () => { stopped = true; if (retry) clearTimeout(retry); await bridge.stop(); };
         }
         await new Promise<void>(resolve => {
