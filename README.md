@@ -447,6 +447,7 @@ braavo code "use a template string in greet()" [--dir .] [--model OLLAMA/qwen3-c
 braavo code "how would you split this module?" --plan    # read-only tools, ends with a plan
 braavo code "…" --yes                                     # apply without asking (non-interactive)
 braavo code "adjust the label" --review-turns             # interactive, one edit per turn
+braavo code --compare-runs <idA> <dirA> <idB> <dirB> [--json]
 braavo code undo --session <id>                           # use the ID printed after a run
 ```
 
@@ -475,6 +476,15 @@ worktrees. Use the printed session ID for undo. Bare `code undo` uses the global
 last checkpoint across all jobs. New checkpoints refuse undo if the checkout
 identity or final contents changed, including edits by formatters. Legacy logs
 lack those checks. Keep checkpoints outside the project.
+
+Run `--compare-runs` after both writers stop. Supply the two printed session IDs
+and their original directories. This read-only view counts unique checkpointed
+text files, compares shared relative paths with matching starting contents and
+separates different starting points and later changes. It cannot establish that
+tasks, models or Git bases match. It excludes shell effects and edits outside the checkpoint journal.
+There is no verified cost receipt in these journals, so JSON reports
+`costMicroUsd: null` for each side. Legacy, missing or inconsistent journals and
+logs over 8 MB or 1,000 edits are refused. No provider call or Git action occurs.
 
 - `AGENTS.md` / `CLAUDE.md` in the directory and its parents are given to the model as project instructions.
 - File tools refuse paths outside the directory, links and `.git`. Edits require UTF-8 text up to 1 MB. Before each write the previous content is saved under `~/.braavo/checkpoints/`.
