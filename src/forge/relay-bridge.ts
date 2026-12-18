@@ -35,6 +35,7 @@
  */
 import {
   ControlCommandSchema,
+  ApprovalRequestEventSchema,
   redactSessionEventInput,
   type ControlCommand,
   type SessionEventInput,
@@ -372,9 +373,14 @@ export class RelayBridge {
     }
   }
 
-  /** Mirror an approval-request up to the companion. braavo carries no local
-   * gate that produces this today (see module header) — kept for contract
-   * parity; nothing in this build currently calls it. */
+  async emitCommandReview(ref: string, risks: import("./command-risk").Risk[]): Promise<void> {
+    const event = ApprovalRequestEventSchema.parse({
+      type: "approval-request", actionId: "review_" + ref, kind: "command-review.v1",
+      dialogText: "Review on computer only: " + ref, commandRisks: risks,
+    });
+    await this.post(event);
+  }
+
   emitApprovalRequest(actionId: string, kind: string, dialogText: string): Promise<void> {
     return this.post({ type: "approval-request", actionId, kind, dialogText });
   }

@@ -170,7 +170,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
     async postEvent(sessionId: string, ev: SessionEventInput) {
       if (ev.type === "status" && ev.state === "ended") pairing?.end(sessionId);
       // Dedicated single attempt. Never refresh or fall back after sending a handle.
-      if (ev.type === "approval-request" && pairing) {
+      if (ev.type === "approval-request" && pairing && ev.kind !== "command-review.v1") {
         if (pairing.mirror) return pairing.mirror(sessionId, ev);
         if (pairing.attempted(ev.actionId)) throw new Error("Owner mirror unavailable");
       }
