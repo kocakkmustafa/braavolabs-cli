@@ -154,6 +154,10 @@ export function installPackage(skillsDir: string, verified: { manifest: Manifest
   const target = join(skillsDir, manifest.name);
   const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
   const initial = stat(target);
+  const prior = initial?.isDirectory() && readLock(target);
+  if (prior && prior.revoked && (prior.version === manifest.version || prior.sha256 === manifest.sha256)) {
+    throw new MarketError("cannot reinstall a revoked skill version");
+  }
   if (initial && (!initial.isDirectory() || readLock(target)?.name !== manifest.name)) {
     throw new MarketError(`${target} is your own skill; rename it or remove it first`);
   }
@@ -302,17 +306,33 @@ export function verifyRevocations(list: RevocationList, key = registryKey(), now
 }
 
 /** The cached list when it is fresh enough and still verifies; else null. */
-export function cachedRevocations(skillsDir: string, maxAgeMs = REVOCATIONS_MAX_AGE_MS, now = Date.now(), key = registryKey()): { entries: Revocation[]; fetchedAt: number } | null {
+export function cachedRevocations(skillsDir: string, maxAgeMs = REVOCATIONS_MAX_AGE_MS, now = Date.now(), key = registryKey()): { entries: Revocation[]; fetchedAt: number; signedList: string } | null {
   try {
     const raw = JSON.parse(readFileSync(join(skillsDir, REVOCATIONS_FILE), "utf8")) as { list: RevocationList; fetchedAt: number };
     if (!Number.isSafeInteger(raw.fetchedAt) || raw.fetchedAt > now || now - raw.fetchedAt > maxAgeMs) return null;
-    return { entries: verifyRevocations(raw.list, key, now, maxAgeMs), fetchedAt: raw.fetchedAt };
+    return { entries: verifyRevocations(raw.list, key, now, maxAgeMs), fetchedAt: raw.fetchedAt, signedList: raw.list.signedList };
   } catch { return null; }
 }
 
-export function saveRevocations(skillsDir: string, list: RevocationList, now = Date.now()): void {
+/** Serialize the comparison and atomic replacement across CLI and daemon writers. */
+export function saveRevocations(skillsDir: string, list: RevocationList, now = Date.now(), key = registryKey()): Revocation[] {
+  const entries = verifyRevocations(list, key, now);
   mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(skillsDir, REVOCATIONS_FILE), JSON.stringify({ list, fetchedAt: now }), { mode: 0o600 });
+  const target = join(skillsDir, REVOCATIONS_FILE);
+  const pending = target + ".pending";
+  writeFileSync(pending, JSON.stringify({ list, fetchedAt: now }), { mode: 0o600, flag: "wx" });
+  try {
+    const last = cachedRevocations(skillsDir, REVOCATIONS_MAX_AGE_MS, now, key);
+    if (last && last.signedList !== list.signedList &&
+        timestamp(JSON.parse(last.signedList).issuedAt) >= timestamp(JSON.parse(list.signedList).issuedAt)) {
+      throw new MarketError("refusing an older or conflicting revocation list");
+    }
+    renameSync(pending, target);
+    return entries;
+  } catch (error) {
+    rmSync(pending, { force: true });
+    throw error;
+  }
 }
 
 export const isRevoked = (entries: Revocation[], lock: { name: string; version: string; sha256: string }) =>
@@ -346,16 +366,18 @@ export async function refreshRevocations(d: RevocationDeps): Promise<string[]> {
   const key = d.key ?? registryKey();
   if (!marketAvailable(key)) return [];
   const list = await d.fetchList();
-  const entries = verifyRevocations(list, key);
-  saveRevocations(d.skillsDir, list);
+  const entries = saveRevocations(d.skillsDir, list, Date.now(), key);
   const revoked = applyRevocations(d.skillsDir, entries);
-  if (!revoked.length) return revoked;
+  // A manual check may already have marked a lock, or a prior store update may have failed.
+  const disabled = new Set([...installed(d.skillsDir)].filter(([, lock]) => lock.revoked).map(([name]) => name));
+  if (!disabled.size) return revoked;
   for (const company of d.store.listCompanies()) {
     for (const agent of d.store.listAgents(company.id)) {
       const skills = d.store.agentSkills(agent.id);
-      if (skills.some(s => revoked.includes(s))) d.store.setAgentSkills(agent.id, skills.filter(s => !revoked.includes(s)));
+      if (skills.some(s => disabled.has(s))) d.store.setAgentSkills(agent.id, skills.filter(s => !disabled.has(s)));
     }
   }
+  if (!revoked.length) return revoked;
   try { d.notify("Skill revoked", `${revoked.join(", ")}: switched off and removed from your agents. Delete with braavo skills remove.`); } catch { /* best effort */ }
   return revoked;
 }

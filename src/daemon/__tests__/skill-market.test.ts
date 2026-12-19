@@ -272,7 +272,7 @@ describe("revocations", () => {
     expect(() => verifyRevocations(list, KEY, now + 3600001)).toThrow(MarketError);
     expect(() => verifyRevocations(list, KEY, now - 60001)).toThrow(MarketError);
     const dir = mkdtempSync(join(tmpdir(), "braavo-age-"));
-    saveRevocations(dir, list, now + 65000);
+    saveRevocations(dir, list, now + 65000, KEY);
     expect(cachedRevocations(dir, 60000, now + 66000, KEY)).toBeNull();
     expect(cachedRevocations(dir, 60000, now, KEY)).toBeNull();
   });
@@ -292,6 +292,26 @@ describe("revocations", () => {
       expect(marketAvailable(KEY + "!")).toBe(false);
       expect(marketAvailable(generateKeyPairSync("x25519").publicKey.export({ type: "spki", format: "der" }).toString("base64"))).toBe(false);
     } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("keeps a newer signed revocation and reconciles assignments after a manual check", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-replay-"));
+    const p = pkg();
+    const verified = verifyPackage(p, { name: p.name }, KEY);
+    installPackage(dir, verified, p);
+    const now = Date.now();
+    const current = revocationList([{ name: p.name, version: p.version, sha256: p.sha256, reason: "withdrawn", revokedAt: new Date(now).toISOString() }]);
+    const old = revocationList([], new Date(now - 1000).toISOString());
+    applyRevocations(dir, saveRevocations(dir, current, now, KEY));
+    expect(() => saveRevocations(dir, old, now, KEY)).toThrow(/older/);
+    expect(cachedRevocations(dir, 60000, now, KEY)?.entries).toEqual(current.entries);
+    expect(() => installPackage(dir, verified, p)).toThrow(/revoked/);
+    const store = { listCompanies: () => [{ id: "c" }], listAgents: () => [{ id: "a", name: "A" }],
+      agentSkills: () => [p.name, "other"], setAgentSkills: vi.fn() };
+    const notify = vi.fn();
+    await refreshRevocations({ skillsDir: dir, store, notify, key: KEY, fetchList: async () => current });
+    expect(store.setAgentSkills).toHaveBeenCalledWith("a", ["other"]);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("marks a revoked install, hides it from agents' prompts and takes it off every agent", async () => {
@@ -321,10 +341,11 @@ describe("revocations", () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-revoke2-"));
     const forged = { ...revocationList([]), signedList: canonical({ issuedAt: "x", entries: [{ name: "weekly-report" }] }) };
     await expect(refreshRevocations({ skillsDir: dir, store: { listCompanies: () => [], listAgents: () => [], agentSkills: () => [], setAgentSkills: () => {} }, notify: () => {}, key: KEY, fetchList: async () => forged })).rejects.toThrow(/does not verify/);
-    saveRevocations(dir, revocationList([], new Date(1000).toISOString()), 1_000);
+    saveRevocations(dir, revocationList([], new Date(1000).toISOString()), 1_000, KEY);
     expect(cachedRevocations(dir, 60_000, 30_000, KEY)?.entries).toEqual([]);
     expect(cachedRevocations(dir, 60_000, 100_000, KEY)).toBeNull();
-    saveRevocations(dir, forged, 1_000);
+    expect(() => saveRevocations(dir, forged, 1_000, KEY)).toThrow(MarketError);
+    writeFileSync(join(dir, ".revocations.json"), JSON.stringify({ list: forged, fetchedAt: 1000 }));
     expect(cachedRevocations(dir, 60_000, 2_000, KEY)).toBeNull();
   });
 });
