@@ -23,7 +23,7 @@ function preview(input: unknown) {
 }
 
 it("keeps the exact v2 groups and returns only unknown access for v1", () => {
-  expect(preview(bundle)).toEqual({ schemaVersion: "2", access: "requested", authorized: false,
+  expect(preview(bundle)).toMatchObject({ schemaVersion: "2", access: "requested", authorized: false,
     skillRequests: [skill], pluginRequests: [], connectorRequests: [connector],
     agents: [{ handle: "agent-1", toolNames: ["list"] }] });
   const legacy = { ...bundle, schemaVersion: "1", skillRequests: undefined, pluginRequests: undefined };

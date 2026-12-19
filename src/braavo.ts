@@ -647,30 +647,19 @@ async function main(): Promise<void> {
   if (cmd === "skills" && language.argv.some((a, i) => a === "--import-from=micro-app" ||
       (a === "--import-from" && language.argv[i + 1] === "micro-app"))) {
     const dir = flag(flags, "dir");
-    if (language.argv[1] !== "catalog" || positionals.length !== 1 || !dir?.trim() ||
+    const review = flag(flags, "review-dir");
+    if ((flags["review-dir"] !== undefined && !review?.trim()) || language.argv[1] !== "catalog" || positionals.length !== 1 || !dir?.trim() ||
         flag(flags, "import-from") !== "micro-app" || (flags.json !== undefined && flags.json !== true) ||
-        Object.keys(flags).some(k => !["dir", "import-from", "json"].includes(k)) ||
-        language.argv.length !== (flags.json ? 7 : 6)) {
-      usage("usage: braavo skills catalog --import-from micro-app --dir <root> [--json]");
+        Object.keys(flags).some(k => !["dir", "import-from", "json", "review-dir"].includes(k)) ||
+        language.argv.length !== (flags.json ? 7 : 6) + (review ? 2 : 0)) {
+      usage("usage: braavo skills catalog --import-from micro-app --dir <root> [--review-dir <folder-with-review.json>] [--json]");
     }
     const { previewBundle } = await import("./daemon/bundle-preview");
     let report: ReturnType<typeof previewBundle>;
-    try { report = previewBundle(dir); }
+    try { report = previewBundle(dir, review); }
     catch { die(t("Cannot preview this manifest. Check its version, format and permission fields.")); }
-    emit(flags, report, () => {
-      if (report.schemaVersion === "1") return t("Legacy v1 · Access unknown. No upgrade or installation.");
-      return [
-        t("Requested access · Unverified v2 declarations. No access granted or installation performed."),
-        t("Skill permissions ({0})", report.skillRequests.length),
-        ...report.skillRequests.map(r => `  ${r.name}@${r.version} · ${r.permissions.join(", ")}`),
-        t("Plugin permissions ({0})", report.pluginRequests.length),
-        ...report.pluginRequests.map(r => `  ${r.name}@${r.version} · ${r.permissions.join(", ")}`),
-        t("Connector scopes ({0})", report.connectorRequests.length),
-        ...report.connectorRequests.map(r => `  ${r.provider} · ${r.scopes.join(", ")}`),
-        t("Agent tools ({0})", report.agents.length),
-        ...report.agents.map(r => `  ${r.handle} · ${r.toolNames.join(", ") || t("No tools declared.")}`),
-      ].join("\n");
-    });
+    const { permissionSummary } = await import("./permission-contract");
+    emit(flags, report, () => permissionSummary(report, getLocale() === "tr"));
     return;
   }
   if (cmd === "skills" && positionals[0] === "catalog") {

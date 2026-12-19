@@ -527,6 +527,22 @@ describe("offline pre-import permissions", () => {
       skillRequests: bundle.skillRequests, pluginRequests: bundle.pluginRequests, connectorRequests: bundle.connectorRequests,
       agents: [{ handle: "agent-1", toolNames: ["list"] }] });
   });
+  it("shows only explicit local restrictions and rejects an invalid comparison", () => {
+    const home = mkdtempSync(join(buildRoot, "preview-"));
+    prepare(home);
+    const file = join(home, "review.json");
+    writeFileSync(file, JSON.stringify({ contract: "g28.v1", denied: [
+      { kind: "connector", target: "demo", permissions: ["items:read"] },
+    ] }));
+    const cmd = [...args, "--review-dir", "."];
+    const result = run(cmd, [], false, undefined, home);
+    expect(result.stdout).toContain("Locally denied · items:read");
+    expect(result.calls).toEqual([]);
+    writeFileSync(file, '{"mode":"allow"}');
+    const invalid = run(cmd, [], false, undefined, home);
+    expect(invalid.status).not.toBe(0);
+    expect(invalid.stdout).toBe("");
+  });
   it.each([["--yes"], ["--install"], ["--external", "x"], ["--import-from", "claude"], ["--json", "true"]])(
     "rejects mixed preview modes %s", (...extra) => {
       const result = run([...args, ...extra], [], false, prepare);
