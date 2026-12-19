@@ -27,6 +27,7 @@ export const COMMAND_HELP = [
 ["whoami", "braavo whoami", "Show the current account"],
 ["runs", "braavo runs [--execution-host <runId> [--json]]", "List recent runs"],
 ["run", "braavo run <pipelineId> --yes [--json]", "Start a pipeline run"],
+["run-chat", "braavo run-chat <runId>", "Edit your run transcript messages interactively"],
 ["steer", "braavo steer <runId> <message...>", "Send guidance to a running agent"],
 ["handoffs", "braavo handoffs [--open]", "List provider handoffs"],
 ["handoff", "braavo handoff <runId> [--reason <text>]", "Open a provider handoff"],
