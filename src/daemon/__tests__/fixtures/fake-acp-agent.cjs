@@ -25,6 +25,26 @@ async function prompt(id, params) {
   const text = params.prompt.map((p) => p.text).join("\n");
   process.stderr.write(`prompt received (${text.length} chars)\n`);
   if (scenario === "crash") { process.exit(3); }
+  if (scenario === "disconnect") {
+    void ask(s, { toolCallId: "pending", kind: "execute" });
+    process.stdout.write("", () => process.exit(3));
+    return;
+  }
+  if (scenario === "scope") {
+    const call = { toolCallId: "once", kind: "execute" };
+    update("foreign", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "foreign" } });
+    const outcomes = [];
+    for (const session of ["foreign", s, s]) {
+      const reply = await ask(session, call);
+      outcomes.push(reply.outcome.optionId ?? reply.outcome.outcome);
+    }
+    nextId = 1001;
+    const replay = await ask(s, { toolCallId: "another", kind: "execute" });
+    outcomes.push(replay.outcome.outcome);
+    update(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: outcomes.join(",") } });
+    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+    return;
+  }
   if (scenario === "silent") return;
   if (scenario === "stubborn") {
     const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);setTimeout(()=>process.kill(process.pid,'SIGKILL'),60000)"], { stdio: "ignore" });

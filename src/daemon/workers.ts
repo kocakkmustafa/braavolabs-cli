@@ -246,6 +246,8 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     return { outcome: "failed", note };
   } finally {
     run?.end();
+    // A disconnected agent may leave a question unanswered. Never carry it into a retry.
+    deps.approvals.cancelAll(task.id);
     if (store.getAgent(agent.id)?.status === "running") store.setAgentStatus(agent.id, "idle");
   }
 }

@@ -231,6 +231,27 @@ describe("CLI employee tasks over ACP", () => {
     expect(store.getTask(t1.id)).toMatchObject({ status: "FAILED", note: expect.stringMatching(/exited \(3\).*prompt received/) });
   });
 
+  it.each(["allow", "reject"] as const)("isolates a one-shot %s from foreign sessions and replays", async decision => {
+    process.env.FAKE_ACP_SCENARIO = "scope";
+    const { workdir } = setup();
+    const ask = vi.fn(async () => ({ decision, by: "user" as const }));
+    const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir,
+      prompt: "hi", policy: "ask", onEvent: () => {}, ask, timeoutMs: 5000 });
+    expect(result.text).toBe(`cancelled,${decision === "allow" ? "yes" : "no"},cancelled,cancelled`);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects an unanswered question when its agent disconnects", async () => {
+    process.env.FAKE_ACP_SCENARIO = "disconnect";
+    const { store, co, worker } = setup();
+    const task = store.createTask({ companyId: co.id, title: "Disconnect", assigneeAgentId: worker.id, createdBy: "user" });
+    const d = deps(store);
+    expect((await runTask(store, task.id, { keys: d.keys, worker: d })).outcome).toBe("failed");
+    const rows = store.listApprovals(co.id);
+    expect(rows).toMatchObject([{ status: "rejected" }]);
+    expect(d.approvals.decide(rows[0].id, "allow")).toBe(false);
+  });
+
   it("cancels a silent agent at the time limit", async () => {
     process.env.FAKE_ACP_SCENARIO = "silent";
     const dir = mkdtempSync(join(tmpdir(), "braavo-w3-"));
