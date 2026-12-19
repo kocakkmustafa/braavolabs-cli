@@ -25,7 +25,7 @@ export const DEFAULT_GITHUB_EVENTS: GithubEventName[] = ["issues", "pull_request
 export type GithubMode = "poll" | "webhook";
 
 /** Keychain accounts: the user's OAuth token, and one webhook secret per trigger. */
-export const GITHUB_TOKEN_KEY = "github-oauth";
+export { GITHUB_TOKEN_KEY } from "./github-approval";
 export const webhookSecretKey = (triggerId: string) => `github-webhook:${triggerId}`;
 
 /**

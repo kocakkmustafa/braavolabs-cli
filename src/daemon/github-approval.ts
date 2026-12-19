@@ -1,12 +1,23 @@
 import readline from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 
-// Host capabilities only. Never construct these from a task, webhook or model output.
-// The host must latch Stop (including stop followed by resume) on signal.
-export interface GithubSession {
-  credentials(): { login: string; token: string } | undefined;
-  stopped(): boolean;
-  signal: AbortSignal;
+import { captureConfigOwner, isConfigOwnerCurrent, type Config } from "../forge/config";
+import type { KeyStore } from "../forge/keys";
+import type { RunRegistry } from "./runs";
+import type { DaemonStore } from "./store";
+import type { GithubAuth } from "./github";
+
+export const GITHUB_TOKEN_KEY = "github-oauth";
+
+// Only the interactive daemon host supplies these capabilities. Use the same
+// registry and store as stopEverything. Never deserialize them from a request.
+interface GithubHost {
+  runs: RunRegistry;
+  store: DaemonStore;
+  keys: Pick<KeyStore, "get" | "secure">;
+  config: Config;
+  configPath?: string;
+  signal?: AbortSignal;
 }
 
 async function confirmLocal(preview: string, challenge: string, signal: AbortSignal) {
@@ -67,27 +78,41 @@ function snapshot(input: CreateBranch) {
 
 /** Single-use, local interactive GitHub client. No generic request, event approval,
  * cached decision or retry. Keep unimplemented operations closed. */
-export async function executeGithubAction(input: CreateBranch, session: GithubSession): Promise<void> {
+export async function executeGithubAction(input: CreateBranch, host: GithubHost): Promise<void> {
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, session.signal]);
+  let run: ReturnType<RunRegistry["register"]> | undefined;
   const deadline = Date.now() + 60_000;
   const timer = setTimeout(() => controller.abort(), 60_000);
   let dispatched = false;
   try {
     requireValid(process.stdin.isTTY && process.stderr.isTTY);
+    const { runs, store, keys, config, configPath } = host;
+    run = runs.register("github-create-ref");
+    const signal = AbortSignal.any([controller.signal, run.signal, ...(host.signal ? [host.signal] : [])]);
+    requireValid(!signal.aborted && store.stoppedAt() === null && keys.secure === true);
+    // Keep a private generation snapshot even if the host later saves its config in place.
+    const identity = captureConfigOwner(config, configPath);
+    requireValid(identity.present && typeof identity.token === "string" && identity.token.trim());
+    const pinned = { ...config };
+    requireValid(captureConfigOwner(pinned, configPath).nonce === identity.nonce);
+    const raw = keys.get(GITHUB_TOKEN_KEY);
+    requireValid(raw);
+    const { login, access: token, expiresAt } = JSON.parse(raw) as GithubAuth;
     const plan = snapshot(input);
     const { action, repo, branch, commit } = plan;
     const [owner, name] = repo.split("/");
     const ref = "refs/heads/" + branch;
-    const { login, token } = session.credentials() ?? {};
     requireValid(typeof login === "string" && /^[a-zA-Z0-9-]{1,39}$/.test(login) &&
-      typeof token === "string" && token.length > 0);
+      typeof token === "string" && /^[A-Za-z0-9_.-]+$/.test(token));
     requireValid(![repo, branch, login, commit].some(value => value.includes(token)));
     function check() {
-      const current = session.credentials();
-      requireValid(current?.login === login && current?.token === token &&
-        JSON.stringify(snapshot(input)) === JSON.stringify(plan) &&
-        session.stopped() === false && !signal.aborted && Date.now() < deadline);
+      requireValid(JSON.stringify(snapshot(input)) === JSON.stringify(plan) &&
+        keys.secure === true && keys.get(GITHUB_TOKEN_KEY) === raw &&
+        isConfigOwnerCurrent(pinned) && isConfigOwnerCurrent(config) &&
+        config.token === identity.token && config.apiUrl === identity.apiUrl &&
+        config.refreshToken === identity.refreshToken && store.stoppedAt() === null &&
+        (expiresAt === undefined || (typeof expiresAt === "string" && Date.parse(expiresAt) > Date.now())) &&
+        !signal.aborted && Date.now() < deadline);
     }
     async function request(query: string, variables: object) {
       const body = JSON.stringify({ query, variables });
@@ -118,7 +143,7 @@ export async function executeGithubAction(input: CreateBranch, session: GithubSe
       action + " " + ref + " at commit " + commit,
       "Creates a remote branch visible to repository readers. May trigger workflows, spending and deployments.",
     ].join("\n");
-    requireValid(!preview.includes(token) && !/(?:github_pat_|gh[pousr]_)[a-zA-Z0-9_]{20,}/i.test(preview));
+    requireValid(![token, identity.token, identity.refreshToken].some(secret => secret && preview.includes(secret)) && !/(?:github_pat_|gh[pousr]_)[a-zA-Z0-9_]{20,}/i.test(preview));
     const answer = await confirmLocal(preview, challenge, signal);
     requireValid(answer === challenge);
     requireValid(JSON.stringify(await read()) === JSON.stringify(target));
@@ -131,5 +156,6 @@ export async function executeGithubAction(input: CreateBranch, session: GithubSe
   } finally {
     clearTimeout(timer);
     controller.abort();
+    run?.end();
   }
 }
