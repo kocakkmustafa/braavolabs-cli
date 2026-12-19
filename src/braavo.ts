@@ -515,6 +515,15 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  if (cmd === "company" && language.argv[1] === "team-file") {
+    const { transferTeamFile } = await import("./team-file");
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const result = await transferTeamFile(cfg, language.argv.slice(2)).catch(() =>
+      die(t("Template transfer unconfirmed. Check the library before retrying.")));
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (cmd === "company" && language.argv[1] === "platform-template") {
     const { templateRequest, transferTemplate } = await import("./forge/team-template");
     const request = templateRequest(language.argv.slice(2));
