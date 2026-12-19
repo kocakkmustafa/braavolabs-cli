@@ -1,3 +1,4 @@
+import { localCatalog, previewCatalog } from "../skill-catalog";
 import { execFileSync, spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { getLocale, setLocale } from "../../forge/locale";
@@ -491,3 +492,54 @@ globalThis.fetch = async url => {
     expect(install(other, { ...revoked, entries: [] })).toMatchObject({ status: 1, error: expect.stringMatching(/revoked/) });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60000);
+
+describe("closed local catalog", () => {
+  const declaration = { access: "free" as const, sourceRef: "a".repeat(40), sourceRepo: "acme/report" };
+  function fixture(content = JSON.stringify(declaration), trust = "VERIFIED") {
+    const original = pkg();
+    const files = JSON.parse(original.bundle).files;
+    if (content) files.push({ path: "catalog.json", content });
+    const item = pkg(original.name, original.version, files);
+    const proof = signed({ ...JSON.parse(item.signedManifest), trust });
+    const row = { ...declaration, name: item.name, version: item.version, publisher: "acme", sha256: item.sha256 };
+    return { row, item: { ...item, signedManifest: proof.text, signature: proof.signature } };
+  }
+  const { row, item } = fixture();
+
+  it("rehearses metadata only and leaves the actual catalog closed", () => {
+    expect(previewCatalog([row], [item], revocationList([]), KEY)).toEqual([row]);
+    expect(localCatalog).toEqual([]);
+    expect(Object.isFrozen(localCatalog)).toBe(true);
+  });
+
+  it("requires unique, complete and exact curator records", () => {
+    for (const change of [{ access: "paid" }, { price: 1 }, { publisher: "other" }, { version: "2.0.0" },
+      { sourceRepo: "" }, { sourceRef: "main" }, { sourceRef: "b".repeat(40) }, { sha256: "0".repeat(64) }]) {
+      expect(previewCatalog([{ ...row, ...change } as typeof row], [item], revocationList([]), KEY)).toEqual([]);
+    }
+    expect(previewCatalog([row, row], [item, item], revocationList([]), KEY)).toEqual([]);
+    expect(previewCatalog([row], [], revocationList([]), KEY)).toEqual([]);
+  });
+
+  it("requires a verified publisher and an unambiguous signed free declaration", () => {
+    for (const sample of [fixture(""), fixture(undefined, "COMMUNITY"), fixture("{"),
+      fixture(JSON.stringify({ ...declaration, access: "paid" })),
+      fixture(JSON.stringify(declaration).replace("{", '{"access":"paid",'))]) {
+      expect(previewCatalog([sample.row], [sample.item], revocationList([]), KEY)).toEqual([]);
+    }
+  });
+
+  it("rejects tampering, missing trust, stale or invalid evidence and revoked hashes or versions", () => {
+    const now = new Date().toISOString();
+    const entry = { name: row.name, version: row.version, sha256: row.sha256, reason: "test", revokedAt: now };
+    for (const list of [revocationList([{ ...entry, version: "2.0.0" }]),
+      revocationList([{ ...entry, sha256: "0".repeat(64) }]), revocationList([], new Date(0).toISOString()),
+      { ...revocationList([]), signature: "" }]) {
+      expect(previewCatalog([row], [item], list, KEY)).toEqual([]);
+    }
+    expect(previewCatalog([row], [item], revocationList([]), "")).toEqual([]);
+    for (const change of [{ bundle: item.bundle + " " }, { signature: "" }]) {
+      expect(previewCatalog([row], [{ ...item, ...change }], revocationList([]), KEY)).toEqual([]);
+    }
+  });
+});
