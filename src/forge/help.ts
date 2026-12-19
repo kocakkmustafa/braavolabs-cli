@@ -12,7 +12,7 @@ export const COMMAND_HELP = [
 ["savings", "braavo savings [--days <1-90>]", "Show measured routing savings"],
 ["github", "braavo github login | logout | status", "Connect GitHub for repository triggers"],
 ["slack", "braavo slack connect | disconnect | status", "Connect your Slack app for mention and DM triggers"],
-["keys", "braavo keys add <provider> [--key <secret>] | list | rm <provider>", "Manage local BYOK keys"],
+["keys", "braavo keys add <provider> [--key <secret>] | list | rm <provider> | fallback [PROVIDER <rank|off> --yes] (server)", "Manage local BYOK keys"],
 ["media-key", "braavo media-key add <provider> <secret> | list | rm <provider>", "Manage server-side media keys"],
 ["image", "braavo image <prompt> [--model <id>] [--n <1-4>] [--size <WxH>] [--yes]", "Preview or generate an image"],
 ["voice", "braavo voice <text> [--provider <id>] [--voice <name>] [--out <path>] [--yes]", "Preview or generate speech"],
