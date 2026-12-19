@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { t } from "../forge/locale";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -20,12 +21,22 @@ import { isSkillName, parseSkillFile } from "./skills";
  * Files are removed only when the user says so (`braavo skills remove`).
  */
 
-/** Base64 SPKI DER of the registry key. Empty until the key is created (skill-registry:keygen). */
+/** Base64 SPKI DER of the registry key. Leave empty until independently authenticated. */
 export const SKILL_REGISTRY_PUBLIC_KEY = "";
-export const registryKey = () => (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim() || SKILL_REGISTRY_PUBLIC_KEY;
+// An explicit operator key is for unpinned builds only. Never learn trust from a response.
+export const registryKey = (pin = SKILL_REGISTRY_PUBLIC_KEY) => pin || (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim();
+
+function registryPublicKey(key: string) {
+  if (typeof key !== "string" || key.length !== 60) return null;
+  try {
+    const parsed = createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" });
+    return parsed.asymmetricKeyType === "ed25519" &&
+      parsed.export({ format: "der", type: "spki" }).toString("base64") === key ? parsed : null;
+  } catch { return null; }
+}
 
 /** Community skills can be used only when a registry key is present (this build's or BRAAVO_SKILL_REGISTRY_KEY). */
-export const marketAvailable = (key = registryKey()): boolean => !!key;
+export const marketAvailable = (key = registryKey()): boolean => !!registryPublicKey(key);
 /** Call before any registry network request; throws a clear MarketError while the key is empty. */
 export function assertMarketAvailable(key = registryKey()): void {
   if (!marketAvailable(key)) throw new MarketError("community skills are not available in this build yet (no registry key); install your own skills with `braavo skills add-dir <path>`");
@@ -59,9 +70,11 @@ export interface RevocationList { issuedAt: string; entries: Revocation[]; signe
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export function verifySignature(text: string, signature: string, key: string): boolean {
-  if (!key) return false;
+  const signer = registryPublicKey(key);
+  if (!signer || typeof text !== "string" || typeof signature !== "string" || signature.length !== 88) return false;
   try {
-    return verify(null, Buffer.from(text), createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" }), Buffer.from(signature, "base64"));
+    const bytes = Buffer.from(signature, "base64");
+    return bytes.length === 64 && bytes.toString("base64") === signature && verify(null, Buffer.from(text), signer, bytes);
   } catch { return false; }
 }
 
@@ -72,15 +85,17 @@ export function verifyPackage(pkg: RegistryPackage, want: { name: string; versio
   if (!key) throw new MarketError("this build has no registry key yet; community skills cannot be installed");
   if (!verifySignature(pkg.signedManifest, pkg.signature, key)) throw new MarketError("the registry signature does not verify");
   const manifest = JSON.parse(pkg.signedManifest) as Manifest;
-  if (manifest.name !== want.name || (want.version && manifest.version !== want.version)) throw new MarketError("the signed manifest is for another skill or version");
+  if (manifest.name !== pkg.name || manifest.version !== pkg.version || manifest.name !== want.name || (want.version && manifest.version !== want.version)) throw new MarketError("the signed manifest is for another skill or version");
   if (sha256(pkg.bundle) !== manifest.sha256 || pkg.sha256 !== manifest.sha256) throw new MarketError("the package does not match its signed hash");
   let bundle: { format?: number; files?: Array<{ path: string; content: string }> };
   try { bundle = JSON.parse(pkg.bundle); } catch { throw new MarketError("the package is not a skill bundle"); }
   const files = bundle.files ?? [];
   if (bundle.format !== 1 || files.length !== manifest.files.length) throw new MarketError("the package files do not match the manifest");
+  const paths = new Set<string>();
   files.forEach((f, i) => {
     const m = manifest.files[i];
-    if (f.path !== m.path || !safePath(f.path) || Buffer.byteLength(f.content) !== m.size || sha256(f.content) !== m.sha256) throw new MarketError(`file ${f.path} does not match the manifest`);
+    if (typeof f.content !== "string" || paths.has(f.path) || f.path !== m.path || !safePath(f.path) || Buffer.byteLength(f.content) !== m.size || sha256(f.content) !== m.sha256) throw new MarketError(`file ${f.path} does not match the manifest`);
+    paths.add(f.path);
   });
   const skill = files.find(f => f.path === "SKILL.md");
   if (!skill || parseSkillFile(skill.content)?.meta.name !== manifest.name) throw new MarketError("SKILL.md does not name this skill");
@@ -140,6 +155,10 @@ export function installPackage(skillsDir: string, verified: { manifest: Manifest
   const target = join(skillsDir, manifest.name);
   const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
   const initial = stat(target);
+  const prior = initial?.isDirectory() && readLock(target);
+  if (prior && prior.revoked && (prior.version === manifest.version || prior.sha256 === manifest.sha256)) {
+    throw new MarketError("cannot reinstall a revoked skill version");
+  }
   if (initial && (!initial.isDirectory() || readLock(target)?.name !== manifest.name)) {
     throw new MarketError(`${target} is your own skill; rename it or remove it first`);
   }
@@ -154,7 +173,7 @@ export function installPackage(skillsDir: string, verified: { manifest: Manifest
     for (const f of files) {
       const path = join(stage, ...f.path.split("/"));
       mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
-      writeFileSync(path, f.content, { mode: 0o600 });
+      writeFileSync(path, f.content, { mode: 0o600, flag: "wx" });
     }
     const lock: Lock = { name: manifest.name, version: manifest.version, sha256: manifest.sha256, publisher: manifest.publisher, trust: manifest.trust, signedManifest: pkg.signedManifest, signature: pkg.signature, installedAt: now().toISOString() };
     writeFileSync(join(stage, LOCK_FILE), `${JSON.stringify(lock, null, 2)}\n`, { mode: 0o600 });
@@ -268,23 +287,65 @@ export function installed(skillsDir: string): Map<string, Lock> {
 
 // ── revocations ─────────────────────────────────────────────────────────────
 
-export function verifyRevocations(list: RevocationList, key = registryKey()): Revocation[] {
+const timestamp = (value: unknown) => {
+  if (typeof value !== "string") return NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : NaN;
+};
+
+export function verifyRevocations(list: RevocationList, key = registryKey(), now = Date.now(), maxAgeMs = 60 * 60_000): Revocation[] {
   if (!verifySignature(list.signedList, list.signature, key)) throw new MarketError("the revocation list signature does not verify");
-  return (JSON.parse(list.signedList) as { entries: Revocation[] }).entries ?? [];
+  const data = JSON.parse(list.signedList);
+  const issued = timestamp(data?.issuedAt);
+  if (data?.version !== 1 || !Array.isArray(data.entries) || data.count !== data.entries.length ||
+      !Number.isFinite(issued) || issued > now + 60_000 || now - issued > maxAgeMs ||
+      !data.entries.every((r: Revocation) => isSkillName(r?.name) && typeof r.version === "string" && r.version.length > 0 &&
+        typeof r.sha256 === "string" && /^[a-f0-9]{64}$/.test(r.sha256) && typeof r.reason === "string" && Number.isFinite(timestamp(r.revokedAt)))) {
+    throw new MarketError("invalid or stale signed revocation list");
+  }
+  return data.entries;
 }
 
 /** The cached list when it is fresh enough and still verifies; else null. */
 export function cachedRevocations(skillsDir: string, maxAgeMs = REVOCATIONS_MAX_AGE_MS, now = Date.now(), key = registryKey()): { entries: Revocation[]; fetchedAt: number } | null {
   try {
     const raw = JSON.parse(readFileSync(join(skillsDir, REVOCATIONS_FILE), "utf8")) as { list: RevocationList; fetchedAt: number };
-    if (now - raw.fetchedAt > maxAgeMs) return null;
-    return { entries: verifyRevocations(raw.list, key), fetchedAt: raw.fetchedAt };
+    if (!Number.isSafeInteger(raw.fetchedAt) || raw.fetchedAt > now || now - raw.fetchedAt > maxAgeMs) return null;
+    return { entries: verifyRevocations(raw.list, key, now, maxAgeMs), fetchedAt: raw.fetchedAt };
   } catch { return null; }
 }
 
-export function saveRevocations(skillsDir: string, list: RevocationList, now = Date.now()): void {
+/** Serialize the comparison and atomic replacement across CLI and daemon writers. */
+export function saveRevocations(skillsDir: string, list: RevocationList, now = Date.now(), key = registryKey()): Revocation[] {
+  const entries = verifyRevocations(list, key, now);
   mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(skillsDir, REVOCATIONS_FILE), JSON.stringify({ list, fetchedAt: now }), { mode: 0o600 });
+  const target = join(skillsDir, REVOCATIONS_FILE);
+  const pending = target + ".pending";
+  // SQLite releases this local writer lock on process exit, even after a crash.
+  const mutex = new DatabaseSync(target + ".writer.sqlite");
+  try {
+    mutex.exec("BEGIN IMMEDIATE");
+    // Compare signed issuance only. A competing writer may have fetched after our clock sample.
+    let previous: RevocationList | undefined;
+    try {
+      previous = JSON.parse(readFileSync(target, "utf8"))?.list;
+    } catch (error) {
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (previous && previous.signedList !== list.signedList && verifySignature(previous.signedList, previous.signature, key)) {
+      const last = JSON.parse(previous.signedList);
+      if (last?.version === 1 && timestamp(last.issuedAt) >= timestamp(JSON.parse(list.signedList).issuedAt)) {
+        throw new MarketError("refusing an older or conflicting revocation list");
+      }
+    }
+    // Only the lock holder may discard a partial write left by an interrupted process.
+    rmSync(pending, { force: true });
+    writeFileSync(pending, JSON.stringify({ list, fetchedAt: now }), { mode: 0o600, flag: "wx" });
+    renameSync(pending, target);
+    return entries;
+  } finally {
+    mutex.close();
+  }
 }
 
 export const isRevoked = (entries: Revocation[], lock: { name: string; version: string; sha256: string }) =>
@@ -316,18 +377,20 @@ export interface RevocationDeps {
  */
 export async function refreshRevocations(d: RevocationDeps): Promise<string[]> {
   const key = d.key ?? registryKey();
-  if (!key) return [];
+  if (!marketAvailable(key)) return [];
   const list = await d.fetchList();
-  const entries = verifyRevocations(list, key);
-  saveRevocations(d.skillsDir, list);
+  const entries = saveRevocations(d.skillsDir, list, Date.now(), key);
   const revoked = applyRevocations(d.skillsDir, entries);
-  if (!revoked.length) return revoked;
+  // A manual check may already have marked a lock, or a prior store update may have failed.
+  const disabled = new Set([...installed(d.skillsDir)].filter(([, lock]) => lock.revoked).map(([name]) => name));
+  if (!disabled.size) return revoked;
   for (const company of d.store.listCompanies()) {
     for (const agent of d.store.listAgents(company.id)) {
       const skills = d.store.agentSkills(agent.id);
-      if (skills.some(s => revoked.includes(s))) d.store.setAgentSkills(agent.id, skills.filter(s => !revoked.includes(s)));
+      if (skills.some(s => disabled.has(s))) d.store.setAgentSkills(agent.id, skills.filter(s => !disabled.has(s)));
     }
   }
+  if (!revoked.length) return revoked;
   try { d.notify("Skill revoked", `${revoked.join(", ")}: switched off and removed from your agents. Delete with braavo skills remove.`); } catch { /* best effort */ }
   return revoked;
 }

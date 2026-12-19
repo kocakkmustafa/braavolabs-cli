@@ -1130,9 +1130,7 @@ async function main(): Promise<void> {
         const cached = market.cachedRevocations(skillsDir, 60 * 60_000);
         if (cached) return cached.entries;
         const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
-        const entries = market.verifyRevocations(list);
-        market.saveRevocations(skillsDir, list);
-        return entries;
+        return market.saveRevocations(skillsDir, list);
       };
       const confirmed = async (question: string) => {
         if (has(flags, "yes")) return true;
@@ -1143,18 +1141,22 @@ async function main(): Promise<void> {
         const info = await pub(`/skills/${encodeURIComponent(name)}`);
         const v = version ?? info.latest?.version;
         if (!v) die(t("No such skill: {0}", name));
+        const pkg = await pub(`/skills/${encodeURIComponent(name)}/versions/${encodeURIComponent(v)}`);
+        const verified = market.verifyPackage(pkg, { name, version: v });
+        const { manifest, files } = verified;
+        const display = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "�");
+        const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? String(n) : "?";
+        const skillMd = display(files.find(f => f.path === "SKILL.md")!.content);
         if (!has(flags, "json")) {
-          console.log([`${info.name}@${v} · ${info.trust} · ${info.publisher?.handle ?? "?"} · ${t("downloads: {0}", String(info.downloads))} · ${t("open reports: {0}", String(info.openReports))}`,
-            `files: ${(info.latest?.files ?? []).map((f: { path: string }) => f.path).join(", ")}`, "", info.latest?.skillMd ?? ""].join("\n"));
+          console.log([`${manifest.name}@${v} · ${manifest.trust} · ${manifest.publisher} · ${t("downloads: {0}", count(info.downloads))} · ${t("open reports: {0}", count(info.openReports))}`,
+            `files: ${files.map(f => display(f.path)).join(", ")}`, "", skillMd].join("\n"));
           if (previous !== undefined) {
             const { diffLines } = await import("./forge/monitor");
-            const d = diffLines(previous, info.latest?.skillMd ?? "");
+            const d = diffLines(display(previous), skillMd);
             console.log(["", t("Changes in SKILL.md:"), ...d.removed.map(l => `- ${l}`), ...d.added.map(l => `+ ${l}`)].join("\n"));
           }
         }
         if (!(await confirmed(t("Install {0}? Its instructions go into the prompts of agents you give it to.", `${name}@${v}`)))) die(t("Not installed."));
-        const pkg = await pub(`/skills/${encodeURIComponent(name)}/versions/${encodeURIComponent(v)}`);
-        const verified = market.verifyPackage(pkg, { name, version: v });
         if (market.isRevoked(await freshRevocations(), verified.manifest)) die(t("{0} was revoked by the registry; not installed.", `${name}@${v}`));
         return { dir: market.installPackage(skillsDir, verified, pkg), version: v };
       };
@@ -1241,9 +1243,9 @@ async function main(): Promise<void> {
           return;
         }
         if (action === "check") {
+          market.assertMarketAvailable();
           const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
-          const entries = market.verifyRevocations(list);
-          market.saveRevocations(skillsDir, list);
+          const entries = market.saveRevocations(skillsDir, list);
           const revoked = market.applyRevocations(skillsDir, entries);
           emit(flags, { revoked }, () => revoked.length ? t("Revoked and switched off: {0}", revoked.join(", ")) : t("No installed skill is revoked."));
           return;
