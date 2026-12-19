@@ -1606,6 +1606,22 @@ async function main(): Promise<void> {
       usage("usage: braavo slack connect | disconnect | status");
     }
     case "keys": {
+      if (positionals[0] === "fallback") {
+        requireAuth(cfg);
+        if (![1, 3].includes(positionals.length)) usage("braavo keys fallback [PROVIDER <rank|off> --yes]");
+        const { parseRank, preferences } = await import("./forge/fallback-preferences");
+        const edit = positionals.length === 3 ? parseRank(positionals[1]!, positionals[2]!) : undefined;
+        const tr = getLocale() === "tr";
+        if (edit) requireConfirmation(flags, tr ? "sunucu yedek sırasını değiştir" : "change server backup rank");
+        const providers = await preferences({ cfg }, edit);
+        emit(flags, { providers }, () => [
+          tr ? "Sunucu · Kota bittiğinde küçük sıra önce denenir. Ücret doğabilir." :
+            "Server · On exhaustion, lower ranks run first. Backups may incur charges.",
+          ...providers.map(r => r.provider + " · " +
+            (r.isDefault ? (tr ? "varsayılan" : "default") : r.fallbackOrder ?? (tr ? "kapalı" : "off"))),
+        ].join("\n"));
+        return;
+      }
       const sub = positionals[0];
       const store = makeKeyStore();
       switch (sub) {
