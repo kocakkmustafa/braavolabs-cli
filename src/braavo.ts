@@ -24,7 +24,8 @@ import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
-import { Config, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
+import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
+import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
@@ -230,6 +231,7 @@ export function renderCascadeLines(ui: Ui, res: any): string[] {
       `${res?.provider ?? "?"}/${res?.model ?? "?"} · ${t("tier")}=${res?.tier ?? "?"} · ${t("confidence")}=${conf} · ${esc} · ${usd(res?.totalCostUsd)}`,
     ),
   );
+  out.push(ui.dim(chatUsage(getLocale())));
   const attempts: any[] = Array.isArray(res?.attempts) ? res.attempts : [];
   if (attempts.length > 1) {
     for (const a of attempts) {
@@ -591,6 +593,24 @@ async function main(): Promise<void> {
         (flags.company !== undefined && !flag(flags, "company"))) {
       usage("usage: braavo company approvals [show <id>] --risk-labels [--company <id>] [--json]");
     }
+  }
+  if (cmd === "runs" && Object.keys(flags).some(k => k === "session-usage" || k.startsWith("session-usage="))) {
+    const id = flag(flags, "session-usage");
+    if (!usageId(id) || positionals.length || Object.keys(flags).some(k => k !== "session-usage" && k !== "json") ||
+        language.argv.filter(a => a === "--session-usage").length !== 1 ||
+        (flags.json !== undefined && (flags.json !== true || language.argv.filter(a => a === "--json").length !== 1))) {
+      usage("usage: braavo runs --session-usage <runId> [--json]");
+    }
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const result = await apiFetch("/runs/" + id, {
+      cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }),
+    });
+    const valid = result.status === 200 && !!cfg.token && isConfigOwnerCurrent(cfg);
+    const view = sessionUsage(id, valid ? result.body : null);
+    emit(flags, view, () => sessionLines(view, getLocale()).join("\n"));
+    if (!valid) process.exitCode = 1;
+    return;
   }
   if (cmd === "runs" && Object.keys(flags).some(k => k === "execution-host" || k.startsWith("execution-host="))) {
     const id = flag(flags, "execution-host");
@@ -2833,13 +2853,17 @@ async function main(): Promise<void> {
         const onInt = () => controller.abort();
         process.once("SIGINT", onInt);
         let ended = false;
+        let replyUsage: { inputTokens: number; outputTokens: number } | undefined;
         let answer = "";
         try {
           await client.turn(conversationId, content, ev => {
-            if (ev.type === "delta") { answer += ev.text; process.stdout.write(ev.text); }
+            if (ended) return;
+            if (ev.type === "usage") replyUsage = ev;
+            else if (ev.type === "delta") { answer += ev.text; process.stdout.write(ev.text); }
             else if (ev.type === "error") process.stderr.write(`\n${ev.error}\n`);
             else if (ev.type === "done") { ended = true; process.stdout.write(ev.stopReason === "aborted" ? ` ${t("(stopped)")}\n` : "\n"); }
           }, controller.signal);
+          if (!has(flags, "quiet")) console.error(chatUsage(getLocale(), ended ? replyUsage : undefined));
           if (speaking && answer.trim() && !controller.signal.aborted) await speak(answer, { command: speechCommand(), signal: controller.signal });
         } catch (error) {
           if (controller.signal.aborted) { if (!ended) process.stdout.write(` ${t("(stopped)")}\n`); return; }
