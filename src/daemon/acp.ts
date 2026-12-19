@@ -154,6 +154,7 @@ export interface WorkerTurn {
   onEvent(e: WorkerEvent): void;
   /** The policy already said "ask": resolve with the user's decision (or a timeout reject). */
   ask(req: PermissionRequest, localCommand?: PendingCommand): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>;
+  onPromptClosed?(): void;
   policy: ApprovalPolicy;
   timeoutMs?: number;
   /** Hard Stop (BRA-231): aborting ends the turn as "stopped" and the whole process tree is killed (see `stopGraceMs`). */
@@ -187,6 +188,17 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   let text = "";
   let sessionId = "";
+  let promptOpen = false;
+  const closePrompt = () => {
+    if (!promptOpen) return;
+    promptOpen = false;
+    t.onPromptClosed?.();
+  };
+  let timedOut = false;
+  const calls = new Set<string>();
+  const requests = new Set<string | number>();
+  const ambiguous = new Set<string | number>();
+  const cancelled = { outcome: { outcome: "cancelled" } };
   let asked = 0;
   let stderr = "";
   const turnLog = new TurnLog(); // BRA-236: counts and paths of what the agent reported this turn, for the approval card
@@ -197,36 +209,55 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     send({ jsonrpc: "2.0", id, method, params });
   });
 
-  const decide = async (params: any) => {
+  const decide = async (id: string | number, params: any) => {
+    if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.trim() && id.length <= 200))) return cancelled;
+    if (requests.has(id)) {
+      ambiguous.add(id);
+      return cancelled;
+    }
+    if (!promptOpen || ++asked > MAX_PERMISSIONS_PER_TURN) return cancelled;
+    requests.add(id);
+    if (params?.sessionId !== sessionId) return cancelled;
     const tc = params?.toolCall ?? {};
+    if (typeof tc.toolCallId !== "string" || !tc.toolCallId.trim() || tc.toolCallId.length > 200 ||
+        calls.has(tc.toolCallId)) return cancelled;
+    calls.add(tc.toolCallId);
+    // Never evaluate a partial list of targets or an ambiguous option as a one-time grant.
+    if (tc.locations !== undefined && (!Array.isArray(tc.locations) || tc.locations.length > 20 ||
+        tc.locations.some((l: any) => typeof l?.path !== "string" || !l.path.trim() || l.path.length > 500))) return cancelled;
+    if (!Array.isArray(params.options) || params.options.some((o: any) =>
+        typeof o?.optionId !== "string" || !o.optionId.trim()) ||
+        new Set(params.options.map((o: any) => o.optionId)).size !== params.options.length) return cancelled;
     const req: PermissionRequest = { id: clip(tc.toolCallId, 200), title: clip(tc.title, 300) || clip(tc.kind, 40) || "tool", tool: clip(tc.kind, 40) || "other", paths: (Array.isArray(tc.locations) ? tc.locations : []).map((l: any) => clip(l?.path, 500)).filter(Boolean) };
     try { req.summary = turnLog.summaryFor(tc); } catch { /* a summary is only information: the question is asked without it */ }
     const options: Array<{ optionId: string; kind: string }> = Array.isArray(params?.options) ? params.options : [];
     const pick = (kinds: string[]) => kinds.map(k => options.find(o => o.kind === k)).find(Boolean);
-    if (stopped) return { outcome: { outcome: "cancelled" } }; // Stop: nothing new is asked or allowed
-    asked += 1;
-    const verdict = asked > MAX_PERMISSIONS_PER_TURN ? "reject" : policyDecision(t.policy, req.tool, req.paths, t.cwd);
+    if (!promptOpen) return cancelled; // Stop: nothing new is asked or allowed
+    const verdict = policyDecision(t.policy, req.tool, req.paths, t.cwd);
     let { decision, by } = verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined) : { decision: verdict, by: "policy" as const };
     // A Stop (or a task cancel) that landed while the question was open: a late Allow must not reach the agent (review O1).
-    if (stopped) return { outcome: { outcome: "cancelled" } };
+    if (!promptOpen || ambiguous.has(id)) return cancelled;
     // Only one-time grants: an "always" option would let the agent skip us for every later call of that tool.
     const allowOnce = pick(["allow_once"]);
-    if (decision === "allow" && !allowOnce) { decision = "reject"; by = "policy"; }
+    if (decision === "allow" && (!allowOnce || (verdict === "ask" && by !== "user"))) { decision = "reject"; by = "policy"; }
     t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision, by });
     const option = decision === "allow" ? allowOnce : pick(["reject_once", "reject_always"]);
     return option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } };
   };
 
   const onMessage = async (msg: any) => {
+    if (!msg || msg.jsonrpc !== "2.0") return;
     if (msg.id !== undefined && msg.method === undefined) {
       const p = pending.get(msg.id);
       if (!p) return;
+      closePrompt(); // Close synchronously, including later lines in the same chunk.
       pending.delete(msg.id);
       if (msg.error) p.reject(new AcpError(clip(msg.error.message, 300) || "agent error"));
       else p.resolve(msg.result);
       return;
     }
     if (msg.method === "session/update") {
+      if (!promptOpen || msg.params?.sessionId !== sessionId) return;
       turnLog.observe(msg.params?.update); // never throws; reads the RAW update (an event keeps only 8000 characters)
       for (const e of toEvents(msg.params?.update)) {
         if (e.kind === "message") text += e.text;
@@ -236,7 +267,10 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     }
     if (msg.id !== undefined) {
       if (msg.method === "session/request_permission") {
-        try { send({ jsonrpc: "2.0", id: msg.id, result: await decide(msg.params) }); }
+        try {
+          const result = await decide(msg.id, msg.params);
+          send({ jsonrpc: "2.0", id: msg.id, result: promptOpen && !ambiguous.has(msg.id) ? result : cancelled });
+        }
         catch { send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "cancelled" } } }); }
       } else {
         // fs/* and terminal/* were not offered in initialize.
@@ -260,12 +294,17 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   });
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (c: string) => { stderr = (stderr + c).slice(-2_000); });
+  child.stdin.on("error", closePrompt);
+  child.stdout.on("end", closePrompt);
+  child.on("exit", closePrompt);
   const exited = new Promise<number | null>(res => child.on("close", code => res(code)));
-  child.on("error", err => { for (const p of pending.values()) p.reject(new AcpError(`could not start ${t.command}: ${err.message}`)); pending.clear(); });
+  child.on("error", err => { closePrompt(); for (const p of pending.values()) p.reject(new AcpError(`could not start ${t.command}: ${err.message}`)); pending.clear(); });
   void exited.then(code => { for (const p of pending.values()) p.reject(new AcpError(`${t.command} exited (${code ?? "signal"})${stderr ? `: ${stderr.trim().split("\n").pop()?.slice(0, 200)}` : ""}`)); pending.clear(); });
 
   // The time limit: ask politely, then SIGTERM, then SIGKILL of the whole group (an agent that ignores SIGTERM cannot hang the turn).
   const stop = () => {
+    closePrompt();
+    timedOut = true;
     if (sessionId) send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     setTimeout(kill, 2_000).unref();
     setTimeout(() => killTree("SIGKILL"), 4_000).unref();
@@ -273,6 +312,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   // The user's Stop: cancel, then SIGTERM, then SIGKILL of the group, and the turn ends as "stopped" even if the process lingers.
   const grace = t.stopGraceMs ?? { term: 500, kill: 2_500 };
   const hardStop = () => {
+    promptOpen = false; // The synchronous Stop caller cancels and counts its own approvals.
     stopped = true;
     if (sessionId) send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     setTimeout(kill, grace.term).unref();
@@ -288,14 +328,18 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     const session = await request("session/new", { cwd: t.cwd, mcpServers: [] });
     // A Stop that arrived while `initialize` / `session/new` was in flight must not continue into the prompt.
     if (stopped) return { stopReason: "stopped", text: text.trim() };
-    sessionId = String(session?.sessionId ?? "");
+    sessionId = typeof session?.sessionId === "string" && session.sessionId.trim() ? session.sessionId : "";
     if (!sessionId) throw new AcpError("the agent did not open a session");
+    if (timedOut) throw new AcpError("agent timed out");
+    promptOpen = true;
     const result = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: t.prompt }] });
+    if (timedOut) throw new AcpError("agent timed out");
     return { stopReason: stopped ? "stopped" : clip(result?.stopReason, 40) || "end_turn", text: text.trim() };
   } catch (error) {
     if (stopped) return { stopReason: "stopped", text: text.trim() };
     return { stopReason: "error", text: text.trim(), error: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
   } finally {
+    closePrompt();
     clearTimeout(timer);
     t.signal?.removeEventListener("abort", hardStop);
     try { child.stdin.end(); } catch { /* gone */ }

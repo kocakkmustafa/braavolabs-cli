@@ -220,6 +220,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     const result = await (deps.turn ?? runWorkerTurn)({
       command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
       policy,
+      onPromptClosed: () => { deps.approvals.cancelAll(task.id); },
       ask: (req, command) => deps.approvals.ask(agent, task.id, req, command),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,
@@ -246,6 +247,8 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     return { outcome: "failed", note };
   } finally {
     run?.end();
+    // A disconnected agent may leave a question unanswered. Never carry it into a retry.
+    deps.approvals.cancelAll(task.id);
     if (store.getAgent(agent.id)?.status === "running") store.setAgentStatus(agent.id, "idle");
   }
 }
