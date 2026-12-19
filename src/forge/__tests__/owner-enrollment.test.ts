@@ -245,3 +245,29 @@ it.each(["wrong", "expired", "switch", "cancel", "detach"])("retires LINK on %s"
   expect(f.ops()).toEqual(["pairing-session", "issue"]);
   f.detach();
 });
+
+const receipt = { reviewOnly: true, approvalId: "p16_90f52c75-9136-4df9-b238-0cb28c5aa888",
+  runId: "pr16_87a8bb97-9d40-4d92-9615-b97ff68f731e" };
+it("requests one non-executable snapshot for the original enrollment after confirmation", async () => {
+  const f = fixture([...answers, "REVIEW p1", "SEND", "REVIEW p1"]);
+  f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+  expect(await f.open()).toBe(true);
+  expect(f.ops().slice(-3)).toEqual(["status", "paired-review", "status"]);
+  const [call] = f.calls.filter(c => c.op === "paired-review");
+  expect(call.url).toBe(base + "/pipelines/p1/paired-review");
+  expect(call.init.headers).toMatchObject({ "X-Braavo-Pairing-Handle": handle });
+  expect(call.body).toEqual({ pairedStep: { ...device, challengeHash, surface: "cli",
+    relaySessionId: "relay", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) } });
+  expect(f.screens.at(-1)).toContain(receipt.runId);
+  f.detach();
+});
+it.each(["changed", "cancel", "path", "lost", "execution", "malformed"])("never retries or starts a run on %s", async fault => {
+  const f = fixture([...answers, fault === "path" ? "REVIEW ../run" : "REVIEW p1", fault === "cancel" ? "CANCEL" : "SEND", "STOP"]);
+  if (fault === "changed") f.hook(op => { if (op === "prompt7") f.replies.status = {}; });
+  f.replies["paired-review"] = Response.json(fault === "malformed" ? { ...receipt, approvalId: "p16_" + "-".repeat(36) } : { ...receipt, reviewOnly: false }, { status: fault === "lost" ? 503 : 201 });
+  await f.open();
+  expect(f.ops().filter(op => op === "paired-review")).toHaveLength(["lost", "execution", "malformed"].includes(fault) ? 1 : 0);
+  expect(f.ops()).not.toContain("run");
+  expect(f.screens.join("")).not.toContain(receipt.runId);
+  f.detach();
+});
