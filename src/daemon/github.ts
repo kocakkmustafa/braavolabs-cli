@@ -265,3 +265,6 @@ export async function whoAmI(token: string, fetchImpl: FetchLike): Promise<strin
   const res = await fetchImpl(`${API}/user`, { headers: headers(token) });
   return res.status === 200 ? clip((await res.json())?.login, 60) || undefined : undefined;
 }
+
+// Only the interactive host may supply an approval session. Triggers stay read-only.
+export { executeGithubAction } from "./github-approval";
