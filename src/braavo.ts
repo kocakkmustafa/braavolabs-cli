@@ -3286,6 +3286,10 @@ async function main(): Promise<void> {
 
     case "connect": {
       requireAuth(cfg);
+      if (positionals[0] === "webhook") {
+        const { runWebhook } = await import("./forge/webhooks");
+        return runWebhook(cfg, positionals.slice(1), flags);
+      }
       const d = await apiFetch("/external-connections", { cfg });
       const list: any[] = Array.isArray(d) ? d : [];
       emit(flags, { connections: list }, () =>
