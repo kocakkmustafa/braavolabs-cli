@@ -520,7 +520,8 @@ async function main(): Promise<void> {
     const cfg = loadConfig();
     requireAuth(cfg);
     const result = await transferTeamFile(cfg, language.argv.slice(2)).catch(() =>
-      die(t("Template transfer unconfirmed. Check the library before retrying.")));
+      die(language.locale === "tr" ? "Aktarım doğrulanamadı. Yeniden denemeden önce dosyayı ve şirket taslaklarını kontrol edin." :
+        "Transfer unconfirmed. Check the file and company drafts before retrying."));
     console.log(JSON.stringify(result));
     return;
   }

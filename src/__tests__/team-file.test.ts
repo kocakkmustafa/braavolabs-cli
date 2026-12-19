@@ -31,6 +31,8 @@ it("round trips exact bytes only with explicit consent, without overwrites or fo
     await expect(transferTeamFile(cfg, load.slice(0,-1))).rejects.toThrow();
     await writeFile(path, file.replace("{", '{"credentials":"private",'));
     await expect(transferTeamFile(cfg, load)).rejects.toThrow();
+    await writeFile(path, file.replace('"description":null', '"description":"token=private"'));
+    await expect(transferTeamFile(cfg, load)).rejects.toThrow();
     expect(send).not.toHaveBeenCalled();
   } finally { await rm(dir, { recursive:true }); }
 });
