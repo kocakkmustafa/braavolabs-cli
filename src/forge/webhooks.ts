@@ -1,5 +1,5 @@
 import { apiFetch, captureSession, isCurrentSession } from "./client";
-import type { Config } from "./config";
+import { type Config, isConfigOwnerCurrent } from "./config";
 
 const opaque = (id: unknown): id is string =>
   typeof id === "string" && /^wh_[0-9a-f]{16}_[0-9a-f]{16}$/.test(id);
@@ -8,7 +8,7 @@ export function webhookSession(cfg: Config, signal?: AbortSignal) {
   const owner = captureSession(cfg);
   const base = "/external-connections";
   async function request(path: string, method = "GET", body?: unknown) {
-    if (!isCurrentSession(cfg, owner) || signal?.aborted) throw new Error("Session changed");
+    if (!isConfigOwnerCurrent(cfg) || !isCurrentSession(cfg, owner) || signal?.aborted) throw new Error("Session changed");
     try {
       return await apiFetch(path, { cfg, signal, method, body });
     } catch {

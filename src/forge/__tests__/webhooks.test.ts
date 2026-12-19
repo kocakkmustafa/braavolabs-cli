@@ -70,3 +70,13 @@ test("CLI binds confirmation to a safe selection and never echoes a URL argument
     expect(JSON.stringify(output.mock.calls)).not.toContain(url);
   } finally { output.mockRestore(); }
 });
+
+test("reject a changed disk session before registration", async () => {
+  const config = await import("../config");
+  const owner = vi.spyOn(config, "isConfigOwnerCurrent").mockReturnValue(false);
+  transport();
+  try {
+    await expect(webhookSession(cfg).bind("one", url)).rejects.toThrow("Session changed");
+    expect(calls).toHaveLength(0);
+  } finally { owner.mockRestore(); }
+});
