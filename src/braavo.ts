@@ -517,6 +517,15 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  if (cmd === "company" && language.argv[1] === "team-defaults") {
+    const { teamDefaults } = await import("./team-defaults");
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const result = await teamDefaults(cfg, language.argv.slice(2)).catch(() =>
+      die("braavo company team-defaults <tenant> <company> show | <BALANCED|SUPERVISED|revoke> <revision> --confirm"));
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (cmd === "company" && language.argv[1] === "team-file") {
     const { transferTeamFile } = await import("./team-file");
     const cfg = loadConfig();
