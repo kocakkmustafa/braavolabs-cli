@@ -19,12 +19,12 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/i,
-  /(?<![A-Za-z0-9])["']?[A-Za-z0-9_-]{0,40}(?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_-]{0,20}["']?\s*[:=]\s*["']?[^\s"',}]{8,}/i,
+  /(?:^|[^A-Za-z0-9])["']?[A-Za-z0-9_-]{0,40}(?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_-]{0,20}["']?\s*[:=]\s*["']?[^\s"',}]{8,}/i,
 ];
 
 export function validDraft(text: string) {
   const content = text.trim();
-  return content.length > 0 && content.length <= 4000 && !SECRET_PATTERNS.some(pattern => pattern.test(content));
+  return content.length > 0 && content.length <= 4000 && !content.includes("\0") && !SECRET_PATTERNS.some(pattern => pattern.test(content));
 }
 
 export function runChat(runId: string, request: Request) {
@@ -106,8 +106,13 @@ export class ChatEditor {
     this.status = "";
   }
 
-  async act(action: "page" | "reload" | "save" | "replace") {
-    if (this.busy) return;
+  private updateConflict(latest: OwnMessage | null) {
+    this.conflict = latest;
+    if (latest) this.rows = this.rows.map(row => row.id === latest.id ? latest : row);
+  }
+
+  async act(action: "page" | "reload" | "save" | "replace", shown?: OwnMessage | null) {
+    if (this.busy || (action === "replace" && shown !== this.conflict)) return;
     this.busy = true;
     this.status = "";
     try {
@@ -117,7 +122,7 @@ export class ChatEditor {
         this.rows = page.messages;
         this.next = page.next;
       } else if (action === "reload") {
-        this.conflict = await this.chat.latest(this.original);
+        this.updateConflict(await this.chat.latest(this.original));
       } else {
         const base = action === "replace" ? this.conflict : action === "save" && this.conflict === undefined ? this.original : null;
         if (!base) return;
@@ -125,7 +130,7 @@ export class ChatEditor {
         const result = await this.chat.save(base, this.draft);
         if (!result.saved) {
           this.original = base;
-          this.conflict = result.message;
+          this.updateConflict(result.message);
           if (!result.message) this.status = this.labels.failed;
           return;
         }

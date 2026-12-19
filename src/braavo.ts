@@ -1682,6 +1682,14 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "run-chat": {
+      requireAuth(cfg);
+      if (positionals.length !== 1 || flags.json || !/^[A-Za-z0-9_-]+$/.test(positionals[0])) usage("usage: braavo run-chat <runId>");
+      const { runChatCommand } = await import("./forge/run-chat-command");
+      await runChatCommand(cfg, positionals[0]);
+      return;
+    }
+
     case "steer": {
       requireAuth(cfg);
       const id = positionals[0];

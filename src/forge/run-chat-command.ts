@@ -2,7 +2,7 @@ import { createInterface } from "node:readline/promises";
 import { apiFetch, captureSession, isCurrentSession } from "./client";
 import { isConfigOwnerCurrent, type Config } from "./config";
 import { getLocale } from "./locale";
-import { ChatEditor, chatLabels, runChat } from "./run-chat";
+import { ChatEditor, chatLabels, runChat, validDraft } from "./run-chat";
 
 // Keep untrusted transcript text on one line, without terminal or bidi controls.
 const quote = (value: string) => JSON.stringify(value).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, "�");
@@ -39,11 +39,11 @@ export async function editRunChat(cfg: Config, id: string, ask: Prompt, print: (
     if (editor.status) print(editor.status);
     if (editor.conflict !== undefined) print(labels.conflict);
     if (editor.conflict) print("v" + editor.conflict.revision + " " + quote(editor.conflict.content));
-    print(labels.draft + " " + quote(editor.draft));
+    if (validDraft(editor.draft)) print(labels.draft + " " + quote(editor.draft));
     const action = editor.conflict === null ? "reload" : editor.conflict ? "replace" : "save";
     const answer = await ask("[" + action + "] " + labels[action] + " [e] " + labels.draft + " [q] " + labels.cancel + " > ");
     if (answer === "e") editor.draft = await ask(labels.draft + " > ");
-    else if (answer === action) await editor.act(action);
+    else if (answer === action) await editor.act(action, editor.conflict);
     else if (answer === "q") return;
   }
   print(labels.saved);
