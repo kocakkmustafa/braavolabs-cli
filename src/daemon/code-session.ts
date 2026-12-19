@@ -5,6 +5,8 @@ import { join, relative, sep } from "node:path";
 import { insideRoot, type FileChange } from "./coder";
 import { currentText, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
 
+import { completionKey, notifyCompletion, type CompletionAuthority } from "./code-completion";
+
 const refuse = (): never => { throw new Error("Local coding session unavailable. Check its state, task, model and directory."); };
 
 function snapshot(path: string) {
@@ -50,7 +52,9 @@ function diagnose(path: string, binding: string): SessionLocked {
 
 // Only controlled exits release the exclusive marker. A killed writer may have
 // edited files without recording them, so never steal or time out its lock.
-export function codeSession(folder: string, project: string, id: string, task: string, model: string, resume: boolean) {
+export function codeSession(folder: string, project: string, id: string, task: string, model: string, resume: boolean,
+  authority?: CompletionAuthority) {
+  const key = authority && completionKey(authority);
   const root = realpathSync(project);
   const checkRoot = pinDirectory(root);
   const outside = (a: string, b: string) => {
@@ -66,7 +70,7 @@ export function codeSession(folder: string, project: string, id: string, task: s
   const checkDir = pinDirectory(dir);
   const busy = join(dir, "busy");
   const state = join(dir, "state");
-  const binding = textDigest(JSON.stringify([id, root, rootIdentity(root), task, model]));
+  const binding = textDigest(JSON.stringify([id, root, rootIdentity(root), task, model, ...(key ? [key] : [])]));
   const nonce = randomUUID();
   const owner = JSON.stringify({ version: 1, nonce, pid: process.pid,
     scope: textDigest(JSON.stringify([nonce, hostname(), process.pid, binding])) });
@@ -123,6 +127,7 @@ export function codeSession(folder: string, project: string, id: string, task: s
       check();
       renameSync(temp, state);
       release();
+      if (done === true && authority && key) return notifyCompletion(authority, key);
     },
   };
 }
