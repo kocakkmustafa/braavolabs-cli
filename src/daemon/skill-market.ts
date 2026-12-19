@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { permissionReport } from "../permission-contract";
+import { installAuthority, type InstallTarget } from "./skill-authority";
 import { DatabaseSync } from "node:sqlite";
 import { t } from "../forge/locale";
 import { createHash, createPublicKey, verify } from "node:crypto";
@@ -13,7 +16,7 @@ import { isSkillName, parseSkillFile } from "./skills";
  *   2. the manifest names the package and version that were asked for,
  *   3. the bundle hashes to the manifest's SHA-256, and every file matches the manifest's
  *      path, size and hash,
- *   4. it is not on the registry's signed revocation list.
+ *   4. signed revocations, current scan, grant and single-use approval all pass.
  *
  * Installed packages live next to the user's own skills (~/.braavo/skills/<name>/) with a
  * `.braavo-skill.json` lock. A revoked package's lock is marked `revoked`; SkillRegistry
@@ -46,6 +49,7 @@ export const REGISTRY_ACTIONS = ["search", "info", "install", "update", "recover
 /** Gate for a `braavo skills <action>`; throws before any request for registry actions while the key is empty. */
 export function gateSkillsAction(action: string, key = registryKey()): void {
   if (REGISTRY_ACTIONS.includes(action)) assertMarketAvailable(key);
+  if (["install", "update", "recover"].includes(action)) assertMarketAvailable(SKILL_REGISTRY_PUBLIC_KEY);
 }
 /** Usage line for `braavo skills`; the registry commands appear only while the market is open. */
 export function skillsUsage(open = marketAvailable()): string {
@@ -107,11 +111,11 @@ export function readLock(dir: string): Lock | null {
 }
 
 // Only discard a backup if every entry belongs to the signed install.
-function pristine(dir: string, name: string, key: string): boolean {
+function pristine(dir: string, name: string, key: string, expectedLock?: Lock): boolean {
   try {
     if (!lstatSync(join(dir, LOCK_FILE)).isFile()) return false;
     const lock = readLock(dir);
-    if (!lock || !verifySignature(lock.signedManifest, lock.signature, key)) return false;
+    if (!lock || (expectedLock && JSON.stringify(lock) !== JSON.stringify(expectedLock)) || !verifySignature(lock.signedManifest, lock.signature, key)) return false;
     const manifest = JSON.parse(lock.signedManifest) as Manifest;
     if (manifest.name !== name || lock.name !== name || lock.version !== manifest.version ||
         lock.sha256 !== manifest.sha256 || lock.publisher !== manifest.publisher || lock.trust !== manifest.trust ||
@@ -143,6 +147,52 @@ function pristine(dir: string, name: string, key: string): boolean {
   } catch { return false; }
 }
 
+const identity = z.string().min(1).max(256).refine(v => !/\s/.test(v));
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+// Validate the issuer's single skill through the same v2 request rules as
+// preview. Only the schema is reused, never a review file or preview verdict.
+const scope = z.strictObject({
+  kind: z.literal("skill"), target: identity, version: identity,
+  permissions: z.array(identity).min(1).max(50),
+}).refine(row => {
+  try {
+    permissionReport(JSON.stringify({
+      schemaVersion: "2", name: row.target, version: row.version, description: null,
+      syntheticDataRef: null, agents: [], pipelines: [], connectorRequests: [], pluginRequests: [],
+      skillRequests: [{ name: row.target, version: row.version, permissions: row.permissions }],
+    }));
+    return true;
+  } catch { return false; }
+});
+const decision = z.strictObject({
+  contract: z.literal("g28.v1"), scope, principal: identity, policyRevision: identity,
+  operation: z.enum(["install", "update", "recover"]), sha256: digest, manifestHash: digest,
+  scan: z.literal("clean"), scanRevision: identity, granted: z.literal(true),
+  revocationsHash: digest,
+});
+const approval = z.strictObject({
+  id: identity, approved: z.literal(true), expiresAt: z.int(), decision,
+});
+
+function authorize(operation: InstallTarget["operation"], lock: RegistryPackage | Lock) {
+  const denied = new MarketError("Missing current skill installation authorization");
+  const target = { operation, target: lock.name, version: lock.version, sha256: lock.sha256,
+    manifestHash: sha256(lock.signedManifest) };
+  const issuer = installAuthority({ ...target });
+  if (!issuer) throw denied;
+  const current = decision.safeParse(issuer.current);
+  const proof = approval.safeParse(issuer.approval);
+  if (!current.success || !proof.success) throw denied;
+  const d = current.data;
+  if (d.scope.kind !== "skill" || d.scope.target !== target.target || d.scope.version !== target.version ||
+      d.operation !== operation || d.sha256 !== target.sha256 || d.manifestHash !== target.manifestHash ||
+      d.revocationsHash !== sha256(issuer.revocations.signedList) ||
+      JSON.stringify(d) !== JSON.stringify(proof.data.decision)) throw denied;
+  const entries = verifyRevocations(issuer.revocations, SKILL_REGISTRY_PUBLIC_KEY);
+  if (isRevoked(entries, lock)) throw new MarketError("revoked skill");
+  if (proof.data.expiresAt <= Date.now() || issuer.consume(proof.data.id) !== true) throw denied;
+}
+
 /**
  * Write a verified package to <skillsDir>/<name>, replacing an earlier registry install of
  * it; a skill the user wrote by hand (no lock) is never overwritten.
@@ -150,7 +200,8 @@ function pristine(dir: string, name: string, key: string): boolean {
 export function installPackage(skillsDir: string, verified: { manifest: Manifest; files: Array<{ path: string; content: string }> }, pkg: RegistryPackage, now = () => new Date(),
   onBackup = (path: string) => console.error(t("Previous skill may contain local changes. Backup kept at {0}", path)),
   key = registryKey()): string {
-  const { manifest, files } = verified;
+  pkg = { ...pkg };
+  const { manifest, files } = verifyPackage(pkg, verified.manifest, SKILL_REGISTRY_PUBLIC_KEY);
   if (!isSkillName(manifest.name)) throw new MarketError("invalid skill name");
   const target = join(skillsDir, manifest.name);
   const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
@@ -163,6 +214,7 @@ export function installPackage(skillsDir: string, verified: { manifest: Manifest
     throw new MarketError(`${target} is your own skill; rename it or remove it first`);
   }
 
+  authorize(initial ? "update" : "install", pkg);
   // Keep both versions below a private directory. Discovery only scans direct children.
   mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
   const work = mkdtempSync(join(skillsDir, `.install-${process.pid}-`));
@@ -263,11 +315,15 @@ export async function recoverInterrupted(
   if (!before?.isDirectory() || !await confirm(name)) throw recoveryBlocked(old);
   const entries = await revocations();
   const current = interruptedSkills(root, name).get(name);
-  const moved = stat(old);
-  if (current?.work !== work || current.ambiguous || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
-      !pristine(old, name, key) || !pristine(next, name, key)) throw recoveryBlocked(old);
   const lock = readLock(old);
-  if (!lock || lock.name !== name || lock.revoked || isRevoked(entries, lock) || stat(target)) throw recoveryBlocked(old);
+  const moved = stat(old);
+  if (!lock || key !== SKILL_REGISTRY_PUBLIC_KEY || current?.work !== work || current.ambiguous || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
+      !pristine(old, name, key, lock) || !pristine(next, name, key)) throw recoveryBlocked(old);
+  if (lock.name !== name || lock.revoked || isRevoked(entries, lock) || stat(target)) throw recoveryBlocked(old);
+  authorize("recover", lock);
+  const final = stat(old);
+  if (!final?.isDirectory() || final.dev !== before.dev || final.ino !== before.ino ||
+      !pristine(old, name, key, lock) || stat(target)) throw recoveryBlocked(old);
   try { renameSync(old, target); } catch { throw recoveryBlocked(old); }
   return target;
 }
