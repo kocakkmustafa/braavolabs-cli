@@ -1,3 +1,4 @@
+import { reviewBudget } from "./goal-review-budget";
 import type { Config } from "../forge/config";
 import { bindGithubClient, type InteractiveGithubSession } from "./github-client";
 
@@ -456,7 +457,10 @@ export class Daemon {
         case "GET /goals/:id": {
           const goal = store.getGoal(id);
           if (!goal) throw new HttpError(404, "goal not found");
-          return this.json(res, 200, { goal: { ...goal, ledger: goal.ledger ? JSON.parse(goal.ledger) : null }, tasks: store.goalTasks(id) });
+          const tasks = store.goalTasks(id);
+          const ledger = goal.ledger ? JSON.parse(goal.ledger) : null;
+          const reviewBudgetHash = ledger?.awaitingVerification === true ? reviewBudget(store, goal, tasks) : null;
+          return this.json(res, 200, { goal: { ...goal, ledger, reviewBudgetHash }, tasks });
         }
         case "POST /goals/:id/run": {
           const goal = store.getGoal(id);
