@@ -141,6 +141,10 @@ export const MIGRATIONS: readonly string[] = Object.freeze([
   // 16: a digest of the note text the recorded origin vouches for (BRA-293). Additive; NULL (every row from before this) means
   // "cannot vouch for the current text", so a trusted origin without a digest is not trusted.
   `ALTER TABLE memory_origin ADD COLUMN content_sha TEXT;`,
+  // 17: dispatch survives process death, reopening and changes of assignee or engine.
+  `CREATE TABLE task_dispatch (
+    task_id TEXT PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0);`,
 ]);
 
 export interface TaskRow {
@@ -589,6 +593,21 @@ export class DaemonStore {
         patch.result === undefined ? cur.result : patch.result, patch.note === undefined ? cur.note : patch.note,
         patch.conversationId ?? cur.conversation_id, patch.startedAt ?? cur.started_at, patch.endedAt ?? cur.ended_at,
         patch.lockedByRunId === undefined ? cur.locked_by_run_id : patch.lockedByRunId, this.now(), id);
+  }
+  /** Autocommit before handing the task to an opaque provider or ACP process.
+   * A crash between this write and dispatch requires manual reconciliation. */
+  beginTaskDispatch(id: string, runId: string): void {
+    const write = this.db.prepare(`INSERT INTO task_dispatch(task_id, run_id)
+      SELECT id, locked_by_run_id FROM task WHERE id = ? AND status = 'RUNNING' AND locked_by_run_id = ?
+      ON CONFLICT(task_id) DO NOTHING`).run(id, runId);
+    if (!write.changes) {
+      const prior = this.db.prepare("SELECT completed FROM task_dispatch WHERE task_id = ?").get(id);
+      throw new Error(prior?.completed ? "Task already completed. Dispatch suppressed." :
+        "Task dispatch unconfirmed. Check the external result before creating another task.");
+    }
+  }
+  completeTaskDispatch(id: string, runId: string): void {
+    this.db.prepare("UPDATE task_dispatch SET completed = 1 WHERE task_id = ? AND run_id = ?").run(id, runId);
   }
   /** Atomically claims an OPEN task for a run; false when another run got it first. */
   claimTask(id: string, runId: string): boolean {
