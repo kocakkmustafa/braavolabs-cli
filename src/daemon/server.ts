@@ -1,3 +1,6 @@
+import type { Config } from "../forge/config";
+import { bindGithubClient, type InteractiveGithubSession } from "./github-client";
+
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { DaemonStore, TASK_STATUSES } from "./store";
@@ -51,6 +54,7 @@ function resolveAgent(store: DaemonStore, companyId: string, ref: string) {
 }
 
 export interface DaemonOptions {
+  interactiveGithub?: InteractiveGithubSession;
   store: DaemonStore;
   token: string;
   version: string;
@@ -129,6 +133,22 @@ export class Daemon {
     this.server = createServer((req, res) => { void this.handle(req, res); });
   }
 
+  private readonly lifetime = new AbortController();
+
+  // No HTTP route or command. Only this host supplies Stop and secure storage.
+  interactiveGithub(bearer: string, config: Config, input: Parameters<typeof bindGithubClient>[2]) {
+    const { token, runs, store, interactiveGithub } = this.o;
+    if (this.server.listening && token.length >= 32 && tokenMatches(bearer, token) && runs && interactiveGithub) {
+      try {
+        return bindGithubClient(this, {
+          runs, store, config: interactiveGithub.config, keys: interactiveGithub.keys, configPath: interactiveGithub.configPath,
+          signal: this.lifetime.signal,
+        }, input, config);
+      } catch { /* never propagate key store or config diagnostics */ }
+    }
+    throw new Error("GitHub action refused");
+  }
+
   listen(port = 0): Promise<number> {
     return new Promise((resolve, reject) => {
       this.server.once("error", reject);
@@ -143,6 +163,7 @@ export class Daemon {
   }
 
   async close(): Promise<void> {
+    this.lifetime.abort();
     if (this.timer) clearInterval(this.timer);
     for (const res of this.subscribers) res.end();
     await new Promise<void>(resolve => this.server.close(() => resolve()));
