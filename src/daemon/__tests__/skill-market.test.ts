@@ -521,6 +521,14 @@ describe("closed local catalog", () => {
     expect(previewCatalog([row], [], revocationList([]), KEY)).toEqual([]);
   });
 
+  it.each(["bad_owner/report", "a".repeat(40) + "/report", "acme/" + "x".repeat(101), "acme/.."])(
+    "rejects invalid source %s even when signed and reviewed",
+    (sourceRepo) => {
+      const sample = fixture(JSON.stringify({ ...declaration, sourceRepo }));
+      expect(previewCatalog([{ ...sample.row, sourceRepo }], [sample.item], revocationList([]), KEY)).toEqual([]);
+    },
+  );
+
   it("requires a verified publisher and an unambiguous signed free declaration", () => {
     for (const sample of [fixture(""), fixture(undefined, "COMMUNITY"), fixture("{"),
       fixture(JSON.stringify({ ...declaration, access: "paid" })),

@@ -13,7 +13,7 @@ const review = z.strictObject({
   publisher: z.string().refine(isSkillName),
   version: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
-  sourceRepo: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9][A-Za-z0-9_-]*$/),
+  sourceRepo: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/),
   sourceRef: z
     .string()
     .regex(/^[0-9a-f]{40}$/)
