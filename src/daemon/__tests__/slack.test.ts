@@ -162,14 +162,16 @@ describe("Slack triggers", () => {
 describe("replies after a Slack task", () => {
   const target = { channel: "C0123ABCD", threadTs: "1700.1" };
 
-  function fixture(text = "  hello\n" + "x".repeat(180)) {
+  function fixture(text = `  hello\n${"x".repeat(180)}`) {
     const { store, engine, co, add } = setup();
     add({ events: ["mention"], channels: [] });
-    engine.onSlack(toSlackMessage(mention("question", { ts: "1800.2", thread_ts: target.threadTs }))!);
+    const message = toSlackMessage(mention("question", { ts: "1800.2", thread_ts: target.threadTs }));
+    if (!message) throw new Error("Expected a Slack mention");
+    engine.onSlack(message);
     const [task] = store.listTasks(co.id);
     const taskId = task.id;
     store.db.prepare("UPDATE task SET status = 'DONE', result = ? WHERE id = ?").run(text, taskId);
-    const scope = { taskId, companyId: store.getTask(taskId)!.company_id, tenantId: "tenant",
+    const scope = { taskId, companyId: co.id, tenantId: "tenant",
       userId: "owner", workspaceId: "T123456", grantId: "install", token: "fake", ...target };
     const stop = new AbortController();
     const { impl, calls } = slackFetch(() => ({ ok: true }));
@@ -184,7 +186,7 @@ describe("replies after a Slack task", () => {
 
   it("reviews every character and sends once to the original thread across concurrent calls and replay", async () => {
     const f = fixture();
-    let reviewed;
+    let reviewed: SlackDraft | undefined;
     f.auth.review = async draft => { reviewed = draft; return f.allow({ ...draft }); };
     expect(await Promise.all([f.run(), f.run()])).toEqual(["posted", "rejected"]);
     expect(await f.run()).toBe("rejected");
@@ -211,7 +213,7 @@ describe("replies after a Slack task", () => {
       switch (mode) {
         case "deny": return { ...answer, decision: "reject" };
         case "actor": return { ...answer, actorId: "other" };
-        case "text": return f.allow({ ...draft, text: draft.text + "!" });
+        case "text": return f.allow({ ...draft, text: `${draft.text}!` });
         case "nonce": return f.allow({ ...draft, challenge: "old" });
         case "task": f.store.db.prepare("UPDATE task SET result = result || '!'").run(); break;
         case "target": f.deps.replyFor = () => ({ ...target, threadTs: "123.4" }); break;
