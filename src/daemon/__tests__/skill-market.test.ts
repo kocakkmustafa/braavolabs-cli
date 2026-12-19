@@ -2,7 +2,7 @@ import { localCatalog, previewCatalog } from "../skill-catalog";
 import { execFileSync, spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { getLocale, setLocale } from "../../forge/locale";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,8 +13,10 @@ import {
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
 
-// Unit fixtures always model an unpinned build. Exercise actual build wiring below.
-vi.mock("../skill-registry-key", () => ({ SKILL_REGISTRY_PUBLIC_KEY: "" }));
+import { installAuthority, type InstallTarget } from "../skill-authority";
+let pinKey = "";
+vi.mock("../skill-registry-key", () => ({ get SKILL_REGISTRY_PUBLIC_KEY() { return pinKey; } }));
+vi.mock("../skill-authority", () => ({ installAuthority: vi.fn() }));
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const KEY = publicKey.export({ type: "spki", format: "der" }).toString("base64");
@@ -33,6 +35,95 @@ const revocationList = (entries: Array<{ name: string; version: string; sha256: 
   const s = signed({ version: 1, count: entries.length, issuedAt, entries });
   return { issuedAt, entries, signedList: s.text, signature: s.signature };
 };
+
+function synthetic({ operation, target, version, sha256, manifestHash }: InstallTarget, revocations = revocationList([])) {
+  const current = {
+    contract: "g28.v1", scope: { kind: "skill", target, version, permissions: ["files.read"] },
+    principal: "alice", policyRevision: "1", operation, sha256, manifestHash,
+    scan: "clean", scanRevision: "1", granted: true, revocationsHash: sha(revocations.signedList),
+  };
+  const approval = { id: "once", approved: true, expiresAt: Date.now() + 60000, decision: structuredClone(current) };
+  const consume = vi.fn((_id: string) => false).mockReturnValueOnce(true);
+  return { current, approval, revocations, consume };
+}
+
+function trustedFixture() {
+  beforeEach(() => {
+    pinKey = KEY;
+    vi.mocked(installAuthority).mockImplementation(synthetic);
+  });
+  afterEach(() => {
+    pinKey = "";
+    vi.mocked(installAuthority).mockReset();
+  });
+}
+
+describe("installation authority", () => {
+  trustedFixture();
+  const p = pkg();
+  const verified = verifyPackage(p, p, KEY);
+  const request = { operation: "install" as const, target: p.name, version: p.version,
+    sha256: p.sha256, manifestHash: sha(p.signedManifest) };
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "braavo-grant-")); });
+  const write = () => installPackage(dir, verified, p);
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.each([
+    { principal: "bob" }, { policyRevision: "2" }, { scan: "blocked" }, { scanRevision: "2" },
+    { granted: false }, { operation: "recover" }, { sha256: sha("other") }, { manifestHash: sha("other") },
+    { revocationsHash: sha("older") },
+  ])("rejects changed current state %j", change => {
+    const issuer = synthetic(request);
+    Object.assign(issuer.current, change);
+    vi.mocked(installAuthority).mockReturnValue(issuer);
+    expect(write).toThrow(/authorization/);
+    expect(issuer.consume).not.toHaveBeenCalled();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.each([{ version: "2.0.0" }, { target: "other" }, { permissions: ["files.write"] }, { permissions: [] }])(
+    "rejects scope drift %j", change => {
+      const issuer = synthetic(request);
+      Object.assign(issuer.current.scope, change);
+      vi.mocked(installAuthority).mockReturnValue(issuer);
+      expect(write).toThrow(/authorization/);
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+  it("requires an issuer, explicit live approval and a valid signature even after preview", () => {
+    vi.mocked(installAuthority).mockReturnValue(undefined);
+    expect(write).toThrow(/authorization/);
+    for (const change of [{ expiresAt: Date.now() }, { approved: false }, { id: "" }]) {
+      const issuer = synthetic(request);
+      Object.assign(issuer.approval, change);
+      vi.mocked(installAuthority).mockReturnValue(issuer);
+      expect(write).toThrow(/authorization/);
+    }
+    for (const change of [{ signature: "" }, { bundle: p.bundle + " " }])
+      expect(() => installPackage(dir, verified, { ...p, ...change })).toThrow(/signature|hash/);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("checks signed revocations at write time and never spends a revoked approval", () => {
+    const issuer = synthetic(request, revocationList([{ name: p.name, version: p.version, sha256: p.sha256,
+      reason: "withdrawn", revokedAt: new Date().toISOString() }]));
+    vi.mocked(installAuthority).mockReturnValue(issuer);
+    expect(write).toThrow(/revoked/);
+    expect(issuer.consume).not.toHaveBeenCalled();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("spends the exact approval once even if the installation disappears", () => {
+    const issuer = synthetic(request);
+    vi.mocked(installAuthority).mockReturnValue(issuer);
+    expect(existsSync(write())).toBe(true);
+    rmSync(join(dir, p.name), { recursive: true });
+    expect(write).toThrow(/authorization/);
+    expect(issuer.consume.mock.calls).toEqual([["once"], ["once"]]);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+});
 
 describe("verifying a registry package", () => {
   it("accepts a signed, matching package", () => {
@@ -55,6 +146,7 @@ describe("verifying a registry package", () => {
 });
 
 describe("installing", () => {
+  trustedFixture();
   it("writes the files with a lock, replaces an earlier registry install and never a hand-made skill", () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-market-"));
     const p1 = pkg();
@@ -79,6 +171,7 @@ vi.mock("node:fs", async orig => {
 });
 
 describe("interrupted skill updates", () => {
+  trustedFixture();
   const dirs: string[] = [];
   afterEach(() => {
     vi.mocked(renameSync).mockReset();
@@ -106,6 +199,32 @@ describe("interrupted skill updates", () => {
     renameSync(f.target, join(work, "next"));
     return { ...f, old, work };
   }
+
+  it("preserves the current version when update authority is absent", () => {
+    const { dir, install } = fixture();
+    install("1.0.0");
+    vi.mocked(installAuthority).mockReturnValue(undefined);
+    expect(() => install("2.0.0")).toThrow(/authorization/);
+    expect(installed(dir).get("weekly-report")?.version).toBe("1.0.0");
+  });
+
+  it("rechecks backup contents after spending recovery approval", async () => {
+    const { dir, target, old } = interrupted();
+    vi.mocked(installAuthority).mockImplementation(request => ({
+      ...synthetic(request),
+      consume() { writeFileSync(join(old, "SKILL.md"), "changed"); return true; },
+    }));
+    await expect(recoverInterrupted(dir, "weekly-report", async () => [], async () => true, KEY)).rejects.toThrow(/previous/);
+    expect(existsSync(target)).toBe(false);
+  });
+
+  it("leaves the backup in place without fresh recovery authority", async () => {
+    const { dir, target, old } = interrupted();
+    vi.mocked(installAuthority).mockReturnValue(undefined);
+    await expect(recoverInterrupted(dir, "weekly-report", async () => [], async () => true, KEY)).rejects.toThrow(/authorization/);
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(old)).toBe(true);
+  });
 
   it("recovers only the signed previous installation once, never the staged version", async () => {
     const { dir, target, old, work } = interrupted();
@@ -266,6 +385,7 @@ describe("interrupted skill updates", () => {
 });
 
 describe("revocations", () => {
+  trustedFixture();
   it("rejects other signed payloads, invalid counts, bad entries and stale or future issues", () => {
     const list = revocationList([]);
     const data = JSON.parse(list.signedList);
@@ -284,6 +404,7 @@ describe("revocations", () => {
   });
 
   it("uses the configured key for both artifacts", () => {
+    pinKey = "";
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
     vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", KEY);
     try {
@@ -402,7 +523,7 @@ describe("community skill gate (no registry key)", () => {
     for (const action of ["search", "info", "install", "update", "recover"]) await expect(run(action, "")).rejects.toThrow(/not available in this build yet/);
     expect(fetchMock).not.toHaveBeenCalled();
     for (const action of ["list", "show", "add-dir", "rm-dir", "remove", "check", "report"]) await expect(run(action, "")).resolves.toBeDefined();
-    await expect(run("install", KEY)).resolves.toBeDefined();
+    for (const action of ["install", "update", "recover"]) await expect(run(action, KEY)).rejects.toThrow(/not available/);
   });
 
   it("wires the gate into the CLI before the first registry request", () => {
@@ -475,17 +596,17 @@ globalThis.fetch = async url => {
     // Run the untouched archive first, then vary only the trust anchor in this temporary copy.
     const actual = require(pin).SKILL_REGISTRY_PUBLIC_KEY;
     expect(actual === "" || marketAvailable(actual)).toBe(true);
-    expect(install(KEY).status).toBe(actual ? 1 : 0);
+    expect(install(KEY).status).toBe(1);
     const setPin = (value: string) => writeFileSync(pin, `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(value)};`);
     setPin("");
     for (const key of ["", "malformed"]) expect(install(key)).toMatchObject({ status: 1, fetched: false });
-    expect(install(other)).toMatchObject({ status: 1, error: expect.stringMatching(/signature/) });
+    expect(install(other)).toMatchObject({ status: 1, fetched: false });
     setPin("malformed");
     expect(install(KEY)).toMatchObject({ status: 1, fetched: false });
     setPin(other);
     expect(install(KEY)).toMatchObject({ status: 1, error: expect.stringMatching(/signature/) });
     setPin(KEY);
-    expect(install(other).status).toBe(0);
+    expect(install(other)).toMatchObject({ status: 1, error: expect.stringMatching(/authorization/) });
     expect(install(other, { ...revocationList([]), signature: "broken" })).toMatchObject({ status: 1, error: expect.stringMatching(/revocation list signature/) });
     const revoked = revocationList([{ name: p.name, version: p.version, sha256: p.sha256,
       reason: "withdrawn", revokedAt: new Date().toISOString() }]);
