@@ -258,6 +258,7 @@ const rows = [
 ["Comparison", "Karşılaştırma", "Comparación", "Comparação", "Vergleich", "Comparaison", "比較", "المقارنة"],
 ["generation failed ({0}): {1}", "üretim başarısız ({0}): {1}", "generación fallida ({0}): {1}", "geração falhou ({0}): {1}", "Erstellung fehlgeschlagen ({0}): {1}", "génération échouée ({0}) : {1}", "生成失敗 ({0}): {1}", "فشل الإنشاء ({0}): {1}"],
 ["chars", "karakter", "caracteres", "caracteres", "Zeichen", "caractères", "文字", "حرف"],
+["Template transfer unconfirmed. Check the library before retrying.", "Şablon aktarımı doğrulanamadı. Yeniden denemeden önce kitaplığı kontrol edin.", "Transferencia sin confirmar. Revisa la biblioteca antes de reintentar.", "Transferência não confirmada. Confira a biblioteca antes de tentar novamente.", "Übertragung nicht bestätigt. Vor erneutem Versuch Bibliothek prüfen.", "Transfert non confirmé. Vérifiez la bibliothèque avant de réessayer.", "転送を確認できません。再試行の前にライブラリを確認してください。", "لم يتم تأكيد النقل. تحقق من المكتبة قبل إعادة المحاولة."],
 ["Compare failed", "Karşılaştırma başarısız", "La comparación falló", "A comparação falhou", "Vergleich fehlgeschlagen", "Échec de la comparaison", "比較に失敗しました", "فشلت المقارنة"],
 ["Compare cancelled", "Karşılaştırma iptal edildi", "Comparación cancelada", "Comparação cancelada", "Vergleich abgebrochen", "Comparaison annulée", "比較を中止しました", "أُلغيت المقارنة"],
 ["no key", "anahtar yok", "sin clave", "sem chave", "kein Schlüssel", "aucune clé", "キーなし", "لا يوجد مفتاح"],
