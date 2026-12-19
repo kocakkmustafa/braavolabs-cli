@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { getLocale, setLocale } from "../../forge/locale";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
@@ -292,6 +293,24 @@ describe("revocations", () => {
       expect(marketAvailable(KEY + "!")).toBe(false);
       expect(marketAvailable(generateKeyPairSync("x25519").publicKey.export({ type: "spki", format: "der" }).toString("base64"))).toBe(false);
     } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("recovers interrupted writes only after the writer exits and ignores unsigned fetch time for ordering", () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-writer-"));
+    const pending = join(dir, ".revocations.json.pending");
+    const mutex = new DatabaseSync(join(dir, ".revocations.json.writer.sqlite"));
+    const now = Date.now();
+    const list = revocationList([], new Date(now).toISOString());
+    try {
+      mutex.exec("BEGIN IMMEDIATE");
+      writeFileSync(pending, "{");
+      expect(() => saveRevocations(dir, list, now, KEY)).toThrow();
+      expect(readFileSync(pending, "utf8")).toBe("{");
+    } finally { mutex.close(); }
+    expect(saveRevocations(dir, list, now + 10, KEY)).toEqual([]);
+    expect(existsSync(pending)).toBe(false);
+    const old = revocationList([], new Date(now - 1000).toISOString());
+    expect(() => saveRevocations(dir, old, now, KEY)).toThrow(/older/);
   });
 
   it("keeps a newer signed revocation and reconciles assignments after a manual check", async () => {

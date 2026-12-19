@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { t } from "../forge/locale";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -306,11 +307,11 @@ export function verifyRevocations(list: RevocationList, key = registryKey(), now
 }
 
 /** The cached list when it is fresh enough and still verifies; else null. */
-export function cachedRevocations(skillsDir: string, maxAgeMs = REVOCATIONS_MAX_AGE_MS, now = Date.now(), key = registryKey()): { entries: Revocation[]; fetchedAt: number; signedList: string } | null {
+export function cachedRevocations(skillsDir: string, maxAgeMs = REVOCATIONS_MAX_AGE_MS, now = Date.now(), key = registryKey()): { entries: Revocation[]; fetchedAt: number } | null {
   try {
     const raw = JSON.parse(readFileSync(join(skillsDir, REVOCATIONS_FILE), "utf8")) as { list: RevocationList; fetchedAt: number };
     if (!Number.isSafeInteger(raw.fetchedAt) || raw.fetchedAt > now || now - raw.fetchedAt > maxAgeMs) return null;
-    return { entries: verifyRevocations(raw.list, key, now, maxAgeMs), fetchedAt: raw.fetchedAt, signedList: raw.list.signedList };
+    return { entries: verifyRevocations(raw.list, key, now, maxAgeMs), fetchedAt: raw.fetchedAt };
   } catch { return null; }
 }
 
@@ -320,18 +321,30 @@ export function saveRevocations(skillsDir: string, list: RevocationList, now = D
   mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
   const target = join(skillsDir, REVOCATIONS_FILE);
   const pending = target + ".pending";
-  writeFileSync(pending, JSON.stringify({ list, fetchedAt: now }), { mode: 0o600, flag: "wx" });
+  // SQLite releases this local writer lock on process exit, even after a crash.
+  const mutex = new DatabaseSync(target + ".writer.sqlite");
   try {
-    const last = cachedRevocations(skillsDir, REVOCATIONS_MAX_AGE_MS, now, key);
-    if (last && last.signedList !== list.signedList &&
-        timestamp(JSON.parse(last.signedList).issuedAt) >= timestamp(JSON.parse(list.signedList).issuedAt)) {
-      throw new MarketError("refusing an older or conflicting revocation list");
+    mutex.exec("BEGIN IMMEDIATE");
+    // Compare signed issuance only. A competing writer may have fetched after our clock sample.
+    let previous: RevocationList | undefined;
+    try {
+      previous = JSON.parse(readFileSync(target, "utf8"))?.list;
+    } catch (error) {
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    if (previous && previous.signedList !== list.signedList && verifySignature(previous.signedList, previous.signature, key)) {
+      const last = JSON.parse(previous.signedList);
+      if (last?.version === 1 && timestamp(last.issuedAt) >= timestamp(JSON.parse(list.signedList).issuedAt)) {
+        throw new MarketError("refusing an older or conflicting revocation list");
+      }
+    }
+    // Only the lock holder may discard a partial write left by an interrupted process.
+    rmSync(pending, { force: true });
+    writeFileSync(pending, JSON.stringify({ list, fetchedAt: now }), { mode: 0o600, flag: "wx" });
     renameSync(pending, target);
     return entries;
-  } catch (error) {
-    rmSync(pending, { force: true });
-    throw error;
+  } finally {
+    mutex.close();
   }
 }
 
