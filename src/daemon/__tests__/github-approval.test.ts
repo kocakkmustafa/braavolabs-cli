@@ -21,6 +21,7 @@ if (dist) load("./dist/forge/secret-store.js").setSecretBackend(memorySecrets().
 const cfg: typeof configApi = dist ? load("./dist/forge/config.js") : configApi;
 const daemon: typeof registry = dist ? load("./dist/daemon/runs.js") : registry;
 const cleanup: (() => void)[] = [];
+const Store: typeof DaemonStore = dist ? load("./dist/daemon/store.js").DaemonStore : DaemonStore;
 const original = [process.stdin.isTTY, process.stderr.isTTY];
 
 afterEach(() => {
@@ -38,12 +39,12 @@ function fake() {
   const stop = new AbortController();
   const dir = mkdtempSync(resolve(tmpdir(), "github-host-"));
   const configPath = resolve(dir, "config.json");
-  const config = { apiUrl: cfg.DEFAULT_API, token: "fake-local-session" };
+  const config = { apiUrl: cfg.DEFAULT_API, token: "fake-local-session", refreshToken: "fake-local-refresh" };
   cfg.saveConfig(config, configPath);
-  const store = new DaemonStore(":memory:");
+  const store = new Store(":memory:");
   const runs = new daemon.RunRegistry(() => store.stoppedAt() !== null);
   const keys = { secure: true, get: (key: string): string | undefined => key === "github-oauth"
-    ? JSON.stringify({ login: credentials.login, access: credentials.token }) : undefined };
+    ? JSON.stringify({ login: credentials.login, access: credentials.token, refresh: "fake-github-refresh" }) : undefined };
   const session = { config, configPath, store, runs, keys, signal: stop.signal };
   cleanup.push(() => {
     store.close();
@@ -154,6 +155,19 @@ describe("GitHub local approval", () => {
     await expect(f.run()).rejects.toThrow(/refused/);
     expect(f.writes).toEqual([]);
   });
+  it.each(["fake-local-session", "fake-local-refresh", "fake-github-refresh", "fake-private-value"])(
+    "blocks credential echoes before any request and in provider IDs (%s)", async secret => {
+      const f = fake();
+      f.input.branch = "topic/" + secret;
+      await expect(f.run()).rejects.toThrow(/refused/);
+      expect(f.request).not.toHaveBeenCalled();
+      f.input.branch = "topic";
+      f.viewer.id = secret;
+      await expect(f.run()).rejects.toThrow(/refused/);
+      expect(f.question).not.toHaveBeenCalled();
+      expect(f.writes).toEqual([]);
+    },
+  );
   it("never previews credentials in resource names or provider metadata", async () => {
     const f = fake();
     f.input.branch = "topic/" + f.credentials.token;

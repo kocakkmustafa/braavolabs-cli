@@ -97,14 +97,17 @@ export async function executeGithubAction(input: CreateBranch, host: GithubHost)
     requireValid(captureConfigOwner(pinned, configPath).nonce === identity.nonce);
     const raw = keys.get(GITHUB_TOKEN_KEY);
     requireValid(raw);
-    const { login, access: token, expiresAt } = JSON.parse(raw) as GithubAuth;
+    const { login, access: token, refresh, expiresAt } = JSON.parse(raw) as GithubAuth;
     const plan = snapshot(input);
     const { action, repo, branch, commit } = plan;
     const [owner, name] = repo.split("/");
     const ref = "refs/heads/" + branch;
     requireValid(typeof login === "string" && /^[a-zA-Z0-9-]{1,39}$/.test(login) &&
       typeof token === "string" && /^[A-Za-z0-9_.-]+$/.test(token));
-    requireValid(![repo, branch, login, commit].some(value => value.includes(token)));
+    const secrets = [token, refresh, identity.token, identity.refreshToken];
+    const safe = (value: string) => !secrets.some(secret => secret && value.includes(secret)) &&
+      !/(?:github_pat_|gh[pousr]_)[a-zA-Z0-9_]{20,}/i.test(value);
+    requireValid([repo, ref, login, commit].every(safe));
     function check() {
       requireValid(JSON.stringify(snapshot(input)) === JSON.stringify(plan) &&
         keys.secure === true && keys.get(GITHUB_TOKEN_KEY) === raw &&
@@ -143,7 +146,7 @@ export async function executeGithubAction(input: CreateBranch, host: GithubHost)
       action + " " + ref + " at commit " + commit,
       "Creates a remote branch visible to repository readers. May trigger workflows, spending and deployments.",
     ].join("\n");
-    requireValid(![token, identity.token, identity.refreshToken].some(secret => secret && preview.includes(secret)) && !/(?:github_pat_|gh[pousr]_)[a-zA-Z0-9_]{20,}/i.test(preview));
+    requireValid(safe(preview));
     const answer = await confirmLocal(preview, challenge, signal);
     requireValid(answer === challenge);
     requireValid(JSON.stringify(await read()) === JSON.stringify(target));
