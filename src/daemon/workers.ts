@@ -220,6 +220,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     const result = await (deps.turn ?? runWorkerTurn)({
       command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
       policy,
+      onPromptClosed: () => { deps.approvals.cancelAll(task.id); },
       ask: (req, command) => deps.approvals.ask(agent, task.id, req, command),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,

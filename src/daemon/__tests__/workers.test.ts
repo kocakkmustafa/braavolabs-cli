@@ -241,6 +241,15 @@ describe("CLI employee tasks over ACP", () => {
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
+  it("withholds a deferred allow after a foreign RPC id collision", async () => {
+    process.env.FAKE_ACP_SCENARIO = "collision";
+    const { workdir } = setup();
+    const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir,
+      prompt: "hi", policy: "ask", onEvent: () => {}, timeoutMs: 5000,
+      ask: () => new Promise(resolve => setTimeout(() => resolve({ decision: "allow", by: "user" }), 60)) });
+    expect(result.text).toBe("cancelled,cancelled");
+  });
+
   it("rejects an unanswered question when its agent disconnects", async () => {
     process.env.FAKE_ACP_SCENARIO = "disconnect";
     const { store, co, worker } = setup();

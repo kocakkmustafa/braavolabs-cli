@@ -154,6 +154,7 @@ export interface WorkerTurn {
   onEvent(e: WorkerEvent): void;
   /** The policy already said "ask": resolve with the user's decision (or a timeout reject). */
   ask(req: PermissionRequest, localCommand?: PendingCommand): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>;
+  onPromptClosed?(): void;
   policy: ApprovalPolicy;
   timeoutMs?: number;
   /** Hard Stop (BRA-231): aborting ends the turn as "stopped" and the whole process tree is killed (see `stopGraceMs`). */
@@ -188,6 +189,11 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   let text = "";
   let sessionId = "";
   let promptOpen = false;
+  const closePrompt = () => {
+    if (!promptOpen) return;
+    promptOpen = false;
+    t.onPromptClosed?.();
+  };
   let timedOut = false;
   const calls = new Set<string>();
   const requests = new Set<string | number>();
@@ -204,13 +210,14 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   });
 
   const decide = async (id: string | number, params: any) => {
-    if (!promptOpen || params?.sessionId !== sessionId || ++asked > MAX_PERMISSIONS_PER_TURN) return cancelled;
     if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.trim() && id.length <= 200))) return cancelled;
     if (requests.has(id)) {
       ambiguous.add(id);
       return cancelled;
     }
+    if (!promptOpen || ++asked > MAX_PERMISSIONS_PER_TURN) return cancelled;
     requests.add(id);
+    if (params?.sessionId !== sessionId) return cancelled;
     const tc = params?.toolCall ?? {};
     if (typeof tc.toolCallId !== "string" || !tc.toolCallId.trim() || tc.toolCallId.length > 200 ||
         calls.has(tc.toolCallId)) return cancelled;
@@ -229,7 +236,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     const verdict = policyDecision(t.policy, req.tool, req.paths, t.cwd);
     let { decision, by } = verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined) : { decision: verdict, by: "policy" as const };
     // A Stop (or a task cancel) that landed while the question was open: a late Allow must not reach the agent (review O1).
-    if (!promptOpen) return cancelled;
+    if (!promptOpen || ambiguous.has(id)) return cancelled;
     // Only one-time grants: an "always" option would let the agent skip us for every later call of that tool.
     const allowOnce = pick(["allow_once"]);
     if (decision === "allow" && (!allowOnce || (verdict === "ask" && by !== "user"))) { decision = "reject"; by = "policy"; }
@@ -243,7 +250,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (msg.id !== undefined && msg.method === undefined) {
       const p = pending.get(msg.id);
       if (!p) return;
-      promptOpen = false; // Close synchronously, including later lines in the same chunk.
+      closePrompt(); // Close synchronously, including later lines in the same chunk.
       pending.delete(msg.id);
       if (msg.error) p.reject(new AcpError(clip(msg.error.message, 300) || "agent error"));
       else p.resolve(msg.result);
@@ -287,15 +294,16 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   });
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (c: string) => { stderr = (stderr + c).slice(-2_000); });
-  child.stdin.on("error", () => { promptOpen = false; });
-  child.on("exit", () => { promptOpen = false; });
+  child.stdin.on("error", closePrompt);
+  child.stdout.on("end", closePrompt);
+  child.on("exit", closePrompt);
   const exited = new Promise<number | null>(res => child.on("close", code => res(code)));
-  child.on("error", err => { for (const p of pending.values()) p.reject(new AcpError(`could not start ${t.command}: ${err.message}`)); pending.clear(); });
+  child.on("error", err => { closePrompt(); for (const p of pending.values()) p.reject(new AcpError(`could not start ${t.command}: ${err.message}`)); pending.clear(); });
   void exited.then(code => { for (const p of pending.values()) p.reject(new AcpError(`${t.command} exited (${code ?? "signal"})${stderr ? `: ${stderr.trim().split("\n").pop()?.slice(0, 200)}` : ""}`)); pending.clear(); });
 
   // The time limit: ask politely, then SIGTERM, then SIGKILL of the whole group (an agent that ignores SIGTERM cannot hang the turn).
   const stop = () => {
-    promptOpen = false;
+    closePrompt();
     timedOut = true;
     if (sessionId) send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     setTimeout(kill, 2_000).unref();
@@ -304,7 +312,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   // The user's Stop: cancel, then SIGTERM, then SIGKILL of the group, and the turn ends as "stopped" even if the process lingers.
   const grace = t.stopGraceMs ?? { term: 500, kill: 2_500 };
   const hardStop = () => {
-    promptOpen = false;
+    promptOpen = false; // The synchronous Stop caller cancels and counts its own approvals.
     stopped = true;
     if (sessionId) send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     setTimeout(kill, grace.term).unref();
@@ -331,7 +339,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (stopped) return { stopReason: "stopped", text: text.trim() };
     return { stopReason: "error", text: text.trim(), error: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
   } finally {
-    promptOpen = false;
+    closePrompt();
     clearTimeout(timer);
     t.signal?.removeEventListener("abort", hardStop);
     try { child.stdin.end(); } catch { /* gone */ }

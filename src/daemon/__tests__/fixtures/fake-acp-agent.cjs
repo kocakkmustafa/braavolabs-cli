@@ -30,6 +30,19 @@ async function prompt(id, params) {
     process.stdout.write("", () => process.exit(3));
     return;
   }
+  if (scenario === "collision") {
+    const outcomes = [];
+    waiting.set(nextId, reply => {
+      outcomes.push(reply.outcome.outcome);
+      if (outcomes.length === 2) {
+        update(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: outcomes.join(",") } });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      }
+    });
+    for (const sessionId of [s, "foreign"]) send({ jsonrpc: "2.0", id: nextId, method: "session/request_permission",
+      params: { sessionId, toolCall: { toolCallId: "same", kind: "execute" }, options: [{ optionId: "yes", kind: "allow_once" }] } });
+    return;
+  }
   if (scenario === "scope") {
     const call = { toolCallId: "once", kind: "execute" };
     update("foreign", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "foreign" } });
@@ -76,7 +89,7 @@ process.stdin.on("data", (chunk) => {
     const line = buffer.slice(0, cut); buffer = buffer.slice(cut + 1);
     if (!line.trim()) continue;
     const m = JSON.parse(line);
-    if (m.id !== undefined && m.method === undefined) { const r = waiting.get(m.id); waiting.delete(m.id); r && r(m.result); continue; }
+    if (m.id !== undefined && m.method === undefined) { const r = waiting.get(m.id); if (scenario !== "collision") waiting.delete(m.id); r && r(m.result); continue; }
     if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: "oauth-personal", name: "Google" }, { id: "api-key", name: "Key" }] } });
     else if (m.method === "authenticate") { signedIn = m.params.methodId === "oauth-personal"; send({ jsonrpc: "2.0", id: m.id, result: {} }); }
     else if (m.method === "session/new" && scenario === "slownew") setTimeout(() => send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } }), 700); // BRA-231: Stop lands while session/new is in flight
