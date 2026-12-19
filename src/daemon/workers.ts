@@ -218,7 +218,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   try {
     store.beginTaskDispatch(task.id, runId);
     const result = await (deps.turn ?? runWorkerTurn)({
-      command: adapter.command, args: adapter.args, authMethod: adapter.authMethod, cwd: agent.workdir, prompt, onEvent: record,
+      command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
       policy,
       ask: (req, command) => deps.approvals.ask(agent, task.id, req, command),
       timeoutMs: deps.timeoutMs,
@@ -226,7 +226,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     } satisfies WorkerTurn);
     if (result.stopReason === "stopped" || run?.signal.aborted) return stoppedResult();
     if (message.trim()) store.addTaskEvent(task.id, "message", { kind: "message", text: message.trim().slice(0, 8_000) });
-    // The vendor bills the user's own plan; the daemon records the run without a price (unpriced call).
+    // The external program determines billing. The daemon records an unpriced call.
     store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: `ACP:${agent.engine}`, model: agent.engine, inputTokens: 0, outputTokens: 0 });
     const text = (result.text || message).trim();
     const done = !result.error && result.stopReason !== "refusal" && result.stopReason !== "cancelled" && text.length > 0;
