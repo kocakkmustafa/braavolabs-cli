@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { DEFAULT_POLICY } from "../browse";
 import { newTriggerId, TriggerEngine } from "../triggers";
-import { parseChannels, parseSlackEvents, postSlackReply, replyAfterTask, SlackSocket, toSlackMessage, type SlackMessage, type SocketLike } from "../slack";
+import { parseChannels, parseSlackEvents, type ReplyDeps, type SlackDraft, replyAfterTask, SlackSocket, toSlackMessage, type SlackMessage, type SocketLike } from "../slack";
 import type { FetchLike } from "../github";
 
 const closers: Array<() => Promise<void> | void> = [];
@@ -45,13 +45,6 @@ describe("Slack helpers", () => {
     expect(toSlackMessage(null)).toBeNull();
   });
 
-  it("posts the reply into the thread and surfaces Slack errors", async () => {
-    const { impl, calls } = slackFetch(() => ({ ok: true }));
-    await postSlackReply("xoxb-1", "C0123ABCD", "1700.1", "x".repeat(50_000), impl);
-    expect(calls[0]).toMatchObject({ method: "chat.postMessage", auth: "Bearer xoxb-1", body: { channel: "C0123ABCD", thread_ts: "1700.1" } });
-    expect(calls[0].body.text).toHaveLength(39_000);
-    await expect(postSlackReply("xoxb-1", "C1", "1", "hi", slackFetch(() => ({ ok: false, error: "not_in_channel" })).impl)).rejects.toThrow(/not_in_channel/);
-  });
 });
 
 /** A socket the test drives: `push` delivers a frame, `sent` collects acknowledgements. */
@@ -104,19 +97,19 @@ describe("Socket Mode", () => {
   });
 });
 
-describe("Slack triggers", () => {
-  function setup() {
-    const store = new DaemonStore(":memory:");
-    closers.push(() => store.close());
-    const co = store.createCompany({ name: "Acme" });
-    const ag = store.createAgent({ companyId: co.id, name: "Helper", role: "assistant", provider: "GROQ", model: "x" });
-    const socket = { started: 0, stopped: 0 };
-    const engine = new TriggerEngine(store, { policy: () => DEFAULT_POLICY, watchImpl: () => ({ close() {} }), slack: { start: () => { socket.started++; }, stop: () => { socket.stopped++; }, status: () => "connected" } });
-    closers.push(() => engine.stop());
-    const add = (config: Record<string, unknown>) => { const t = store.createTrigger({ id: newTriggerId(), companyId: co.id, agentId: ag.id, name: "slack", kind: "slack", config }); engine.arm(t); return t; };
-    return { store, co, engine, socket, add };
-  }
+function setup() {
+  const store = new DaemonStore(":memory:");
+  closers.push(() => store.close());
+  const co = store.createCompany({ name: "Acme" });
+  const ag = store.createAgent({ companyId: co.id, name: "Helper", role: "assistant", provider: "GROQ", model: "x" });
+  const socket = { started: 0, stopped: 0 };
+  const engine = new TriggerEngine(store, { policy: () => DEFAULT_POLICY, watchImpl: () => ({ close() {} }), slack: { start: () => { socket.started++; }, stop: () => { socket.stopped++; }, status: () => "connected" } });
+  closers.push(() => engine.stop());
+  const add = (config: Record<string, unknown>) => { const t = store.createTrigger({ id: newTriggerId(), companyId: co.id, agentId: ag.id, name: "slack", kind: "slack", config }); engine.arm(t); return t; };
+  return { store, co, engine, socket, add };
+}
 
+describe("Slack triggers", () => {
   it("opens one fenced task per message and trigger, filtered by kind and channel, and remembers where to reply", () => {
     const { store, co, engine, socket, add } = setup();
     const everywhere = add({ events: ["mention", "dm"], channels: [] });
@@ -167,39 +160,95 @@ describe("Slack triggers", () => {
 });
 
 describe("replies after a Slack task", () => {
-  function done(result: string | null, status = "DONE") {
-    const store = new DaemonStore(":memory:");
-    closers.push(() => store.close());
-    const co = store.createCompany({ name: "Acme" });
-    const ag = store.createAgent({ companyId: co.id, name: "Helper", role: "assistant", provider: "GROQ", model: "x" });
-    const task = store.createTask({ companyId: co.id, assigneeAgentId: ag.id, createdBy: "trigger:tg_x", origin: "trigger", title: "Slack mention", body: "" });
-    store.db.prepare("UPDATE task SET status = ?, result = ? WHERE id = ?").run(status, result, task.id);
-    return { store, taskId: task.id };
-  }
   const target = { channel: "C0123ABCD", threadTs: "1700.1" };
 
-  it("asks first and posts only an approved answer into the thread", async () => {
-    const { store, taskId } = done("Here is the summary.");
+  function fixture(text = "  hello\n" + "x".repeat(180)) {
+    const { store, engine, co, add } = setup();
+    add({ events: ["mention"], channels: [] });
+    engine.onSlack(toSlackMessage(mention("question", { ts: "1800.2", thread_ts: target.threadTs }))!);
+    const [task] = store.listTasks(co.id);
+    const taskId = task.id;
+    store.db.prepare("UPDATE task SET status = 'DONE', result = ? WHERE id = ?").run(text, taskId);
+    const scope = { taskId, companyId: store.getTask(taskId)!.company_id, tenantId: "tenant",
+      userId: "owner", workspaceId: "T123456", grantId: "install", token: "fake", ...target };
+    const stop = new AbortController();
     const { impl, calls } = slackFetch(() => ({ ok: true }));
-    const asked: Array<{ tool: string; paths: string[]; title: string }> = [];
-    const deps = { store, replyFor: () => target, botToken: () => "xoxb-1", fetch: impl, notify: () => {} };
-    expect(await replyAfterTask(taskId, { ...deps, ask: async (_a, _t, req) => { asked.push(req); return { decision: "reject" }; } })).toBe("rejected");
-    expect(calls).toHaveLength(0);
-    expect(await replyAfterTask(taskId, { ...deps, ask: async (_a, _t, req) => { asked.push(req); return { decision: "allow" }; } })).toBe("posted");
-    expect(asked[0]).toMatchObject({ tool: "slack.post", paths: ["C0123ABCD"], title: "Reply in Slack: Here is the summary." });
-    expect(calls[0].body).toMatchObject({ channel: "C0123ABCD", thread_ts: "1700.1", text: "Here is the summary." });
+    const allow = (draft: SlackDraft) => ({ decision: "allow" as const, actorId: "owner", draft });
+    const auth: NonNullable<ReplyDeps["authority"]> = {
+      stop: stop.signal, resolve: () => scope, review: async draft => allow(draft),
+    };
+    const deps: ReplyDeps = { store, replyFor: id => engine.slackReplyFor(id), authority: auth,
+      ask: async () => ({ decision: "allow" }), botToken: () => "legacy", fetch: impl, notify: () => {} };
+    return { store, taskId, calls, auth, deps, scope, stop, allow, text, run: () => replyAfterTask(taskId, deps) };
+  }
+
+  it("reviews every character and sends once to the original thread across concurrent calls and replay", async () => {
+    const f = fixture();
+    let reviewed;
+    f.auth.review = async draft => { reviewed = draft; return f.allow({ ...draft }); };
+    expect(await Promise.all([f.run(), f.run()])).toEqual(["posted", "rejected"]);
+    expect(await f.run()).toBe("rejected");
+    expect(reviewed).toMatchObject({ text: f.text, tenantId: "tenant", userId: "owner", workspaceId: "T123456", ...target });
+    expect(reviewed).not.toHaveProperty("token");
+    expect(f.calls).toEqual([{ method: "chat.postMessage", auth: "Bearer fake",
+      body: { channel: target.channel, thread_ts: target.threadTs, text: f.text,
+        unfurl_links: false, unfurl_media: false, reply_broadcast: false } }]);
   });
 
-  it("does nothing for other tasks, failed tasks or empty answers; tells the user when posting fails", async () => {
-    const allow = async () => ({ decision: "allow" as const });
-    const base = { botToken: () => "xoxb-1", fetch: slackFetch(() => ({ ok: true })).impl, notify: () => {}, ask: allow };
-    const a = done("x");
-    expect(await replyAfterTask(a.taskId, { ...base, store: a.store, replyFor: () => undefined })).toBe("none");
-    const b = done(null, "FAILED");
-    expect(await replyAfterTask(b.taskId, { ...base, store: b.store, replyFor: () => target })).toBe("none");
-    const c = done("answer");
-    const notes: string[] = [];
-    expect(await replyAfterTask(c.taskId, { ...base, store: c.store, replyFor: () => target, botToken: () => undefined, notify: (_t, body) => notes.push(body) })).toBe("failed");
-    expect(notes[0]).toMatch(/braavo slack connect/);
+  it.each(["taskId", "companyId", "tenantId", "userId", "workspaceId", "grantId", "channel", "threadTs", "token"] as const)(
+    "denies changed %s", async key => {
+      const f = fixture();
+      f.auth.review = async draft => { f.scope[key] += "2"; return f.allow(draft); };
+      expect(await f.run()).toBe("rejected");
+      expect(f.calls).toHaveLength(0);
+    });
+
+  it.each(["deny", "actor", "text", "nonce", "task", "target", "stop", "resume", "expiry"])("blocks %s and replay", async mode => {
+    const f = fixture();
+    const original = f.deps.replyFor;
+    f.auth.review = async draft => {
+      const answer = f.allow(draft);
+      switch (mode) {
+        case "deny": return { ...answer, decision: "reject" };
+        case "actor": return { ...answer, actorId: "other" };
+        case "text": return f.allow({ ...draft, text: draft.text + "!" });
+        case "nonce": return f.allow({ ...draft, challenge: "old" });
+        case "task": f.store.db.prepare("UPDATE task SET result = result || '!'").run(); break;
+        case "target": f.deps.replyFor = () => ({ ...target, threadTs: "123.4" }); break;
+        case "stop": f.store.setStopped("owner"); break;
+        case "resume": f.store.setStopped("owner"); f.stop.abort(); f.store.clearStopped(); break;
+        case "expiry": vi.spyOn(Date, "now").mockReturnValue(draft.expiresAt); break;
+      }
+      return answer;
+    };
+    try { expect(await f.run()).toBe("rejected"); } finally { vi.restoreAllMocks(); }
+    f.deps.replyFor = original;
+    f.store.clearStopped();
+    f.auth.stop = new AbortController().signal;
+    f.auth.review = async draft => f.allow(draft);
+    expect(await f.run()).toBe("rejected");
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("ignores generic permission, missing targets, failed tasks and oversized messages", async () => {
+    const f = fixture();
+    expect(await replyAfterTask(f.taskId, { ...f.deps, authority: undefined })).toBe("none");
+    expect(await replyAfterTask(f.taskId, { ...f.deps, replyFor: () => undefined })).toBe("none");
+    f.store.db.prepare("UPDATE task SET status = 'FAILED'").run();
+    expect(await f.run()).toBe("none");
+    expect(await fixture("x".repeat(39001)).run()).toBe("none");
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("does not retry ambiguous delivery or expose provider errors", async () => {
+    const f = fixture();
+    const notify = vi.fn();
+    f.deps.notify = notify;
+    const transport = vi.fn(async () => { throw new Error("sensitive"); });
+    f.deps.fetch = transport;
+    expect(await f.run()).toBe("failed");
+    expect(await f.run()).toBe("rejected");
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain("sensitive");
   });
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FetchLike } from "./github";
 import type { AgentRow, DaemonStore } from "./store";
 import type { PermissionRequest } from "./acp";
@@ -67,39 +68,111 @@ export async function slackAuthTest(token: string, fetchImpl: FetchLike): Promis
   return { team: String(d.team ?? ""), user: String(d.user ?? "") };
 }
 
-/** Post the approved answer into the thread of the message that asked. */
-export async function postSlackReply(botToken: string, channel: string, threadTs: string, text: string, fetchImpl: FetchLike): Promise<void> {
-  // Slack caps a message at 40k characters; long answers keep their start.
-  await slackApi("chat.postMessage", botToken, fetchImpl, { channel, thread_ts: threadTs, text: text.slice(0, 39_000), unfurl_links: false, unfurl_media: false });
+interface ReplyScope {
+  taskId: string;
+  companyId: string;
+  tenantId: string;
+  userId: string;
+  workspaceId: string;
+  grantId: string;
+  channel: string;
+  threadTs: string;
+}
+
+export type SlackDraft = Readonly<ReplyScope & {
+  challenge: string;
+  expiresAt: number;
+  agentId: string;
+  text: string;
+}>;
+
+interface ReplyAuthority {
+  /** Trusted local session only. Resolve the original task binding and current
+   * authorized owner/admin grant together. Never derive identity from Slack text. */
+  resolve(taskId: string): (ReplyScope & { token: string }) | undefined;
+  /** Return the authenticated actor and the exact draft they reviewed. */
+  review(draft: SlackDraft, signal: AbortSignal): Promise<{
+    decision: "allow" | "reject";
+    actorId: string;
+    draft: SlackDraft;
+  }>;
+  /** Latched on Stop, including across resume. */
+  stop: AbortSignal;
 }
 
 export interface ReplyDeps {
   store: DaemonStore;
   replyFor(taskId: string): { channel: string; threadTs: string } | undefined;
+  // Legacy daemon callbacks lack authenticated scope. Never use them as approval.
   ask(agent: AgentRow, taskId: string, req: PermissionRequest): Promise<{ decision: "allow" | "reject" }>;
   botToken(): string | undefined;
   fetch: FetchLike;
   notify(title: string, body: string): void;
+  authority?: ReplyAuthority;
 }
 
-/**
- * After a Slack-triggered task: the answer waits as an approval ("slack.post") and is posted
- * to the thread only when the user allows it. Returns what happened.
- */
-export async function replyAfterTask(taskId: string, d: ReplyDeps): Promise<"none" | "posted" | "rejected" | "failed"> {
+function snapshot(taskId: string, d: ReplyDeps, auth: ReplyAuthority) {
+  const task = d.store.getTask(taskId);
   const target = d.replyFor(taskId);
-  const task = target ? d.store.getTask(taskId) : undefined;
-  const agent = task?.status === "DONE" && task.result && task.assignee_agent_id ? d.store.getAgent(task.assignee_agent_id) : undefined;
-  if (!target || !task?.result || !agent) return "none";
-  const { decision } = await d.ask(agent, taskId, { id: taskId, title: `Reply in Slack: ${task.result.replace(/\s+/g, " ").slice(0, 160)}`, tool: "slack.post", paths: [target.channel] });
-  if (decision !== "allow") return "rejected";
-  const bot = d.botToken();
+  if (!target || task?.status !== "DONE" || task.origin !== "trigger" || !task.assignee_agent_id ||
+      !task.result?.trim() || task.result.length > 39_000) return;
+  const agent = d.store.getAgent(task.assignee_agent_id);
+  const scope = auth.resolve(taskId);
+  if (!scope || agent?.company_id !== task.company_id || scope.companyId !== task.company_id ||
+      scope.taskId !== taskId || scope.channel !== target.channel || scope.threadTs !== target.threadTs) return;
+  const { companyId, tenantId, userId, workspaceId, grantId, channel, threadTs, token } = scope;
+  if (![tenantId, userId, grantId, token, workspaceId, channel, threadTs].every(
+    v => typeof v === "string" && v.length && !/\s/.test(v)
+  ) || !/^T[A-Z0-9]+$/.test(workspaceId) || !/^[CGD][A-Z0-9]{6,20}$/.test(channel) ||
+      !/^\d+\.\d+$/.test(threadTs)) return;
+  return { token, fields: { taskId, companyId, tenantId, userId, workspaceId, grantId,
+    channel, threadTs, agentId: agent.id, text: task.result } };
+}
+
+function matches(draft: SlackDraft, other: SlackDraft) {
+  return (Object.keys(draft) as (keyof SlackDraft)[]).every(key => draft[key] === other[key]);
+}
+
+const REVIEW_MS = 60_000;
+
+export async function replyAfterTask(taskId: string, d: ReplyDeps): Promise<"none" | "posted" | "rejected" | "failed"> {
+  const auth = d.authority;
+  if (!auth) return "none";
+  const { stop } = auth;
+  const send = d.fetch;
   try {
-    if (!bot) throw new Error("no bot token (braavo slack connect)");
-    await postSlackReply(bot, target.channel, target.threadTs, task.result, d.fetch);
+    if (stop.aborted || d.store.stoppedAt() !== null) return "rejected";
+    const initial = snapshot(taskId, d, auth);
+    if (!initial) return "none";
+    // Spend before prompting. Concurrent completions, restart and uncertain delivery
+    // must never re-prompt or retry. Persist no message, grant or credential.
+    const claim = d.store.db.prepare("INSERT OR IGNORE INTO daemon_state(key,value,updated_at) VALUES (?, '1', ?)")
+      .run(`slack.reply:${taskId}`, new Date().toISOString());
+    if (!claim.changes) return "rejected";
+    const expiresAt = Date.now() + REVIEW_MS;
+    const draft = Object.freeze({ ...initial.fields, challenge: randomUUID(), expiresAt });
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(REVIEW_MS)]);
+    const cancelled = new Promise<undefined>(resolve => {
+      signal.addEventListener("abort", () => resolve(undefined), { once: true });
+    });
+    if (signal.aborted) return "rejected";
+    const answer = await Promise.race([auth.review(draft, signal), cancelled]);
+    if (answer?.decision !== "allow" || answer.actorId !== draft.userId || !matches(draft, answer.draft)) return "rejected";
+    const current = snapshot(taskId, d, auth);
+    if (!current || current.token !== initial.token || !matches(draft, { ...current.fields, challenge: draft.challenge, expiresAt }) ||
+        d.authority !== auth || auth.stop !== stop || d.fetch !== send) return "rejected";
+    const request = {
+      method: "POST", redirect: "error", signal,
+      headers: { Authorization: `Bearer ${current.token}`, "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ channel: draft.channel, thread_ts: draft.threadTs, text: draft.text,
+        unfurl_links: false, unfurl_media: false, reply_broadcast: false }),
+    };
+    if (d.store.stoppedAt() !== null || signal.aborted || Date.now() >= expiresAt) return "rejected";
+    const res = await send("https://slack.com/api/chat.postMessage", request);
+    if (res.status !== 200 || (await res.json())?.ok !== true) throw new Error();
     return "posted";
-  } catch (error) {
-    try { d.notify("Slack", `reply not posted: ${(error as Error).message}`.slice(0, 200)); } catch { /* best effort */ }
+  } catch {
+    try { d.notify("Slack", "Reply not confirmed. No automatic retry."); } catch { /* best effort */ }
     return "failed";
   }
 }
