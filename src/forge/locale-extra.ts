@@ -111,6 +111,7 @@ export const extraRows = [
 ["Show the current account","Mostra l'account corrente","Tampilkan akun saat ini","현재 계정 표시","Pokaż bieżące konto","वर्तमान खाता दिखाएँ","显示当前账户"],
 ["List recent runs","Elenca le esecuzioni recenti","Daftar eksekusi terbaru","최근 실행 목록","Wyświetl ostatnie uruchomienia","हाल के रन दिखाएँ","列出最近运行"],
 ["Start a pipeline run","Avvia una pipeline","Mulai eksekusi pipeline","파이프라인 실행 시작","Uruchom pipeline","पाइपलाइन रन शुरू करें","启动流水线运行"],
+["Edit your run transcript messages interactively","Modifica i tuoi messaggi nel registro in modo interattivo","Edit pesan Anda dalam catatan proses secara interaktif","실행 기록에서 내 메시지를 대화형으로 편집","Edytuj interaktywnie swoje wiadomości w historii uruchomienia","रन रिकॉर्ड में अपने संदेश इंटरैक्टिव रूप से बदलें","交互式编辑运行记录中自己的消息"],
 ["Send guidance to a running agent","Invia indicazioni a un agente in esecuzione","Kirim arahan ke agen yang berjalan","실행 중인 에이전트에 지침 전송","Wyślij wskazówki działającemu agentowi","चल रहे एजेंट को निर्देश भेजें","向运行中的智能体发送引导"],
 ["List provider handoffs","Elenca i passaggi tra fornitori","Daftar pengalihan antarpenyedia","제공업체 인계 목록","Wyświetl przekazania między dostawcami","प्रदाताओं के बीच हैंडऑफ़ दिखाएँ","列出服务商移交"],
 ["Open a provider handoff","Apri un passaggio a un altro fornitore","Buka pengalihan penyedia","제공업체 인계 시작","Otwórz przekazanie do dostawcy","प्रदाता हैंडऑफ़ खोलें","发起服务商移交"],

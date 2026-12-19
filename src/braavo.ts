@@ -515,6 +515,16 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  if (cmd === "company" && language.argv[1] === "team-file") {
+    const { transferTeamFile } = await import("./team-file");
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const result = await transferTeamFile(cfg, language.argv.slice(2)).catch(() =>
+      die(language.locale === "tr" ? "Aktarım doğrulanamadı. Yeniden denemeden önce dosyayı ve şirket taslaklarını kontrol edin." :
+        "Transfer unconfirmed. Check the file and company drafts before retrying."));
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (cmd === "company" && language.argv[1] === "platform-template") {
     const { templateRequest, transferTemplate } = await import("./forge/team-template");
     const request = templateRequest(language.argv.slice(2));
@@ -1606,6 +1616,22 @@ async function main(): Promise<void> {
       usage("usage: braavo slack connect | disconnect | status");
     }
     case "keys": {
+      if (positionals[0] === "fallback") {
+        requireAuth(cfg);
+        if (![1, 3].includes(positionals.length)) usage("braavo keys fallback [PROVIDER <rank|off> --yes]");
+        const { parseRank, preferences } = await import("./forge/fallback-preferences");
+        const edit = positionals.length === 3 ? parseRank(positionals[1]!, positionals[2]!) : undefined;
+        const tr = getLocale() === "tr";
+        if (edit) requireConfirmation(flags, tr ? "sunucu yedek sırasını değiştir" : "change server backup rank");
+        const providers = await preferences({ cfg }, edit);
+        emit(flags, { providers }, () => [
+          tr ? "Sunucu · Kota bittiğinde küçük sıra önce denenir. Ücret doğabilir." :
+            "Server · On exhaustion, lower ranks run first. Backups may incur charges.",
+          ...providers.map(r => r.provider + " · " +
+            (r.isDefault ? (tr ? "varsayılan" : "default") : r.fallbackOrder ?? (tr ? "kapalı" : "off"))),
+        ].join("\n"));
+        return;
+      }
       const sub = positionals[0];
       const store = makeKeyStore();
       switch (sub) {
@@ -1679,6 +1705,14 @@ async function main(): Promise<void> {
       }
       if (flags.json) emit(flags, d, () => "");
       else ui.ok(t("Run started: {0}", d.id));
+      return;
+    }
+
+    case "run-chat": {
+      requireAuth(cfg);
+      if (positionals.length !== 1 || flags.json || !/^[A-Za-z0-9_-]+$/.test(positionals[0])) usage("usage: braavo run-chat <runId>");
+      const { runChatCommand } = await import("./forge/run-chat-command");
+      await runChatCommand(cfg, positionals[0]);
       return;
     }
 
@@ -3286,6 +3320,10 @@ async function main(): Promise<void> {
 
     case "connect": {
       requireAuth(cfg);
+      if (positionals[0] === "webhook") {
+        const { runWebhook } = await import("./forge/webhooks");
+        return runWebhook(cfg, positionals.slice(1), flags);
+      }
       const d = await apiFetch("/external-connections", { cfg });
       const list: any[] = Array.isArray(d) ? d : [];
       emit(flags, { connections: list }, () =>
