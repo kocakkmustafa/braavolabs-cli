@@ -32,6 +32,15 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   if (task.status !== "OPEN") return { outcome: "skipped", note: `task is ${task.status}` };
   // Hard Stop gate (BRA-231): after Stop nothing starts until the user resumes; the task stays OPEN and untouched.
   if (store.stoppedAt()) return { outcome: "skipped", note: "stopped by the user; resume to run" };
+  // A reopen must not even repeat enrichment (browser reads, embeddings).
+  const prior = store.db.prepare("SELECT completed FROM task_dispatch WHERE task_id = ?").get(task.id);
+  if (prior) {
+    const note = prior.completed ? "Task already completed. Dispatch suppressed." :
+      "Task dispatch unconfirmed. Check the external result before creating another task.";
+    store.db.prepare("UPDATE task SET status = ?, note = ? WHERE id = ? AND status = 'OPEN' AND locked_by_run_id IS NULL")
+      .run(prior.completed && task.result ? "DONE" : "FAILED", note, task.id);
+    return { outcome: "skipped", note };
+  }
   const agent = task.assignee_agent_id ? store.getAgent(task.assignee_agent_id) : undefined;
   const wait = (note: string): TaskRunResult => { store.updateTask(task.id, { note }); return { outcome: "waiting", note }; };
   if (!agent) return wait("no agent assigned");
@@ -101,6 +110,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const signal = run ? AbortSignal.any([timeout, run.signal]) : timeout;
     deps.checkGoal?.();
+    store.beginTaskDispatch(task.id, runId);
     const result = await collectStream(call.stream({ system: withMemory(agent.system_prompt, snapshot, related, skills), messages: [{ role: "user", content: prompt }] }, signal));
     if (task.origin === "goal" && (run?.signal.aborted || store.stoppedAt())) {
       store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
@@ -112,6 +122,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     const text = result.text.trim();
     const done = text.length > 0;
+    if (done) store.completeTaskDispatch(task.id, runId);
     store.updateTask(task.id, {
       status: done ? "DONE" : "FAILED", result: done ? text.slice(0, MAX_RESULT) : null,
       note: done ? (result.stopReason === "max_tokens" ? "answer cut at the token limit" : null) : `empty answer (${result.stopReason})`,
