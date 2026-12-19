@@ -21,10 +21,10 @@ import { isSkillName, parseSkillFile } from "./skills";
  * Files are removed only when the user says so (`braavo skills remove`).
  */
 
-/** Base64 SPKI DER of the registry key. Leave empty until independently authenticated. */
-export const SKILL_REGISTRY_PUBLIC_KEY = "";
+import { SKILL_REGISTRY_PUBLIC_KEY } from "./skill-registry-key";
+export { SKILL_REGISTRY_PUBLIC_KEY };
 // An explicit operator key is for unpinned builds only. Never learn trust from a response.
-export const registryKey = (pin = SKILL_REGISTRY_PUBLIC_KEY) => pin || (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim();
+export const registryKey = () => SKILL_REGISTRY_PUBLIC_KEY || (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim();
 
 function registryPublicKey(key: string) {
   if (typeof key !== "string" || key.length !== 60) return null;

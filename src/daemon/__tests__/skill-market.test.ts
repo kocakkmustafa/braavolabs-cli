@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { getLocale, setLocale } from "../../forge/locale";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,9 @@ import {
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
+
+// Unit fixtures always model an unpinned build. Exercise actual build wiring below.
+vi.mock("../skill-registry-key", () => ({ SKILL_REGISTRY_PUBLIC_KEY: "" }));
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const KEY = publicKey.export({ type: "spki", format: "der" }).toString("base64");
@@ -278,13 +282,13 @@ describe("revocations", () => {
     expect(cachedRevocations(dir, 60000, now, KEY)).toBeNull();
   });
 
-  it("uses the configured key for both artifacts and never overrides a build pin", () => {
+  it("uses the configured key for both artifacts", () => {
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
     vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", KEY);
     try {
       const p = pkg();
       const list = revocationList([]);
-      expect(registryKey(other)).toBe(other);
+      expect(registryKey()).toBe(KEY);
       expect(verifyPackage(p, { name: p.name }).manifest.version).toBe(p.version);
       expect(verifyRevocations(list)).toEqual([]);
       expect(() => verifyRevocations(list, other)).toThrow(MarketError);
@@ -424,3 +428,66 @@ describe("community skill gate (no registry key)", () => {
     for (const word of ["search", "info", "install", "update", "recover"]) expect(open).toContain(word);
   });
 });
+
+it("verifies installs through the packed CLI with isolated registry responses", () => {
+  const root = mkdtempSync(join(tmpdir(), "braavo-market-"));
+  try {
+    const stage = join(root, "stage");
+    mkdirSync(stage);
+    cpSync("package.json", join(stage, "package.json"));
+    execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json",
+      "--outDir", join(stage, "dist")]);
+    const archive = execFileSync("npm", ["pack", "--ignore-scripts", "--offline", "--silent"],
+      { cwd: stage, encoding: "utf8" }).trim();
+    execFileSync("tar", ["-xf", join(stage, archive), "-C", root]);
+    symlinkSync(join(process.cwd(), "node_modules"), join(root, "node_modules"), "junction");
+    const unpacked = join(root, "package");
+    const bin = join(unpacked, JSON.parse(readFileSync(join(unpacked, "package.json"), "utf8")).bin.braavo);
+    const pin = join(unpacked, "dist/daemon/skill-registry-key.js");
+    const preload = join(root, "registry.cjs");
+    writeFileSync(preload, `
+require("node:os").homedir = () => process.cwd();
+const { pkg, list } = JSON.parse(process.env.FIXTURE);
+globalThis.fetch = async url => {
+  const path = new URL(url).pathname;
+  require("node:fs").appendFileSync("calls", path + "\\n");
+  return Response.json(path.endsWith("/revocations") ? list :
+    path.includes("/versions/") ? pkg : { latest: { version: pkg.version } });
+};
+`);
+    const p = pkg();
+    const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    function install(key: string, list = revocationList([])) {
+      const home = mkdtempSync(join(root, "home-"));
+      const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", "install", p.name, "--yes"], {
+        cwd: home, encoding: "utf8", timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C",
+          BRAAVO_SKILL_REGISTRY_KEY: key, FIXTURE: JSON.stringify({ pkg: p, list }) },
+      });
+      expect(result.error).toBeUndefined();
+      expect([0, 1]).toContain(result.status);
+      const file = join(home, ".braavo/skills", p.name, "SKILL.md");
+      expect(existsSync(file), result.stderr).toBe(result.status === 0);
+      if (result.status !== 0) expect(existsSync(join(home, ".braavo/skills", p.name))).toBe(false);
+      return { status: result.status, error: result.stderr, fetched: existsSync(join(home, "calls")) };
+    }
+    // Run the untouched archive first, then vary only the trust anchor in this temporary copy.
+    const actual = require(pin).SKILL_REGISTRY_PUBLIC_KEY;
+    expect(actual === "" || marketAvailable(actual)).toBe(true);
+    expect(install(KEY).status).toBe(actual ? 1 : 0);
+    const setPin = (value: string) => writeFileSync(pin, `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(value)};`);
+    setPin("");
+    for (const key of ["", "malformed"]) expect(install(key)).toMatchObject({ status: 1, fetched: false });
+    expect(install(other)).toMatchObject({ status: 1, error: expect.stringMatching(/signature/) });
+    setPin("malformed");
+    expect(install(KEY)).toMatchObject({ status: 1, fetched: false });
+    setPin(other);
+    expect(install(KEY)).toMatchObject({ status: 1, error: expect.stringMatching(/signature/) });
+    setPin(KEY);
+    expect(install(other).status).toBe(0);
+    expect(install(other, { ...revocationList([]), signature: "broken" })).toMatchObject({ status: 1, error: expect.stringMatching(/revocation list signature/) });
+    const revoked = revocationList([{ name: p.name, version: p.version, sha256: p.sha256,
+      reason: "withdrawn", revokedAt: new Date().toISOString() }]);
+    expect(install(other, { ...revoked, entries: [] })).toMatchObject({ status: 1, error: expect.stringMatching(/revoked/) });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);

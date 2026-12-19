@@ -1,3 +1,10 @@
+import "../../test-support/no-real-keychain";
+import { memorySecrets } from "../../test-support/memory-secrets";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as configApi from "../../forge/config";
+import * as registry from "../runs";
+import { DaemonStore } from "../store";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
@@ -9,10 +16,17 @@ const readline = load("node:readline/promises");
 // Run the same contract on emitted CommonJS after pnpm build.
 const execute: typeof executeGithubAction = process.env.TEST_GITHUB_DIST === "1"
   ? load("./dist/daemon/github.js").executeGithubAction : executeGithubAction;
+const dist = process.env.TEST_GITHUB_DIST === "1";
+if (dist) load("./dist/forge/secret-store.js").setSecretBackend(memorySecrets().backend);
+const cfg: typeof configApi = dist ? load("./dist/forge/config.js") : configApi;
+const daemon: typeof registry = dist ? load("./dist/daemon/runs.js") : registry;
+const cleanup: (() => void)[] = [];
+const Store: typeof DaemonStore = dist ? load("./dist/daemon/store.js").DaemonStore : DaemonStore;
 const original = [process.stdin.isTTY, process.stderr.isTTY];
 
 afterEach(() => {
   [process.stdin.isTTY, process.stderr.isTTY] = original;
+  for (const close of cleanup.splice(0)) close();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -23,7 +37,20 @@ function fake() {
   const input = { action: "create-branch" as const, repo: "team/demo", branch: "test/code", commit: "b".repeat(40) };
   const credentials = { login: "person", token: "fake-private-value" };
   const stop = new AbortController();
-  const session = { credentials: () => credentials, stopped: () => false, signal: stop.signal };
+  const dir = mkdtempSync(resolve(tmpdir(), "github-host-"));
+  const configPath = resolve(dir, "config.json");
+  const config = { apiUrl: cfg.DEFAULT_API, token: "fake-local-session", refreshToken: "fake-local-refresh" };
+  cfg.saveConfig(config, configPath);
+  const store = new Store(":memory:");
+  const runs = new daemon.RunRegistry(() => store.stoppedAt() !== null);
+  const keys = { secure: true, get: (key: string): string | undefined => key === "github-oauth"
+    ? JSON.stringify({ login: credentials.login, access: credentials.token, refresh: "fake-github-refresh" }) : undefined };
+  const session = { config, configPath, store, runs, keys, signal: stop.signal };
+  cleanup.push(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    expect(runs.size).toBe(0);
+  });
   const viewer = { login: credentials.login, id: "A1" };
   const repository = { nameWithOwner: input.repo, id: "R2", viewerPermission: "WRITE", ref: null as unknown,
     object: { __typename: "Commit", oid: input.commit }, isArchived: false };
@@ -65,7 +92,19 @@ describe("GitHub local approval", () => {
 
   const changes: Record<string, (f: ReturnType<typeof fake>) => void> = {
     stop: f => f.stop.abort(),
-    stopped: f => { f.session.stopped = () => true; },
+    stopped: f => { f.session.store.setStopped("local"); },
+    resume: f => {
+      daemon.stopEverything(f.session, "phone");
+      f.session.store.clearStopped();
+    },
+    logout: f => { cfg.clearConfig(f.session.configPath); },
+    relogin: f => {
+      cfg.clearConfig(f.session.configPath);
+      cfg.saveConfig({ ...f.session.config }, f.session.configPath);
+    },
+    switch: f => { cfg.saveConfig({ ...f.session.config, token: "other-user" }, f.session.configPath); },
+    githubLogout: f => { f.session.keys.get = () => undefined; },
+    login: f => { f.credentials.login = "other"; },
     credentials: f => { f.credentials.token = "other"; },
     account: f => { f.viewer.id = "A2"; },
     repo: f => { f.repository.id = "R3"; },
@@ -116,6 +155,19 @@ describe("GitHub local approval", () => {
     await expect(f.run()).rejects.toThrow(/refused/);
     expect(f.writes).toEqual([]);
   });
+  it.each(["fake-local-session", "fake-local-refresh", "fake-github-refresh", "fake-private-value"])(
+    "blocks credential echoes before any request and in provider IDs (%s)", async secret => {
+      const f = fake();
+      f.input.branch = "topic/" + secret;
+      await expect(f.run()).rejects.toThrow(/refused/);
+      expect(f.request).not.toHaveBeenCalled();
+      f.input.branch = "topic";
+      f.viewer.id = secret;
+      await expect(f.run()).rejects.toThrow(/refused/);
+      expect(f.question).not.toHaveBeenCalled();
+      expect(f.writes).toEqual([]);
+    },
+  );
   it("never previews credentials in resource names or provider metadata", async () => {
     const f = fake();
     f.input.branch = "topic/" + f.credentials.token;
@@ -126,6 +178,53 @@ describe("GitHub local approval", () => {
     expect(f.question).not.toHaveBeenCalled();
     expect(f.writes).toEqual([]);
   });
+  it("rejects a late successful target read after Stop and resume", async () => {
+    const f = fake();
+    const respond = f.request.getMockImplementation()!;
+    f.request.mockImplementationOnce(respond).mockImplementationOnce(async (...args) => {
+      const response = await respond(...args);
+      daemon.stopEverything(f.session, "local");
+      f.session.store.clearStopped();
+      return response;
+    });
+    await expect(f.run()).rejects.toThrow(/refused/);
+    expect(f.reads).toHaveLength(2);
+    expect(f.writes).toEqual([]);
+  });
+
+  it("latches daemon Stop during a stalled prompt even after immediate resume", async () => {
+    const f = fake();
+    let ready!: () => void;
+    const started = new Promise<void>(resolve => { ready = resolve; });
+    f.question.mockImplementationOnce(() => {
+      ready();
+      return new Promise(() => {});
+    });
+    const result = expect(f.run()).rejects.toThrow(/refused/);
+    await started;
+    expect(daemon.stopEverything(f.session, "local").runs).toBe(1);
+    f.session.store.clearStopped();
+    await result;
+    expect(f.writes).toEqual([]);
+  });
+
+  it("refuses a closed gate, missing session, expired OAuth and insecure storage before network", async () => {
+    const f = fake();
+    f.session.store.setStopped("local");
+    await expect(f.run()).rejects.toThrow(/refused/);
+    f.session.store.clearStopped();
+    f.session.keys.secure = false;
+    await expect(f.run()).rejects.toThrow(/refused/);
+    f.session.keys.secure = true;
+    const get = f.session.keys.get;
+    f.session.keys.get = key => JSON.stringify({ ...JSON.parse(get(key)!), expiresAt: "2020-01-01" });
+    await expect(f.run()).rejects.toThrow(/refused/);
+    f.session.keys.get = get;
+    cfg.clearConfig(f.session.configPath);
+    await expect(f.run()).rejects.toThrow(/refused/);
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
   it("expires a stalled prompt", async () => {
     vi.useFakeTimers();
     const f = fake();
