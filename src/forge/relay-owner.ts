@@ -110,7 +110,7 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
       handle = issued;
 
       const enrollment = input && await enrollOwner({
-        base, signal, current: valid, input,
+        base, signal, current: valid, input, relaySessionId: id,
         post: (path, body) => post(path, body, handle),
         password: abort => prompt(abort, new URL(base).origin),
       });

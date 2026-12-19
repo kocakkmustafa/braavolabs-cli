@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { t } from "./locale";
 
@@ -21,8 +21,8 @@ function requireMatch(ok: unknown): asserts ok {
 
 // Every string in these responses is an ASCII identifier, QR, link or literal.
 // Reject escaped keys and duplicates before exposing any field to the terminal.
-async function read(response: Response, url: string): Promise<unknown> {
-  if (response.status !== 200 || response.redirected || (response.url && response.url !== url) ||
+async function read(response: Response, url: string, status = 200): Promise<unknown> {
+  if (response.status !== status || response.redirected || (response.url && response.url !== url) ||
       response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" || !response.body) {
     void response.body?.cancel().catch(() => {});
     throw new Error("Pairing unavailable");
@@ -43,6 +43,7 @@ async function read(response: Response, url: string): Promise<unknown> {
 
 export async function enrollOwner(options: {
   base: string;
+  relaySessionId: string;
   signal: AbortSignal;
   current: () => boolean;
   post: (path: string, body: string) => Promise<Response>;
@@ -123,11 +124,38 @@ export async function enrollOwner(options: {
     return live.expiresAtMs;
   };
   const deadline = await verify();
+  let attempted = false;
+  async function requestReview(pipeline: string) {
+    if (attempted) return;
+    attempted = true;
+    const confirmation = label(row) + "\nPipeline " + pipeline +
+      "\nReview a snapshot only. Uses one run quota unit. No execution. SEND / CANCEL";
+    if (await ask(confirmation, deadline) !== "SEND") return;
+    await verify(deadline);
+    check(deadline);
+    const path = "/pipelines/" + pipeline + "/paired-review";
+    const pairedStep = { surface: "cli", relaySessionId: options.relaySessionId, requestId: randomUUID(),
+      deviceId: row.deviceId, keyId: row.keyId, challengeHash };
+    // Ambiguous delivery consumes this attempt. Never fall back to /run.
+    const response = await post(path, JSON.stringify({ pairedStep }));
+    const receipt = z.strictObject({
+      reviewOnly: z.literal(true),
+      approvalId: z.string().regex(/^p16_[a-f0-9-]{36}$/),
+      runId: z.string().regex(/^pr16_[a-f0-9-]{36}$/),
+    }).parse(await read(response, base + path, 201));
+    await verify(deadline);
+    return "Review requested only. " + receipt.runId + " " + receipt.approvalId;
+  }
   return {
     deadline,
     verify: () => verify(deadline),
     async manage(disarm: () => void) {
-      const choice = await ask(label(row) + "\n" + t("Pair verified. Type REVOKE to unlink or STOP to end this session."), deadline);
+      let choice = await ask(label(row) + "\nREVIEW <pipeline ID> / " + t("Pair verified. Type REVOKE to unlink or STOP to end this session."), deadline);
+      const pipeline = /^REVIEW ([A-Za-z0-9_-]{1,200})$/.exec(choice);
+      if (pipeline) {
+        const message = await requestReview(pipeline[1]);
+        choice = await ask((message ?? "Cancelled") + "\n" + label(row) + "\nREVOKE / STOP", deadline);
+      }
       disarm();
       if (choice !== "REVOKE") return;
       requireMatch(await ask(label(row) + "\nREVOKE / CANCEL", deadline) === "REVOKE");
