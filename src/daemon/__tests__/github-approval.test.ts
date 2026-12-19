@@ -235,3 +235,96 @@ describe("GitHub local approval", () => {
     expect(f.writes).toEqual([]);
   });
 });
+
+describe("interactive daemon client", () => {
+  const bearer = "local-fake-daemon-token-".repeat(2);
+  async function fixture() {
+    const f = fake();
+    const Server: typeof import("../server").Daemon = dist
+      ? load("./dist/daemon/server.js").Daemon : (await import("../server")).Daemon;
+    const { runs, store, keys, config, configPath } = f.session;
+    const host = new Server({ runs, store, token: bearer, version: "test", interactiveGithub: { keys, config, configPath } });
+    const port = await host.listen();
+    const client = cfg.loadConfig(configPath);
+    const bind = (token = bearer) => host.interactiveGithub("Bearer " + token, client, f.input);
+    const post = async (path: string) => {
+      const { request } = await import("node:http");
+      return new Promise<number | undefined>((resolve, reject) => {
+        request({ host: "127.0.0.1", port, path: "/v1" + path, method: "POST", headers: { Authorization: "Bearer " + bearer } },
+          res => { res.resume(); resolve(res.statusCode); }).on("error", reject).end();
+      });
+    };
+    return { ...f, host, bind, client, post };
+  }
+
+  it("authenticates and consumes one client even under concurrent replay", async () => {
+    const f = await fixture();
+    try {
+      expect(() => f.bind("x".repeat(bearer.length))).toThrow("refused");
+      expect(await f.post("/github/create-ref")).toBe(404);
+      const execute = f.bind();
+      const first = execute(f.host);
+      await expect(execute(f.host)).rejects.toThrow("refused");
+      await first;
+      expect(f.writes).toHaveLength(1);
+      expect(f.question).toHaveBeenCalledOnce();
+    } finally { await f.host.close(); }
+  });
+
+  it("burns a client presented to another daemon with the same token", async () => {
+    const f = await fixture();
+    const other = await fixture();
+    try {
+      const execute = f.bind();
+      await expect(execute(other.host)).rejects.toThrow("refused");
+      await expect(execute(f.host)).rejects.toThrow("refused");
+      expect(other.request).not.toHaveBeenCalled();
+    } finally { await other.host.close(); await f.host.close(); }
+  });
+
+  it.each(["session", "credential", "stop", "close"])("rejects stale binding after %s", async change => {
+    const f = await fixture();
+    try {
+      const execute = f.bind();
+      if (change === "session") cfg.saveConfig({ ...f.session.config }, f.session.configPath);
+      if (change === "credential") f.credentials.token += "-changed";
+      if (change === "stop") {
+        expect(await f.post("/stop")).toBe(200);
+        expect(await f.post("/resume")).toBe(200);
+      }
+      if (change === "close") await f.host.close();
+      await expect(execute(f.host)).rejects.toThrow("refused");
+      expect(f.request).not.toHaveBeenCalled();
+    } finally { if (f.host.server.listening) await f.host.close(); }
+  });
+
+  it.each(["client", "target", "credential"])("rechecks %s during confirmation", async change => {
+    const f = await fixture();
+    try {
+      const execute = f.bind();
+      f.question.mockImplementationOnce(async message => {
+        if (change === "client") f.client.token = "";
+        if (change === "target") f.input.branch = "changed";
+        if (change === "credential") f.credentials.token += "-rotated";
+        return message.match(/approve [\da-f-]+/)![0];
+      });
+      await expect(execute(f.host)).rejects.toThrow("refused");
+      expect(f.question).toHaveBeenCalledOnce();
+      expect(f.writes).toEqual([]);
+    } finally { await f.host.close(); }
+  });
+
+  it("authenticated Stop aborts the active terminal even after resume", async () => {
+    const f = await fixture();
+    try {
+      const execute = f.bind();
+      f.question.mockImplementationOnce(() => new Promise(() => {}));
+      const refused = expect(execute(f.host)).rejects.toThrow("refused");
+      await vi.waitFor(() => expect(f.question).toHaveBeenCalledOnce());
+      expect(await f.post("/stop")).toBe(200);
+      expect(await f.post("/resume")).toBe(200);
+      await refused;
+      expect(f.writes).toEqual([]);
+    } finally { await f.host.close(); }
+  });
+});

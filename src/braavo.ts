@@ -2997,6 +2997,7 @@ async function main(): Promise<void> {
           botToken: () => keys.get(sl.SLACK_BOT_KEY), fetch: ghFetch, notify,
         });
         daemon = new Daemon({
+          interactiveGithub: { keys, config: cfg },
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
           onStop: r => relayAudit?.(stopAuditText(r)),
