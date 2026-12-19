@@ -515,6 +515,16 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  if (cmd === "company" && language.argv[1] === "platform-template") {
+    const { templateRequest, transferTemplate } = await import("./forge/team-template");
+    const request = templateRequest(language.argv.slice(2));
+    if (!request) usage("usage: braavo company platform-template save-or-replace-private <slug> <tenant> <company> <version> <name> <vendor> <description> --confirm | platform-template install <slug> <tenant> --confirm");
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const result = await transferTemplate(cfg, request).catch(() => die(t("Template transfer unconfirmed. Check the library before retrying.")));
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (cmd === "code" && language.argv.some(a => a.startsWith("--draft-"))) {
     const [, mode, name, dir, kind, revision] = language.argv;
     const stateOnly = mode === "--draft-state";

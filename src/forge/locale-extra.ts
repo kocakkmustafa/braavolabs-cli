@@ -208,6 +208,7 @@ export const extraRows = [
 ["Comparison","Confronto","Perbandingan","비교","Porównanie","तुलना","比较"],
 ["generation failed ({0}): {1}","generazione non riuscita ({0}): {1}","pembuatan gagal ({0}): {1}","생성 실패 ({0}): {1}","generowanie nie powiodło się ({0}): {1}","निर्माण विफल ({0}): {1}","生成失败（{0}）：{1}"],
 ["chars","caratteri","karakter","문자","znaki","अक्षर","字符"],
+["Template transfer unconfirmed. Check the library before retrying.", "Trasferimento non confermato. Controlla la libreria prima di riprovare.", "Transfer belum dikonfirmasi. Periksa pustaka sebelum mencoba lagi.", "전송이 확인되지 않았습니다. 다시 시도하기 전에 라이브러리를 확인하세요.", "Nie potwierdzono transferu. Sprawdź bibliotekę przed ponowną próbą.", "स्थानांतरण की पुष्टि नहीं हुई। फिर से प्रयास करने से पहले लाइब्रेरी जाँचें।", "传输未确认。请在重试前检查模板库。"],
 ["Compare failed","Confronto non riuscito","Perbandingan gagal","비교 실패","Porównanie nie powiodło się","तुलना विफल","比较失败"],
 ["Compare cancelled","Confronto annullato","Perbandingan dibatalkan","비교 취소됨","Porównanie anulowano","तुलना रद्द की गई","比较已取消"],
 ["no key","chiave assente","belum ada kunci","키 없음","brak klucza","कुंजी नहीं है","未设置密钥"],
