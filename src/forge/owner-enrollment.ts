@@ -140,8 +140,8 @@ export async function enrollOwner(options: {
     const response = await post(path, JSON.stringify({ pairedStep }));
     const receipt = z.strictObject({
       reviewOnly: z.literal(true),
-      approvalId: z.string().regex(/^p16_[a-f0-9-]{36}$/),
-      runId: z.string().regex(/^pr16_[a-f0-9-]{36}$/),
+      approvalId: z.string().regex(/^p16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+      runId: z.string().regex(/^pr16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
     }).parse(await read(response, base + path, 201));
     await verify(deadline);
     return "Review requested only. " + receipt.runId + " " + receipt.approvalId;

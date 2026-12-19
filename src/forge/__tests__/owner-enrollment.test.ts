@@ -261,12 +261,12 @@ it("requests one non-executable snapshot for the original enrollment after confi
   expect(f.screens.at(-1)).toContain(receipt.runId);
   f.detach();
 });
-it.each(["changed", "cancel", "path", "lost", "execution"])("never retries or starts a run on %s", async fault => {
+it.each(["changed", "cancel", "path", "lost", "execution", "malformed"])("never retries or starts a run on %s", async fault => {
   const f = fixture([...answers, fault === "path" ? "REVIEW ../run" : "REVIEW p1", fault === "cancel" ? "CANCEL" : "SEND", "STOP"]);
   if (fault === "changed") f.hook(op => { if (op === "prompt7") f.replies.status = {}; });
-  f.replies["paired-review"] = Response.json({ ...receipt, reviewOnly: false }, { status: fault === "lost" ? 503 : 201 });
+  f.replies["paired-review"] = Response.json(fault === "malformed" ? { ...receipt, approvalId: "p16_" + "-".repeat(36) } : { ...receipt, reviewOnly: false }, { status: fault === "lost" ? 503 : 201 });
   await f.open();
-  expect(f.ops().filter(op => op === "paired-review")).toHaveLength(["lost", "execution"].includes(fault) ? 1 : 0);
+  expect(f.ops().filter(op => op === "paired-review")).toHaveLength(["lost", "execution", "malformed"].includes(fault) ? 1 : 0);
   expect(f.ops()).not.toContain("run");
   expect(f.screens.join("")).not.toContain(receipt.runId);
   f.detach();
