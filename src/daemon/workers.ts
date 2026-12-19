@@ -216,6 +216,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     deps.onEvent?.(task.id, e);
   };
   try {
+    store.beginTaskDispatch(task.id, runId);
     const result = await (deps.turn ?? runWorkerTurn)({
       command: adapter.command, args: adapter.args, authMethod: adapter.authMethod, cwd: agent.workdir, prompt, onEvent: record,
       policy,
@@ -230,6 +231,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     const text = (result.text || message).trim();
     const done = !result.error && result.stopReason !== "refusal" && result.stopReason !== "cancelled" && text.length > 0;
     const note = result.error ?? (done ? (result.stopReason === "max_tokens" ? "answer cut at the token limit" : null) : `stopped: ${result.stopReason}`);
+    if (done) store.completeTaskDispatch(task.id, runId);
     store.updateTask(task.id, { status: done ? "DONE" : "FAILED", result: text ? text.slice(0, MAX_RESULT) : null, note, endedAt: now(), lockedByRunId: null });
     store.activity({ companyId: task.company_id, actor: agent.id, verb: done ? "task-done" : "task-failed", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
     if (done) {

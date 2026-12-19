@@ -20,7 +20,7 @@ function edit(path: string, sql: string) {
   const db = new DatabaseSync(path);
   try { db.exec(sql); } finally { db.close(); }
 }
-const previous = `ALTER TABLE memory_origin DROP COLUMN content_sha;
+const previous = `DROP TABLE task_dispatch; ALTER TABLE memory_origin DROP COLUMN content_sha;
   ALTER TABLE approval DROP COLUMN summary;
   DELETE FROM schema_migrations WHERE version > 14;`;
 
@@ -29,15 +29,15 @@ it("upgrades v14 once and reports only version numbers", () => {
   edit(path, previous);
   const store = new DaemonStore(path);
   try {
-    expect(store.migrationReport).toEqual({ from: 14, to: 16, applied: [15, 16] });
+    expect(store.migrationReport).toEqual({ from: 14, to: 17, applied: [15, 16, 17] });
     expect(store.db.prepare("SELECT name FROM company").get()?.name).toBe("private fixture");
   } finally { store.close(); }
   const again = new DaemonStore(path);
-  try { expect(again.migrationReport).toEqual({ from: 16, to: 16, applied: [] }); }
+  try { expect(again.migrationReport).toEqual({ from: 17, to: 17, applied: [] }); }
   finally { again.close(); }
 });
 
-it.each(["INSERT INTO schema_migrations VALUES(17,'future')", "DELETE FROM schema_migrations WHERE version=5",
+it.each(["INSERT INTO schema_migrations VALUES(18,'future')", "DELETE FROM schema_migrations WHERE version=5",
   "DROP TABLE schema_migrations", "DROP TABLE schema_migrations; CREATE VIEW schema_migrations AS SELECT 1 AS version", "ALTER TABLE approval DROP COLUMN summary", "DROP TABLE daemon_state"])(
   "rejects incompatible history or structure before changing journal mode: %s", sql => {
     const path = fixture();
