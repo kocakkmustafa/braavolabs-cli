@@ -21,14 +21,13 @@ export const WORKER_ENGINES = ["claude-code", "codex", "gemini"] as const;
 export type WorkerEngine = (typeof WORKER_ENGINES)[number];
 export const isWorkerEngine = (v: unknown): v is WorkerEngine => (WORKER_ENGINES as readonly unknown[]).includes(v);
 
-export interface Adapter { command: string; args: string[]; /** ACP auth method to use when the agent asks for one (the CLI's own cached sign-in). */ authMethod?: string }
+export interface Adapter { command: string; args: string[] }
 
 /** Default ACP launchers: Gemini speaks ACP itself; Claude Code and Codex through Zed's adapters. */
 export const DEFAULT_ADAPTERS: Record<WorkerEngine, Adapter> = {
   "claude-code": { command: "claude-code-acp", args: [] },
   codex: { command: "codex-acp", args: [] },
-  // "oauth-personal" reuses the Google sign-in `gemini` keeps after the user logged in once.
-  gemini: { command: "gemini", args: ["--acp"], authMethod: "oauth-personal" },
+  gemini: { command: "gemini", args: ["--acp"] },
 };
 
 /** `~/.braavo/adapters.json` may replace a launcher, e.g. {"codex": {"command": "/opt/bin/codex-acp", "args": []}}. */
@@ -37,9 +36,9 @@ export function loadAdapters(file: string): Record<WorkerEngine, Adapter> {
   try {
     const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, { command?: unknown; args?: unknown }>;
     for (const engine of WORKER_ENGINES) {
-      const a = raw[engine] as { command?: unknown; args?: unknown; authMethod?: unknown } | undefined;
+      const a = raw[engine] as { command?: unknown; args?: unknown } | undefined;
       if (a && typeof a.command === "string" && a.command.trim() && (a.args === undefined || (Array.isArray(a.args) && a.args.every(x => typeof x === "string")))) {
-        out[engine] = { command: a.command.trim(), args: (a.args as string[] | undefined) ?? [], ...(typeof a.authMethod === "string" && a.authMethod ? { authMethod: a.authMethod } : {}) };
+        out[engine] = { command: a.command.trim(), args: (a.args as string[] | undefined) ?? [] };
       }
     }
   } catch { /* defaults */ }
@@ -150,7 +149,6 @@ function requestedCommand(input: unknown): PendingCommand | undefined {
 export interface WorkerTurn {
   command: string;
   args: string[];
-  authMethod?: string;
   cwd: string;
   prompt: string;
   onEvent(e: WorkerEvent): void;
@@ -284,18 +282,10 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   const timer = setTimeout(stop, t.timeoutMs ?? 30 * 60_000);
   t.signal?.addEventListener("abort", hardStop, { once: true });
   try {
-    const init = await request("initialize", { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+    await request("initialize", { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     if (stopped) return { stopReason: "stopped", text: text.trim() };
-    const offered: string[] = Array.isArray(init?.authMethods) ? init.authMethods.map((m: any) => String(m?.id ?? "")) : [];
-    const open = () => request("session/new", { cwd: t.cwd, mcpServers: [] });
-    let session: any;
-    try { session = await open(); }
-    catch (error) {
-      // The agent wants sign-in first: use the CLI's own cached sign-in once, never a password.
-      if (!t.authMethod || !offered.includes(t.authMethod)) throw new AcpError(`${(error as Error).message} — sign in with the CLI once (e.g. run \`${t.command}\`) or set authMethod in ~/.braavo/adapters.json`);
-      await request("authenticate", { methodId: t.authMethod });
-      session = await open();
-    }
+    // Authentication belongs to the external program. Never negotiate a plan or retry with cached credentials.
+    const session = await request("session/new", { cwd: t.cwd, mcpServers: [] });
     // A Stop that arrived while `initialize` / `session/new` was in flight must not continue into the prompt.
     if (stopped) return { stopReason: "stopped", text: text.trim() };
     sessionId = String(session?.sessionId ?? "");

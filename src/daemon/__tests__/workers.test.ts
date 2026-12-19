@@ -239,15 +239,18 @@ describe("CLI employee tasks over ACP", () => {
     expect(r.error).toMatch(/exited/);
   });
 
-  it("signs in with the CLI's cached method when the agent asks, and explains when none is configured", async () => {
+  it("leaves authentication to the external CLI even with legacy adapter settings", async () => {
     process.env.FAKE_ACP_SCENARIO = "auth";
     const dir = mkdtempSync(join(tmpdir(), "braavo-w4-"));
     const base = { command: process.execPath, args: [FAKE], cwd: dir, prompt: "hi", policy: "edits" as const, onEvent: () => {}, ask: async () => ({ decision: "reject" as const, by: "timeout" as const }), timeoutMs: 5_000 };
-    const signed = await runWorkerTurn({ ...base, authMethod: "oauth-personal" });
-    expect(signed.error).toBeUndefined();
-    expect(signed.text).toMatch(/^Done: notes updated/);
-    const unsigned = await runWorkerTurn(base);
-    expect(unsigned.error).toMatch(/Authentication required — sign in with the CLI once/);
+    const file = join(dir, "adapters.json");
+    const legacy = { command: process.execPath, args: [FAKE], authMethod: "oauth-personal" };
+    writeFileSync(file, JSON.stringify({ gemini: legacy }));
+    expect(DEFAULT_ADAPTERS.gemini).not.toHaveProperty("authMethod");
+    expect(loadAdapters(file).gemini).toEqual({ command: process.execPath, args: [FAKE] });
+    const result = await runWorkerTurn({ ...base, ...legacy });
+    expect(result.error).toMatch(/Authentication required/);
+    expect(result.text).toBe("");
   });
 
   it("never grants 'always', and refuses permission floods within one turn", async () => {
