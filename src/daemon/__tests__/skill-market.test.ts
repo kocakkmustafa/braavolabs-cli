@@ -5,7 +5,7 @@ import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
+  registryKey, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -23,9 +23,8 @@ function pkg(name = "weekly-report", version = "1.0.0", files = [{ path: "SKILL.
   const m = signed({ name, version, sha256: sha(bundle), publisher: "acme", trust: "COMMUNITY", approvedAt: "2026-11-02T10:00:00.000Z", files: files.map(f => ({ path: f.path, size: Buffer.byteLength(f.content), sha256: sha(f.content) })) });
   return { name, version, sha256: sha(bundle), bundle, signedManifest: m.text, signature: m.signature };
 }
-const revocationList = (entries: Array<{ name: string; version: string; sha256: string; reason: string; revokedAt: string }>): RevocationList => {
-  const issuedAt = "2026-11-02T11:00:00.000Z";
-  const s = signed({ issuedAt, entries });
+const revocationList = (entries: Array<{ name: string; version: string; sha256: string; reason: string; revokedAt: string }>, issuedAt = new Date().toISOString()): RevocationList => {
+  const s = signed({ version: 1, count: entries.length, issuedAt, entries });
   return { issuedAt, entries, signedList: s.text, signature: s.signature };
 };
 
@@ -261,6 +260,40 @@ describe("interrupted skill updates", () => {
 });
 
 describe("revocations", () => {
+  it("rejects other signed payloads, invalid counts, bad entries and stale or future issues", () => {
+    const list = revocationList([]);
+    const data = JSON.parse(list.signedList);
+    for (const payload of [JSON.parse(pkg().signedManifest), { ...data, version: 2 }, { ...data, count: 1 },
+      { ...data, entries: [{}], count: 1 }, { ...data, issuedAt: "invalid" }]) {
+      const { text, signature } = signed(payload);
+      expect(() => verifyRevocations({ ...list, signedList: text, signature }, KEY)).toThrow(MarketError);
+    }
+    const now = Date.parse(list.issuedAt);
+    expect(() => verifyRevocations(list, KEY, now + 3600001)).toThrow(MarketError);
+    expect(() => verifyRevocations(list, KEY, now - 60001)).toThrow(MarketError);
+    const dir = mkdtempSync(join(tmpdir(), "braavo-age-"));
+    saveRevocations(dir, list, now + 65000);
+    expect(cachedRevocations(dir, 60000, now + 66000, KEY)).toBeNull();
+    expect(cachedRevocations(dir, 60000, now, KEY)).toBeNull();
+  });
+
+  it("uses the configured key for both artifacts and never overrides a build pin", () => {
+    const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", KEY);
+    try {
+      const p = pkg();
+      const list = revocationList([]);
+      expect(registryKey(other)).toBe(other);
+      expect(verifyPackage(p, { name: p.name }).manifest.version).toBe(p.version);
+      expect(verifyRevocations(list)).toEqual([]);
+      expect(() => verifyRevocations(list, other)).toThrow(MarketError);
+      expect(() => verifyPackage({ ...p, version: "2.0.0" }, { name: p.name })).toThrow(MarketError);
+      expect(() => verifyPackage({ ...p, signature: p.signature + "!" }, { name: p.name })).toThrow(MarketError);
+      expect(marketAvailable(KEY + "!")).toBe(false);
+      expect(marketAvailable(generateKeyPairSync("x25519").publicKey.export({ type: "spki", format: "der" }).toString("base64"))).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("marks a revoked install, hides it from agents' prompts and takes it off every agent", async () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-revoke-"));
     const p = pkg();
@@ -288,7 +321,7 @@ describe("revocations", () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-revoke2-"));
     const forged = { ...revocationList([]), signedList: canonical({ issuedAt: "x", entries: [{ name: "weekly-report" }] }) };
     await expect(refreshRevocations({ skillsDir: dir, store: { listCompanies: () => [], listAgents: () => [], agentSkills: () => [], setAgentSkills: () => {} }, notify: () => {}, key: KEY, fetchList: async () => forged })).rejects.toThrow(/does not verify/);
-    saveRevocations(dir, revocationList([]), 1_000);
+    saveRevocations(dir, revocationList([], new Date(1000).toISOString()), 1_000);
     expect(cachedRevocations(dir, 60_000, 30_000, KEY)?.entries).toEqual([]);
     expect(cachedRevocations(dir, 60_000, 100_000, KEY)).toBeNull();
     saveRevocations(dir, forged, 1_000);
