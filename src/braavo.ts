@@ -2671,7 +2671,7 @@ async function main(): Promise<void> {
               case "tool_call": return `  ▸ ${d.tool} · ${d.title}${d.paths?.length ? ` · ${d.paths.join(", ")}` : ""}`;
               case "tool_update": return d.status === "completed" || d.status === "failed" ? `    ${d.status}${d.text ? ` · ${String(d.text).split("\n")[0].slice(0, 100)}` : ""}` : "";
               case "diff": return `  ± ${d.path} (${d.oldText === null ? "new" : `${String(d.oldText).split("\n").length}→${String(d.newText).split("\n").length} lines`})`;
-              case "permission": return `  ${d.decision === "allow" ? "✓" : "✗"} ${d.tool} · ${d.title} (${d.by})`;
+              case "permission": return `  ${d.decision === "allow" ? "✓" : "✗"} ${d.tool} · ${d.title} (${d.source ?? d.by})`;
               case "plan": return `  plan: ${(d.entries ?? []).map((x: any) => `${x.status === "completed" ? "✓" : "·"} ${x.content}`).join(" | ").slice(0, 300)}`;
               default: return "";
             }

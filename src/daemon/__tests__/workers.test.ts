@@ -234,7 +234,7 @@ describe("CLI employee tasks over ACP", () => {
   it.each(["allow", "reject"] as const)("isolates a one-shot %s from foreign sessions and replays", async decision => {
     process.env.FAKE_ACP_SCENARIO = "scope";
     const { workdir } = setup();
-    const ask = vi.fn(async () => ({ decision, by: "user" as const }));
+    const ask = vi.fn(async () => ({ decision, by: "user" as const, source: "local" }));
     const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir,
       prompt: "hi", policy: "ask", onEvent: () => {}, ask, timeoutMs: 5000 });
     expect(result.text).toBe(`cancelled,${decision === "allow" ? "yes" : "no"},cancelled,cancelled`);
@@ -246,7 +246,7 @@ describe("CLI employee tasks over ACP", () => {
     const { workdir } = setup();
     const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir,
       prompt: "hi", policy: "ask", onEvent: () => {}, timeoutMs: 5000,
-      ask: () => new Promise(resolve => setTimeout(() => resolve({ decision: "allow", by: "user" }), 60)) });
+      ask: () => new Promise(resolve => setTimeout(() => resolve({ decision: "allow", by: "user", source: "local" }), 60)) });
     expect(result.text).toBe("cancelled,cancelled");
   });
 
@@ -310,7 +310,7 @@ describe("CLI employee tasks over ACP", () => {
     const f = fake();
     const events: any[] = [];
     const dir = mkdtempSync(join(tmpdir(), "braavo-flood-"));
-    await run({ command: "x", args: [], cwd: dir, prompt: "p", policy: "edits", onEvent: e => events.push(e), ask: async () => ({ decision: "allow", by: "user" }), spawnImpl: () => f.child as never });
+    await run({ command: "x", args: [], cwd: dir, prompt: "p", policy: "edits", onEvent: e => events.push(e), ask: async () => ({ decision: "allow", by: "user", source: "local" }), spawnImpl: () => f.child as never });
     expect(f.replies.find(r => r.id === 900).result).toEqual({ outcome: { outcome: "cancelled" } });
     const perms = events.filter(e => e.kind === "permission");
     expect(perms[0]).toMatchObject({ decision: "reject", by: "policy" });
@@ -384,7 +384,7 @@ describe("CLI employees over the loopback API", () => {
     expect((await call("POST", `/v1/approvals/${pending.id}`, { decision: "maybe" })).status).toBe(400);
     expect((await call("POST", `/v1/approvals/${pending.id.slice(0, 10)}`, { decision: "allow" })).status).toBe(404); // too short a reference reaches nothing
     expect((await call("POST", `/v1/approvals/${pending.id.slice(0, 11)}`, { decision: "allow" })).body.approval).toMatchObject({ id: pending.id, status: "allowed" }); // the short reference the phone shows
-    expect(await waiting).toEqual({ decision: "allow", by: "user" });
+    expect(await waiting).toMatchObject({ decision: "allow", by: "user" });
     expect((await call("POST", `/v1/approvals/${pending.id}`, { decision: "reject" })).status).toBe(409);
     expect((await inspect(pending.id)).status).toBe(404);
     // BRA-236: the list shows the summary as an object (additive field); a row without one shows null
@@ -394,6 +394,6 @@ describe("CLI employees over the loopback API", () => {
     const withSummary = (await call("GET", `/v1/companies/${co.id}/approvals?status=pending`)).body.approvals.find((a: any) => a.title === "Edit a.ts");
     expect(withSummary.summary).toEqual(summary);
     approvals.cancelAll(task.id);
-    expect(await second).toEqual({ decision: "reject", by: "stop" });
+    expect(await second).toMatchObject({ decision: "reject", by: "stop" });
   });
 });
