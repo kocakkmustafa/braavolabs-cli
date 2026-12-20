@@ -85,6 +85,8 @@ export interface CoderOptions {
   eventRunner?: EventRunner;
   /** FK-9: a second model that reviews each diff; `approve` sees its verdict on the change. */
   reviewer?: Extract<PreparedCall, { ok: true }>;
+  /** KOD-10: result record for every reviewer verdict (shared with the spend ledger). */
+  onReview?: (review: { path: string; verdict: "ok" | "risky"; reason: string }) => void;
   /** FK-8: domains web_fetch may read (host or any subdomain). Empty/omitted = no web tool. */
   web?: { allow: string[]; /** Test seam: fake transport and DNS lookup (see browse.ts). */ browse?: BrowseDeps };
   /** FK-15: sandboxed run_command; `approve` decides every command (omitted = refused). Omitted = no shell tool. */
@@ -691,7 +693,10 @@ async function codeLoop(o: CoderOptions, root: string, evidence?: RunEvidence) {
           if (Buffer.byteLength(after) > MAX_WRITE_BYTES) return failure("error: file would be larger than 1 MB");
           if (after === before) return "no change";
           const change: FileChange = { path: rel, before, after, diff: unifiedDiff(rel, before, after), ...(isProtectedPath(rel) ? { protected: true } : {}) };
-          if (o.reviewer) change.review = await reviewChange(o.reviewer, o.task, change, o.signal);
+          if (o.reviewer) {
+            change.review = await reviewChange(o.reviewer, o.task, change, o.signal);
+            o.onReview?.({ path: change.path, ...change.review });
+          }
           // Without a human approver a risky verdict is a refusal.
           o.signal?.throwIfAborted();
           const ok = o.approve ? await o.approve(change) : mayAutoApply(change);
