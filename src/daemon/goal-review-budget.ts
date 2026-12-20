@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { budgetLine, monthStart } from "./budget";
 import type { DaemonStore, GoalRow, TaskRow } from "./store";
 
-// A local veto only. Never a reservation, execution grant or reviewer credential.
+// Budget posture bound per target and version (budget-posture-v1). A local veto only. Never a reservation, execution grant or reviewer credential.
 // Keep this inside goal so the independent goal-v1 publisher hashes it too.
 export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now = new Date().toISOString()) {
   const company = goal.company_id;
@@ -20,18 +20,37 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
     participants.add(task.assignee_agent_id);
   }
 
-  const lines = [];
-  for (const id of [undefined, ...participants]) {
-    if (id) {
-      const agent = store.getAgent(id);
-      if (!agent || agent.company_id !== company || !["idle", "running"].includes(agent.status) ||
-          agent.engine !== "native" || !["OLLAMA", "LMSTUDIO"].includes(agent.provider) ||
-          !agent.model.trim() || /cloud/i.test(agent.model)) return null;
-    }
+  // Posture per target: local models are unlimited and never need a budget;
+  // a customer-keyed cloud model may carry a budget (optional). A budget that
+  // exists must hold. Our (platform) keys are never a daemon route: refused.
+  const posture = (id: string) => {
+    const agent = store.getAgent(id);
+    if (!agent || agent.company_id !== company || !["idle", "running"].includes(agent.status) ||
+        agent.engine !== "native" || !agent.provider.trim() || !agent.model.trim() ||
+        /^(PLATFORM|SYSTEM|TRIAL)$/i.test(agent.provider)) return null;
+    const local = ["OLLAMA", "LMSTUDIO"].includes(agent.provider) && !/cloud/i.test(agent.model);
+    return { agent, local };
+  };
+  const lines: unknown[] = [];
+  let metered = false;
+  for (const id of participants) {
+    const p = posture(id);
+    if (!p) return null;
+    if (p.local) { lines.push([id, p.agent.provider, p.agent.model, "local"]); continue; }
+    metered = true;
     const { budgetUsd, spentUsd, unpricedCalls } = budgetLine(store, company, now, id);
-    if (budgetUsd === null || !Number.isFinite(budgetUsd) || !Number.isFinite(spentUsd) ||
-        spentUsd < 0 || spentUsd >= budgetUsd || unpricedCalls !== 0) return null;
-    lines.push([id, budgetUsd, spentUsd]);
+    if (!Number.isFinite(spentUsd) || spentUsd < 0) return null;
+    if (budgetUsd === null) { lines.push([id, p.agent.provider, p.agent.model, "customer-key", null]); continue; }
+    if (!Number.isFinite(budgetUsd) || spentUsd >= budgetUsd || unpricedCalls !== 0) return null;
+    lines.push([id, p.agent.provider, p.agent.model, "customer-key", budgetUsd, spentUsd]);
   }
-  return createHash("sha256").update(JSON.stringify([monthStart(now), lines])).digest("hex");
+  if (metered) {
+    const { budgetUsd, spentUsd, unpricedCalls } = budgetLine(store, company, now);
+    if (!Number.isFinite(spentUsd) || spentUsd < 0) return null;
+    if (budgetUsd !== null) {
+      if (!Number.isFinite(budgetUsd) || spentUsd >= budgetUsd || unpricedCalls !== 0) return null;
+      lines.push(["company", budgetUsd, spentUsd]);
+    } else lines.push(["company", null]);
+  }
+  return createHash("sha256").update(JSON.stringify(["budget-posture-v1", monthStart(now), lines])).digest("hex");
 }
