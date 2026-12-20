@@ -103,7 +103,7 @@ afterAll(() => {
 
 interface Step { answers?: string[]; crash?: string; snapshot?: boolean; changeSession?: boolean; reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
 function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void,
-  home = mkdtempSync(join(buildRoot, "home-")), input?: string, preview = false) {
+  home = mkdtempSync(join(buildRoot, "home-")), input?: string, preview: boolean | "ordered" = false) {
   const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
   if (authenticated) {
     mkdirSync(join(home, ".braavo"), { mode: 0o700 });
@@ -116,6 +116,7 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
     cwd: home, encoding: "utf8", timeout: 8000, input,
     env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home, BRAAVO_NO_KEYCHAIN: "1",
       ...(preview ? { BRAAVO_MCP_AUTHORITY_PREVIEW: "1" } : {}),
+      ...(preview === "ordered" ? { BRAAVO_ORDERED_RULES_PREVIEW: "1" } : {}),
       BRAAVO_TEST_CALLS: calls, BRAAVO_TEST_ABORTED: aborted, BRAAVO_TEST_SCRIPT: JSON.stringify(script) },
   });
   expect(result.error).toBeUndefined();
@@ -499,6 +500,63 @@ describe("read-only platform MCP restrictions", () => {
       expect(result.calls).toHaveLength(1);
       expect(result.stdout).toBe("");
     }
+  });
+});
+
+// EK2-03: the ordered-rules verdict on the server's current policy version.
+describe("platform MCP ordered verdict", () => {
+  const args = ["mcp", "restrictions", "mcp_demo_read", "--tenant", "t_demo", "--account", "u_demo",
+    "--company", "c_demo", "--agent", "a_demo", "--installation", "i_demo", "--ordered"];
+  const scope = { tenantId: "t_demo", accountId: "u_demo", companyId: "c_demo", agentId: "a_demo",
+    installationId: "i_demo", toolName: "mcp_demo_read", authorizationRevision: "a".repeat(64) };
+  const verdict = { snapshot: true, body: { version: "ordered-verdict.v1", ...scope, policyRevision: "7", effect: "require-approval" } };
+  const restriction = { snapshot: true, body: { version: "mcp-authority.v1", ...scope, baseline: "require-approval", effective: "require-approval" } };
+  const order = [verdict, restriction, restriction, verdict];
+  const read = (script: Step[], extra: string[] = [], preview: boolean | "ordered" = "ordered") =>
+    run([...args, ...extra], script, true, undefined, undefined, undefined, preview);
+
+  it("needs its own preview switch and refuses a pin without --ordered before HTTP", () => {
+    for (const result of [read(order, [], true), read(order, [], false)]) {
+      expect(result.status).not.toBe(0);
+      expect(result.calls).toEqual([]);
+    }
+    const unpinned = run([...args.slice(0, -1), "--policy", "7"], order, true, undefined, undefined, undefined, "ordered");
+    expect(unpinned.status).toBe(EXIT.USAGE);
+    expect(unpinned.calls).toEqual([]);
+    for (const bad of [["--policy", "0"], ["--policy", "abc"], ["--policy"]]) {
+      const result = read(order, bad);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    }
+  }, 20000);
+
+  it("shows the server verdict with both pinned revisions and grants nothing", () => {
+    const result = read(order, ["--json", "--policy", "7", "--revision", scope.authorizationRevision]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ version: "ordered-verdict.v1", toolName: scope.toolName,
+      baseline: "require-approval", effective: "require-approval", authorizationRevision: scope.authorizationRevision,
+      policyRevision: "7", authorized: false });
+    expect(result.calls.map(c => c.path)).toEqual([
+      "/api/v1/marketplace/tool-authority/ordered", "/api/v1/marketplace/tool-authority",
+      "/api/v1/marketplace/tool-authority", "/api/v1/marketplace/tool-authority/ordered"]);
+    const deny = { ...verdict, body: { ...verdict.body, effect: "deny" } };
+    const human = read([deny, restriction, restriction, deny]);
+    expect(human.status, human.stderr).toBe(0);
+    expect(human.stdout).toContain("Blocked");
+    expect(human.stdout).toContain(scope.authorizationRevision + "/7");
+    expect(human.stdout).toContain("No tool was run");
+  }, 20000);
+
+  it.each([
+    [["--policy", "6"], order],
+    [[], [verdict, restriction, restriction, { ...verdict, body: { ...verdict.body, policyRevision: "8" } }]],
+    [[], [verdict, restriction, restriction, { ...verdict, body: { ...verdict.body, effect: "deny" } }]],
+    [[], [{ ...verdict, body: { ...verdict.body, effect: "inherit" } }]],
+    [[], [verdict, { ...restriction, body: { ...restriction.body, baseline: "deny", effective: "deny" } }, { ...restriction, body: { ...restriction.body, baseline: "deny", effective: "deny" } }, verdict]],
+  ] as Array<[string[], Step[]]>)("refuses a stale, moved, relaxing or weaker verdict %#", (extra, script) => {
+    const result = read(script, extra);
+    expect(result.status).toBe(EXIT.VERIFICATION_FAILED);
+    expect(result.stdout).toBe("");
   });
 });
 
