@@ -36,7 +36,7 @@ import { SpawnOutput } from "./spawn-output";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "./locale";
 import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
-import { controlAddress, serveRunControl, RunTurns, defaultRunsDir } from "./spawn-turns";
+import { controlAddress, serveRunControl, RunTurns } from "./spawn-turns";
 
 export const SPAWN_VENDORS = ["claude", "codex"] as const;
 export type SpawnVendor = (typeof SPAWN_VENDORS)[number];
@@ -392,8 +392,13 @@ export function makeSpawnBridgeHandlers(
   turns?.bind({ deliver, stop: stopChild });
   return {
     onSteer(message: string) {
-      if (turns) void turns.steer(message);
-      else void deliver(message);
+      if (!turns) { void deliver(message); return; }
+      void turns.steer(message).then((r) => {
+        // A line the record refuses (run stopping or ended, queue busy, stale) is told to the phone like an unconfirmed write.
+        if (r.outcome === "refused_not_running" || r.outcome === "refused_busy" || r.outcome === "refused_stale_turn") {
+          try { tellPhone?.(t("Steer delivery could not be confirmed. Check the session.")); } catch { /* best effort */ }
+        }
+      }, () => undefined);
     },
     async onApprove(actionId: string) {
       ignored("approve", actionId);
@@ -425,7 +430,7 @@ export interface SpawnVendorBridgedOptions {
   killImpl?: KillOptions["killImpl"];
   /** MOB-07: the run's identity and operation record (the same one given to `makeSpawnBridgeHandlers`). */
   turns?: RunTurns;
-  /** Where the run's record and control socket live (default ~/.braavo/spawn-runs). */
+  /** Where the control socket lives (default: the run record's own directory; none when the record is memory only). */
   runsDir?: string;
 }
 
@@ -462,16 +467,16 @@ export function spawnVendorBridged(
     // can then never hit braavo itself). It left braavo's terminal group, so Ctrl-C / hangup are forwarded below.
     // Windows has no process groups (and `detached` there means a separate console), so the child stays attached and is signalled alone.
     const turns = o.turns;
-    const runsDir = o.runsDir ?? defaultRunsDir();
+    const runsDir = o.runsDir ?? turns?.stateDir ?? null;
     // The child learns its run id and control address, so an official hook (or the program itself) can report its own ids.
-    const env = turns ? { ...process.env, BRAAVO_RUN_ID: turns.runId, BRAAVO_RUN_CONTROL: controlAddress(runsDir, turns.runId) } : undefined;
+    const env = turns && runsDir ? { ...process.env, BRAAVO_RUN_ID: turns.runId, BRAAVO_RUN_CONTROL: controlAddress(runsDir, turns.runId) } : undefined;
     const child = spawnImpl(binPath, args, { stdio: "pipe", cwd, detached: hasProcessGroups(), ...(env ? { env } : {}) });
     let control: { close(): void } | undefined;
     if (turns) {
       turns.setPid(child.pid);
       turns.launch();
       // The record and the control channel are best effort: they never block or end the user's session.
-      void serveRunControl(turns, runsDir).then((c) => { if (turns.state === "ended") c.close(); else control = c; }, () => undefined);
+      if (runsDir) void serveRunControl(turns, runsDir).then((c) => { if (turns.state === "ended") c.close(); else control = c; }, () => undefined);
     }
     const input = child.stdin && watchInput(child.stdin);
     childRef.current = child;
@@ -552,8 +557,8 @@ export function spawnVendorBridged(
 
     child.on("error", (err) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
-      turns?.exit(null); control?.close();
       input?.close();
+      turns?.exit(null); control?.close();
       unforward();
       void bridge.stop().catch(() => {});
       reject(err);
@@ -564,8 +569,8 @@ export function spawnVendorBridged(
     // call is needed here.
     child.on("exit", (code) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
-      turns?.exit(code); control?.close();
       input?.close();
+      turns?.exit(code); control?.close();
       // The leader is gone, but something it started may not be (it ignored SIGTERM): sweep the group NOW. braavo exits as soon as
       // the promise resolves, so a timer would never fire. A group with no members left answers ESRCH, which is swallowed.
       if (hasProcessGroups()) signalChild(child, "SIGKILL", killImpl);

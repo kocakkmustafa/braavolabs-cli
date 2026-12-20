@@ -23,6 +23,11 @@
  * current run and turn at the moment of receipt and are recorded as `implicit-current`.
  *
  * Message text is never stored: only its length.
+ *
+ * Trust model: the control channel is a same-user, owner-only socket (0600 in a 0700 directory) and the child program
+ * receives its address, so the program and anything it starts can talk to its own run. That lets it report ids and stop
+ * or steer ITS OWN run, never another run. A reported provider id is therefore the program's own claim, recorded with the
+ * source it names; it is not cryptographic proof. (A named pipe on Windows relies on the default pipe ACL.)
  */
 import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -104,7 +109,8 @@ export type Outcome =
   | "refused_stale_turn"
   | "refused_not_running"
   | "refused_conflict"
-  | "refused_source";
+  | "refused_source"
+  | "refused_busy";
 
 export interface OperationRecord {
   v: 1;
@@ -146,7 +152,12 @@ export interface RunTurnsOptions {
   now?: () => Date;
   mint?: (prefix: string) => string;
   onOperation?: (op: OperationRecord) => void;
+  /** How long one stdin write may stay unconfirmed before the steer is recorded as unconfirmed (default 3000 ms). */
+  writeTimeoutMs?: number;
 }
+
+/** Steers waiting behind an unconfirmed write; more are refused as busy. */
+const MAX_QUEUED_STEERS = 8;
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const RUN_ID_RE = /^run_[0-9a-f]{16}$/;
@@ -161,6 +172,8 @@ export class RunTurns {
   private readonly now: () => Date;
   private readonly mint: (prefix: string) => string;
   private readonly onOperation?: (op: OperationRecord) => void;
+  private readonly writeTimeoutMs: number;
+  private queued = 0;
   private driver: RunDriver | null = null;
   private tail: Promise<unknown> = Promise.resolve();
   private snap: RunSnapshot;
@@ -171,6 +184,8 @@ export class RunTurns {
     this.policy = policyFor(o.program);
     this.now = o.now ?? (() => new Date());
     this.mint = o.mint ?? defaultMint;
+    if (o.runId !== undefined && !RUN_ID_RE.test(o.runId)) throw new Error("invalid run id");
+    this.writeTimeoutMs = o.writeTimeoutMs ?? 3_000;
     this.runId = o.runId ?? this.mint("run");
     this.dir = o.dir === undefined ? defaultRunsDir() : o.dir;
     this.onOperation = o.onOperation;
@@ -181,9 +196,11 @@ export class RunTurns {
     if (this.dir) { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); try { chmodSync(this.dir, 0o700); } catch { /* best effort */ } }
   }
 
+  /** The state directory (null: memory only). */
+  get stateDir() { return this.dir; }
   bind(driver: RunDriver) { this.driver = driver; }
   setPid(pid: number | undefined) { this.snap.pid = pid; this.save(); }
-  setControl(address: string | undefined) { this.snap.control = address; this.save(); }
+  setControl(address: string | undefined) { if (this.snap.state === "ended") return; this.snap.control = address; this.save(); }
   snapshot(): RunSnapshot { return JSON.parse(JSON.stringify(this.snap)) as RunSnapshot; }
   get currentTurnId() { return this.snap.currentTurnId; }
   get state() { return this.snap.state; }
@@ -194,15 +211,34 @@ export class RunTurns {
     return this.record("launch", "accepted", "implicit-current", turn.turnId, { idSource: "braavo-wrapper" });
   }
 
-  /** Redirect: write one line to the program and open a new wrapper turn for it. Serialised per run. */
+  /**
+   * Redirect: write one line to the program and open a new wrapper turn for it. Serialised per run. A command that
+   * carries no turn is checked when its place in the queue comes, so it binds to the turn that is current THEN.
+   */
   steer(message: string, t: { runId?: string; expectedTurnId?: string } = {}): Promise<OpResult> {
+    if (this.queued >= MAX_QUEUED_STEERS) {
+      return Promise.resolve(this.record("steer", "refused_busy", t.runId ? "explicit" : "implicit-current", this.snap.currentTurnId, { messageLength: message.length, detail: "earlier steers are still unconfirmed" }));
+    }
+    this.queued++;
     return this.chain(async () => {
+      try { return await this.steerNow(message, t); } finally { this.queued--; }
+    });
+  }
+
+  private async steerNow(message: string, t: { runId?: string; expectedTurnId?: string }): Promise<OpResult> {
+    {
       const target = t.runId ? "explicit" : "implicit-current";
       const refusal = this.guard(t.runId, t.expectedTurnId);
       if (refusal) return this.record("steer", refusal, target, this.snap.currentTurnId, { messageLength: message.length });
       if (!this.driver) return this.record("steer", "refused_not_running", target, this.snap.currentTurnId, { messageLength: message.length });
-      const result = await this.driver.deliver(message);
-      // The run may have ended or been stopped while the write was pending: the line is then not acted on.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), this.writeTimeoutMs); timer.unref?.(); });
+      const result = await Promise.race([this.driver.deliver(message), timedOut]);
+      clearTimeout(timer);
+      if (result === "timeout") {
+        // The pipe did not confirm in time. The line may still be written later and is not retried; no turn is opened.
+        return this.record("steer", "write_failed", target, this.snap.currentTurnId, { messageLength: message.length, detail: "write unconfirmed in time; it may still be written later, not retried" });
+      }
       if (result === "refused") return this.record("steer", "refused_invalid", target, this.snap.currentTurnId, { messageLength: message.length });
       if (result === "failed") return this.record("steer", "write_failed", target, this.snap.currentTurnId, { messageLength: message.length, detail: "stdin write failed or backpressure; not retried" });
       const previous = this.snap.currentTurnId;
@@ -211,7 +247,7 @@ export class RunTurns {
         messageLength: message.length, supersedes: previous ?? undefined, idSource: "braavo-wrapper",
         detail: "written to program stdin; execution is not confirmed",
       });
-    });
+    }
   }
 
   /** Stop the run (whole process group). `turnId` optional: if given and no longer current, the stop is refused. */
@@ -328,17 +364,21 @@ export function serveRunControl(turns: RunTurns, dir: string): Promise<{ address
       let buf = "";
       sock.setEncoding("utf8");
       sock.on("error", () => undefined);
+      sock.setTimeout(5_000, () => sock.destroy()); // an idle or half-open client never holds the channel
+      let served = false;
       sock.on("data", (chunk: string) => {
+        if (served) return; // one request per connection
         buf += chunk;
         if (buf.length > MAX_LINE) { sock.destroy(); return; }
         const nl = buf.indexOf("\n");
         if (nl < 0) return;
         const line = buf.slice(0, nl);
-        buf = "";
+        served = true;
         void respond(turns, line).then((res) => sock.end(JSON.stringify(res) + "\n"), () => sock.destroy());
       });
     });
     server.once("error", reject);
+    server.maxConnections = 8;
     server.listen(address, () => {
       try { if (process.platform !== "win32") chmodSync(address, 0o600); } catch { /* best effort */ }
       turns.setControl(address);
@@ -384,7 +424,7 @@ export function controlRequest(address: string, req: ControlRequest, timeoutMs =
   });
 }
 
-// ── `braavo spawn runs | stop | steer` (dispatch is wired in braavo.ts) ────
+// ── `braavo spawn runs | stop | steer` (not yet dispatched from braavo.ts: see docs/spawn-turns.md) ────
 
 export interface RunsCommandIo { dir?: string; out: (line: string) => void; err: (line: string) => void }
 
@@ -393,9 +433,14 @@ export function listRuns(dir: string): RunSnapshot[] {
   const runs: RunSnapshot[] = [];
   for (const f of readdirSync(dir)) {
     if (!/^run_[0-9a-f]{16}\.json$/.test(f)) continue;
-    try { runs.push(JSON.parse(readFileSync(join(dir, f), "utf8")) as RunSnapshot); } catch { /* half-written */ }
+    try { const r: unknown = JSON.parse(readFileSync(join(dir, f), "utf8")); if (validRun(r)) runs.push(r); } catch { /* half-written */ }
   }
   return runs.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+}
+
+function validRun(r: unknown): r is RunSnapshot {
+  const x = r as Partial<RunSnapshot> | null;
+  return !!x && typeof x === "object" && typeof x.runId === "string" && RUN_ID_RE.test(x.runId) && typeof x.startedAt === "string" && Array.isArray(x.turns) && typeof x.state === "string";
 }
 
 /** Returns the process exit code. `args` start after `spawn` (`runs`, `stop <runId> [--turn id]`, `steer <runId> [--turn id] <text...>`). */
@@ -417,7 +462,7 @@ export async function runSpawnRunsCommand(args: string[], io: RunsCommandIo): Pr
   let turnId: string | undefined;
   if (rest[0] === "--turn") { rest.shift(); turnId = rest.shift(); if (!turnId) { io.err("--turn needs a turn id"); return 2; } }
   let run: RunSnapshot;
-  try { run = JSON.parse(readFileSync(join(dir, `${runId}.json`), "utf8")) as RunSnapshot; } catch { io.err(`unknown run ${runId}`); return 1; }
+  try { const r: unknown = JSON.parse(readFileSync(join(dir, `${runId}.json`), "utf8")); if (!validRun(r)) throw new Error("shape"); run = r; } catch { io.err(`unknown run ${runId}`); return 1; }
   if (run.state === "ended" || !run.control) { io.err(`run ${runId} has ended`); return 1; }
   const req: ControlRequest = sub === "stop"
     ? { op: "stop", runId, ...(turnId ? { turnId } : {}) }

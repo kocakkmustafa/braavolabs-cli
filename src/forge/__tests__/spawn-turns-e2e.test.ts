@@ -22,10 +22,15 @@ const net = require("node:net");
 const fs = require("node:fs");
 const [pidFile, sessionId] = process.argv.slice(2);
 fs.writeFileSync(pidFile, String(process.pid));
-const s = net.createConnection(process.env.BRAAVO_RUN_CONTROL);
-s.on("connect", () => s.write(JSON.stringify({ op: "report", runId: process.env.BRAAVO_RUN_ID, kind: "session", id: sessionId, source: "claude-hook-session_id" }) + "\\n"));
-s.on("data", () => {}); s.on("error", () => {});
-require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => console.log("got:" + l));
+let tries = 0;
+(function report() {
+  const s = net.createConnection(process.env.BRAAVO_RUN_CONTROL);
+  s.on("connect", () => s.write(JSON.stringify({ op: "report", runId: process.env.BRAAVO_RUN_ID, kind: "session", id: sessionId, source: "claude-hook-session_id" }) + "\\n"));
+  s.on("data", () => {});
+  // braavo starts the control socket a moment after the child; a hook retries the same way
+  s.on("error", () => { if (++tries < 40) setTimeout(report, 50); });
+})();
+require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => { fs.appendFileSync(pidFile + ".in", l + "\\n"); console.log("got:" + l); });
 setInterval(() => {}, 1000);
 `;
 
@@ -64,6 +69,7 @@ describe("MOB-07 end to end with a fake external program", () => {
     const steer = await controlRequest(addrA, { op: "steer", runId: A.turns.runId, expectedTurnId: turn1, message: "go left" });
     expect(steer).toMatchObject({ ok: true, outcome: "written", runId: A.turns.runId });
     const turn2 = A.turns.currentTurnId!;
+    expect(await until(() => existsSync(A.pidFile + ".in") && readFileSync(A.pidFile + ".in", "utf8") === "go left\n")).toBe(true); // the line really reached the program, once
     expect(turn2).not.toBe(turn1);
 
     // the same steer with the old turn is stale; a request carrying B's run id sent to A's socket is refused, A untouched

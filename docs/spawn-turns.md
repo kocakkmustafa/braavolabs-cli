@@ -32,6 +32,14 @@ Private (0600, directory 0700) under `~/.braavo/spawn-runs/`: `<runId>.jsonl` (o
 
 Each run serves a same-user unix socket (`<runId>.sock`, named pipe on Windows). The child gets `BRAAVO_RUN_ID` and `BRAAVO_RUN_CONTROL`, so a hook can send `{"op":"report","runId":...,"kind":"session","id":...,"source":"claude-hook-session_id"}`. `runSpawnRunsCommand` implements `runs`, `stop <runId> [--turn <id>]`, `steer <runId> [--turn <id>] <text>`.
 
+## Trust and limits
+
+- The control socket is owner-only (0600 in a 0700 directory); the child receives its address, so the program and anything it starts can report ids for, stop or steer its OWN run, never another run. A reported provider id is the program's own claim with the source it names, not cryptographic proof. On Windows the named pipe relies on the default pipe ACL (not verified).
+- One request per connection, 16 KiB line cap, 5 s idle timeout, 8 connections.
+- A stdin write not confirmed within 3 s is recorded `write_failed` ("may still be written later, not retried") and opens no turn; more than 8 steers waiting behind it are refused `refused_busy`. A late write cannot be cancelled: pass `--turn` so a late line is not meant for newer work.
+- A targetless command is checked when its place in the per-run queue comes and binds to the turn current then.
+- Records are not pruned and a braavo killed by SIGKILL leaves its run shown as `running` (no liveness check yet).
+
 ## Not done here
 
 - `braavo spawn runs|stop|steer` dispatch in `src/braavo.ts` (KOD-10 held the file): three lines calling `runSpawnRunsCommand`, and `makeSpawnBridgeHandlers(..., turns)` plus `turns`/`runsDir` options in the `--bridge` branch.
