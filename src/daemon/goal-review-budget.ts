@@ -20,13 +20,27 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
     const run = store.getConversation(task.conversation_id);
     if (!run || run.company_id !== company || run.agent_id !== task.assignee_agent_id) return null;
     participants.add(task.assignee_agent_id);
-    ran.set(task.assignee_agent_id, [...(ran.get(task.assignee_agent_id) ?? []), [run.provider, run.model]]);
+    // The conversation row is only a link: a chat can re-stamp its provider and model.
+    // The immutable source is the cost_event written under the task's completed dispatch run.
+    const costs = store.completedRunCosts(task.id);
+    if (!costs?.length) return null;
+    const seen: [string | null, string | null][] = [];
+    for (const c of costs) {
+      if (c.company_id !== company || c.agent_id !== task.assignee_agent_id) return null;
+      seen.push([c.provider, c.model]);
+    }
+    ran.set(task.assignee_agent_id, [...(ran.get(task.assignee_agent_id) ?? []), ...seen]);
   }
 
   // Posture per target: local models are unlimited and need no budget; a
   // customer-keyed cloud model may carry one (optional). Any budget that is set,
   // local or not, must hold, and the company line is always read. Our (platform)
   // keys are never a daemon route; unknown providers and CUSTOM are refused.
+  // The manager's own planning and check calls are metered under the goal id.
+  for (const c of store.runCosts(goal.id)) {
+    if (c.company_id !== company || c.agent_id !== goal.manager_agent_id) return null;
+    ran.set(goal.manager_agent_id, [...(ran.get(goal.manager_agent_id) ?? []), [c.provider, c.model]]);
+  }
   const lines: unknown[] = [];
   const line = (id: string | undefined, head: unknown[]) => {
     const { budgetUsd, spentUsd, unpricedCalls } = budgetLine(store, company, now, id);
@@ -40,9 +54,8 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
     if (!agent || agent.company_id !== company || !["idle", "running"].includes(agent.status) ||
         agent.engine !== "native" || !isAIProvider(agent.provider) || agent.provider === "CUSTOM" ||
         !agent.model.trim()) return null;
-    // The run record must match the agent's current target: switching an agent
-    // to a local model after metered work must not drop that work's spend line.
-    // Every run record must be stamped and match; an unstamped record is refused.
+    // Every metered run event (cost_event, immutable) must match the agent's current target:
+    // switching an agent to a local model after metered work must not drop that work's spend line.
     for (const [provider, model] of ran.get(id) ?? []) {
       if (provider !== agent.provider || model !== agent.model) return null;
     }
