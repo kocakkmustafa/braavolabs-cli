@@ -719,19 +719,31 @@ async function main(): Promise<void> {
       agentId: flags.agent, installationId: flags.installation, expectedRevision: flags.revision,
     });
     const options = language.argv.filter(a => a.startsWith("--"));
+    // EK2-03: --ordered reads the server's ordered-rules verdict on its current
+    // policy version (separate preview switch); --policy pins that version.
+    const ordered = flags.ordered !== undefined;
     if (!target.success || language.argv[1] !== "restrictions" || positionals.length !== 2 ||
         (flags.json !== undefined && flags.json !== true) || new Set(options).size !== options.length ||
-        options.some(k => !["--tenant", "--account", "--company", "--agent", "--installation", "--revision", "--json"].includes(k))) {
-      usage("usage: braavo mcp restrictions <tool> --tenant <id> --account <id> --company <id> --agent <id> --installation <id> [--revision <sha256>] [--json]");
+        (ordered && flags.ordered !== true) || (!ordered && flags.policy !== undefined) ||
+        options.some(k => !["--tenant", "--account", "--company", "--agent", "--installation", "--revision", "--json", "--ordered", "--policy"].includes(k))) {
+      usage("usage: braavo mcp restrictions <tool> --tenant <id> --account <id> --company <id> --agent <id> --installation <id> [--revision <sha256>] [--ordered [--policy <n>]] [--json]");
     }
+    if (ordered && process.env.BRAAVO_ORDERED_RULES_PREVIEW !== "1") die(t("Platform MCP restriction preview is disabled."));
     const cfg = loadConfig();
     requireAuth(cfg);
-    const report = await readRestrictions(cfg, target.data).catch(() =>
+    const read = async () => {
+      if (!ordered) return readRestrictions(cfg, target.data);
+      const { orderedTarget, readOrderedVerdict } = await import("./forge/ordered-verdict");
+      return readOrderedVerdict(cfg, orderedTarget.parse({ ...target.data, expectedPolicy: flags.policy }));
+    };
+    const report = await read().catch(() =>
       die(t("Current MCP restrictions could not be verified. No tool was run."), EXIT.VERIFICATION_FAILED));
     const label = (value: typeof report.effective) => value === "deny" ? t("Blocked") : t("Approval required");
     emit(flags, report, () => [
       t("Platform tool {0} · Baseline {1} · Effective {2}", report.toolName, label(report.baseline), label(report.effective)),
-      t("Revision {0} · No access granted. No tool was run.", report.authorizationRevision),
+      // The ordered verdict's line names both pinned values: authorization/policy.
+      t("Revision {0} · No access granted. No tool was run.",
+        report.authorizationRevision + ("policyRevision" in report ? "/" + report.policyRevision : "")),
     ].join("\n"));
     return;
   }
