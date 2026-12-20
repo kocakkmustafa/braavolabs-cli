@@ -2011,7 +2011,7 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC [--track-draft <name>]]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id> [--dir <path>]]";
+      const codeUsage = "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC [--track-draft <name>]]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--budget <usd>] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id> [--dir <path>]]";
       const resume = flags["resume-code"] !== undefined;
       const localId = flag(flags, resume ? "resume-code" : "start-code");
       if (Object.keys(flags).some(k => /^(start|resume)-code=/.test(k)) ||
@@ -2086,16 +2086,27 @@ async function main(): Promise<void> {
         target = { provider: s.provider, model: s.model };
       }
       const credentials = (await import("./daemon/credential-scope")).credentialScope();
-      const deps = { keys, credentials, maxTokens: 16_000 };
-      const call = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
+      // KOD-10: the coder and the second-model reviewer share one optional session budget.
+      const budgetFlag = flag(flags, "budget");
+      const budgetUsd = budgetFlag === undefined ? null : Number(budgetFlag);
+      // A bare `--budget`, `--budget=5` or a repeated flag must not read as "no budget".
+      if ((flags.budget !== undefined && budgetFlag === undefined) || Object.keys(flags).some(k => k.startsWith("budget=")) || process.argv.filter(a => a === "--budget").length > 1) usage(codeUsage);
+      if (budgetUsd !== null && (!budgetFlag?.trim() || !Number.isFinite(budgetUsd) || budgetUsd < 0)) usage(codeUsage);
+      const { SessionSpend } = await import("./daemon/review-spend");
+      const spend = new SessionSpend(budgetUsd, (await import("./daemon/pricing")).loadPriceOverrides(join(CONFIG_DIR, "prices.json")));
+      const CODE_MAX_TOKENS = 16_000, REVIEW_MAX_TOKENS = 400;
+      const deps = { keys, credentials, maxTokens: CODE_MAX_TOKENS };
+      const rawCall = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
         localId || track || reviewId ? { ...goalProvider(deps), requireFinish: true } : deps);
-      if (!call.ok) die(call.message);
+      if (!rawCall.ok) die(rawCall.message);
+      const call = spend.meter(rawCall, "coder", target!, CODE_MAX_TOKENS);
       // FK-9: optional second model that reviews every diff before it is applied.
       const reviewFlag = flag(flags, "review-model");
       const reviewTarget = reviewFlag ? parseModelFlag(reviewFlag) : undefined;
       if (reviewFlag && !reviewTarget) usage(codeUsage);
-      const reviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: 400 }) : undefined;
-      if (reviewer && !reviewer.ok) die(reviewer.message);
+      const rawReviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS }) : undefined;
+      if (rawReviewer && !rawReviewer.ok) die(rawReviewer.message);
+      const reviewer = rawReviewer?.ok ? spend.meter(rawReviewer, "reviewer", reviewTarget!, REVIEW_MAX_TOKENS) : undefined;
       const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY));
       const promptOutput = evidence ? process.stderr : process.stdout;
       const controller = new AbortController();
@@ -2198,7 +2209,8 @@ async function main(): Promise<void> {
           return decision;
         } : undefined,
         web: { allow: (flag(flags, "allow-web") ?? "").split(",").map(d => d.trim().toLowerCase().replace(/^\*\./, "")).filter(d => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) },
-        reviewer: reviewer?.ok ? reviewer : undefined,
+        reviewer,
+        onReview: review => spend.record(review),
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
         hooks: saved || session || store ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
         root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task : task,
@@ -2213,7 +2225,11 @@ async function main(): Promise<void> {
         if (!evidence && !session && !store) throw error;
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
-      }).finally(() => saved?.close());
+      }).finally(() => {
+        saved?.close();
+        // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
+        if (reviewer || spend.budgetUsd !== null) { try { spend.write(checkpointDir, sessionId); } catch { /* best effort */ } }
+      });
       if (store && draft) {
         let published = false;
         try {
