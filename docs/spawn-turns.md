@@ -26,11 +26,11 @@ Checked locally on 2026-12-20: Codex app-server JSON schema (codex-cli 0.169.0: 
 
 ## Operation record
 
-Private (0600, directory 0700) under `~/.braavo/spawn-runs/`: `<runId>.jsonl` (one operation per line: launch, steer, stop, report, exit; outcome, target, turn, source) and `<runId>.json` (current snapshot). Best effort: a full disk never ends the session.
+Private (0600, directory 0700) under `~/.braavo/spawn-runs/`: `<runId>.jsonl` (one operation per line: launch, queue, steer, stop, report, exit; outcome, target, turn, source) and `<runId>.json` (current snapshot). Best effort: a full disk never ends the session.
 
 ## Control channel
 
-Each run serves a same-user unix socket (`<runId>.sock`, named pipe on Windows). The child gets `BRAAVO_RUN_ID` and `BRAAVO_RUN_CONTROL`, so a hook can send `{"op":"report","runId":...,"kind":"session","id":...,"source":"claude-hook-session_id"}`. `runSpawnRunsCommand` implements `runs`, `stop <runId> [--turn <id>]`, `steer <runId> [--turn <id>] <text>`.
+Each run serves a same-user unix socket (`<runId>.sock`, named pipe on Windows). The child gets `BRAAVO_RUN_ID` and `BRAAVO_RUN_CONTROL`, so a hook can send `{"op":"report","runId":...,"kind":"session","id":...,"source":"claude-hook-session_id"}`. `runSpawnRunsCommand` implements `runs`, `stop <runId> [--turn <id>]`, `steer <runId> [--turn <id>] [--queue] <text>`, `queue <runId>`.
 
 ## Trust and limits
 
@@ -40,9 +40,23 @@ Each run serves a same-user unix socket (`<runId>.sock`, named pipe on Windows).
 - A targetless command is checked when its place in the per-run queue comes and binds to the turn current then.
 - Records are not pruned and a braavo killed by SIGKILL leaves its run shown as `running` (no liveness check yet).
 
+## Instruction queue bound to a turn (SOH-04, BRA-525)
+
+`braavo spawn steer <runId> --queue [--turn <turnId>] <message>` (control request `bindAtReceipt: true`) binds the instruction to the turn that is current when it is **received**. Records, all in the same private operation record and none holding message text:
+
+1. `queue` / `queued` (the durable receipt; its `opId` is the `instructionId`): accepted and bound to turn T, not yet written.
+2. later `steer` with the same `instructionId`: `written` (opens a new wrapper turn; still not "applied"), `refused_expired` (T was no longer current when the instruction reached the head of the queue; nothing is written and it is never retargeted to newer work), `refused_not_running` (run ended; written at once by `exit`, so a process that ends before the queue drains still leaves a final record), `refused_invalid` (the driver rejected the text) or `write_failed`.
+
+The control answer to `steer --queue` is the `queued` receipt (with its `instructionId`), sent before delivery finishes; read the final state with `braavo spawn queue <runId>`. Because every delivered instruction opens a new turn, only ONE instruction can be written for a given turn: a second one bound to the same turn expires (never retargeted). Options go before the message (`steer <runId> [--turn id] [--queue] <message>`).
+
+An explicit `--turn` that is not current at receipt is refused (`refused_stale_turn`) with no queued receipt. The queue is bounded: 8 including the one being written, then `refused_busy`. `braavo spawn queue <runId>` lists each instruction with its bound turn and state (`pending` means no final record yet, or the braavo process died before writing one). Without `--queue` the old behaviour is unchanged (targetless commands bind at delivery).
+
+`braavo spawn runs|stop|steer|queue` is dispatched from `braavo.ts`, and `spawn --bridge` creates the run record and passes it to the handlers and the spawner.
+
+Not covered: the instruction text is held in memory only (a queue that survives a braavo restart would have to store text; the child process is gone then anyway), and the phone's own commands still carry no turn id (relay v2).
+
 ## Not done here
 
-- `braavo spawn runs|stop|steer` dispatch in `src/braavo.ts` (KOD-10 held the file): three lines calling `runSpawnRunsCommand`, and `makeSpawnBridgeHandlers(..., turns)` plus `turns`/`runsDir` options in the `--bridge` branch.
 - Relay v2 (turn id and command id on phone commands, durable queue, receipts) is a platform contract that is not on main; phone Stop/steer stay implicit-current.
 - Codex app-server adapter (official turn ids) and a shipped Claude hook installer.
 - Device-level H check on a real vendor program (needs the user's own login).

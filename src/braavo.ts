@@ -1350,6 +1350,12 @@ async function main(): Promise<void> {
     }
 
     case "spawn": {
+      // MOB-07 / SOH-04: manage runs started with `spawn --bridge` (local control socket, same user only).
+      if (positionals[0] === "runs" || positionals[0] === "stop" || positionals[0] === "steer" || positionals[0] === "queue") {
+        const { runSpawnRunsCommand } = await import("./forge/spawn-turns");
+        const subArgs = language.argv.slice(language.argv.indexOf("spawn") + 1);
+        process.exit(await runSpawnRunsCommand(subArgs, { out: (l) => console.log(l), err: (l) => console.error(l) }));
+      }
       // --list: report installed-or-not (+ version) for each vendor. No token peeking.
       if (has(flags, "list") || positionals[0] === "list") {
         const statuses = SPAWN_VENDORS.map((v) => probeVendor(v));
@@ -1358,7 +1364,7 @@ async function main(): Promise<void> {
       }
       const vendor = positionals[0];
       if (!vendor || !isSpawnVendor(vendor)) {
-        usage(`usage: braavo spawn <${SPAWN_VENDORS.join("|")}> [...args]  |  braavo spawn --list`);
+        usage(`usage: braavo spawn <${SPAWN_VENDORS.join("|")}> [...args]  |  braavo spawn --list  |  braavo spawn runs|stop|steer|queue`);
       }
       // Everything after the vendor is passed VERBATIM to the child (arg array —
       // no shell, no injection). --dir/--quiet/--bridge carve out their own
@@ -1402,15 +1408,17 @@ async function main(): Promise<void> {
         // auth at all, since it never talks to braavolabs's own API.
         requireAuth(cfg);
         const childRef = makeChildRef();
+        const { RunTurns } = await import("./forge/spawn-turns");
+        const turns = new RunTurns({ program: vendor });
         const handlers = makeSpawnBridgeHandlers(childRef, undefined, text => { void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined); },
-          {}, process.env.BRAAVO_STEER_FEEDBACK === "1" ? () => bridge.getSessionId() : undefined);
+          {}, process.env.BRAAVO_STEER_FEEDBACK === "1" ? () => bridge.getSessionId() : undefined, turns);
         // zod + the relay contract load only on this opt-in path (and `daemon run --relay`).
         const { createRelayTransport } = await import("./forge/relay-transport");
         const { RelayBridge } = await import("./forge/relay-bridge");
         const transport = createRelayTransport({ cfg });
         const bridge = new RelayBridge(transport, handlers, { onOutputDropped: () => ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")) });
         try {
-          const code = await spawnVendorBridged(binPath, passthrough, { cwd, bridge, childRef, label: vendor });
+          const code = await spawnVendorBridged(binPath, passthrough, { cwd, bridge, childRef, label: vendor, turns });
           process.exit(code); // own the child's exit code verbatim
         } catch {
           for (const line of spawnFallbackLines(errorUi, vendor, true)) console.error(line);
