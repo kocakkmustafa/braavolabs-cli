@@ -8,6 +8,7 @@ development history remains grouped by date.
 ## Unreleased
 
 ### Added
+- `spawn --bridge` run and turn identity with an operation record (MOB-07, BRA-231): per-run id, wrapper turn ids, provider ids adopted only when the program reports them (source recorded per program), Stop and steer that name the run and refuse stale targets, local control socket. Not yet wired into the `braavo spawn` command line. See `docs/spawn-turns.md`.
 - Plan/spec review client for the phone-signed artifact review (KOD-07, BRA-434): owner-side outcome readback, publish and abort wiring against platform `artifact-review.v1`, off by default (`BRAAVO_ARTIFACT_REVIEW`) and not mounted in any command. Readback only inside the live 5-minute pairing session; never authorizes execution. See `docs/artifact-review-client.md`.
 - The approval card for a CLI employee now says how big the change is and how the tests stand (BRA-236, phase 1):
   the files and the number of added/removed lines of the request, what the agent has already changed this turn, and the
