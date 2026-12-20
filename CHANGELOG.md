@@ -8,6 +8,7 @@ development history remains grouped by date.
 ## Unreleased
 
 ### Added
+- `braavo code --budget <usd>`: the coding model and the `--review-model` reviewer share one optional session budget (worst-case hold before each call, settled from reported usage, local models unlimited, platform keys and unpriced models under a budget refused), and a review result record is written next to the session checkpoints (KOD-10).
 - Plan/spec review client for the phone-signed artifact review (KOD-07, BRA-434): owner-side outcome readback, publish and abort wiring against platform `artifact-review.v1`, off by default (`BRAAVO_ARTIFACT_REVIEW`) and not mounted in any command. Readback only inside the live 5-minute pairing session; never authorizes execution. See `docs/artifact-review-client.md`.
 - The approval card for a CLI employee now says how big the change is and how the tests stand (BRA-236, phase 1):
   the files and the number of added/removed lines of the request, what the agent has already changed this turn, and the
