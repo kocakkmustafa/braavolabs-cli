@@ -616,6 +616,10 @@ export class DaemonStore {
     if (!d) return null;
     return this.db.prepare("SELECT company_id, agent_id, provider, model FROM cost_event WHERE run_id = ?").all(d.run_id) as unknown as Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }>;
   }
+  /** Metered cost_event rows written under one run id (the manager's goal calls use the goal id). */
+  runCosts(runId: string): Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }> {
+    return this.db.prepare("SELECT company_id, agent_id, provider, model FROM cost_event WHERE run_id = ?").all(runId) as unknown as Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }>;
+  }
   /** Atomically claims an OPEN task for a run; false when another run got it first. */
   claimTask(id: string, runId: string): boolean {
     const r = this.db.prepare("UPDATE task SET status = 'RUNNING', locked_by_run_id = ?, started_at = ?, updated_at = ? WHERE id = ? AND status = 'OPEN' AND locked_by_run_id IS NULL")

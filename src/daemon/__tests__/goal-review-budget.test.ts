@@ -162,3 +162,14 @@ it("refuses platform-keyed, custom and unknown providers", () => {
     try { expect(t.read()).toBeNull(); } finally { t.store.close(); }
   }
 });
+
+it("compares the manager's own metered goal calls too", () => {
+  const t = setup("ANTHROPIC", "claude-x", null, null);
+  try {
+    const goal = t.store.listGoals(t.companyId)[0];
+    t.store.recordCost({ companyId: t.companyId, agentId: goal.manager_agent_id, runId: goal.id, provider: "ANTHROPIC", model: "claude-x", inputTokens: 1, outputTokens: 1, usd: 0 });
+    expect(t.read()).not.toBeNull();
+    t.store.updateAgent(goal.manager_agent_id, { provider: "OLLAMA", model: "local" });
+    expect(t.read()).toBeNull();
+  } finally { t.store.close(); }
+});

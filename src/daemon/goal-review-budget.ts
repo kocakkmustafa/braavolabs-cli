@@ -36,6 +36,11 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
   // customer-keyed cloud model may carry one (optional). Any budget that is set,
   // local or not, must hold, and the company line is always read. Our (platform)
   // keys are never a daemon route; unknown providers and CUSTOM are refused.
+  // The manager's own planning and check calls are metered under the goal id.
+  for (const c of store.runCosts(goal.id)) {
+    if (c.company_id !== company || c.agent_id !== goal.manager_agent_id) return null;
+    ran.set(goal.manager_agent_id, [...(ran.get(goal.manager_agent_id) ?? []), [c.provider, c.model]]);
+  }
   const lines: unknown[] = [];
   const line = (id: string | undefined, head: unknown[]) => {
     const { budgetUsd, spentUsd, unpricedCalls } = budgetLine(store, company, now, id);
