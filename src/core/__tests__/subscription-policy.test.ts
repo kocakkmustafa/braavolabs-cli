@@ -1,0 +1,119 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  acpLaunchGate,
+  acpSurface,
+  type LaunchSurface,
+  PROVIDER_RULES,
+  refusalMessage,
+  SURFACE_RULES,
+  spawnSurface,
+  subscriptionGate,
+  VERIFIED_ON,
+} from "../subscription-policy";
+
+const SURFACES = Object.keys(SURFACE_RULES) as LaunchSurface[];
+
+describe("subscription policy (MAL-10)", () => {
+  it("permits a subscription only for the unmodified Claude Code binary; every other surface is refused without the customer's own key", () => {
+    expect(SURFACES.filter((s) => SURFACE_RULES[s].subscriptionPermitted)).toEqual(["spawn:claude"]);
+    expect(subscriptionGate("spawn:claude", {})).toEqual({ ok: true, route: "subscription-permitted" });
+    for (const s of SURFACES.filter((x) => x !== "spawn:claude")) {
+      const r = subscriptionGate(s, {});
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.message).toContain("subscription sign-in is not available");
+        expect(r.message).toMatch(/own API key \(set [A-Z_]+/);
+        expect(r.message).toContain("braavo local");
+      }
+    }
+  });
+
+  it("maps CLI vendors and ACP engines to their surfaces", () => {
+    expect(spawnSurface("claude")).toBe("spawn:claude");
+    expect(spawnSurface("codex")).toBe("spawn:codex");
+    expect(acpSurface("claude-code")).toBe("acp:claude-code");
+    expect(acpSurface("codex")).toBe("acp:codex");
+    expect(acpSurface("gemini")).toBe("acp:gemini");
+  });
+
+  it("accepts the customer's own key only for the matching provider, and ignores empty values", () => {
+    expect(subscriptionGate("acp:codex", { OPENAI_API_KEY: "x" })).toEqual({ ok: true, route: "own-key" });
+    expect(subscriptionGate("spawn:codex", { CODEX_API_KEY: "x" })).toEqual({ ok: true, route: "own-key" });
+    expect(subscriptionGate("acp:gemini", { GEMINI_API_KEY: "x" })).toEqual({ ok: true, route: "own-key" });
+    expect(subscriptionGate("acp:gemini", { GOOGLE_API_KEY: "x" })).toEqual({ ok: true, route: "own-key" });
+    expect(subscriptionGate("acp:claude-code", { ANTHROPIC_API_KEY: "x" })).toEqual({ ok: true, route: "own-key" });
+    // A key for another provider proves nothing (Groq BYOK proves nothing for a subscription either).
+    expect(subscriptionGate("acp:codex", { ANTHROPIC_API_KEY: "x", GROQ_API_KEY: "x" }).ok).toBe(false);
+    expect(subscriptionGate("acp:gemini", { OPENAI_API_KEY: "x" }).ok).toBe(false);
+    expect(subscriptionGate("acp:codex", { OPENAI_API_KEY: "   ", CODEX_API_KEY: "" }).ok).toBe(false);
+  });
+
+  it("accepts the customer's own cloud provider only when its flag is switched on", () => {
+    expect(subscriptionGate("acp:claude-code", { CLAUDE_CODE_USE_BEDROCK: "1" })).toEqual({
+      ok: true,
+      route: "own-cloud-provider",
+    });
+    expect(subscriptionGate("acp:gemini", { GOOGLE_GENAI_USE_VERTEXAI: "true" })).toEqual({
+      ok: true,
+      route: "own-cloud-provider",
+    });
+    expect(subscriptionGate("acp:claude-code", { CLAUDE_CODE_USE_VERTEX: "0" }).ok).toBe(false);
+    expect(subscriptionGate("acp:gemini", { GOOGLE_GENAI_USE_VERTEXAI: "false" }).ok).toBe(false);
+  });
+
+  it("fails closed on an unknown surface", () => {
+    expect(
+      subscriptionGate("acp:other" as LaunchSurface, {
+        OPENAI_API_KEY: "x",
+        ANTHROPIC_API_KEY: "x",
+        GEMINI_API_KEY: "x",
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("never echoes a credential value in a refusal", () => {
+    const secret = "sk-should-never-appear";
+    const r = subscriptionGate("acp:codex", { ANTHROPIC_API_KEY: secret });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.message).not.toContain(secret);
+    for (const s of SURFACES) expect(refusalMessage(s)).not.toMatch(/sk-|AIza/);
+  });
+
+  it("keeps the dated provider table in docs in step with the code", () => {
+    const doc = readFileSync(join(__dirname, "..", "..", "..", "docs", "subscription-policy.md"), "utf8");
+    expect(doc).toContain(`Verified ${VERIFIED_ON}`);
+    for (const s of SURFACES) {
+      const row = doc.split("\n").find((l) => l.includes(`\`${s}\``));
+      expect(row, s).toBeTruthy();
+      expect(row).toContain(SURFACE_RULES[s].subscriptionPermitted ? "PERMITTED" : "REFUSED");
+    }
+    for (const p of Object.values(PROVIDER_RULES)) for (const k of p.keyEnv) expect(doc).toContain(k);
+  });
+
+  it("refuses bridged spawn claude without the customer's own key", () => {
+    expect(spawnSurface("claude", true)).toBe("spawn:claude-bridged");
+    expect(spawnSurface("codex", true)).toBe("spawn:codex");
+    expect(subscriptionGate("spawn:claude-bridged", {}).ok).toBe(false);
+    expect(subscriptionGate("spawn:claude-bridged", { ANTHROPIC_API_KEY: "x" })).toEqual({
+      ok: true,
+      route: "own-key",
+    });
+  });
+
+  it("allows only the verified default launchers for CLI employees", () => {
+    const defaults = {
+      "claude-code": { command: "claude-code-acp", args: [] },
+      codex: { command: "codex-acp", args: [] },
+      gemini: { command: "gemini", args: ["--acp"] },
+    };
+    const env = { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x" };
+    expect(acpLaunchGate("gemini", defaults.gemini, defaults, env).ok).toBe(true);
+    expect(acpLaunchGate("codex", { command: "/opt/bin/codex-acp", args: [] }, defaults, env).ok).toBe(true);
+    expect(acpLaunchGate("gemini", { command: "agy", args: ["acp"] }, defaults, env).ok).toBe(false);
+    expect(acpLaunchGate("gemini", { command: "claude-code-acp", args: [] }, defaults, env).ok).toBe(false);
+    expect(acpLaunchGate("gemini", { command: "gemini", args: [] }, defaults, env).ok).toBe(false);
+    expect(acpLaunchGate("gemini", defaults.gemini, defaults, {}).ok).toBe(false);
+  });
+});

@@ -11,8 +11,20 @@
  */
 
 export const AI_PROVIDERS = [
-  "ANTHROPIC", "OPENAI", "GOOGLE", "MISTRAL", "GROQ", "OPENROUTER", "DEEPSEEK",
-  "KIMI", "QWEN", "CEREBRAS", "ZHIPU", "OLLAMA", "LMSTUDIO", "CUSTOM",
+  "ANTHROPIC",
+  "OPENAI",
+  "GOOGLE",
+  "MISTRAL",
+  "GROQ",
+  "OPENROUTER",
+  "DEEPSEEK",
+  "KIMI",
+  "QWEN",
+  "CEREBRAS",
+  "ZHIPU",
+  "OLLAMA",
+  "LMSTUDIO",
+  "CUSTOM",
 ] as const;
 export type AIProviderType = (typeof AI_PROVIDERS)[number];
 
@@ -20,20 +32,21 @@ export type AIProviderType = (typeof AI_PROVIDERS)[number];
 export const LOCAL_PROVIDERS: ReadonlySet<AIProviderType> = new Set(["OLLAMA", "LMSTUDIO", "CUSTOM"]);
 
 /** Chat-completions base URLs. ANTHROPIC and GOOGLE use their own SDK/REST surfaces. */
-export const PROVIDER_BASE_URLS: Readonly<Record<Exclude<AIProviderType, "ANTHROPIC" | "GOOGLE">, string>> = Object.freeze({
-  OPENAI: "https://api.openai.com/v1",
-  MISTRAL: "https://api.mistral.ai/v1",
-  GROQ: "https://api.groq.com/openai/v1",
-  OPENROUTER: "https://openrouter.ai/api/v1",
-  DEEPSEEK: "https://api.deepseek.com/v1",
-  KIMI: "https://api.moonshot.ai/v1",
-  QWEN: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-  CEREBRAS: "https://api.cerebras.ai/v1",
-  ZHIPU: "https://api.z.ai/api/paas/v4",
-  OLLAMA: "http://localhost:11434/v1",
-  LMSTUDIO: "http://localhost:1234/v1",
-  CUSTOM: "",
-});
+export const PROVIDER_BASE_URLS: Readonly<Record<Exclude<AIProviderType, "ANTHROPIC" | "GOOGLE">, string>> =
+  Object.freeze({
+    OPENAI: "https://api.openai.com/v1",
+    MISTRAL: "https://api.mistral.ai/v1",
+    GROQ: "https://api.groq.com/openai/v1",
+    OPENROUTER: "https://openrouter.ai/api/v1",
+    DEEPSEEK: "https://api.deepseek.com/v1",
+    KIMI: "https://api.moonshot.ai/v1",
+    QWEN: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    CEREBRAS: "https://api.cerebras.ai/v1",
+    ZHIPU: "https://api.z.ai/api/paas/v4",
+    OLLAMA: "http://localhost:11434/v1",
+    LMSTUDIO: "http://localhost:1234/v1",
+    CUSTOM: "",
+  });
 
 export function isAIProvider(value: unknown): value is AIProviderType {
   return typeof value === "string" && (AI_PROVIDERS as readonly string[]).includes(value);

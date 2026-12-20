@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, TaskRow } from "./store";
 import { budgetBlock } from "./budget";
+import { acpLaunchGate } from "../core/subscription-policy";
+import { DEFAULT_ADAPTERS } from "./acp";
 import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import type { RunnerDeps } from "./runner";
@@ -175,6 +177,10 @@ export interface WorkerDeps extends RunnerDeps {
   /** Escalation timing after a Stop (tests shorten it); see `WorkerTurn.stopGraceMs`. */
   stopGraceMs?: { term: number; kill: number };
   onEvent?: (taskId: string, event: WorkerEvent) => void;
+  /** MAL-10: the environment the agent inherits, read only for the subscription gate (default process.env). */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** MAL-10: the launchers the subscription verdicts were read for (default DEFAULT_ADAPTERS; tests inject a fake). */
+  verifiedAdapters?: Record<WorkerEngine, import("./acp").Adapter>;
 }
 
 const MAX_RESULT = 20_000;
@@ -186,6 +192,10 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   if (!agent.workdir) return wait(`${agent.name} needs a working folder (braavo company set ${agent.name} --workdir <path>)`);
   const blocked = budgetBlock(store, task.company_id, agent.id, now());
   if (blocked) return wait(blocked);
+  // MAL-10: a subscription is used only where the provider's terms permit it; else the customer's own key is required.
+  // The daemon reads its own environment: a key set later in a shell is seen only after a daemon restart from it.
+  const gate = acpLaunchGate(agent.engine, deps.adapters[agent.engine], deps.verifiedAdapters ?? DEFAULT_ADAPTERS, deps.env ?? process.env);
+  if (!gate.ok) return wait(`${gate.message} The daemon must see the variable in its own environment (restart it after setting it).`);
 
   const runId = `tr_${randomUUID()}`;
   if (!store.claimTask(task.id, runId)) return { outcome: "skipped", note: "already claimed" };

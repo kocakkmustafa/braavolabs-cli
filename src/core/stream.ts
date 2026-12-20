@@ -5,13 +5,13 @@
  * Change it in @braavo/core first, then re-copy.
  */
 import {
-  LOCAL_PROVIDERS,
-  PROVIDER_BASE_URLS,
   type AIProviderType,
   type ChatMessage,
   type ChatStopReason,
   type ChatToolCall,
   type ChatToolDef,
+  LOCAL_PROVIDERS,
+  PROVIDER_BASE_URLS,
   type StreamEvent,
 } from "./providers";
 
@@ -27,12 +27,22 @@ import {
  *   passes its SDK client, this module only maps the SDK's stream events.
  */
 
-type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{
-  ok: boolean; status: number; body?: AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array> | null; text(): Promise<string>;
+type FetchLike = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
+) => Promise<{
+  ok: boolean;
+  status: number;
+  body?: AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array> | null;
+  text(): Promise<string>;
 }>;
 
 export class ProviderHttpError extends Error {
-  constructor(readonly status: number, readonly provider: AIProviderType, detail: string) {
+  constructor(
+    readonly status: number,
+    readonly provider: AIProviderType,
+    detail: string,
+  ) {
     super(`${provider} request failed (${status})${detail ? `: ${detail}` : ""}`);
     this.name = "ProviderHttpError";
   }
@@ -40,27 +50,41 @@ export class ProviderHttpError extends Error {
 
 // ─── Server-sent events ─────────────────────────────────────────────────
 
-async function* toTextChunks(body: AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array>): AsyncGenerator<string> {
+async function* toTextChunks(
+  body: AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array>,
+): AsyncGenerator<string> {
   const decoder = new TextDecoder();
-  const iterable: AsyncIterable<Uint8Array | string> = Symbol.asyncIterator in (body as object)
-    ? body as AsyncIterable<Uint8Array | string>
-    : (async function* () {
-        const reader = (body as ReadableStream<Uint8Array>).getReader();
-        try { for (;;) { const { done, value } = await reader.read(); if (done) return; yield value; } } finally { reader.releaseLock(); }
-      })();
+  const iterable: AsyncIterable<Uint8Array | string> =
+    Symbol.asyncIterator in (body as object)
+      ? (body as AsyncIterable<Uint8Array | string>)
+      : (async function* () {
+          const reader = (body as ReadableStream<Uint8Array>).getReader();
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) return;
+              yield value;
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        })();
   for await (const chunk of iterable) yield typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
   const tail = decoder.decode();
   if (tail) yield tail;
 }
 
 /** Parse an SSE byte/text stream into { event, data } messages (comments and empty data skipped). */
-export async function* parseSse(body: AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array>): AsyncGenerator<{ event?: string; data: string }> {
+export async function* parseSse(
+  body: AsyncIterable<Uint8Array | string> | ReadableStream<Uint8Array>,
+): AsyncGenerator<{ event?: string; data: string }> {
   let buffer = "";
   let event: string | undefined;
   let data: string[] = [];
   const flush = function* () {
     if (data.length) yield { event, data: data.join("\n") };
-    event = undefined; data = [];
+    event = undefined;
+    data = [];
   };
   for await (const text of toTextChunks(body)) {
     buffer += text;
@@ -68,7 +92,10 @@ export async function* parseSse(body: AsyncIterable<Uint8Array | string> | Reada
     while ((newline = buffer.search(/\r\n|\r|\n/)) >= 0) {
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + (buffer.startsWith("\r\n", newline) ? 2 : 1));
-      if (line === "") { yield* flush(); continue; }
+      if (line === "") {
+        yield* flush();
+        continue;
+      }
       if (line.startsWith(":")) continue;
       const colon = line.indexOf(":");
       const field = colon < 0 ? line : line.slice(0, colon);
@@ -104,13 +131,27 @@ function toOpenAIMessages(system: string | undefined, messages: ChatMessage[]): 
   for (const m of messages) {
     if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content });
     else if (m.role === "assistant" && m.toolCalls?.length) {
-      out.push({ role: "assistant", content: m.content || null, tool_calls: m.toolCalls.map(c => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.argumentsJson } })) });
+      out.push({
+        role: "assistant",
+        content: m.content || null,
+        tool_calls: m.toolCalls.map((c) => ({
+          id: c.id,
+          type: "function",
+          function: { name: c.name, arguments: c.argumentsJson },
+        })),
+      });
     } else out.push({ role: m.role, content: m.content });
   }
   return out;
 }
 
-const OPENAI_STOP: Record<string, ChatStopReason> = { stop: "end_turn", tool_calls: "tool_use", function_call: "tool_use", length: "max_tokens", content_filter: "refusal" };
+const OPENAI_STOP: Record<string, ChatStopReason> = {
+  stop: "end_turn",
+  tool_calls: "tool_use",
+  function_call: "tool_use",
+  length: "max_tokens",
+  content_filter: "refusal",
+};
 
 export async function* streamOpenAICompatible(
   config: OpenAICompatibleConfig,
@@ -127,12 +168,24 @@ export async function* streamOpenAICompatible(
     // Usage in the final chunk; some local servers reject unknown fields, so only for hosted providers.
     ...(local ? {} : { stream_options: { include_usage: true } }),
     messages: toOpenAIMessages(request.system, request.messages),
-    ...(request.tools?.length ? { tools: request.tools.map(t => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } })) } : {}),
+    ...(request.tools?.length
+      ? {
+          tools: request.tools.map((t) => ({
+            type: "function",
+            function: { name: t.name, description: t.description, parameters: t.inputSchema },
+          })),
+        }
+      : {}),
     ...request.extraBody,
   };
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "text/event-stream" };
   if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
-  const res = await o.fetchImpl(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), signal: o.signal });
+  const res = await o.fetchImpl(`${base}/chat/completions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: o.signal,
+  });
   if (!res.ok || !res.body) {
     const detail = (await res.text().catch(() => "")).slice(0, 200);
     throw new ProviderHttpError(res.status, config.provider, detail);
@@ -143,33 +196,54 @@ export async function* streamOpenAICompatible(
   for await (const message of parseSse(res.body)) {
     if (message.data === "[DONE]") break;
     let chunk: any;
-    try { chunk = JSON.parse(message.data); } catch {
+    try {
+      chunk = JSON.parse(message.data);
+    } catch {
       if (o.requireFinish) throw new Error("Malformed model stream");
       continue;
     }
-    if (o.requireFinish && (!chunk || chunk.error != null || !Array.isArray(chunk.choices) ||
-        chunk.choices.length > 1 || (chunk.choices.length ? !chunk.choices[0] : !chunk.usage))) throw new Error("Invalid model stream");
+    if (
+      o.requireFinish &&
+      (!chunk ||
+        chunk.error != null ||
+        !Array.isArray(chunk.choices) ||
+        chunk.choices.length > 1 ||
+        (chunk.choices.length ? !chunk.choices[0] : !chunk.usage))
+    )
+      throw new Error("Invalid model stream");
     if (chunk?.usage && typeof chunk.usage.prompt_tokens === "number") {
       yield { type: "usage", inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens ?? 0 };
     }
     const choice = chunk?.choices?.[0];
     if (!choice) continue;
-    if (o.requireFinish && (stop || typeof choice !== "object" || Array.isArray(choice) ||
+    if (
+      o.requireFinish &&
+      (stop ||
+        typeof choice !== "object" ||
+        Array.isArray(choice) ||
         (choice.index != null && choice.index !== 0) ||
         (choice.delta != null && (typeof choice.delta !== "object" || Array.isArray(choice.delta))) ||
         (choice.finish_reason != null && typeof choice.finish_reason !== "string") ||
         (choice.delta?.content != null && typeof choice.delta.content !== "string") ||
-        (choice.delta?.tool_calls != null && !Array.isArray(choice.delta.tool_calls)))) throw new Error("Invalid model choice");
+        (choice.delta?.tool_calls != null && !Array.isArray(choice.delta.tool_calls)))
+    )
+      throw new Error("Invalid model choice");
     const delta = choice.delta ?? {};
     const reasoning = delta.reasoning_content ?? delta.reasoning;
     if (typeof reasoning === "string" && reasoning) yield { type: "reasoning", text: reasoning };
     if (typeof delta.content === "string" && delta.content) yield { type: "text", text: delta.content };
     for (const part of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
-      if (o.requireFinish && (!part || typeof part !== "object" || Array.isArray(part) ||
+      if (
+        o.requireFinish &&
+        (!part ||
+          typeof part !== "object" ||
+          Array.isArray(part) ||
           (part.index != null && (!Number.isSafeInteger(part.index) || part.index < 0)) ||
           (part.id != null && typeof part.id !== "string") ||
           (part.function?.name != null && typeof part.function.name !== "string") ||
-          (part.function?.arguments != null && typeof part.function.arguments !== "string"))) throw new Error("Invalid tool stream");
+          (part.function?.arguments != null && typeof part.function.arguments !== "string"))
+      )
+        throw new Error("Invalid tool stream");
       const index = typeof part.index === "number" ? part.index : calls.size;
       const call = calls.get(index) ?? { id: "", name: "", argumentsJson: "" };
       if (part.id) call.id = part.id;
@@ -191,19 +265,28 @@ export interface AnthropicStreamingClient {
   messages: { stream(params: Record<string, unknown>, options?: { signal?: AbortSignal }): AsyncIterable<any> };
 }
 
-const ANTHROPIC_STOP: Record<string, ChatStopReason> = { end_turn: "end_turn", stop_sequence: "end_turn", tool_use: "tool_use", max_tokens: "max_tokens", refusal: "refusal", pause_turn: "other" };
+const ANTHROPIC_STOP: Record<string, ChatStopReason> = {
+  end_turn: "end_turn",
+  stop_sequence: "end_turn",
+  tool_use: "tool_use",
+  max_tokens: "max_tokens",
+  refusal: "refusal",
+  pause_turn: "other",
+};
 
 function toAnthropicMessages(messages: ChatMessage[]): unknown[] {
   const out: Array<{ role: "user" | "assistant"; content: unknown[] }> = [];
   const push = (role: "user" | "assistant", block: unknown) => {
     const last = out[out.length - 1];
-    if (last?.role === role) last.content.push(block); else out.push({ role, content: [block] });
+    if (last?.role === role) last.content.push(block);
+    else out.push({ role, content: [block] });
   };
   for (const m of messages) {
     if (m.role === "tool") push("user", { type: "tool_result", tool_use_id: m.toolCallId, content: m.content });
     else if (m.role === "assistant") {
       if (m.content) push("assistant", { type: "text", text: m.content });
-      for (const c of m.toolCalls ?? []) push("assistant", { type: "tool_use", id: c.id, name: c.name, input: JSON.parse(c.argumentsJson || "{}") });
+      for (const c of m.toolCalls ?? [])
+        push("assistant", { type: "tool_use", id: c.id, name: c.name, input: JSON.parse(c.argumentsJson || "{}") });
     } else push("user", { type: "text", text: m.content });
   }
   return out;
@@ -220,7 +303,9 @@ export async function* streamAnthropic(
     max_tokens: request.maxTokens,
     messages: toAnthropicMessages(request.messages),
     ...(request.system ? { system: request.system } : {}),
-    ...(request.tools?.length ? { tools: request.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) } : {}),
+    ...(request.tools?.length
+      ? { tools: request.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) }
+      : {}),
     ...request.extraBody,
   };
   const blocks = new Map<number, ChatToolCall>();
@@ -234,16 +319,24 @@ export async function* streamAnthropic(
         outputTokens = ev.message?.usage?.output_tokens ?? 0;
         break;
       case "content_block_start":
-        if (ev.content_block?.type === "tool_use") blocks.set(ev.index, { id: ev.content_block.id, name: ev.content_block.name, argumentsJson: "" });
+        if (ev.content_block?.type === "tool_use")
+          blocks.set(ev.index, { id: ev.content_block.id, name: ev.content_block.name, argumentsJson: "" });
         break;
       case "content_block_delta":
         if (ev.delta?.type === "text_delta" && ev.delta.text) yield { type: "text", text: ev.delta.text };
-        else if (ev.delta?.type === "thinking_delta" && ev.delta.thinking) yield { type: "reasoning", text: ev.delta.thinking };
-        else if (ev.delta?.type === "input_json_delta") { const b = blocks.get(ev.index); if (b) b.argumentsJson += ev.delta.partial_json ?? ""; }
+        else if (ev.delta?.type === "thinking_delta" && ev.delta.thinking)
+          yield { type: "reasoning", text: ev.delta.thinking };
+        else if (ev.delta?.type === "input_json_delta") {
+          const b = blocks.get(ev.index);
+          if (b) b.argumentsJson += ev.delta.partial_json ?? "";
+        }
         break;
       case "content_block_stop": {
         const b = blocks.get(ev.index);
-        if (b) { yield { type: "tool_call", call: { ...b, argumentsJson: b.argumentsJson || "{}" } }; blocks.delete(ev.index); }
+        if (b) {
+          yield { type: "tool_call", call: { ...b, argumentsJson: b.argumentsJson || "{}" } };
+          blocks.delete(ev.index);
+        }
         break;
       }
       case "message_delta":
@@ -257,14 +350,30 @@ export async function* streamAnthropic(
 }
 
 /** Collect a stream into final text, tool calls, usage and stop reason. */
-export async function collectStream(events: AsyncIterable<StreamEvent>): Promise<{ text: string; reasoning: string; toolCalls: ChatToolCall[]; inputTokens: number; outputTokens: number; stopReason: ChatStopReason }> {
-  const result = { text: "", reasoning: "", toolCalls: [] as ChatToolCall[], inputTokens: 0, outputTokens: 0, stopReason: "other" as ChatStopReason };
+export async function collectStream(events: AsyncIterable<StreamEvent>): Promise<{
+  text: string;
+  reasoning: string;
+  toolCalls: ChatToolCall[];
+  inputTokens: number;
+  outputTokens: number;
+  stopReason: ChatStopReason;
+}> {
+  const result = {
+    text: "",
+    reasoning: "",
+    toolCalls: [] as ChatToolCall[],
+    inputTokens: 0,
+    outputTokens: 0,
+    stopReason: "other" as ChatStopReason,
+  };
   for await (const ev of events) {
     if (ev.type === "text") result.text += ev.text;
     else if (ev.type === "reasoning") result.reasoning += ev.text;
     else if (ev.type === "tool_call") result.toolCalls.push(ev.call);
-    else if (ev.type === "usage") { result.inputTokens = ev.inputTokens; result.outputTokens = ev.outputTokens; }
-    else result.stopReason = ev.stopReason;
+    else if (ev.type === "usage") {
+      result.inputTokens = ev.inputTokens;
+      result.outputTokens = ev.outputTokens;
+    } else result.stopReason = ev.stopReason;
   }
   return result;
 }

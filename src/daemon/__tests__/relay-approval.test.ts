@@ -344,7 +344,7 @@ describe("end to end over ACP: only the right answer lets the employee act", () 
     const bridge = new FakeBridge();
     const center = new ApprovalCenter(store, { timeoutMs });
     const relay = new RelayApprovals(center, bridge);
-    const deps: WorkerDeps = { keys: { get: () => undefined }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals: center, timeoutMs: 10_000 };
+    const deps: WorkerDeps = { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, verifiedAdapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals: center, timeoutMs: 10_000 };
     const task = store.createTask({ companyId: co.id, title: "Update the notes", assigneeAgentId: worker.id, createdBy: "user" });
     return { store, bridge, center, relay, deps, task };
   }

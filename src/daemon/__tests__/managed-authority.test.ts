@@ -25,7 +25,7 @@ function setup(policy = "ask") {
   return { store, co, agent: store.getAgent(created.id)!, workdir };
 }
 const deps = (approvals: ApprovalCenter): WorkerDeps =>
-  ({ keys: { get: () => undefined }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 10_000 });
+  ({ keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, verifiedAdapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 10_000 });
 const READ = { id: "tc1", title: "Fetch https://example.invalid/page", tool: "fetch", paths: [] as string[] };
 type Permission = Extract<WorkerEvent, { kind: "permission" }>;
 
