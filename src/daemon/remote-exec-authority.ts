@@ -44,8 +44,8 @@ export type RemoteDecision =
   | { remote: true; allow: false; reason: RemoteDenial; kind?: RemoteKind };
 
 const DOCKER_TOOLS = new Set(["docker", "podman"]);
-const TRANSFER_TOOLS = new Set(["scp", "sftp", "rsync", "sshfs", "docker-compose", "compose", "podman-compose", "kubectl", "nc", "ncat", "socat", "telnet", "slogin", "mosh", "autossh", "plink", "dbclient", "nerdctl", "lima", "limactl", "colima", "ctr", "crictl", "lxc", "incus", "vagrant", "oc"]);
-const REMOTE_WORD = /(?:^|[^a-z0-9_.-])(ssh|slogin|scp|sftp|rsync|sshfs|mosh|autossh|plink|dbclient|docker|podman|nerdctl|lima|limactl|colima|ctr|crictl|lxc|incus|vagrant|docker-compose|compose|podman-compose|kubectl|oc|nc|ncat|socat|telnet)(?![a-z0-9_-])/;
+const TRANSFER_TOOLS = new Set(["scp", "sftp", "rsync", "sshfs", "docker-compose", "compose", "podman-compose", "kubectl", "nc", "ncat", "socat", "telnet", "rsh", "rlogin", "slogin", "mosh", "autossh", "plink", "dbclient", "nerdctl", "lima", "limactl", "colima", "ctr", "crictl", "lxc", "incus", "vagrant", "oc"]);
+const REMOTE_WORD = /(?:^|[^a-z0-9_.-])(ssh|slogin|scp|sftp|rsync|sshfs|mosh|autossh|plink|dbclient|docker|podman|nerdctl|lima|limactl|colima|ctr|crictl|lxc|incus|vagrant|docker-compose|compose|podman-compose|kubectl|oc|nc|ncat|socat|telnet|rsh|rlogin)(?![a-z0-9_])/;
 const SAFE_BARE = /^[A-Za-z0-9_@%+=:,./-]+$/;
 const SSH_FLAGS_NO_ARG = new Set(["-T", "-q", "-4", "-6"]);
 const SSH_FLAGS_ARG = new Set(["-p", "-l"]);
@@ -54,7 +54,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** A word's plain text, or null when it needs a shell to interpret (substitution, escapes, globs, nested quotes). */
 function plain(text: string): string | null {
-  if (/[\r\n]/.test(text)) return null; // a newline inside quotes is a second command on the remote shell
+  if (!text || /[^\x20-\x7e]/.test(text)) return null; // empty, newline, NBSP, \v, \f: not what a remote shell would see as one plain word
+  if (/^(?:''|"")$/.test(text)) return null;
+ // a newline inside quotes is a second command on the remote shell
   if (/^'[^']*'$/.test(text)) return text.slice(1, -1);
   if (/^"[^"$`\\]*"$/.test(text)) return text.slice(1, -1);
   return SAFE_BARE.test(text) ? text : null;
@@ -79,7 +81,7 @@ function checkGrant(g: unknown, now: number, effect: { effectId: string; effectH
 /** Classify ONE command line and decide it against the grant. Pure: no consumption (see RemoteExecGate). */
 export function decideRemoteExec(command: string, grant: unknown, ctx: { now: number; computerId: string; effect: { effectId: string; effectHash: string }; used?: ReadonlySet<string> }): RemoteDecision {
   // Case-insensitive and quote/backslash-blind: macOS runs `SSH` and `s\sh` as ssh.
-  if (!REMOTE_WORD.test(command.toLowerCase().replace(/['"\\]/g, ""))) return { remote: false };
+  if (!REMOTE_WORD.test(command.toLowerCase().replace(/['"\\$\r\n]/g, ""))) return { remote: false };
   const deny = (reason: RemoteDenial, kind?: RemoteKind): RemoteDecision => ({ remote: true, allow: false, reason, ...(kind ? { kind } : {}) });
   const parsed = parseShell(command);
   if (!parsed.ok) return deny("unparsed");

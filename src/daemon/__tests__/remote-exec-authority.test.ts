@@ -101,16 +101,21 @@ describe("remote execution authority", () => {
       ["docker exec web sh -c 'ls /app'", "unsupported_syntax"],
     ];
     for (const [c, why] of cases) {
-      for (const g of [dgrant({ target: "web", operations: [c.replace(/^docker /, "docker ")] }), dgrant({ target: "alpine", operations: ["docker run alpine ls"] }), undefined]) {
+      for (const g of [dgrant({ target: "web", operations: [c] }), dgrant({ target: "alpine", operations: ["docker run alpine ls"] }), undefined]) {
         expect(reason(decideRemoteExec(c, g, ctx))).toBe(why);
       }
     }
   });
 
   it("does not let a changed spelling of the tool slip past as a local command", () => {
-    for (const c of ["SSH deploy@build.example reboot", "s\\sh deploy@build.example reboot", "ss''h deploy@build.example reboot", "Docker exec web sh", "autossh -M 0 build.example", "limactl shell vm sh", "slogin deploy@build.example reboot"]) {
+    for (const c of ["SSH deploy@build.example reboot", "s\\sh deploy@build.example reboot", "ss''h deploy@build.example reboot", "Docker exec web sh", "autossh -M 0 build.example", "limactl shell vm sh", "slogin deploy@build.example reboot", "s$'s'h deploy@build.example reboot", "ss\\\nh deploy@build.example reboot", "ssh-copy-id deploy@build.example", "podman-remote exec web rm -rf /app"]) {
       expect(decideRemoteExec(c, undefined, ctx)).toMatchObject({ remote: true, allow: false });
     }
+  });
+
+  it("refuses an empty or non-plain word, so argv boundaries match the grant", () => {
+    expect(reason(decideRemoteExec("docker exec web ls '' /app", dgrant({ operations: ["docker exec web ls /app"] }), ctx))).toBe("unsupported_syntax");
+    expect(reason(decideRemoteExec("ssh deploy@build.example \"rm\u00a0-rf /x\"", grant({ operations: ["rm -rf /x"] }), ctx))).toBe("unsupported_syntax");
   });
 
   it("refuses wrappers, chains, substitution, redirects and transfers", () => {
