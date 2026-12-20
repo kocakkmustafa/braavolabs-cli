@@ -1345,17 +1345,17 @@ async function main(): Promise<void> {
     }
 
     case "spawn": {
-      // --list: report installed-or-not (+ version) for each vendor. No token peeking.
-      if (has(flags, "list") || positionals[0] === "list") {
-        const statuses = SPAWN_VENDORS.map((v) => probeVendor(v));
-        for (const line of renderSpawnList(ui, statuses)) console.log(line);
-        return;
-      }
       // MOB-07 / SOH-04: manage runs started with `spawn --bridge` (local control socket, same user only).
       if (positionals[0] === "runs" || positionals[0] === "stop" || positionals[0] === "steer" || positionals[0] === "queue") {
         const { runSpawnRunsCommand } = await import("./forge/spawn-turns");
         const subArgs = language.argv.slice(language.argv.indexOf("spawn") + 1);
         process.exit(await runSpawnRunsCommand(subArgs, { out: (l) => console.log(l), err: (l) => console.error(l) }));
+      }
+      // --list: report installed-or-not (+ version) for each vendor. No token peeking.
+      if (has(flags, "list") || positionals[0] === "list") {
+        const statuses = SPAWN_VENDORS.map((v) => probeVendor(v));
+        for (const line of renderSpawnList(ui, statuses)) console.log(line);
+        return;
       }
       const vendor = positionals[0];
       if (!vendor || !isSpawnVendor(vendor)) {

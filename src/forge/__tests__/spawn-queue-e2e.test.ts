@@ -46,16 +46,16 @@ describe("SOH-04 end to end with a fake external program", () => {
       controlRequest(addr, { op: "steer", runId: turns.runId, message: "first", expectedTurnId: turn1, bindAtReceipt: true }),
       controlRequest(addr, { op: "steer", runId: turns.runId, message: "second", expectedTurnId: turn1, bindAtReceipt: true }),
     ]);
-    // both name turn 1: whichever is second is refused (expired in the queue, or stale at receipt if it arrived after the write)
-    expect([r1.outcome, r2.outcome].filter((o) => o === "written")).toHaveLength(1);
-    expect([r1.outcome, r2.outcome].find((o) => o !== "written")).toMatch(/^refused_(expired|stale_turn)$/);
-    expect(await until(() => existsSync(pidFile + ".in"))).toBe(true);
+    // both name turn 1. The control answer is the durable queued receipt (or a stale refusal if it arrived after the write);
+    // the final outcome is in the ledger: exactly one is written, the other expired (or was refused stale at receipt).
+    for (const r of [r1, r2]) expect(["queued", "refused_stale_turn"]).toContain(r.outcome);
+    expect(await until(() => listInstructions(dir, turns.runId).every((i) => i.state !== "pending") && existsSync(pidFile + ".in"))).toBe(true);
     expect(readFileSync(pidFile + ".in", "utf8").trim().split("\n")).toHaveLength(1); // exactly one line reached the program
-
     const ledger = listInstructions(dir, turns.runId);
     expect(ledger.length).toBeGreaterThanOrEqual(1);
     expect(ledger.every((i) => i.boundTurnId === turn1)).toBe(true);
     expect(ledger.filter((i) => i.state === "written")).toHaveLength(1);
+    expect(ledger.filter((i) => i.state !== "written").every((i) => i.state === "refused_expired")).toBe(true);
 
     // the CLI surface shows the same ledger, without text
     const out: string[] = [];
@@ -63,6 +63,7 @@ describe("SOH-04 end to end with a fake external program", () => {
     expect(await runSpawnRunsCommand(["queue", turns.runId], io)).toBe(0);
     expect(out.join("\n")).toContain("state=written");
     expect(out.join("\n")).not.toMatch(/first|second/);
+    expect(out.join("\n")).toContain("state=written");
     expect(await runSpawnRunsCommand(["steer", turns.runId, "--queue", "third"], io)).toBe(0); // current is turn 2 now: allowed
     expect(out.join("\n")).toMatch(/instruction=op_/);
 

@@ -74,6 +74,50 @@ describe("instruction queue bound at receipt", () => {
     expect((await t.steer("C", { bindAtReceipt: true })).outcome).toBe("refused_not_running");
   });
 
+  it("exit gives waiting instructions their final record at once, and a write that lands after exit opens no turn", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    const { t } = make({ async deliver() { await gate; return "written"; } });
+    const a = t.steer("A", { bindAtReceipt: true });
+    const b = t.steer("B", { bindAtReceipt: true });
+    const turnsBefore = t.snapshot().turns.length;
+    t.exit(null);
+    expect(listInstructions(t.stateDir!, t.runId).map((i) => i.state)).toEqual(["refused_not_running", "refused_not_running"]); // before the queue drains
+    release();
+    await Promise.all([a, b]);
+    expect(t.snapshot().turns).toHaveLength(turnsBefore);
+    const finals = t.operations.filter((o) => o.kind === "steer" && o.instructionId);
+    expect(finals).toHaveLength(2); // exactly one final record each, never two
+  });
+
+  it("answers the queued receipt through onQueued before delivery finishes", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    const { t } = make({ async deliver() { await gate; return "written"; } });
+    const seen: string[] = [];
+    const p = t.steer("A", { bindAtReceipt: true, onQueued: (r) => seen.push(r.outcome) });
+    expect(seen).toEqual(["queued"]);
+    release();
+    expect((await p).outcome).toBe("written");
+  });
+
+  it("a provider turn opened by report expires an instruction bound to the older turn", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    const writes: string[] = [];
+    const t = new RunTurns({ program: "codex", dir: null });
+    t.bind({ async deliver(m) { await gate; writes.push(m); return "written"; }, stop: () => "signalled" });
+    t.launch();
+    expect(t.report({ kind: "turn", id: "turn-prov-1", source: "codex-app-server-turn-id" }).ok).toBe(true); // attaches to turn 1
+    const bound = t.currentTurnId;
+    const q = t.steer("B", { bindAtReceipt: true });
+    expect(t.report({ kind: "turn", id: "turn-prov-2", source: "codex-app-server-turn-id" }).ok).toBe(true); // provider opened a new turn
+    expect(t.currentTurnId).not.toBe(bound);
+    release();
+    expect(await q).toMatchObject({ ok: false, outcome: "refused_expired" });
+    expect(writes).toEqual([]);
+  });
+
   it("the legacy path without bindAtReceipt keeps binding at delivery and writes no queue receipt", async () => {
     const { t } = make();
     const r = await t.steer("x");
