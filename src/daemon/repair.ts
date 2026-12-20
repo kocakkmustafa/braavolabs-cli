@@ -138,12 +138,18 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
           turns++;
           const events = script[index++];
           if (!events) { controller.abort(); return; }
-          for (const event of events) {
-            if (event.type === "usage" && spend.settleMicroUsd && now.budget !== null) {
-              const actual = spend.settleMicroUsd(event.inputTokens, event.outputTokens);
+          // One turn is settled once, from its last usage report (never per event).
+          let last: Extract<StreamEvent, { type: "usage" }> | undefined;
+          try {
+            for (const event of events) {
+              if (event.type === "usage") last = event;
+              yield event;
+            }
+          } finally {
+            if (last && spend.route === "customer" && spend.settleMicroUsd && now.budget !== null) {
+              const actual = spend.settleMicroUsd(last.inputTokens, last.outputTokens);
               if (actual !== null && micro(actual)) store.overrun(actual - next.hold);
             }
-            yield event;
           }
         } },
         approve: async change => {

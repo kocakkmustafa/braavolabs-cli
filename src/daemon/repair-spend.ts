@@ -40,7 +40,7 @@ export function enforcedBudget(policy: RepairSpendPolicy): number | null {
 export function decideTurn(policy: RepairSpendPolicy, budget: number | null, spent: number):
   { ok: true; hold: number } | { ok: false; reason: SpendStop } {
   if (policy.route === "platform") return { ok: false, reason: "platform_spend_off" };
-  if (budget === null) return { ok: true, hold: 0 };
+  if (policy.route === "local" || budget === null) return { ok: true, hold: 0 };
   const hold = policy.turnHoldMicroUsd;
   if (hold == null) return { ok: false, reason: "price_unknown" };
   if (spent + hold > budget) return { ok: false, reason: "budget_used" };

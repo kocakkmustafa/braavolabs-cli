@@ -22,9 +22,9 @@ function setup(maxRounds = 2, maxTurns = 4, spend?: RepairSpendPolicy) {
   const stop = new AbortController();
   const checkpointDir = temp();
   const listeners = new Set<() => void>();
-  const restart = (pull = state.pull, rounds = maxRounds, turns = maxTurns) => repairSession({ root, checkpointDir, pull, read: () => state,
+  const restart = (pull = state.pull, rounds = maxRounds, turns = maxTurns, over = spend) => repairSession({ root, checkpointDir, pull, read: () => state,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    approve, signal: stop.signal, maxRounds: rounds, maxTurns: turns, spend, sandbox: { platform: "darwin" } });
+    approve, signal: stop.signal, maxRounds: rounds, maxTurns: turns, spend: over, sandbox: { platform: "darwin" } });
   return { run: restart(), listeners, restart, checkpointDir, state, approve, stop, contents: () => readFileSync(file, "utf8") };
 }
 
@@ -267,6 +267,25 @@ it("counts actual cost above the hold, never refunds a cheaper turn, and survive
   expect((await run([[usage(1), done]])).reason).toBe("budget_used");
   state.head = state.checkedHead = "c";
   expect((await restart()([[done]])).reason).toBe("budget_used"); // spent total is durable across restart
+  // A larger budget on restart never widens the stored one.
+  expect((await restart(state.pull, 5, 20, { ...policy, budgetMicroUsd: 1_000_000 })([[done]])).reason).toBe("budget_used");
+});
+
+it("does not apply a stored customer budget to a later local session", async () => {
+  const { run, restart, state } = setup(5, 20, customer(250));
+  await run([[done]]);
+  state.head = state.checkedHead = "b";
+  expect((await restart(state.pull, 5, 20, { route: "local" })([[done]])).reason).toBe("unverified");
+});
+
+it("cheaper turns are not refunded", async () => {
+  const policy = customer(250, { settleMicroUsd: () => 1 });
+  const { run, state } = setup(5, 20, policy);
+  await run([[usage(1), done]]);
+  state.head = state.checkedHead = "b";
+  await run([[usage(1), done]]);
+  state.head = state.checkedHead = "c";
+  expect((await run([[done]])).reason).toBe("budget_used");
 });
 
 it("keeps the live watcher and conflict handoff independent of spend", async () => {
