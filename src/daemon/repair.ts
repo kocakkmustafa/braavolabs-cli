@@ -1,4 +1,5 @@
 import { repairStore } from "./repair-state";
+import { checkSpendPolicy, decideTurn, enforcedBudget, micro, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "../core/providers";
 import { runCoder, type CoderOptions, type FileChange } from "./coder";
@@ -25,11 +26,15 @@ interface Options extends Pick<CoderOptions, "root" | "checkpointDir" | "sandbox
   signal: AbortSignal;
   maxRounds: number;
   maxTurns: number;
+  /** Absent means local models: no provider is reached and nothing is metered. */
+  spend?: RepairSpendPolicy;
 }
 
 // Internal simulation only. The actual coder, approvals and undo journal run
 // in one designated checkout. No provider, shell, web, GitHub or spend grant.
-export function repairSession({ root, checkpointDir, sandbox, pull, read, subscribe, approve, signal, maxRounds, maxTurns }: Options) {
+export function repairSession({ root, checkpointDir, sandbox, pull, read, subscribe, approve, signal, maxRounds, maxTurns, spend = { route: "local" } }: Options) {
+  checkSpendPolicy(spend);
+  const budget = enforcedBudget(spend);
   for (const n of [maxRounds, maxTurns]) {
     if (!Number.isSafeInteger(n) || n < 1 || n > 100) throw new Error("Invalid repair limit");
   }
@@ -44,6 +49,8 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
   const report = (reason: string) => ({ reason, rounds, turns, verification: "unverified" as const });
 
   return async (script: readonly (readonly StreamEvent[])[]) => {
+    // Platform-key spend is OFF: refuse before touching state, a claim or a turn.
+    if (spend.route === "platform") return report("platform_spend_off");
     if (busy) return report("busy");
     const controller = new AbortController();
     const abort = AbortSignal.any([signal, controller.signal]);
@@ -53,7 +60,8 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
     let unsubscribe: (() => void) | undefined;
     let retainedEdits = 0;
     let handoff: "resolve_conflict" | "review_comment" | "refresh_status" | undefined;
-    const stop = () => handoff ? { ...report("handoff"), handoff, retainedEdits } : report("stopped");
+    let spendStop: SpendStop | undefined;
+    const stop = () => spendStop ? report(spendStop) : handoff ? { ...report("handoff"), handoff, retainedEdits } : report("stopped");
     const inspect = (s: PullSnapshot) => {
       // Never copy comment text or conflict paths into prompts or reports.
       if (s.merge === "conflict") handoff = "resolve_conflict";
@@ -107,6 +115,10 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
       turns = limits.used;
       if (rounds >= limits.rounds) return report("repair_limit");
       if (turns >= limits.turns) return report("turn_limit");
+      // Budget before the attempt is claimed: a round that cannot afford one turn does not start.
+      const ledger = store.spend(budget);
+      const first = decideTurn(spend, ledger.budget, ledger.spent);
+      if (!first.ok) return report(first.reason);
       if (!store.claim(head, eventId)) return report("duplicate");
       rounds++;
       let index = 0;
@@ -115,11 +127,24 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
         task: "Propose a local repair for the failed checks.", maxTurns: limits.turns - turns,
         call: { ok: true, async *stream() {
           check();
+          const now = store.spend(budget);
+          const next = decideTurn(spend, now.budget, now.spent);
+          if (!next.ok || (next.hold > 0 && !store.hold(next.hold, now.budget))) {
+            spendStop = next.ok ? "budget_used" : next.reason;
+            controller.abort();
+            return;
+          }
           store.debit();
           turns++;
           const events = script[index++];
           if (!events) { controller.abort(); return; }
-          yield* events;
+          for (const event of events) {
+            if (event.type === "usage" && spend.settleMicroUsd && now.budget !== null) {
+              const actual = spend.settleMicroUsd(event.inputTokens, event.outputTokens);
+              if (actual !== null && micro(actual)) store.overrun(actual - next.hold);
+            }
+            yield event;
+          }
         } },
         approve: async change => {
           check();
@@ -145,6 +170,7 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
       });
       check();
       if (result.stopReason === "sandbox_unavailable") return report("sandbox_unavailable");
+      if (spendStop) return report(spendStop);
       return report(turns >= limits.turns ? "turn_limit" : "unverified");
     } catch (error) {
       if (abort.aborted) return stop();

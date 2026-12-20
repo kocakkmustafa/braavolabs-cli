@@ -8,6 +8,7 @@ development history remains grouped by date.
 ## Unreleased
 
 ### Added
+- Spending rules for the automatic PR repair rounds (KOD-04, BRA-466): a platform-key route is refused before any state, claim or turn; local models are unlimited; a customer-key route is metered only when the customer set a budget, with a worst-case hold before every turn, a durable per-PR spent counter that never refunds or widens, and an unknown price treated as a stop, never as free. Live watcher and conflict handoff are unchanged. Internal simulation only, no provider call.
 - Plan/spec review client for the phone-signed artifact review (KOD-07, BRA-434): owner-side outcome readback, publish and abort wiring against platform `artifact-review.v1`, off by default (`BRAAVO_ARTIFACT_REVIEW`) and not mounted in any command. Readback only inside the live 5-minute pairing session; never authorizes execution. See `docs/artifact-review-client.md`.
 - The approval card for a CLI employee now says how big the change is and how the tests stand (BRA-236, phase 1):
   the files and the number of added/removed lines of the request, what the agent has already changed this turn, and the

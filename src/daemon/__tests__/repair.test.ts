@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, renameSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { repairSession, type PullSnapshot } from "../repair";
+import type { RepairSpendPolicy } from "../repair-spend";
 import type { StreamEvent } from "../../core/providers";
 
 const dirs: string[] = [];
@@ -11,7 +12,7 @@ const edit = (content: string): StreamEvent => ({ type: "tool_call", call: { id:
   argumentsJson: JSON.stringify({ path: "note", content }) } });
 const done: StreamEvent = { type: "done", stopReason: "end_turn" };
 
-function setup(maxRounds = 2, maxTurns = 4) {
+function setup(maxRounds = 2, maxTurns = 4, spend?: RepairSpendPolicy) {
   const temp = () => { const path = mkdtempSync(join(tmpdir(), "pr-bound-")); dirs.push(path); return path; };
   const root = temp();
   const file = join(root, "note");
@@ -23,7 +24,7 @@ function setup(maxRounds = 2, maxTurns = 4) {
   const listeners = new Set<() => void>();
   const restart = (pull = state.pull, rounds = maxRounds, turns = maxTurns) => repairSession({ root, checkpointDir, pull, read: () => state,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    approve, signal: stop.signal, maxRounds: rounds, maxTurns: turns, sandbox: { platform: "darwin" } });
+    approve, signal: stop.signal, maxRounds: rounds, maxTurns: turns, spend, sandbox: { platform: "darwin" } });
   return { run: restart(), listeners, restart, checkpointDir, state, approve, stop, contents: () => readFileSync(file, "utf8") };
 }
 
@@ -216,4 +217,66 @@ it("does not reuse a fresh delivery on the same head even with clear review stat
   approve.mockImplementationOnce(async () => { state.eventId = "new"; return true; });
   expect((await run([[edit("unsafe")]])).reason).toBe("stopped");
   expect(contents()).toBe("start");
+});
+
+const usage = (inputTokens = 10, outputTokens = 10): StreamEvent => ({ type: "usage", inputTokens, outputTokens });
+const customer = (budgetMicroUsd: number | null, extra: Partial<RepairSpendPolicy> = {}): RepairSpendPolicy =>
+  ({ route: "customer", budgetMicroUsd, turnHoldMicroUsd: 100, ...extra });
+
+it("refuses platform-key spend before any state, claim, approval or turn", async () => {
+  const { run, approve, contents, checkpointDir } = setup(2, 4, { route: "platform", budgetMicroUsd: 1_000_000, turnHoldMicroUsd: 1 });
+  expect(await run([[edit("paid")], [done]])).toMatchObject({ reason: "platform_spend_off", rounds: 0, turns: 0 });
+  expect(approve).not.toHaveBeenCalled();
+  expect(contents()).toBe("start");
+  expect(readdirSync(checkpointDir)).toEqual([]);
+});
+
+it("keeps local models unlimited by money", async () => {
+  const { run, state } = setup(2, 4, { route: "local", budgetMicroUsd: 1 });
+  expect(await run([[edit("one"), usage(), done], [done]])).toMatchObject({ reason: "unverified", turns: 2 });
+  state.head = state.checkedHead = "b";
+});
+
+it("does not meter a customer route without a budget", async () => {
+  const { run } = setup(2, 4, customer(null, { turnHoldMicroUsd: null }));
+  expect(await run([[edit("one"), done], [done]])).toMatchObject({ reason: "unverified", turns: 2 });
+});
+
+it("enforces a customer budget before each turn and never starts a round that cannot afford one", async () => {
+  const { run, state, contents } = setup(3, 10, customer(250));
+  expect(await run([[edit("one")], [edit("two")], [edit("three")]])).toMatchObject({ reason: "budget_used", turns: 2 });
+  expect(contents()).toBe("two");
+  state.head = state.checkedHead = "b";
+  expect(await run([[edit("late")]])).toMatchObject({ reason: "budget_used", rounds: 1, turns: 2 });
+  expect(contents()).toBe("two");
+});
+
+it("stops a customer budget of zero and an unknown price instead of treating them as free", async () => {
+  expect((await setup(2, 4, customer(0)).run([[edit("x")]])).reason).toBe("budget_used");
+  const unpriced = setup(2, 4, customer(1000, { turnHoldMicroUsd: null }));
+  expect(await unpriced.run([[edit("x")]])).toMatchObject({ reason: "price_unknown", turns: 0, rounds: 0 });
+  expect(unpriced.contents()).toBe("start");
+});
+
+it("counts actual cost above the hold, never refunds a cheaper turn, and survives restart without widening", async () => {
+  const policy = customer(950, { settleMicroUsd: (input: number) => input * 100 });
+  const { run, restart, state } = setup(5, 20, policy);
+  expect(await run([[usage(9), done]])).toMatchObject({ reason: "unverified" });
+  // spent: hold 100, actual 900 -> 900 total.
+  state.head = state.checkedHead = "b";
+  expect((await run([[usage(1), done]])).reason).toBe("budget_used");
+  state.head = state.checkedHead = "c";
+  expect((await restart()([[done]])).reason).toBe("budget_used"); // spent total is durable across restart
+});
+
+it("keeps the live watcher and conflict handoff independent of spend", async () => {
+  const { run, state, approve } = setup(2, 4, customer(1000));
+  state.merge = "conflict";
+  expect(await run([[edit("no")]])).toMatchObject({ reason: "handoff", handoff: "resolve_conflict" });
+  expect(approve).not.toHaveBeenCalled();
+});
+
+it.each([-1, 0.5, Infinity, NaN])("rejects a malformed budget %s", bad => {
+  expect(() => setup(1, 1, customer(bad))).toThrow();
+  expect(() => setup(1, 1, customer(10, { turnHoldMicroUsd: bad }))).toThrow();
 });
