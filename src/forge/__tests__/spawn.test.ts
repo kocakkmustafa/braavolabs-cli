@@ -215,6 +215,25 @@ describe("spawn renderers (terminal-noir, no green)", () => {
     const joined = lines.join("\n");
     expect(joined).toContain("codex CLI not found");
     expect(joined).toContain('braavo direct openai "<question>"');
+    expect(joined).not.toContain("Log in with the official");
+    expect(joined).toContain("Subscription sign-in is not available");
+    assertNoGreen(joined);
+  });
+
+  it("fallback lines offer the official-binary login only for claude (EK4-03)", () => {
+    const joined = spawnFallbackLines(colorUi, "claude").join("\n");
+    expect(joined).toContain("Log in with the official claude binary");
+    expect(joined).not.toContain("Subscription sign-in is not available");
+  });
+
+  it("--list shows the sign-in route per vendor from the provider table (EK4-03)", () => {
+    const joined = renderSpawnList(colorUi, [
+      { vendor: "claude", installed: true, path: "/bin/claude", version: "1", risk: VENDOR_SPECS.claude.risk },
+      { vendor: "codex", installed: true, path: "/bin/codex", version: "1", risk: VENDOR_SPECS.codex.risk },
+    ]).join("\n");
+    expect(joined).toContain("your own Anthropic (Claude) subscription");
+    expect(joined).toContain("no subscription sign-in for OpenAI (ChatGPT / Codex)");
+    expect(joined).toContain("braavo local");
     assertNoGreen(joined);
   });
 

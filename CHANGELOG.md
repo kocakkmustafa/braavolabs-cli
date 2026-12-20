@@ -8,6 +8,7 @@ development history remains grouped by date.
 ## Unreleased
 
 ### Added
+- Sign-in surfaces follow the provider table (EK4-03, BRA-405): `braavo spawn --list` and the not-installed message offer a subscription sign-in only where `docs/subscription-policy.md` permits it (today `braavo spawn claude`); for every other provider they point to the customer's own API key or `braavo local`. No credential is read, no sign-in is started.
 - Subscription sign-in policy (MAL-10, BRA-404): a subscription is used only where the provider's official terms permit it (today only the unmodified `claude` binary via `braavo spawn claude`). `braavo spawn codex` and Claude Code, Codex and Gemini CLI employees need the customer's own API key or a local model, otherwise they are refused with a clear message. Dated provider table in `docs/subscription-policy.md`.
 - `spawn --bridge` run and turn identity with an operation record (MOB-07, BRA-231): per-run id, wrapper turn ids, provider ids adopted only when the program reports them (source recorded per program), Stop and steer that name the run and refuse stale targets, local control socket. Not yet wired into the `braavo spawn` command line. See `docs/spawn-turns.md`.
 - `braavo code --budget <usd>`: the coding model and the `--review-model` reviewer share one optional session budget (worst-case hold before each call, settled from reported usage, local models unlimited, platform keys and unpriced models under a budget refused), and a review result record is written next to the session checkpoints (KOD-10).

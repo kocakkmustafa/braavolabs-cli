@@ -177,6 +177,47 @@ export function refusalMessage(surface: LaunchSurface): string {
   );
 }
 
+/**
+ * What a sign-in screen may offer for a vendor program (EK4-03, BRA-405). Derived only from SURFACE_RULES, so a
+ * screen can never offer a subscription sign-in the MAL-10 table does not permit.
+ */
+export interface SignInOption {
+  provider: SubscriptionProvider;
+  label: string;
+  /** True only when the table permits the subscription sign-in for this exact surface. */
+  subscription: boolean;
+  /** The customer's own key variables (the route offered when the subscription is not). */
+  keyEnv: readonly string[];
+  local: string;
+  /** Bridged launch of a permitted vendor needs the customer's own key (null when the vendor has no such case). */
+  bridgedNeedsKey: boolean;
+}
+
+export function signInOption(vendor: "claude" | "codex"): SignInOption {
+  const rule = SURFACE_RULES[spawnSurface(vendor)];
+  const p = PROVIDER_RULES[rule.provider];
+  return {
+    provider: rule.provider,
+    label: p.label,
+    subscription: rule.subscriptionPermitted,
+    keyEnv: p.keyEnv,
+    local: p.local,
+    bridgedNeedsKey: vendor === "claude" && !SURFACE_RULES[spawnSurface(vendor, true)].subscriptionPermitted,
+  };
+}
+
+/** One plain line for a sign-in screen: the permitted route, or the own-key / local route. No credential is read. */
+export function signInLine(vendor: "claude" | "codex"): string {
+  const o = signInOption(vendor);
+  if (o.subscription) {
+    return (
+      `sign-in: your own ${o.label} subscription, through the official program` +
+      (o.bridgedNeedsKey ? `; --bridge needs your own API key (set ${o.keyEnv.join(" or ")})` : "")
+    );
+  }
+  return `sign-in: no subscription sign-in for ${o.label}; use your own API key (set ${o.keyEnv.join(" or ")}) or a local model (${o.local})`;
+}
+
 export interface LauncherLike {
   command: string;
   args: readonly string[];
