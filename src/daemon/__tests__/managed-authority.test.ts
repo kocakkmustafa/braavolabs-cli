@@ -24,7 +24,7 @@ function setup(policy = "ask") {
   store.setWorker(created.id, { workdir, approvalPolicy: policy });
   return { store, co, agent: store.getAgent(created.id)!, workdir };
 }
-const deps = (store: DaemonStore, approvals: ApprovalCenter): WorkerDeps =>
+const deps = (approvals: ApprovalCenter): WorkerDeps =>
   ({ keys: { get: () => undefined }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 10_000 });
 const READ = { id: "tc1", title: "Fetch https://example.invalid/page", tool: "fetch", paths: [] as string[] };
 type Permission = Extract<WorkerEvent, { kind: "permission" }>;
@@ -33,7 +33,7 @@ describe("managed decision authority (ENT-11)", () => {
   it("accepts only this computer or one paired phone session as a person's decision source", () => {
     for (const ok of ["local", "phone:sess-123", "phone:a", "phone:ABCDEFGH"]) expect(isApprovalAuthority(ok)).toBe(true);
     for (const bad of ["", "user", "policy", "timeout", "stop", "mcp", "relay", "platform", "mcp-authority.v1", "phone:",
-      "phone:abcdefghi", "phone:a b", "phone:a\nb", "phone:\u0085x", "Local", "local ", "phone", null, undefined, 1, {}]) {
+      "phone:abcdefghi", "phone:a b", "phone:a\nb", "phone:\u0085x", "phone:\u202ex", "phone:a.b", "phone:\u200b", "Local", "local ", "phone", null, undefined, 1, {}]) {
       expect(isApprovalAuthority(bad)).toBe(false);
     }
   });
@@ -71,11 +71,12 @@ describe("managed decision authority (ENT-11)", () => {
   });
 
   it.each<[string, AskAnswer, "allow" | "reject", string]>([
-    ["no source", { decision: "allow", by: "user" }, "reject", "policy"],
-    ["an MCP source", { decision: "allow", by: "user", source: "mcp" }, "reject", "policy"],
-    ["a platform snapshot", { decision: "allow", by: "user", source: "mcp-authority.v1" }, "reject", "policy"],
-    ["a malformed phone", { decision: "allow", by: "user", source: "phone:a b" }, "reject", "policy"],
-    ["an allow labelled timeout", { decision: "allow", by: "timeout", source: "local" }, "reject", "policy"],
+    ["no source", { decision: "allow", by: "user" }, "reject", "unverified"],
+    ["an MCP source", { decision: "allow", by: "user", source: "mcp" }, "reject", "unverified"],
+    ["a platform snapshot", { decision: "allow", by: "user", source: "mcp-authority.v1" }, "reject", "unverified"],
+    ["a malformed phone", { decision: "allow", by: "user", source: "phone:a b" }, "reject", "unverified"],
+    ["an allow labelled timeout", { decision: "allow", by: "timeout", source: "local" }, "reject", "timeout"],
+    ["an allow labelled stop", { decision: "allow", by: "stop", source: "phone:sess-1" }, "reject", "stop"],
     ["a reject from an unknown source", { decision: "reject", by: "user", source: "relay" }, "reject", "unverified"],
     ["this computer", { decision: "allow", by: "user", source: "local", approvalId: "ap_1" }, "allow", "local"],
     ["a paired phone", { decision: "allow", by: "user", source: "phone:sess-123", approvalId: "ap_2" }, "allow", "phone:sess-123"],
@@ -88,6 +89,25 @@ describe("managed decision authority (ENT-11)", () => {
     expect(edit).toMatchObject({ decision, source });
     if (answer.approvalId && decision === "allow") expect(edit.approvalId).toBe(answer.approvalId);
     expect(events.some(e => e.kind === "diff")).toBe(decision === "allow");
+  });
+
+  it.each<[AskAnswer, string]>([
+    [{ decision: "reject", by: "stop", source: "stop", approvalId: "ap_s" }, "stop"],
+    [{ decision: "allow", by: "user", source: "local", approvalId: "ap_l" }, "policy"],
+  ])("records the refusal with who closed it when a Stop lands while the question is open (%o)", async (late, closedBy) => {
+    const { workdir } = setup();
+    const events: WorkerEvent[] = [];
+    const stop = new AbortController();
+    let answered: Promise<AskAnswer> | undefined;
+    const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir, prompt: "p", policy: "ask",
+      onEvent: e => events.push(e), timeoutMs: 10_000, signal: stop.signal, stopGraceMs: { term: 50, kill: 100 },
+      ask: () => (answered = new Promise(resolve => { stop.abort(); setTimeout(() => resolve(late), 20); })) });
+    expect(result.stopReason).toBe("stopped");
+    await answered; // the turn may end on the agent's cancel reply before the late answer arrives
+    await new Promise(resolve => setImmediate(resolve));
+    const perms = events.filter((e): e is Permission => e.kind === "permission");
+    expect(perms).toEqual([expect.objectContaining({ tool: "edit", decision: "reject", by: closedBy, source: closedBy, approvalId: late.approvalId })]);
+    expect(events.some(e => e.kind === "diff")).toBe(false);
   });
 
   it("drops an approval id that is not a plain reference", async () => {
@@ -109,7 +129,7 @@ describe("managed decision authority (ENT-11)", () => {
       else if (tool === "execute") center.decide(id, "reject", "phone:sess-9");
       else center.decide(id, "allow", "mcp"); // refused: the outside read times out
     } });
-    expect((await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, center) })).outcome).toBe("done");
+    expect((await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(center) })).outcome).toBe("done");
     const perms = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => e.data as Permission);
     const rows = store.listApprovals(co.id);
     const byTool = (tool: string) => rows.find(r => r.tool === tool)!;
