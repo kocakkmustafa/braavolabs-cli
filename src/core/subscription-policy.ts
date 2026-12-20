@@ -189,12 +189,12 @@ export interface SignInOption {
   /** The customer's own key variables (the route offered when the subscription is not). */
   keyEnv: readonly string[];
   local: string;
-  /** Bridged launch of a permitted vendor needs the customer's own key (null when the vendor has no such case). */
+  /** True for claude: a --bridge launch needs the customer's own key even though the plain launch is permitted. */
   bridgedNeedsKey: boolean;
 }
 
-export function signInOption(vendor: "claude" | "codex"): SignInOption {
-  const rule = SURFACE_RULES[spawnSurface(vendor)];
+export function signInOption(vendor: "claude" | "codex", bridged = false): SignInOption {
+  const rule = SURFACE_RULES[spawnSurface(vendor, bridged)];
   const p = PROVIDER_RULES[rule.provider];
   return {
     provider: rule.provider,
@@ -215,7 +215,7 @@ export function signInLine(vendor: "claude" | "codex"): string {
       (o.bridgedNeedsKey ? `; --bridge needs your own API key (set ${o.keyEnv.join(" or ")})` : "")
     );
   }
-  return `sign-in: no subscription sign-in for ${o.label}; use your own API key (set ${o.keyEnv.join(" or ")}) or a local model (${o.local})`;
+  return `sign-in: no subscription sign-in for ${o.label}; use your own API key (set ${o.keyEnv.join(" or ")}) or a local model (${o.local}). Braavolabs cannot check which login the program then uses`;
 }
 
 export interface LauncherLike {

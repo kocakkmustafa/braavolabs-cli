@@ -226,6 +226,12 @@ describe("spawn renderers (terminal-noir, no green)", () => {
     expect(joined).not.toContain("Subscription sign-in is not available");
   });
 
+  it("does not offer the official-binary login when --bridge failed (EK4-03)", () => {
+    const joined = spawnFallbackLines(colorUi, "claude", true).join("\n");
+    expect(joined).not.toContain("Log in with the official");
+    expect(joined).toContain("Subscription sign-in is not available");
+  });
+
   it("--list shows the sign-in route per vendor from the provider table (EK4-03)", () => {
     const joined = renderSpawnList(colorUi, [
       { vendor: "claude", installed: true, path: "/bin/claude", version: "1", risk: VENDOR_SPECS.claude.risk },
