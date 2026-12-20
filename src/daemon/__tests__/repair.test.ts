@@ -229,6 +229,7 @@ it("refuses platform-key spend before any state, claim, approval or turn", async
   expect(approve).not.toHaveBeenCalled();
   expect(contents()).toBe("start");
   expect(readdirSync(checkpointDir)).toEqual([]);
+  expect(() => setup(2, 4, { route: "platform" })).not.toThrow();
 });
 
 it("keeps local models unlimited by money", async () => {

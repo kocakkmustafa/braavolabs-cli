@@ -34,11 +34,15 @@ interface Options extends Pick<CoderOptions, "root" | "checkpointDir" | "sandbox
 // in one designated checkout. No provider, shell, web, GitHub or spend grant.
 export function repairSession({ root, checkpointDir, sandbox, pull, read, subscribe, approve, signal, maxRounds, maxTurns, spend = { route: "local" } }: Options) {
   checkSpendPolicy(spend);
+  spend = Object.freeze({ ...spend });
   const budget = enforcedBudget(spend);
   for (const n of [maxRounds, maxTurns]) {
     if (!Number.isSafeInteger(n) || n < 1 || n > 100) throw new Error("Invalid repair limit");
   }
   if (!pull.trim() || !signal || typeof approve !== "function") throw new Error("Invalid repair scope");
+  // Platform-key spend is OFF: nothing below (directories, state) may be touched.
+  if (spend.route === "platform") return async (_script: readonly (readonly StreamEvent[])[]) =>
+    ({ reason: "platform_spend_off", rounds: 0, turns: 0, verification: "unverified" as const });
   root = realpathSync(root);
   const checkRoot = pinDirectory(root);
   const acquire = repairStore(checkpointDir, root, pull);
