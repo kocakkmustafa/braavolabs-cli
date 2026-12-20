@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, GoalRow } from "./store";
 import type { CompanyMemory } from "./memory";
-import { budgetBlock, budgetLine } from "./budget";
+import { goalSpendBlock } from "./goal-spend";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
 import { goalProvider, prepareCall, type ProviderDeps } from "./provider";
@@ -15,7 +15,7 @@ import { goalProvider, prepareCall, type ProviderDeps } from "./provider";
  *   with an assignee from the team and an instruction.
  * - Progress ledger: after every step, whether the goal is done, whether the work is
  *   moving, and what comes next.
- * Only explicitly budgeted local native agents can run goal steps. When two
+ * Goal steps follow the spending policy (goal-spend.ts): local models unlimited, a customer budget optional but held when set, platform keys refused. When two
  * steps in a row make no progress — failed, waiting, or judged as not moving — the
  * manager re-plans from what it learned; after MAX_REPLANS it stops as STALLED and says
  * why. Every change is mirrored to `notes/goal-<id>.md` in company memory, so the
@@ -126,23 +126,14 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   let ledger: Ledger = goal.ledger ? JSON.parse(goal.ledger) : emptyLedger();
   if (ledger?.awaitingVerification) return wait(UNVERIFIED);
   if (!Number.isSafeInteger(ledger?.turns) || ledger.turns < 0) return wait("goal turn history unavailable");
-  const check = (agent: AgentRow) => {
+  const check = (agent: AgentRow, inputChars = 0) => {
     const live = store.getAgent(agent.id);
     if (store.stoppedAt() !== null || store.getCompany(goal.company_id)?.status !== "ACTIVE" ||
         !live || live.company_id !== goal.company_id || !["idle", "running"].includes(live.status) ||
         live.engine !== "native" || live.provider !== agent.provider || live.model !== agent.model)
       throw new GoalBlocked("goal or agent unavailable");
-    if ((live.provider !== "OLLAMA" && live.provider !== "LMSTUDIO") || !live.model.trim() || /cloud/i.test(live.model))
-      throw new GoalBlocked("only local models can run goals without server spend authority");
-    const at = now();
-    const blocked = budgetBlock(store, goal.company_id, live.id, at);
+    const blocked = goalSpendBlock(store, goal.company_id, live, now(), inputChars);
     if (blocked) throw new GoalBlocked(blocked);
-    for (const id of [undefined, live.id]) {
-      const line = budgetLine(store, goal.company_id, at, id);
-      if (line.budgetUsd === null || !Number.isFinite(line.budgetUsd) || line.budgetUsd <= 0 ||
-          line.unpricedCalls || !Number.isFinite(line.spentUsd) || line.spentUsd < 0)
-        throw new GoalBlocked("set explicit company and agent budgets with known usage");
-    }
   };
   try { check(manager); } catch (e) { if (e instanceof GoalBlocked) return wait(e.message); throw e; }
   const call = prepareCall({ provider: manager.provider, model: manager.model, effort: manager.effort, effortRounding: manager.effort_rounding }, goalProvider(deps));
@@ -153,19 +144,19 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   const STOPPED_NOTE = "stopped by the user; run the goal again after resume";
   if (gate?.signal.aborted) { gate.end(); return wait(STOPPED_NOTE); }
   const stopped = () => gate?.signal.aborted === true || store.stoppedAt() !== null;
-  const recheck = (agent: AgentRow) => {
+  const recheck = (agent: AgentRow, inputChars = 0) => {
     if (stopped()) throw new GoalBlocked(STOPPED_NOTE);
-    check(manager);
-    if (agent.id !== manager.id) check(agent);
+    check(manager, agent.id === manager.id ? inputChars : 0);
+    if (agent.id !== manager.id) check(agent, inputChars);
   };
-  const consume = (agent: AgentRow) => {
-    recheck(agent);
+  const consume = (agent: AgentRow, inputChars = 0) => {
+    recheck(agent, inputChars);
     if (ledger.turns >= MAX_GOAL_TURNS) throw new GoalBlocked("goal turn limit reached");
     ledger.turns++;
     store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) });
   };
   const ask = async (system: string, user: string) => {
-    consume(manager);
+    consume(manager, system.length + user.length);
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const r = await collectStream(call.stream({ system, messages: [{ role: "user", content: user }] }, gate ? AbortSignal.any([timeout, gate.signal]) : timeout));
     store.recordCost({ companyId: goal.company_id, agentId: manager.id, runId: goal.id, provider: manager.provider, model: manager.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
