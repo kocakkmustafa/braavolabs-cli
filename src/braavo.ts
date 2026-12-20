@@ -725,6 +725,7 @@ async function main(): Promise<void> {
     if (!target.success || language.argv[1] !== "restrictions" || positionals.length !== 2 ||
         (flags.json !== undefined && flags.json !== true) || new Set(options).size !== options.length ||
         (ordered && flags.ordered !== true) || (!ordered && flags.policy !== undefined) ||
+        (flags.policy !== undefined && (typeof flags.policy !== "string" || !/^[1-9][0-9]{0,18}$/.test(flags.policy))) ||
         options.some(k => !["--tenant", "--account", "--company", "--agent", "--installation", "--revision", "--json", "--ordered", "--policy"].includes(k))) {
       usage("usage: braavo mcp restrictions <tool> --tenant <id> --account <id> --company <id> --agent <id> --installation <id> [--revision <sha256>] [--ordered [--policy <n>]] [--json]");
     }

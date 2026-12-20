@@ -523,6 +523,11 @@ describe("platform MCP ordered verdict", () => {
     const unpinned = run([...args.slice(0, -1), "--policy", "7"], order, true, undefined, undefined, undefined, "ordered");
     expect(unpinned.status).toBe(EXIT.USAGE);
     expect(unpinned.calls).toEqual([]);
+    for (const bad of [["--policy", "0"], ["--policy", "abc"], ["--policy"]]) {
+      const result = read(order, bad);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    }
   });
 
   it("shows the server verdict with both pinned revisions and grants nothing", () => {

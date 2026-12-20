@@ -124,3 +124,19 @@ it("pure gate denies anything stale or malformed", () => {
     expect(enforceOrderedVerdict({}, bad)).toBe("deny");
   }
 });
+
+it("refuses duplicated keys, oversized bodies, cacheable or aged responses", async () => {
+  const text = JSON.stringify(verdict);
+  for (const bad of [`{"effect":"deny",${text.slice(1)}`, " ".repeat(4096) + text]) {
+    vi.stubGlobal("fetch", async () => new Response(bad, { headers }));
+    await expect(readOrderedVerdict(config, scope)).rejects.toThrow();
+  }
+  for (const extra of [
+    { "Cache-Control": "public, max-age=60" },
+    { Age: "5" },
+    { "Content-Type": "text/plain" },
+  ] as Record<string, string>[]) {
+    vi.stubGlobal("fetch", async () => new Response(text, { headers: { ...headers, ...extra } }));
+    await expect(readOrderedVerdict(config, scope)).rejects.toThrow();
+  }
+});
