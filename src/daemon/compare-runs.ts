@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { insideRoot } from "./coder";
+import { accountRun, compareAccounts } from "./run-accounting";
 import { rootIdentity, textDigest } from "./turn-rewind";
 
 type Effect = { base: string | null; final: string; current: boolean };
@@ -72,7 +73,10 @@ function inspect(folder: string, id: string, root: string) {
 
 // Compare recorded text effects only. Neither a cost receipt nor a task/model
 // binding exists in the local undo journal. Never publish paths, bytes or hashes.
-export function compareRuns(dir: string, a: string, leftDir: string, b: string, rightDir: string) {
+// Optional `accounting` carries the two run-account.v1 records (task, model and settled
+// cost per call). Without it the result is unchanged and cost stays unverified.
+export function compareRuns(dir: string, a: string, leftDir: string, b: string, rightDir: string,
+    accounting?: { left: unknown; right: unknown }) {
   if (![a, b].every(id => /^[a-zA-Z0-9_-]{1,80}$/.test(id)) || a === b || !leftDir.trim() || !rightDir.trim()) refuse();
   const folder = realpathSync(dir);
   const left = realpathSync(leftDir);
@@ -92,5 +96,7 @@ export function compareRuns(dir: string, a: string, leftDir: string, b: string, 
   }
   first.check();
   second.check();
-  return { scope: "checkpointed_text", verification: "unverified", left: first.counts, right: second.counts, shared };
+  const base = { scope: "checkpointed_text", verification: "unverified", left: first.counts, right: second.counts, shared } as const;
+  if (!accounting) return base;
+  return { ...base, accounting: compareAccounts(accountRun(accounting.left, a), accountRun(accounting.right, b)) };
 }
