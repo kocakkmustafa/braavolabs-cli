@@ -58,7 +58,7 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     expect(bridge.requests[0].text).toContain("Codex asks to use fetch");
     const id = lastId();
     expect(await relay.remote(id, "allow")).toBe("settled");
-    expect(await answer).toEqual({ decision: "allow", by: "user" });
+    expect(await answer).toEqual({ decision: "allow", by: "user", source: "phone:sess-123", approvalId: id });
     const row = store.getApproval(id)!;
     expect(row).toMatchObject({ status: "allowed", decided_by: "phone:sess-123" });
     expect(row.decided_at).toBeTruthy();
@@ -74,7 +74,7 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     const answer = ask();
     const id = lastId();
     expect(await relay.remote(id, "reject")).toBe("settled");
-    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "user" });
     expect(store.getApproval(id)).toMatchObject({ status: "rejected", decided_by: "phone:sess-123" });
     expect(bridge.audits).toContain("Rejected (phone): Fetch https://example.invalid/page");
   });
@@ -86,7 +86,7 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     expect(await relay.remote(id, "allow")).toBe("settled");
     expect(await relay.remote(id, "allow")).not.toBe("settled");
     expect(await relay.remote(id, "reject")).not.toBe("settled");
-    expect(await answer).toEqual({ decision: "allow", by: "user" });
+    expect(await answer).toMatchObject({ decision: "allow", by: "user" });
     expect(store.getApproval(id)!.status).toBe("allowed");
     expect(bridge.audits.filter(a => a.startsWith("Approval refused"))).toHaveLength(2);
   });
@@ -97,7 +97,7 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     expect(await relay.remote("ap_00000000-0000-0000-0000-000000000000", "allow")).toBe("unknown");
     expect(await relay.remote("ap_x", "reject")).toBe("unknown");
     expect(bridge.audits.filter(a => a === "Approval refused: unknown or old request.")).toHaveLength(2);
-    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
     expect(store.listApprovals(store.listCompanies()[0].id).map(a => a.status)).toEqual(["expired"]);
   });
 
@@ -108,7 +108,7 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     bridge.sid = "sess-other-0000"; // the relay forgot our session and registered a new one
     expect(await relay.remote(id, "allow")).toBe("unknown");
     expect(store.getApproval(id)!.status).toBe("pending");
-    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
     expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "timeout" });
   });
 
@@ -119,14 +119,14 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     expect(bridge.requests).toHaveLength(0);
     bridge.sid = "sess-1234567890"; // relay comes back
     expect(await relay.remote(pendingId(), "allow")).toBe("unknown");
-    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
   });
 
   it("negative: timeout is a reject, the phone is told, and a late approve changes nothing", async () => {
     const { store, bridge, relay, ask, lastId } = setup(50);
     const answer = ask();
     const id = lastId();
-    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
     expect(bridge.audits).toContain("Expired and rejected automatically: Fetch https://example.invalid/page");
     expect(await relay.remote(id, "allow")).not.toBe("settled");
     expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "timeout" });
@@ -147,12 +147,12 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     bridge.failing = true;
     const answer = ask();
     const id = pendingId();
-    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
     const second = ask({ id: "tc2", title: "ls", tool: "execute", paths: [] });
     const id2 = store.listApprovals(co.id)[0].id;
     expect(id2).not.toBe(id);
     expect(center.decide(id2, "allow")).toBe(true);
-    expect(await second).toEqual({ decision: "allow", by: "user" });
+    expect(await second).toMatchObject({ decision: "allow", by: "user" });
     expect(store.getApproval(id2)).toMatchObject({ status: "allowed", decided_by: "local" });
   });
 
@@ -212,7 +212,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
       expect(await relay.remote(id, "allow")).toBe("local-only");
       expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id.slice(0, 11)}).`);
       expect(store.getApproval(id)!.status).toBe("pending");
-      expect(await answer).toEqual({ decision: "reject", by: "timeout" }); // nobody approved locally: default reject
+      expect(await answer).toMatchObject({ decision: "reject", by: "timeout" }); // nobody approved locally: default reject
     });
   }
 
@@ -221,7 +221,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     const answer = ask({ id: "tcd", title: "rm -rf build", tool: "execute", paths: [] });
     const id = pendingId();
     expect(center.decide(id, "allow")).toBe(true);
-    expect(await answer).toEqual({ decision: "allow", by: "user" });
+    expect(await answer).toMatchObject({ decision: "allow", by: "user" });
     expect(store.getApproval(id)).toMatchObject({ status: "allowed", decided_by: "local" });
     expect(bridge.audits.at(-1)).toBe("Approved (this computer): rm -rf build");
   });
@@ -231,7 +231,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     const answer = ask({ id: "tcd", title: "rm -rf build", tool: "execute", paths: [] });
     const id = pendingId();
     expect(await relay.remote(id, "reject")).toBe("settled");
-    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "user" });
     expect(store.getApproval(id)!.status).toBe("rejected");
   });
 
@@ -243,7 +243,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     expect(await relay.remote(id, "allow")).toBe("local-only");
     expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id.slice(0, 11)}).`);
     expect(store.getApproval(id)!.status).toBe("pending");
-    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
     expect(existsSync(join(workdir, "fresh.md"))).toBe(false);
   });
 
@@ -255,7 +255,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     symlinkSync(mkdtempSync(join(tmpdir(), "braavo-outside-")), join(workdir, "later.md")); // swapped for a link out of the folder
     expect(await relay.remote(id, "allow")).toBe("local-only");
     expect(store.getApproval(id)!.status).toBe("pending");
-    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
   });
 
   it("a phone REJECT of a read outside the folder is allowed", async () => {
@@ -263,7 +263,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     const answer = ask({ id: "tcr", title: "Read /etc/hosts", tool: "read", paths: ["/etc/hosts"] });
     const id = pendingId();
     expect(await relay.remote(id, "reject")).toBe("settled");
-    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "user" });
     expect(store.getApproval(id)!.status).toBe("rejected");
   });
 
@@ -271,7 +271,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     const { relay, ask, pendingId } = setup();
     const answer = ask({ id: "tce", title: "Create docs/new.md", tool: "edit", paths: ["docs/new.md"] });
     expect(await relay.remote(pendingId(), "reject")).toBe("settled");
-    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "user" });
   });
 
   it("without --relay there is no phone channel: a daemon whose relay was never started refuses a phone approve visibly", async () => {
@@ -292,7 +292,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     const answer = ask({ id: "tcd", title: "rm -rf build", tool: "execute", paths: [] });
     expect(bridge.audits).toEqual([]);
     expect(bridge.requests).toEqual([]);
-    expect(await answer).toEqual({ decision: "reject", by: "timeout" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
     expect(store.listApprovals(store.listCompanies()[0].id)[0].status).toBe("expired");
   });
 });
@@ -304,10 +304,10 @@ describe("hand-offs", () => {
     chat.attachApprovals(relay);
     const answer = ask();
     await chat.handlers().onReject(lastId());
-    expect(await answer).toEqual({ decision: "reject", by: "user" });
+    expect(await answer).toMatchObject({ decision: "reject", by: "user" });
     const answer2 = ask({ id: "tc9", title: "GET https://example.com", tool: "fetch", paths: [] });
     await chat.handlers().onApprove(lastId());
-    expect(await answer2).toEqual({ decision: "allow", by: "user" });
+    expect(await answer2).toMatchObject({ decision: "allow", by: "user" });
     expect(bridge.audits.some(a => a.startsWith("Approved (phone)"))).toBe(true);
   });
 
@@ -469,7 +469,7 @@ describe("the id on the phone survives the real bridge's redaction (Codex P2)", 
     expect(bridge.audits.filter(a => a === "Approval refused: unknown or old request.")).toHaveLength(2);
     expect(center.isPending(full)).toBe(true); // nothing was decided
     expect(await relay.remote(full, "allow")).toBe("settled");
-    expect(await answer).toEqual({ decision: "allow", by: "user" });
+    expect(await answer).toMatchObject({ decision: "allow", by: "user" });
   });
 
   it("review D3: the hint for `braavo approve ap_…` recognises the full id AND the short phone reference, and nothing else", () => {

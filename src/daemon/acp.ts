@@ -98,7 +98,23 @@ export type WorkerEvent =
   | { kind: "tool_update"; id: string; status: string; text?: string }
   | { kind: "diff"; id: string; path: string; oldText: string | null; newText: string }
   | { kind: "plan"; entries: Array<{ content: string; status: string }> }
-  | { kind: "permission"; id: string; title: string; tool: string; decision: "allow" | "reject"; by: "policy" | "user" | "timeout" | "stop" };
+  | { kind: "permission"; id: string; title: string; tool: string; decision: "allow" | "reject"; by: "policy" | "user" | "timeout" | "stop"; source: DecisionSource; approvalId?: string };
+
+/**
+ * ENT-11: who settled one managed permission. "policy" is the employee's own rule; "local" is this
+ * computer (panel, `braavo company approve`); "phone:<session>" a paired phone session; "timeout" and
+ * "stop" are refusals. Nothing else is an authority: no MCP restriction, platform snapshot, agent
+ * reply or relay text can be the source of an allow.
+ */
+export type DecisionSource = "policy" | "local" | `phone:${string}` | "timeout" | "stop" | "unverified";
+
+/** A person's decision source the daemon accepts for an approval: this computer or one paired phone session. */
+export function isApprovalAuthority(by: unknown): by is "local" | `phone:${string}` {
+  return by === "local" || (typeof by === "string" && /^phone:[^\s\u0000-\u001f\u007f-\u009f]{1,8}$/.test(by));
+}
+
+/** What `WorkerTurn.ask` resolves to. A person's ("user") answer must name its verified source to allow anything. */
+export interface AskAnswer { decision: "allow" | "reject"; by: "user" | "timeout" | "stop"; source?: string; approvalId?: string }
 
 const MAX_EVENT_TEXT = 8_000;
 const clip = (s: unknown, n = MAX_EVENT_TEXT) => (typeof s === "string" ? s.slice(0, n) : "");
@@ -153,7 +169,7 @@ export interface WorkerTurn {
   prompt: string;
   onEvent(e: WorkerEvent): void;
   /** The policy already said "ask": resolve with the user's decision (or a timeout reject). */
-  ask(req: PermissionRequest, localCommand?: PendingCommand): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>;
+  ask(req: PermissionRequest, localCommand?: PendingCommand): Promise<AskAnswer>;
   onPromptClosed?(): void;
   policy: ApprovalPolicy;
   timeoutMs?: number;
@@ -234,13 +250,21 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     const pick = (kinds: string[]) => kinds.map(k => options.find(o => o.kind === k)).find(Boolean);
     if (!promptOpen) return cancelled; // Stop: nothing new is asked or allowed
     const verdict = policyDecision(t.policy, req.tool, req.paths, t.cwd);
-    let { decision, by } = verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined) : { decision: verdict, by: "policy" as const };
+    const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
+      verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined) : { decision: verdict, by: "policy" as const };
+    let { decision, by } = answer;
+    // ENT-11: the event names who decided. A person's answer counts only with a verified source.
+    let source: DecisionSource = by === "policy" || by === "timeout" || by === "stop" ? by
+      : isApprovalAuthority(answer.source) ? answer.source : "unverified";
+    const approvalId = typeof answer.approvalId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(answer.approvalId) ? answer.approvalId : undefined;
     // A Stop (or a task cancel) that landed while the question was open: a late Allow must not reach the agent (review O1).
     if (!promptOpen || ambiguous.has(id)) return cancelled;
     // Only one-time grants: an "always" option would let the agent skip us for every later call of that tool.
     const allowOnce = pick(["allow_once"]);
-    if (decision === "allow" && (!allowOnce || (verdict === "ask" && by !== "user"))) { decision = "reject"; by = "policy"; }
-    t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision, by });
+    if (decision === "allow" && (!allowOnce || (verdict === "ask" && (by !== "user" || source === "unverified")))) { decision = "reject"; by = "policy"; source = "policy"; }
+    // A refusal is never "allowed by" anyone: a timeout or Stop keeps its own name even if the answer said "allow".
+    if (decision === "reject" && (by === "timeout" || by === "stop")) source = by;
+    t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision, by, source, ...(approvalId ? { approvalId } : {}) });
     const option = decision === "allow" ? allowOnce : pick(["reject_once", "reject_always"]);
     return option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } };
   };

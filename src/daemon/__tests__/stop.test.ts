@@ -115,8 +115,8 @@ describe("pending approvals are cancelled by Stop", () => {
     const b = approvals.ask(row, null, { id: "t2", title: "Edit notes.md", tool: "edit", paths: ["notes.md"] });
     const ids = store.listApprovals(co.id).map(x => x.id);
     expect(approvals.cancelAll()).toBe(2);
-    expect(await a).toEqual({ decision: "reject", by: "stop" });
-    expect(await b).toEqual({ decision: "reject", by: "stop" });
+    expect(await a).toMatchObject({ decision: "reject", by: "stop" });
+    expect(await b).toMatchObject({ decision: "reject", by: "stop" });
     for (const id of ids) {
       expect(store.getApproval(id)).toMatchObject({ status: "rejected", decided_by: "stop" });
       expect(approvals.decide(id, "allow")).toBe(false); // a late Allow finds nothing pending
@@ -140,7 +140,7 @@ describe("pending approvals are cancelled by Stop", () => {
     approvals.observe({ onRequest });
     store.setStopped("phone");
     const answer = await approvals.ask(store.getAgent(agent.id)!, null, { id: "t1", title: "send a slack message", tool: "slack.post", paths: [] });
-    expect(answer).toEqual({ decision: "reject", by: "stop" });
+    expect(answer).toMatchObject({ decision: "reject", by: "stop" });
     expect(store.listApprovals(co.id)).toHaveLength(0);
     expect(approvals.cancelAll()).toBe(0);
     expect(onRequest).not.toHaveBeenCalled();
@@ -156,7 +156,7 @@ describe("pending approvals are cancelled by Stop", () => {
     const a = approvals.ask(row, t1.id, { id: "t1", title: "one", tool: "execute", paths: [] });
     approvals.ask(row, t2.id, { id: "t2", title: "two", tool: "execute", paths: [] });
     expect(approvals.cancelAll(t1.id)).toBe(1);
-    expect(await a).toEqual({ decision: "reject", by: "stop" });
+    expect(await a).toMatchObject({ decision: "reject", by: "stop" });
     expect(store.listApprovals(co.id, "pending")).toHaveLength(1);
   });
 });
@@ -310,7 +310,7 @@ describe("the stop gate (persistent, only an explicit resume opens it)", () => {
     const waiting = approvals.ask(store.getAgent(agent.id)!, null, { id: "t1", title: "rm -rf build", tool: "execute", paths: [] });
     const result = stopEverything({ store, runs, approvals }, "phone");
     expect(run.signal.aborted).toBe(true);
-    expect(await waiting).toEqual({ decision: "reject", by: "stop" });
+    expect(await waiting).toMatchObject({ decision: "reject", by: "stop" });
     expect(result).toMatchObject({ stopped: true, runs: 1, approvals: 1, stoppedAt: null });
     expect(result.gateError).toMatch(/database is locked/);
     expect(store.stoppedAt()).toBeNull(); // the gate is NOT closed: the caller must be told so

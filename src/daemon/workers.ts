@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, TaskRow } from "./store";
 import { budgetBlock } from "./budget";
-import { isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
+import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import type { RunnerDeps } from "./runner";
 
@@ -38,7 +38,7 @@ export function approvalActionHash(req: PermissionRequest): string {
  */
 export class ApprovalCenter {
   private waiters = new Map<string, {
-    settle: (d: "allow" | "reject", by: "user" | "timeout" | "stop") => void;
+    settle: (d: "allow" | "reject", by: "user" | "timeout" | "stop", source: string) => void;
     command?: PendingCommand;
   }>();
   private pending = new Map<string, ApprovalInfo>();
@@ -74,9 +74,9 @@ export class ApprovalCenter {
     for (const ob of this.observers) { try { ob.onSettled?.(info, status, by); } catch { /* an observer must not change a decision */ } }
   }
 
-  ask(agent: AgentRow, taskId: string | null, req: PermissionRequest, localCommand?: PendingCommand): Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }> {
+  ask(agent: AgentRow, taskId: string | null, req: PermissionRequest, localCommand?: PendingCommand): Promise<AskAnswer> {
     // BRA-231: after a Stop nothing may ask a person (or the phone) for anything: refuse at once, leave no pending row.
-    if (this.store.stoppedAt()) return Promise.resolve({ decision: "reject", by: "stop" });
+    if (this.store.stoppedAt()) return Promise.resolve({ decision: "reject", by: "stop", source: "stop" });
     const actionHash = approvalActionHash(req);
     let summaryJson: string | null = null;
     try { summaryJson = req.summary ? JSON.stringify(req.summary) : null; } catch { /* only information: asked without it */ }
@@ -92,16 +92,16 @@ export class ApprovalCenter {
     }
     this.pending.set(id, info);
     // The waiter exists before anyone hears of the approval, so even an instant answer lands.
-    const answer = new Promise<{ decision: "allow" | "reject"; by: "user" | "timeout" | "stop" }>(resolve => {
+    const answer = new Promise<AskAnswer>(resolve => {
       const timer = setTimeout(() => {
         this.waiters.delete(id);
-        if (this.store.decideApproval(id, "expired", "timeout")) { this.settle(id, "expired", "timeout"); resolve({ decision: "reject", by: "timeout" }); }
+        if (this.store.decideApproval(id, "expired", "timeout")) { this.settle(id, "expired", "timeout"); resolve({ decision: "reject", by: "timeout", source: "timeout", approvalId: id }); }
       }, timeoutMs);
       timer.unref?.();
       const command = req.tool === "execute" ? localCommand : undefined;
       this.waiters.set(id, {
         command: Array.isArray(command) ? Object.freeze([...command]) : command,
-        settle: (d, by) => { clearTimeout(timer); resolve({ decision: d, by }); },
+        settle: (d, by, source) => { clearTimeout(timer); resolve({ decision: d, by, source, approvalId: id }); },
       });
     });
     try { this.o.notify?.(`${agent.name} asks for approval`, `${req.tool}: ${req.title}`.slice(0, 200)); } catch { /* best effort */ }
@@ -110,14 +110,19 @@ export class ApprovalCenter {
     return answer;
   }
 
-  /** The user's answer; false when the approval is unknown or already settled. */
+  /**
+   * The user's answer; false when the approval is unknown or already settled. ENT-11: `by` must be a
+   * recognised authority (this computer, or one paired phone session); any other source is refused
+   * before anything is stored, so it can neither allow nor close the request.
+   */
   decide(id: string, decision: "allow" | "reject", by = "local"): boolean {
+    if (!isApprovalAuthority(by) || (decision !== "allow" && decision !== "reject")) return false;
     const status = decision === "allow" ? "allowed" : "rejected";
     if (!this.store.decideApproval(id, status, by)) return false;
     const w = this.waiters.get(id);
     this.waiters.delete(id);
     this.settle(id, status, by);
-    w?.settle(decision, "user");
+    w?.settle(decision, "user", by);
     return true;
   }
 
@@ -133,7 +138,7 @@ export class ApprovalCenter {
       const w = this.waiters.get(id);
       this.waiters.delete(id);
       this.settle(id, "rejected", by); // the receipt line and the phone's "rejected" audit line, as for any decision
-      w?.settle("reject", "stop");
+      w?.settle("reject", "stop", "stop");
       n += 1;
     }
     return n;
