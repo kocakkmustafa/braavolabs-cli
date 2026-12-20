@@ -395,7 +395,7 @@ export function makeSpawnBridgeHandlers(
       if (!turns) { void deliver(message); return; }
       void turns.steer(message).then((r) => {
         // A line the record refuses (run stopping or ended, queue busy, stale) is told to the phone like an unconfirmed write.
-        if (r.outcome === "refused_not_running" || r.outcome === "refused_busy" || r.outcome === "refused_stale_turn") {
+        if (r.outcome === "refused_not_running" || r.outcome === "refused_busy" || r.outcome === "refused_stale_turn" || r.outcome === "refused_expired") {
           try { tellPhone?.(t("Steer delivery could not be confirmed. Check the session.")); } catch { /* best effort */ }
         }
       }, () => undefined);
