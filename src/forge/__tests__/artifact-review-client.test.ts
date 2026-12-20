@@ -25,8 +25,8 @@ function server(reply: (url: string, init: RequestInit) => Response | Promise<Re
   const fetchImpl = vi.fn(async (url: string, init: RequestInit) => { calls.push([url, init]); return reply(url, init); }) as unknown as typeof fetch;
   return { calls, fetchImpl };
 }
-const local = (ok = true): LocalDraft & { cancelled: number } => ({ cancelled: 0,
-  match() { if (!ok) throw new Error("x"); return {}; }, cancel() { this.cancelled++; return true; } });
+const local = (ok = true): LocalDraft & { cancelled: number; seen: unknown[][] } => ({ cancelled: 0, seen: [],
+  match(...a: unknown[]) { this.seen.push(a); if (!ok) throw new Error("x"); return {}; }, cancel() { this.cancelled++; return true; } });
 
 it("is off unless explicitly enabled and then makes no request", async () => {
   expect(artifactReviewEnabled({})).toBe(false);
@@ -165,4 +165,69 @@ it("abort invalidates the local draft even when the remote call fails or is unav
   expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: ok.fetchImpl, env: on, producer }).abort("PLAN", revision, l, id))
     .toMatchObject({ remote: "done" });
   expect(JSON.parse(String(ok.calls[0][1].body))).toEqual({ revision, approvalId: id });
+});
+
+it("passes the exact kind, revision and text to the local match and counts characters, not bytes", async () => {
+  const s = server(() => json({ approvalId: id }));
+  const l = local();
+  const c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer });
+  const wide = "ş".repeat(20_000);
+  expect(await c.publish({ ...draft, text: wide }, l)).toMatchObject({ ok: true });
+  expect(l.seen[0]).toEqual(["PLAN", revision, wide]);
+  expect(await c.publish({ ...draft, text: "x".repeat(32_768) }, l)).toMatchObject({ ok: true });
+  expect(await c.publish({ ...draft, text: "x".repeat(32_769) }, l)).toMatchObject({ ok: false, reason: "local" });
+});
+it("sends exactly the five platform draft fields", async () => {
+  const s = server(() => json({ approvalId: id }));
+  await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer })
+    .publish({ ...draft, extra: "x" } as typeof draft, local());
+  expect(Object.keys(JSON.parse(String(s.calls[0][1].body)).draft).sort()).toEqual(["digest", "kind", "revision", "sessionId", "text"]);
+});
+it("abort cancels locally before any remote call", async () => {
+  const l = local();
+  const s = server(() => { expect(l.cancelled).toBe(1); return json({}); });
+  await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer }).abort("PLAN", revision, l, id);
+  expect(s.calls).toHaveLength(1);
+});
+it("an abort during a publish wins: the opened review is aborted and publish is not reported as done", async () => {
+  const l = local();
+  let c!: ReturnType<typeof createArtifactReviewClient>;
+  const s = server(async url => {
+    if (url.endsWith("/draft")) { await c.abort("PLAN", revision, { match: () => ({}), cancel: () => true }); return json({ approvalId: id }); }
+    return json({});
+  });
+  c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer });
+  expect(await c.publish(draft, l)).toMatchObject({ ok: false, reason: "local" });
+  const last = s.calls.at(-1)!;
+  expect(last[0]).toBe(api + producer.abortPath);
+  expect(JSON.parse(String(last[1].body))).toEqual({ revision, approvalId: id });
+});
+it("a lease that ends during publish is unknown, not rejected", async () => {
+  const l = lease();
+  const s = server(() => { l.end(); return json({ approvalId: id }); });
+  expect(await createArtifactReviewClient({ lease: l, fetchImpl: s.fetchImpl, env: on, producer }).publish(draft, local()))
+    .toMatchObject({ ok: false, reason: "unknown" });
+});
+it("refuses a lease with no handle for publish and a producer route that could change the host", async () => {
+  const s = server(() => json({ approvalId: id }));
+  const none = lease(); (none as { handle: () => undefined }).handle = () => undefined;
+  expect(await createArtifactReviewClient({ lease: none, fetchImpl: s.fetchImpl, env: on, producer }).publish(draft, local()))
+    .toMatchObject({ ok: false, reason: "lease" });
+  for (const publishPath of ["@evil.test/x", ".evil.test/x", "//evil.test/x", "/a?b", "x"]) {
+    await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer: { publishPath, abortPath: "/a" } }).publish(draft, local());
+  }
+  expect(s.calls).toHaveLength(0);
+});
+it("rejects a lease that claims more than five minutes and an apiUrl with credentials or a port", async () => {
+  const s = server(() => json(committed));
+  for (const over of [{ expiresAtMs: Date.now() + 400_000 }, { apiUrl: "https://u:p@braavolabs.com/api/v1" }, { apiUrl: "https://braavolabs.com:444/api/v1" }]) {
+    expect((await createArtifactReviewClient({ lease: lease(over), fetchImpl: s.fetchImpl, env: on }).outcome(id)).state).toBe("denied");
+  }
+  expect(s.calls).toHaveLength(0);
+});
+it("accepts a charset content type and denies a real redirect response", async () => {
+  expect((await createArtifactReviewClient({ lease: lease(), env: on,
+    fetchImpl: server(() => json(committed, 200, "application/json; charset=utf-8")).fetchImpl }).outcome(id)).state).toBe("committed");
+  const redirected = server(() => { const r = json(committed); Object.defineProperty(r, "redirected", { value: true }); return r; });
+  expect((await createArtifactReviewClient({ lease: lease(), env: on, fetchImpl: redirected.fetchImpl }).outcome(id)).state).toBe("denied");
 });

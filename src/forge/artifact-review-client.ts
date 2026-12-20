@@ -21,6 +21,8 @@ const VERSION = "artifact-review.v1";
 const MAX_TEXT = 32_768;
 const MAX_RESPONSE = 4_096;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ROUTE = /^\/[A-Za-z0-9/_-]{1,128}$/;
+const LEASE_MS = 300_000;
 
 export function artifactReviewEnabled(env: NodeJS.ProcessEnv = process.env) {
   return env.BRAAVO_ARTIFACT_REVIEW === "true";
@@ -53,7 +55,7 @@ const denied = (): Outcome => ({ state: "denied", authorizes: false });
 
 export type PublishResult =
   | { ok: true; approvalId: string; authorizes: false }
-  | { ok: false; reason: "disabled" | "lease" | "producer-route" | "local" | "rejected"; authorizes: false };
+  | { ok: false; reason: "disabled" | "lease" | "producer-route" | "local" | "rejected" | "unknown"; authorizes: false };
 export type AbortResult = { localCancelled: boolean; remote: "done" | "skipped" | "failed"; authorizes: false };
 
 export interface ClientOptions {
@@ -98,14 +100,18 @@ export function createArtifactReviewClient(options: ClientOptions) {
     let base: URL;
     try { base = new URL(lease.apiUrl); } catch { return undefined; }
     if (!handle || !/^[a-f0-9]{64}$/.test(handle) || !lease.token || lease.signal.aborted || !lease.current() ||
-        Date.now() >= lease.expiresAtMs || base.protocol !== "https:" || base.port || base.search || base.hash ||
+        Date.now() >= lease.expiresAtMs || lease.expiresAtMs - Date.now() > LEASE_MS || base.protocol !== "https:" || base.port || base.search || base.hash ||
         base.username || base.password || !(OFFICIAL_API_HOSTS as readonly string[]).includes(base.hostname)) return undefined;
     return { handle, base: base.origin + base.pathname.replace(/\/$/, "") };
   }
 
+  // `ended` is true when a request left but its lease ended before the answer
+  // was trusted, so a write may have taken effect that the caller cannot see.
+  let ended = false;
   async function post(path: string, body: unknown) {
+    ended = false;
     const live = ready();
-    if (!live) return undefined;
+    if (!live || !ROUTE.test(path)) return undefined;
     const url = live.base + path;
     try {
       const response = await request(url, {
@@ -117,10 +123,12 @@ export function createArtifactReviewClient(options: ClientOptions) {
       if (response.url && response.url !== url) { void response.body?.cancel().catch(() => {}); return undefined; }
       // The lease may have ended while the request was in flight.
       const json = await readJson(response);
-      return lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs ? undefined : json;
-    } catch { return undefined; }
+      if (lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs) { ended = true; return undefined; }
+      return json;
+    } catch { ended = !!lease.signal.aborted; return undefined; }
   }
 
+  const aborted = new Set<string>();
   return {
     /** Owner-side committed readback. Anything unexpected, an ended lease and
      * an expired but unclosed review (the platform answers 403) all read as denied. */
@@ -148,19 +156,31 @@ export function createArtifactReviewClient(options: ClientOptions) {
       if (!artifactReviewEnabled(options.env)) return no("disabled");
       if (!options.producer) return no("producer-route");
       if (!UUID.test(draft.revision) || (replaces !== null && !UUID.test(replaces)) || !draft.sessionId.trim() ||
-          !draft.text.trim() || Buffer.byteLength(draft.text) > MAX_TEXT || Buffer.from(draft.text).toString("utf8") !== draft.text) return no("local");
+          !draft.text.trim() || draft.text.length > MAX_TEXT || Buffer.byteLength(draft.text) > 1_000_000 || Buffer.from(draft.text).toString("utf8") !== draft.text) return no("local");
       try { local.match(draft.kind, draft.revision, draft.text); } catch { return no("local"); }
       if (!ready()) return no("lease");
       const digest = createHash("sha256").update(draft.text, "utf8").digest("hex");
-      const r = await post(options.producer.publishPath, { replaces, draft: { ...draft, digest } });
-      return r && exactKeys(r, ["approvalId"]) && typeof r.approvalId === "string" && UUID.test(r.approvalId)
-        ? { ok: true, approvalId: r.approvalId, authorizes: false } : no("rejected");
+      aborted.delete(draft.revision);
+      const { kind, sessionId, revision, text } = draft;
+      const r = await post(options.producer.publishPath, { replaces, draft: { kind, sessionId, revision, digest, text } });
+      if (!r || !exactKeys(r, ["approvalId"]) || typeof r.approvalId !== "string" || !UUID.test(r.approvalId))
+        return no(ended ? "unknown" : "rejected");
+      // An abort or a replacement of the local draft during the request wins:
+      // never report a published review for a draft that is no longer current.
+      let current = !aborted.has(revision);
+      if (current) try { local.match(kind, revision, text); } catch { current = false; }
+      if (!current) {
+        await post(options.producer.abortPath, { revision, approvalId: r.approvalId });
+        return no("local");
+      }
+      return { ok: true, approvalId: r.approvalId, authorizes: false };
     },
 
     /** Abort. The local draft is invalidated first and unconditionally, so a
      * late remote failure can never leave a locally usable stale draft. */
     async abort(kind: DraftKind, revision: string, local: LocalDraft, approvalId?: string): Promise<AbortResult> {
       let localCancelled = false;
+      aborted.add(revision);
       try { localCancelled = local.cancel(kind, revision); } catch { /* unavailable local state is not a cancel */ }
       if (!artifactReviewEnabled(options.env) || !options.producer || !UUID.test(revision)) return { localCancelled, remote: "skipped", authorizes: false };
       const r = await post(options.producer.abortPath, { revision, ...(approvalId && UUID.test(approvalId) ? { approvalId } : {}) });
