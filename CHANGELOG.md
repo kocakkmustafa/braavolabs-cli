@@ -8,6 +8,7 @@ development history remains grouped by date.
 ## Unreleased
 
 ### Added
+- Subscription sign-in policy (MAL-10, BRA-404): a subscription is used only where the provider's official terms permit it (today only the unmodified `claude` binary via `braavo spawn claude`). `braavo spawn codex` and Claude Code, Codex and Gemini CLI employees need the customer's own API key or a local model, otherwise they are refused with a clear message. Dated provider table in `docs/subscription-policy.md`.
 - Plan/spec review client for the phone-signed artifact review (KOD-07, BRA-434): owner-side outcome readback, publish and abort wiring against platform `artifact-review.v1`, off by default (`BRAAVO_ARTIFACT_REVIEW`) and not mounted in any command. Readback only inside the live 5-minute pairing session; never authorizes execution. See `docs/artifact-review-client.md`.
 - The approval card for a CLI employee now says how big the change is and how the tests stand (BRA-236, phase 1):
   the files and the number of added/removed lines of the request, what the agent has already changed this turn, and the

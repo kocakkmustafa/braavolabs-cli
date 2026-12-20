@@ -22,7 +22,7 @@ it.each(["success", "timeout", "crash", "native"])("does not dispatch a reopened
     });
     const run = () => runTask(store, task.id, {
       keys: { get: () => undefined }, fetchImpl: send,
-      worker: { keys: { get: () => undefined }, adapters: DEFAULT_ADAPTERS, approvals: new ApprovalCenter(store, {}), turn: turn as never },
+      worker: { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: DEFAULT_ADAPTERS, approvals: new ApprovalCenter(store, {}), turn: turn as never },
     });
     if (scenario === "crash") {
       expect(store.claimTask(task.id, "first")).toBe(true);

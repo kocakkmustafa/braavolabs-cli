@@ -28,7 +28,7 @@ function setup(policy = "edits") {
 }
 function deps(store: DaemonStore, over: Partial<WorkerDeps> & { onAsk?: (id: string) => void } = {}): WorkerDeps {
   const approvals = over.approvals ?? new ApprovalCenter(store, { timeoutMs: 2_000, onRequest: id => over.onAsk?.(id) });
-  return { keys: { get: () => undefined }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 10_000, ...over };
+  return { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 10_000, ...over };
 }
 
 describe("approval policy (3.1)", () => {
@@ -395,5 +395,30 @@ describe("CLI employees over the loopback API", () => {
     expect(withSummary.summary).toEqual(summary);
     approvals.cancelAll(task.id);
     expect(await second).toMatchObject({ decision: "reject", by: "stop" });
+  });
+});
+
+describe("subscription gate for CLI employees (MAL-10)", () => {
+  it("refuses a Gemini employee without the customer's own key before claiming the task or starting the agent", async () => {
+    const { store, co, worker } = setup("ask");
+    const task = store.createTask({ companyId: co.id, title: "Refactor", assigneeAgentId: worker.id, createdBy: "user" });
+    const turn = vi.fn();
+    const r = await runWorkerTask(store, task, worker, deps(store, { env: { ANTHROPIC_API_KEY: "x", GOOGLE_GENAI_USE_VERTEXAI: "0" }, turn: turn as never }));
+    expect(r.outcome).toBe("waiting");
+    expect(r.note).toContain("Google (Gemini) subscription sign-in is not available");
+    expect(r.note).toContain("GEMINI_API_KEY");
+    expect(turn).not.toHaveBeenCalled();
+    const after = store.getTask(task.id)!;
+    expect(after.status).not.toBe("DONE");
+    expect(after.locked_by_run_id ?? null).toBeNull();
+  });
+
+  it("runs the same employee once the customer's own Gemini key is present", async () => {
+    const { store, co, worker } = setup("ask");
+    const task = store.createTask({ companyId: co.id, title: "Refactor", assigneeAgentId: worker.id, createdBy: "user" });
+    const turn = vi.fn(async () => ({ stopReason: "end_turn", text: "done" }));
+    const r = await runWorkerTask(store, task, worker, deps(store, { env: { GEMINI_API_KEY: "x" }, turn: turn as never }));
+    expect(turn).toHaveBeenCalledTimes(1);
+    expect(r.outcome).not.toBe("waiting");
   });
 });

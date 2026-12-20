@@ -25,6 +25,7 @@ import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
+import { spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
@@ -1374,6 +1375,12 @@ async function main(): Promise<void> {
         } else {
           passthrough.push(a);
         }
+      }
+      // MAL-10: subscription sign-in only where the provider's official terms permit it.
+      const subscription = subscriptionGate(spawnSurface(vendor), process.env);
+      if (!subscription.ok) {
+        console.error(errorUi.fail(subscription.message));
+        process.exit(EXIT.AUTH);
       }
       const binPath = findBinary(vendor);
       if (!binPath) {
