@@ -15,7 +15,7 @@ it.each(["manager", "worker", "company", "unpriced", "reassigned", "reopened", "
     store.updateGoal(goal.id, { status: "WAITING" });
     const task = store.createTask({ companyId, createdBy: manager, assigneeAgentId: worker, title: "Write", origin: "goal" });
     store.setTaskGoal(task.id, goal.id);
-    const conversationId = store.createConversation({ companyId, agentId: worker });
+    const conversationId = store.createConversation({ companyId, agentId: worker, provider: "ANTHROPIC", model: "claude-x" });
     store.updateTask(task.id, { conversationId, status: "DONE", result: "ok" });
     const read = (now?: string) => reviewBudget(store, store.getGoal(goal.id)!, store.goalTasks(goal.id), now);
     const initial = read();
@@ -35,7 +35,7 @@ it.each(["manager", "worker", "company", "unpriced", "reassigned", "reopened", "
   } finally { store.close(); }
 });
 
-function setup(provider: string, model: string, budget: number | null, companyBudget: number | null, stamped = false) {
+function setup(provider: string, model: string, budget: number | null, companyBudget: number | null, stamped = true) {
   const store = new DaemonStore(":memory:");
   const companyId = store.createCompany({ name: "Example", monthlyBudgetUsd: companyBudget ?? undefined }).id;
   const agent = (name: string) => store.createAgent({ companyId, name, role: "ceo", provider, model, budgetUsdMonthly: budget ?? undefined }).id;
@@ -72,13 +72,30 @@ it("an exhausted company budget vetoes even an all-local goal", () => {
 });
 
 it("posture changes the hash on the same store; a provider switch after the run is refused", () => {
-  const t = setup("ANTHROPIC", "claude-x", null, null, true);
+  const t = setup("ANTHROPIC", "claude-x", null, null);
   try {
     const before = t.read();
     expect(before).not.toBeNull();
     t.store.updateAgent(t.worker, { budgetUsdMonthly: 5 });
     expect(t.read()).not.toEqual(before);
     t.store.updateAgent(t.worker, { provider: "OLLAMA", model: "local" });
+    expect(t.read()).toBeNull();
+  } finally { t.store.close(); }
+});
+
+it("refuses an unstamped run record", () => {
+  const t = setup("OLLAMA", "local", null, null, false);
+  try { expect(t.read()).toBeNull(); } finally { t.store.close(); }
+});
+
+it("refuses when any one of several task runs ran on another target", () => {
+  const t = setup("ANTHROPIC", "claude-x", null, null);
+  try {
+    const goal = t.store.listGoals(t.companyId)[0];
+    const manager = goal.manager_agent_id;
+    const second = t.store.createTask({ companyId: t.companyId, createdBy: manager, assigneeAgentId: t.worker, title: "More", origin: "goal" });
+    t.store.setTaskGoal(second.id, goal.id);
+    t.store.updateTask(second.id, { conversationId: t.store.createConversation({ companyId: t.companyId, agentId: t.worker, provider: "OLLAMA", model: "local" }), status: "DONE", result: "ok" });
     expect(t.read()).toBeNull();
   } finally { t.store.close(); }
 });

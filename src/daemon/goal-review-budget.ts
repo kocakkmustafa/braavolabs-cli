@@ -10,7 +10,7 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
   if (goal.status !== "WAITING" || !tasks.length || !goal.manager_agent_id ||
       store.stoppedAt() !== null || store.getCompany(company)?.status !== "ACTIVE") return null;
   const participants = new Set([goal.manager_agent_id]);
-  const ran = new Map<string, [string | null, string | null]>();
+  const ran = new Map<string, [string | null, string | null][]>();
   for (const task of tasks) {
     if (!task.assignee_agent_id || task.company_id !== company || task.origin !== "goal" ||
         task.created_by !== goal.manager_agent_id) return null;
@@ -20,7 +20,7 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
     const run = store.getConversation(task.conversation_id);
     if (!run || run.company_id !== company || run.agent_id !== task.assignee_agent_id) return null;
     participants.add(task.assignee_agent_id);
-    ran.set(task.assignee_agent_id, [run.provider, run.model]);
+    ran.set(task.assignee_agent_id, [...(ran.get(task.assignee_agent_id) ?? []), [run.provider, run.model]]);
   }
 
   // Posture per target: local models are unlimited and need no budget; a
@@ -42,8 +42,10 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
         !agent.model.trim()) return null;
     // The run record must match the agent's current target: switching an agent
     // to a local model after metered work must not drop that work's spend line.
-    const was = ran.get(id);
-    if (was && ((was[0] && was[0] !== agent.provider) || (was[1] && was[1] !== agent.model))) return null;
+    // Every run record must be stamped and match; an unstamped record is refused.
+    for (const [provider, model] of ran.get(id) ?? []) {
+      if (provider !== agent.provider || model !== agent.model) return null;
+    }
     // Ollama "cloud" models are metered upstream and unpriced here: refuse.
     const local = ["OLLAMA", "LMSTUDIO"].includes(agent.provider);
     if (local && /cloud/i.test(agent.model)) return null;
