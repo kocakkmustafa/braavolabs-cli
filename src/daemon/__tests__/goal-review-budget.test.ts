@@ -35,7 +35,7 @@ it.each(["manager", "worker", "company", "unpriced", "reassigned", "reopened", "
   } finally { store.close(); }
 });
 
-function setup(provider: string, model: string, budget: number | null, companyBudget: number | null) {
+function setup(provider: string, model: string, budget: number | null, companyBudget: number | null, stamped = false) {
   const store = new DaemonStore(":memory:");
   const companyId = store.createCompany({ name: "Example", monthlyBudgetUsd: companyBudget ?? undefined }).id;
   const agent = (name: string) => store.createAgent({ companyId, name, role: "ceo", provider, model, budgetUsdMonthly: budget ?? undefined }).id;
@@ -44,19 +44,48 @@ function setup(provider: string, model: string, budget: number | null, companyBu
   store.updateGoal(goal.id, { status: "WAITING" });
   const task = store.createTask({ companyId, createdBy: manager, assigneeAgentId: worker, title: "Write", origin: "goal" });
   store.setTaskGoal(task.id, goal.id);
-  store.updateTask(task.id, { conversationId: store.createConversation({ companyId, agentId: worker }), status: "DONE", result: "ok" });
+  store.updateTask(task.id, { conversationId: store.createConversation({ companyId, agentId: worker, ...(stamped ? { provider, model } : {}) }), status: "DONE", result: "ok" });
   const read = () => reviewBudget(store, store.getGoal(goal.id)!, store.goalTasks(goal.id));
   return { store, companyId, worker, read };
 }
 
-it("local models need no budget and stay unlimited", () => {
+it("local models need no budget, but a budget that is set still holds", () => {
   const { store, companyId, read } = setup("OLLAMA", "local", null, null);
+  const capped = setup("OLLAMA", "local", 5, 10);
   try {
-    const before = read();
-    expect(before).toMatch(/^[a-f0-9]{64}$/);
+    expect(read()).toMatch(/^[a-f0-9]{64}$/);
     store.recordCost({ companyId, provider: "OLLAMA", model: "local", inputTokens: 1, outputTokens: 1, usd: 100 });
-    expect(read()).toEqual(before);
-  } finally { store.close(); }
+    expect(read()).not.toBeNull();
+    expect(capped.read()).not.toBeNull();
+    capped.store.recordCost({ companyId: capped.companyId, agentId: capped.worker, provider: "OLLAMA", model: "local", inputTokens: 1, outputTokens: 1, usd: 5 });
+    expect(capped.read()).toBeNull();
+  } finally { store.close(); capped.store.close(); }
+});
+
+it("an exhausted company budget vetoes even an all-local goal", () => {
+  const t = setup("OLLAMA", "local", null, 10);
+  try {
+    expect(t.read()).not.toBeNull();
+    t.store.recordCost({ companyId: t.companyId, provider: "OLLAMA", model: "local", inputTokens: 1, outputTokens: 1, usd: 10 });
+    expect(t.read()).toBeNull();
+  } finally { t.store.close(); }
+});
+
+it("posture changes the hash on the same store; a provider switch after the run is refused", () => {
+  const t = setup("ANTHROPIC", "claude-x", null, null, true);
+  try {
+    const before = t.read();
+    expect(before).not.toBeNull();
+    t.store.updateAgent(t.worker, { budgetUsdMonthly: 5 });
+    expect(t.read()).not.toEqual(before);
+    t.store.updateAgent(t.worker, { provider: "OLLAMA", model: "local" });
+    expect(t.read()).toBeNull();
+  } finally { t.store.close(); }
+});
+
+it("refuses ollama cloud-named models", () => {
+  const t = setup("OLLAMA", "gpt-oss:120b-cloud", null, null);
+  try { expect(t.read()).toBeNull(); } finally { t.store.close(); }
 });
 
 it("customer-key cloud agents: budget optional, a set budget must hold, posture is bound per target", () => {
@@ -73,8 +102,8 @@ it("customer-key cloud agents: budget optional, a set budget must hold, posture 
   } finally { none.store.close(); set.store.close(); other.store.close(); }
 });
 
-it("refuses platform-keyed and cloud-named local models", () => {
-  for (const [provider, model] of [["PLATFORM", "m"], ["TRIAL", "m"]]) {
+it("refuses platform-keyed, custom and unknown providers", () => {
+  for (const [provider, model] of [["PLATFORM", "m"], ["TRIAL", "m"], ["SYSTEM", "m"], ["CUSTOM", "m"], [" PLATFORM", "m"], ["FOO", "m"]]) {
     const t = setup(provider, model, null, null);
     try { expect(t.read()).toBeNull(); } finally { t.store.close(); }
   }
