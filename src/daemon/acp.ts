@@ -263,7 +263,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     // A Stop (or a task cancel) that landed while the question was open: a late Allow must not reach the agent (review O1).
     // ENT-11: the refusal is still recorded with who closed it.
     if (!promptOpen || ambiguous.has(id)) {
-      const closedBy = by === "timeout" || by === "stop" ? by : "policy";
+      const closedBy = by === "timeout" || by === "stop" ? by : stopped ? "stop" : "policy";
       t.onEvent({ ...event, decision: "reject", by: closedBy, source: closedBy });
       return cancelled;
     }

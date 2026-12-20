@@ -93,7 +93,7 @@ describe("managed decision authority (ENT-11)", () => {
 
   it.each<[AskAnswer, string]>([
     [{ decision: "reject", by: "stop", source: "stop", approvalId: "ap_s" }, "stop"],
-    [{ decision: "allow", by: "user", source: "local", approvalId: "ap_l" }, "policy"],
+    [{ decision: "allow", by: "user", source: "local", approvalId: "ap_l" }, "stop"],
   ])("records the refusal with who closed it when a Stop lands while the question is open (%o)", async (late, closedBy) => {
     const { workdir } = setup();
     const events: WorkerEvent[] = [];
