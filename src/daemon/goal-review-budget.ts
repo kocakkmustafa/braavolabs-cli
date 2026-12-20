@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
+import { isAIProvider } from "../core/providers";
 import { budgetLine, monthStart } from "./budget";
 import type { DaemonStore, GoalRow, TaskRow } from "./store";
 
-// A local veto only. Never a reservation, execution grant or reviewer credential.
+// Budget posture bound per target and version (budget-posture-v1). A local veto only. Never a reservation, execution grant or reviewer credential.
 // Keep this inside goal so the independent goal-v1 publisher hashes it too.
 export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now = new Date().toISOString()) {
   const company = goal.company_id;
   if (goal.status !== "WAITING" || !tasks.length || !goal.manager_agent_id ||
       store.stoppedAt() !== null || store.getCompany(company)?.status !== "ACTIVE") return null;
   const participants = new Set([goal.manager_agent_id]);
+  const ran = new Map<string, [string | null, string | null][]>();
   for (const task of tasks) {
     if (!task.assignee_agent_id || task.company_id !== company || task.origin !== "goal" ||
         task.created_by !== goal.manager_agent_id) return null;
@@ -18,20 +20,37 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
     const run = store.getConversation(task.conversation_id);
     if (!run || run.company_id !== company || run.agent_id !== task.assignee_agent_id) return null;
     participants.add(task.assignee_agent_id);
+    ran.set(task.assignee_agent_id, [...(ran.get(task.assignee_agent_id) ?? []), [run.provider, run.model]]);
   }
 
-  const lines = [];
-  for (const id of [undefined, ...participants]) {
-    if (id) {
-      const agent = store.getAgent(id);
-      if (!agent || agent.company_id !== company || !["idle", "running"].includes(agent.status) ||
-          agent.engine !== "native" || !["OLLAMA", "LMSTUDIO"].includes(agent.provider) ||
-          !agent.model.trim() || /cloud/i.test(agent.model)) return null;
-    }
+  // Posture per target: local models are unlimited and need no budget; a
+  // customer-keyed cloud model may carry one (optional). Any budget that is set,
+  // local or not, must hold, and the company line is always read. Our (platform)
+  // keys are never a daemon route; unknown providers and CUSTOM are refused.
+  const lines: unknown[] = [];
+  const line = (id: string | undefined, head: unknown[]) => {
     const { budgetUsd, spentUsd, unpricedCalls } = budgetLine(store, company, now, id);
-    if (budgetUsd === null || !Number.isFinite(budgetUsd) || !Number.isFinite(spentUsd) ||
-        spentUsd < 0 || spentUsd >= budgetUsd || unpricedCalls !== 0) return null;
-    lines.push([id, budgetUsd, spentUsd]);
+    if (!Number.isFinite(spentUsd) || spentUsd < 0) return false;
+    if (budgetUsd !== null && (!Number.isFinite(budgetUsd) || spentUsd >= budgetUsd || unpricedCalls !== 0)) return false;
+    lines.push([...head, budgetUsd, spentUsd, unpricedCalls]);
+    return true;
+  };
+  for (const id of participants) {
+    const agent = store.getAgent(id);
+    if (!agent || agent.company_id !== company || !["idle", "running"].includes(agent.status) ||
+        agent.engine !== "native" || !isAIProvider(agent.provider) || agent.provider === "CUSTOM" ||
+        !agent.model.trim()) return null;
+    // The run record must match the agent's current target: switching an agent
+    // to a local model after metered work must not drop that work's spend line.
+    // Every run record must be stamped and match; an unstamped record is refused.
+    for (const [provider, model] of ran.get(id) ?? []) {
+      if (provider !== agent.provider || model !== agent.model) return null;
+    }
+    // Ollama "cloud" models are metered upstream and unpriced here: refuse.
+    const local = ["OLLAMA", "LMSTUDIO"].includes(agent.provider);
+    if (local && /cloud/i.test(agent.model)) return null;
+    if (!line(id, [id, agent.provider, agent.model, local ? "local" : "customer-key"])) return null;
   }
-  return createHash("sha256").update(JSON.stringify([monthStart(now), lines])).digest("hex");
+  if (!line(undefined, ["company"])) return null;
+  return createHash("sha256").update(JSON.stringify(["budget-posture-v1", monthStart(now), lines])).digest("hex");
 }
