@@ -2,6 +2,15 @@ import { expect, it } from "vitest";
 import { DaemonStore } from "../store";
 import { reviewBudget } from "../goal-review-budget";
 
+// What runTask writes for a finished goal task: the dispatch record and the metered cost_event under its run id.
+function dispatched(store: DaemonStore, taskId: string, companyId: string, agentId: string, provider: string, model: string) {
+  const runId = `tr_${taskId}`;
+  expect(store.claimTask(taskId, runId)).toBe(true);
+  store.beginTaskDispatch(taskId, runId);
+  store.recordCost({ companyId, agentId, runId, provider, model, inputTokens: 0, outputTokens: 0, usd: 0 });
+  store.completeTaskDispatch(taskId, runId);
+}
+
 it.each(["manager", "worker", "company", "unpriced", "reassigned", "reopened", "deleted"])("vetoes %s budget failure", scope => {
   const store = new DaemonStore(":memory:");
   try {
@@ -16,6 +25,7 @@ it.each(["manager", "worker", "company", "unpriced", "reassigned", "reopened", "
     const task = store.createTask({ companyId, createdBy: manager, assigneeAgentId: worker, title: "Write", origin: "goal" });
     store.setTaskGoal(task.id, goal.id);
     const conversationId = store.createConversation({ companyId, agentId: worker, provider: "ANTHROPIC", model: "claude-x" });
+    dispatched(store, task.id, companyId, worker, "ANTHROPIC", "claude-x");
     store.updateTask(task.id, { conversationId, status: "DONE", result: "ok" });
     const read = (now?: string) => reviewBudget(store, store.getGoal(goal.id)!, store.goalTasks(goal.id), now);
     const initial = read();
@@ -44,7 +54,8 @@ function setup(provider: string, model: string, budget: number | null, companyBu
   store.updateGoal(goal.id, { status: "WAITING" });
   const task = store.createTask({ companyId, createdBy: manager, assigneeAgentId: worker, title: "Write", origin: "goal" });
   store.setTaskGoal(task.id, goal.id);
-  store.updateTask(task.id, { conversationId: store.createConversation({ companyId, agentId: worker, ...(stamped ? { provider, model } : {}) }), status: "DONE", result: "ok" });
+  if (stamped) dispatched(store, task.id, companyId, worker, provider, model);
+  store.updateTask(task.id, { conversationId: store.createConversation({ companyId, agentId: worker, provider, model }), status: "DONE", result: "ok" });
   const read = () => reviewBudget(store, store.getGoal(goal.id)!, store.goalTasks(goal.id));
   return { store, companyId, worker, read };
 }
@@ -83,7 +94,7 @@ it("posture changes the hash on the same store; a provider switch after the run 
   } finally { t.store.close(); }
 });
 
-it("refuses an unstamped run record", () => {
+it("refuses a task without a completed dispatch and metered cost_event", () => {
   const t = setup("OLLAMA", "local", null, null, false);
   try { expect(t.read()).toBeNull(); } finally { t.store.close(); }
 });
@@ -95,7 +106,33 @@ it("refuses when any one of several task runs ran on another target", () => {
     const manager = goal.manager_agent_id;
     const second = t.store.createTask({ companyId: t.companyId, createdBy: manager, assigneeAgentId: t.worker, title: "More", origin: "goal" });
     t.store.setTaskGoal(second.id, goal.id);
-    t.store.updateTask(second.id, { conversationId: t.store.createConversation({ companyId: t.companyId, agentId: t.worker, provider: "OLLAMA", model: "local" }), status: "DONE", result: "ok" });
+    dispatched(t.store, second.id, t.companyId, t.worker, "OLLAMA", "local");
+    t.store.updateTask(second.id, { conversationId: t.store.createConversation({ companyId: t.companyId, agentId: t.worker, provider: "ANTHROPIC", model: "claude-x" }), status: "DONE", result: "ok" });
+    expect(t.read()).toBeNull();
+  } finally { t.store.close(); }
+});
+
+it("compares against cost_event: re-stamping the chat conversation cannot launder the run's provider and model", () => {
+  const t = setup("OLLAMA", "local", null, null);
+  try {
+    expect(t.read()).not.toBeNull();
+    // The agent now looks cloud-keyed and the conversation is re-stamped to match, but the metered run was local.
+    t.store.updateAgent(t.worker, { provider: "ANTHROPIC", model: "claude-x" });
+    const goal = t.store.listGoals(t.companyId)[0];
+    const convo = t.store.goalTasks(goal.id)[0].conversation_id!;
+    t.store.updateConversation(convo, { title: "t", provider: "ANTHROPIC", model: "claude-x", effort: null });
+    expect(t.read()).toBeNull();
+  } finally { t.store.close(); }
+});
+
+it("refuses a run whose cost_event belongs to another agent or company", () => {
+  const t = setup("ANTHROPIC", "claude-x", null, null);
+  try {
+    const goal = t.store.listGoals(t.companyId)[0];
+    const other = t.store.createTask({ companyId: t.companyId, createdBy: goal.manager_agent_id, assigneeAgentId: t.worker, title: "Other", origin: "goal" });
+    t.store.setTaskGoal(other.id, goal.id);
+    dispatched(t.store, other.id, t.companyId, goal.manager_agent_id, "ANTHROPIC", "claude-x");
+    t.store.updateTask(other.id, { conversationId: t.store.createConversation({ companyId: t.companyId, agentId: t.worker, provider: "ANTHROPIC", model: "claude-x" }), status: "DONE", result: "ok" });
     expect(t.read()).toBeNull();
   } finally { t.store.close(); }
 });

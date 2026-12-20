@@ -20,7 +20,16 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
     const run = store.getConversation(task.conversation_id);
     if (!run || run.company_id !== company || run.agent_id !== task.assignee_agent_id) return null;
     participants.add(task.assignee_agent_id);
-    ran.set(task.assignee_agent_id, [...(ran.get(task.assignee_agent_id) ?? []), [run.provider, run.model]]);
+    // The conversation row is only a link: a chat can re-stamp its provider and model.
+    // The immutable source is the cost_event written under the task's completed dispatch run.
+    const costs = store.completedRunCosts(task.id);
+    if (!costs?.length) return null;
+    const seen: [string | null, string | null][] = [];
+    for (const c of costs) {
+      if (c.company_id !== company || c.agent_id !== task.assignee_agent_id) return null;
+      seen.push([c.provider, c.model]);
+    }
+    ran.set(task.assignee_agent_id, [...(ran.get(task.assignee_agent_id) ?? []), ...seen]);
   }
 
   // Posture per target: local models are unlimited and need no budget; a
@@ -40,9 +49,8 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
     if (!agent || agent.company_id !== company || !["idle", "running"].includes(agent.status) ||
         agent.engine !== "native" || !isAIProvider(agent.provider) || agent.provider === "CUSTOM" ||
         !agent.model.trim()) return null;
-    // The run record must match the agent's current target: switching an agent
-    // to a local model after metered work must not drop that work's spend line.
-    // Every run record must be stamped and match; an unstamped record is refused.
+    // Every metered run event (cost_event, immutable) must match the agent's current target:
+    // switching an agent to a local model after metered work must not drop that work's spend line.
     for (const [provider, model] of ran.get(id) ?? []) {
       if (provider !== agent.provider || model !== agent.model) return null;
     }

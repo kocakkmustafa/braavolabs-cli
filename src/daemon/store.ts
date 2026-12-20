@@ -609,6 +609,13 @@ export class DaemonStore {
   completeTaskDispatch(id: string, runId: string): void {
     this.db.prepare("UPDATE task_dispatch SET completed = 1 WHERE task_id = ? AND run_id = ?").run(id, runId);
   }
+  /** Immutable execution record of a completed task dispatch: the metered cost_event rows written under its run id.
+   * Unlike the conversation row (a chat can re-stamp its provider/model), nothing updates cost_event. Null when the dispatch never completed. */
+  completedRunCosts(taskId: string): Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }> | null {
+    const d = this.db.prepare("SELECT run_id FROM task_dispatch WHERE task_id = ? AND completed = 1").get(taskId) as { run_id: string } | undefined;
+    if (!d) return null;
+    return this.db.prepare("SELECT company_id, agent_id, provider, model FROM cost_event WHERE run_id = ?").all(d.run_id) as unknown as Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }>;
+  }
   /** Atomically claims an OPEN task for a run; false when another run got it first. */
   claimTask(id: string, runId: string): boolean {
     const r = this.db.prepare("UPDATE task SET status = 'RUNNING', locked_by_run_id = ?, started_at = ?, updated_at = ? WHERE id = ? AND status = 'OPEN' AND locked_by_run_id IS NULL")
