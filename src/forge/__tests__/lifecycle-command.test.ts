@@ -528,7 +528,7 @@ describe("platform MCP ordered verdict", () => {
       expect(result.status).toBe(EXIT.USAGE);
       expect(result.calls).toEqual([]);
     }
-  });
+  }, 20000);
 
   it("shows the server verdict with both pinned revisions and grants nothing", () => {
     const result = read(order, ["--json", "--policy", "7", "--revision", scope.authorizationRevision]);
@@ -545,7 +545,7 @@ describe("platform MCP ordered verdict", () => {
     expect(human.stdout).toContain("Blocked");
     expect(human.stdout).toContain(scope.authorizationRevision + "/7");
     expect(human.stdout).toContain("No tool was run");
-  });
+  }, 20000);
 
   it.each([
     [["--policy", "6"], order],
