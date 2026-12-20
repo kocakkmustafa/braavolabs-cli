@@ -25,7 +25,7 @@ import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
-import { spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
@@ -301,12 +301,15 @@ export function spawnRiskLine(ui: Ui, vendor: SpawnVendor): string {
   return ui.steel(`· ${t("Official CLI; your account and the provider terms apply.")}`);
 }
 
+const NO_SUBSCRIPTION_NOTE = "{0} CLI not found. Subscription sign-in is not available for it here; use your own API key or a local model (braavo local). API-key mode:";
+
 /** Honest "not installed" message + the graceful API-key fallback (rule g). */
-export function spawnFallbackLines(ui: Ui, vendor: SpawnVendor): string[] {
-  return [
-    ui.fail(t("{0} CLI not found. Log in with the official {1} binary first, or use API-key mode:", vendor, vendor)),
-    `  ${ui.primary(VENDOR_SPECS[vendor].fallback)}`,
-  ];
+export function spawnFallbackLines(ui: Ui, vendor: SpawnVendor, bridged = false): string[] {
+  // EK4-03: only offer "log in with the official binary" where the MAL-10 table permits a subscription.
+  const head = signInOption(vendor, bridged).subscription
+    ? ui.fail(t("{0} CLI not found. Log in with the official {1} binary first, or use API-key mode:", vendor, vendor))
+    : ui.fail(t(NO_SUBSCRIPTION_NOTE, vendor)); // English until the catalogue gets a reviewed translation
+  return [head, `  ${ui.primary(VENDOR_SPECS[vendor].fallback)}`];
 }
 
 /** `spawn --list`: installed-or-not + version, per vendor. Never probes login state. */
@@ -319,6 +322,8 @@ export function renderSpawnList(ui: Ui, statuses: VendorStatus[]): string[] {
       : ui.dim(t("not installed"));
     out.push(`  ${s.vendor.padEnd(8)} ${state}`);
     out.push(`  ${" ".repeat(8)} ${ui.steel(t("Official CLI; your account and the provider terms apply."))}`);
+    // EK4-03: the sign-in route offered here is exactly what the MAL-10 provider table permits.
+    out.push(`  ${" ".repeat(8)} ${ui.dim(t(signInLine(s.vendor)))}`);
   }
   return out;
 }
@@ -1408,7 +1413,7 @@ async function main(): Promise<void> {
           const code = await spawnVendorBridged(binPath, passthrough, { cwd, bridge, childRef, label: vendor });
           process.exit(code); // own the child's exit code verbatim
         } catch {
-          for (const line of spawnFallbackLines(errorUi, vendor)) console.error(line);
+          for (const line of spawnFallbackLines(errorUi, vendor, true)) console.error(line);
           process.exit(1);
         }
         return;

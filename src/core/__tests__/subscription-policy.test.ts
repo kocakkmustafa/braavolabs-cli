@@ -117,3 +117,24 @@ describe("subscription policy (MAL-10)", () => {
     expect(acpLaunchGate("gemini", defaults.gemini, defaults, {}).ok).toBe(false);
   });
 });
+
+describe("sign-in screen options (EK4-03)", () => {
+  it("offers a subscription only for the surfaces the table permits", async () => {
+    const m = await import("../subscription-policy");
+    expect(m.signInOption("claude").subscription).toBe(true);
+    expect(m.signInOption("codex").subscription).toBe(false);
+    for (const v of ["claude", "codex"] as const) {
+      expect(m.signInOption(v).subscription).toBe(m.SURFACE_RULES[m.spawnSurface(v)].subscriptionPermitted);
+    }
+  });
+  it("claude line mentions the own-key need for --bridge; codex line points to key or local model", async () => {
+    const m = await import("../subscription-policy");
+    const c = m.signInLine("claude");
+    expect(c).toContain("subscription");
+    expect(c).toContain("--bridge needs your own API key (set ANTHROPIC_API_KEY)");
+    const x = m.signInLine("codex");
+    expect(x).toContain("no subscription sign-in");
+    expect(x).toContain("OPENAI_API_KEY or CODEX_API_KEY");
+    expect(x).toContain("braavo local");
+  });
+});
