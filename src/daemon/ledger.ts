@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, GoalRow } from "./store";
 import type { CompanyMemory } from "./memory";
-import { goalSpendBlock } from "./goal-spend";
+import { goalSpendBlock, unknownUsage } from "./goal-spend";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
 import { goalProvider, prepareCall, type ProviderDeps } from "./provider";
@@ -99,7 +99,7 @@ export function ledgerMarkdown(goal: { id: string; title: string; status: string
 
 export interface LedgerDeps extends ProviderDeps {
   /** Run one task through the daemon's own runner (native agents and CLI employees). */
-  runTask(taskId: string, recheck: () => void): Promise<{ outcome: string; note?: string }>;
+  runTask(taskId: string, recheck: (inputChars?: number) => void): Promise<{ outcome: string; note?: string }>;
   /** Hard Stop (BRA-231): the goal loop registers here; Stop cancels its model calls and ends the loop at the next safe point. */
   runs?: import("./runs").RunRegistry;
   memory?: CompanyMemory;
@@ -158,8 +158,13 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   const ask = async (system: string, user: string) => {
     consume(manager, system.length + user.length);
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
-    const r = await collectStream(call.stream({ system, messages: [{ role: "user", content: user }] }, gate ? AbortSignal.any([timeout, gate.signal]) : timeout));
-    store.recordCost({ companyId: goal.company_id, agentId: manager.id, runId: goal.id, provider: manager.provider, model: manager.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
+    const inputChars = system.length + user.length;
+    const charge = (u: { inputTokens: number; outputTokens: number }) => store.recordCost({ companyId: goal.company_id, agentId: manager.id, runId: goal.id, provider: manager.provider, model: manager.model, ...u });
+    let r;
+    try {
+      r = await collectStream(call.stream({ system, messages: [{ role: "user", content: user }] }, gate ? AbortSignal.any([timeout, gate.signal]) : timeout));
+    } catch (error) { charge(unknownUsage(manager, inputChars)); throw error; } // a broken stream may still have been billed
+    charge(r.inputTokens || r.outputTokens ? r : unknownUsage(manager, inputChars)); // no usage report is never zero spend
     if (stopped()) throw new GoalBlocked(STOPPED_NOTE);
     return r.text;
   };
@@ -249,7 +254,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
         body: `${pending.instruction}\n\nPart of the goal: ${goal.title}${results.length ? `\n\nResults so far:\n${results.join("\n\n").slice(-6_000)}` : ""}`,
       });
       store.setTaskGoal(task.id, goal.id);
-      const run = await deps.runTask(task.id, () => recheck(assignee));
+      const run = await deps.runTask(task.id, (inputChars?: number) => recheck(assignee, inputChars));
       if (stopped() && run.outcome !== "done") return halt();
       const finished = store.getTask(task.id)!;
       if (finished.result) results.push(`Step ${step + 1} (${assignee.name}): ${finished.result.slice(0, 1_500)}`);

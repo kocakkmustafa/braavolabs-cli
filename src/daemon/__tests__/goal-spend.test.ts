@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { DaemonStore } from "../store";
-import { goalSpendBlock } from "../goal-spend";
+import { goalSpendBlock, unknownUsage } from "../goal-spend";
 
 const closers: Array<() => void> = [];
 afterEach(() => { while (closers.length) closers.pop()!(); });
@@ -46,5 +46,9 @@ describe("goal spend gate (KOD-11)", () => {
     const w = world("ANTHROPIC", "claude-haiku-4-5", { agent: 5 });
     w.store.recordCost({ companyId: w.co.id, agentId: w.agent.id, provider: "ANTHROPIC", model: "unpriced-model", inputTokens: 1, outputTokens: 1 });
     expect(block(w)).toContain("not known");
+  });
+  it("charges the worst case, never zero, when a customer call reports no usage", () => {
+    expect(unknownUsage({ provider: "OLLAMA", model: "x" }, 1000)).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect(unknownUsage({ provider: "ANTHROPIC", model: "claude-haiku-4-5" }, 1000)).toEqual({ inputTokens: 500, outputTokens: 4096 });
   });
 });

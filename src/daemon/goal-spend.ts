@@ -43,3 +43,11 @@ export function goalSpendBlock(store: DaemonStore, companyId: string, agent: Age
   const hold = (inputTokens / 1e6) * price.inputPerM + (DEFAULT_MAX_TOKENS / 1e6) * price.outputPerM;
   return hold > remaining ? `goal budget cannot cover the next call (needs up to $${hold.toFixed(4)}, $${Math.max(remaining, 0).toFixed(4)} left)` : null;
 }
+
+/**
+ * Fail closed on a customer-key call whose usage is unknown (no usage report, or the stream broke after the
+ * provider may have billed it): charge the worst case instead of zero. Local models stay free.
+ */
+export function unknownUsage(agent: Pick<AgentRow, "provider" | "model">, inputChars: number) {
+  return isLocalGoalAgent(agent) ? { inputTokens: 0, outputTokens: 0 } : { inputTokens: Math.ceil(inputChars / 2), outputTokens: DEFAULT_MAX_TOKENS };
+}
