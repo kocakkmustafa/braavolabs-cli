@@ -155,7 +155,7 @@ describe("goals over the loopback API", () => {
     await vi.waitFor(() => expect(runGoalImpl).toHaveBeenCalledTimes(1));
     expect((await call("GET", `/v1/goals/${created.body.goal.id}`)).body).toMatchObject({ goal: { id: created.body.goal.id }, tasks: [] });
     expect((await call("GET", `/v1/companies/${co.id}/goals`)).body.goals.length).toBe(2);
-    store.setCompanyBudget(co.id, null);
+    store.setCompanyBudget(co.id, 0);
     runGoalImpl.mockImplementationOnce(() => runGoal(store, created.body.goal.id, deps(vi.fn(), vi.fn())));
     expect((await call("POST", `/v1/goals/${created.body.goal.id}/run`)).status).toBe(409);
     const empty = store.createCompany({ name: "Empty" });
@@ -164,12 +164,12 @@ describe("goals over the loopback API", () => {
 });
 
 describe("goal execution boundary", () => {
-  it.each(["company", "manager", "paused", "cloud", "alias", "stop", "legacy"])("does not start with absent authority or limits: %s", async mode => {
+  it.each(["paused", "custom", "alias", "stop", "legacy", "unpriced-budget", "used-company"])("does not start with absent authority or limits: %s", async mode => {
     const { store, co, gm, goal } = setup();
-    if (mode === "company") store.setCompanyBudget(co.id, null);
-    if (mode === "manager") store.updateAgent(gm.id, { budgetUsdMonthly: null });
     if (mode === "paused") store.setAgentStatus(gm.id, "paused");
-    if (mode === "cloud") store.updateAgent(gm.id, { provider: "GROQ" });
+    if (mode === "custom") store.updateAgent(gm.id, { provider: "CUSTOM" });
+    if (mode === "unpriced-budget") store.updateAgent(gm.id, { provider: "GROQ" });
+    if (mode === "used-company") store.setCompanyBudget(co.id, 0);
     if (mode === "alias") store.updateAgent(gm.id, { model: "demo:cloud" });
     if (mode === "stop") store.setStopped("local");
     if (mode === "legacy") store.updateGoal(goal.id, { ledger: JSON.stringify({ progress: [], plan: [] }) });
@@ -180,7 +180,7 @@ describe("goal execution boundary", () => {
 
   it("will not dispatch a paid assignee or create an orphan step", async () => {
     const { store, writer, goal } = setup();
-    store.updateAgent(writer.id, { provider: "GROQ" });
+    store.updateAgent(writer.id, { provider: "GROQ" }); // unpriced under the agent's set budget
     const run = vi.fn();
     const fetch = answers(plan(["Writer", "work"]));
     await runGoal(store, goal.id, deps(fetch, run));
@@ -206,6 +206,25 @@ describe("goal execution boundary", () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(store.getGoal(goal.id)?.result).toBe("Unverified manager summary: Done!");
+  });
+
+  it("runs a local goal with no budgets and keeps a later-set budget across the resume", async () => {
+    const { store, co, gm, writer, goal } = setup();
+    store.setCompanyBudget(co.id, null);
+    store.updateAgent(gm.id, { budgetUsdMonthly: null });
+    store.updateAgent(writer.id, { budgetUsdMonthly: null });
+    const first = scriptedRun(store, ["done:one", "done:two"]);
+    const fetch = answers(plan(["Writer", "a"], ["Writer", "b"]), verdict(false, true, "continue"));
+    // Stop the loop after the first step by closing the company budget before the second one.
+    const run = vi.fn(async (id: string, recheck: () => void) => { const r = await first.runTask(id); store.setCompanyBudget(co.id, 0); return r; });
+    const out = await runGoal(store, goal.id, deps(fetch, run as never));
+    expect(out.status).toBe("WAITING");
+    expect(out.note).toContain("budget");
+    expect(first.ran).toHaveLength(1);
+    const again = await runGoal(store, goal.id, deps(fetch, run as never));
+    expect(again.note).toContain("budget");
+    expect(first.ran).toHaveLength(1);
+    expect(JSON.parse(store.getGoal(goal.id)!.ledger!).turns).toBeLessThanOrEqual(3);
   });
 
   it("counts failed planning attempts across resumes and stops at the persisted limit", async () => {

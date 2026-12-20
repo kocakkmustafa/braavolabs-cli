@@ -26,6 +26,10 @@ From the same Anthropic page: the binary must not be modified, its built-in sign
 - `braavo spawn <vendor>` calls `subscriptionGate(surface, env)` and every CLI employee task calls `acpLaunchGate(engine, launcher, defaults, env)` before anything starts; a replaced launcher is refused. A background daemon reads its own environment, so a key set later in a shell needs a daemon restart. A refused surface without the customer's own key ends with a clear message pointing to `set <KEY>` or `braavo local`; for an employee task the task waits with that note and the agent is never started.
 - The own-key route is recognised by the key variable being set and non-empty in the environment the vendor program inherits. The value is never printed, logged or sent.
 
+## Sign-in surfaces (EK4-03)
+
+The CLI has no sign-in form of its own for a vendor subscription; the customer signs in inside the vendor program. The places that tell the customer how to sign in (`braavo spawn --list`, and the "CLI not found" message of `braavo spawn`) are built from `signInOption` / `signInLine` in `src/core/subscription-policy.ts`, which read only `SURFACE_RULES`. A provider is offered a subscription sign-in only when its row above says PERMITTED; every other provider shows its own API key variables and `braavo local`. Adding a provider to these screens therefore needs a verified row first.
+
 ## Not proven here (remaining gap)
 
 - Which credential the external program finally uses is that program's behaviour. With a key set, Codex may still use a cached ChatGPT login (`~/.codex/auth.json`; `CODEX_API_KEY` may apply to `codex exec` only) and Gemini CLI its saved Google sign-in type. So "own key" means the key is present, not that the program bills it. Needs a real-binary check with a real customer key (founder, H/U); until then treat the own-key route for codex and gemini as unproven.

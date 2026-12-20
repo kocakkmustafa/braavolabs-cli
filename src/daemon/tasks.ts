@@ -8,6 +8,7 @@ import type { RunnerDeps } from "./runner";
 import { withMemory } from "./memory";
 import { UNTRUSTED_NOTE, untrusted, urlsIn } from "./browse";
 import { runWorkerTask } from "./workers";
+import { unknownUsage } from "./goal-spend";
 
 /**
  * Tasks (plan 2.3): one-off work for one agent, outside routines and pipelines.
@@ -26,7 +27,7 @@ const MAX_RESULT = 20_000;
 
 export interface TaskRunResult { outcome: "done" | "failed" | "waiting" | "skipped" | "stopped"; note?: string }
 
-export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDeps & { checkGoal?: () => void }, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
+export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDeps & { checkGoal?: (inputChars?: number) => void }, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
   const task = store.getTask(taskId);
   if (!task) return { outcome: "failed", note: "task not found" };
   if (task.status !== "OPEN") return { outcome: "skipped", note: `task is ${task.status}` };
@@ -109,9 +110,17 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     if (run?.signal.aborted) throw stoppedError();
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const signal = run ? AbortSignal.any([timeout, run.signal]) : timeout;
-    deps.checkGoal?.();
+    const system = withMemory(agent.system_prompt, snapshot, related, skills);
+    deps.checkGoal?.((system?.length ?? 0) + prompt.length);
     store.beginTaskDispatch(task.id, runId);
-    const result = await collectStream(call.stream({ system: withMemory(agent.system_prompt, snapshot, related, skills), messages: [{ role: "user", content: prompt }] }, signal));
+    let result;
+    try {
+      result = await collectStream(call.stream({ system, messages: [{ role: "user", content: prompt }] }, signal));
+    } catch (error) { // a broken goal stream may still have been billed: charge the worst case, never zero
+      if (task.origin === "goal") store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, ...unknownUsage(agent, (system?.length ?? 0) + prompt.length) });
+      throw error;
+    }
+    if (task.origin === "goal" && !result.inputTokens && !result.outputTokens) result = { ...result, ...unknownUsage(agent, (system?.length ?? 0) + prompt.length) };
     if (task.origin === "goal" && (run?.signal.aborted || store.stoppedAt())) {
       store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
       throw stoppedError();
