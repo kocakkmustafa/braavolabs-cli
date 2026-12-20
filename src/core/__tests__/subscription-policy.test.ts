@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  acpLaunchGate,
   acpSurface,
   type LaunchSurface,
   PROVIDER_RULES,
@@ -89,5 +90,30 @@ describe("subscription policy (MAL-10)", () => {
       expect(row).toContain(SURFACE_RULES[s].subscriptionPermitted ? "PERMITTED" : "REFUSED");
     }
     for (const p of Object.values(PROVIDER_RULES)) for (const k of p.keyEnv) expect(doc).toContain(k);
+  });
+
+  it("refuses bridged spawn claude without the customer's own key", () => {
+    expect(spawnSurface("claude", true)).toBe("spawn:claude-bridged");
+    expect(spawnSurface("codex", true)).toBe("spawn:codex");
+    expect(subscriptionGate("spawn:claude-bridged", {}).ok).toBe(false);
+    expect(subscriptionGate("spawn:claude-bridged", { ANTHROPIC_API_KEY: "x" })).toEqual({
+      ok: true,
+      route: "own-key",
+    });
+  });
+
+  it("allows only the verified default launchers for CLI employees", () => {
+    const defaults = {
+      "claude-code": { command: "claude-code-acp", args: [] },
+      codex: { command: "codex-acp", args: [] },
+      gemini: { command: "gemini", args: ["--acp"] },
+    };
+    const env = { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x" };
+    expect(acpLaunchGate("gemini", defaults.gemini, defaults, env).ok).toBe(true);
+    expect(acpLaunchGate("codex", { command: "/opt/bin/codex-acp", args: [] }, defaults, env).ok).toBe(true);
+    expect(acpLaunchGate("gemini", { command: "agy", args: ["acp"] }, defaults, env).ok).toBe(false);
+    expect(acpLaunchGate("gemini", { command: "claude-code-acp", args: [] }, defaults, env).ok).toBe(false);
+    expect(acpLaunchGate("gemini", { command: "gemini", args: [] }, defaults, env).ok).toBe(false);
+    expect(acpLaunchGate("gemini", defaults.gemini, defaults, {}).ok).toBe(false);
   });
 });

@@ -1377,7 +1377,7 @@ async function main(): Promise<void> {
         }
       }
       // MAL-10: subscription sign-in only where the provider's official terms permit it.
-      const subscription = subscriptionGate(spawnSurface(vendor), process.env);
+      const subscription = subscriptionGate(spawnSurface(vendor, bridged), process.env);
       if (!subscription.ok) {
         console.error(errorUi.fail(subscription.message));
         process.exit(EXIT.AUTH);

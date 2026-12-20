@@ -66,16 +66,72 @@ const FIVE: readonly ProviderEffort[] = Object.freeze(["low", "medium", "high", 
 
 export const AGENT_EFFORT_PROFILES: readonly EffortProfile[] = Object.freeze([
   // Anthropic — output_config.effort. Opus 5.5 / Fable 5.x / Sonnet 5.5 reject disabling thinking.
-  { provider: "ANTHROPIC", models: ["claude-fable-5-1", "claude-fable-5", "claude-opus-5-5"], baseUrl: ANTHROPIC, transport: "anthropic-messages", efforts: FIVE, alwaysReasons: true },
-  { provider: "ANTHROPIC", models: ["claude-sonnet-5-5"], baseUrl: ANTHROPIC, transport: "anthropic-messages", efforts: FIVE, alwaysReasons: true },
-  { provider: "ANTHROPIC", models: ["claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5", "claude-haiku-5-5"], baseUrl: ANTHROPIC, transport: "anthropic-messages", efforts: FIVE, alwaysReasons: false },
-  { provider: "ANTHROPIC", models: ["claude-opus-4-6", "claude-sonnet-4-6"], baseUrl: ANTHROPIC, transport: "anthropic-messages", efforts: Object.freeze(["low", "medium", "high", "max"] as const), alwaysReasons: false },
+  {
+    provider: "ANTHROPIC",
+    models: ["claude-fable-5-1", "claude-fable-5", "claude-opus-5-5"],
+    baseUrl: ANTHROPIC,
+    transport: "anthropic-messages",
+    efforts: FIVE,
+    alwaysReasons: true,
+  },
+  {
+    provider: "ANTHROPIC",
+    models: ["claude-sonnet-5-5"],
+    baseUrl: ANTHROPIC,
+    transport: "anthropic-messages",
+    efforts: FIVE,
+    alwaysReasons: true,
+  },
+  {
+    provider: "ANTHROPIC",
+    models: ["claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5", "claude-haiku-5-5"],
+    baseUrl: ANTHROPIC,
+    transport: "anthropic-messages",
+    efforts: FIVE,
+    alwaysReasons: false,
+  },
+  {
+    provider: "ANTHROPIC",
+    models: ["claude-opus-4-6", "claude-sonnet-4-6"],
+    baseUrl: ANTHROPIC,
+    transport: "anthropic-messages",
+    efforts: Object.freeze(["low", "medium", "high", "max"] as const),
+    alwaysReasons: false,
+  },
   // Groq — reasoning_effort on the OpenAI-compatible endpoint.
-  { provider: "GROQ", models: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"], baseUrl: GROQ, transport: "chat-completions", efforts: Object.freeze(["low", "medium", "high"] as const), alwaysReasons: true },
-  { provider: "GROQ", models: ["qwen/qwen3.8-27b"], baseUrl: GROQ, transport: "chat-completions", efforts: Object.freeze(["none", "low", "medium", "high"] as const), alwaysReasons: false },
-  { provider: "GROQ", models: ["meta-models/muse-spark-open"], baseUrl: GROQ, transport: "chat-completions", efforts: Object.freeze(["low", "medium", "high", "xhigh"] as const), alwaysReasons: true },
+  {
+    provider: "GROQ",
+    models: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
+    baseUrl: GROQ,
+    transport: "chat-completions",
+    efforts: Object.freeze(["low", "medium", "high"] as const),
+    alwaysReasons: true,
+  },
+  {
+    provider: "GROQ",
+    models: ["qwen/qwen3.8-27b"],
+    baseUrl: GROQ,
+    transport: "chat-completions",
+    efforts: Object.freeze(["none", "low", "medium", "high"] as const),
+    alwaysReasons: false,
+  },
+  {
+    provider: "GROQ",
+    models: ["meta-models/muse-spark-open"],
+    baseUrl: GROQ,
+    transport: "chat-completions",
+    efforts: Object.freeze(["low", "medium", "high", "xhigh"] as const),
+    alwaysReasons: true,
+  },
   // Cerebras — same exact profile as the API's live capability check.
-  { provider: "CEREBRAS", models: ["gpt-oss-120b"], baseUrl: "https://api.cerebras.ai/v1", transport: "chat-completions", efforts: Object.freeze(["low", "medium", "high"] as const), alwaysReasons: true },
+  {
+    provider: "CEREBRAS",
+    models: ["gpt-oss-120b"],
+    baseUrl: "https://api.cerebras.ai/v1",
+    transport: "chat-completions",
+    efforts: Object.freeze(["low", "medium", "high"] as const),
+    alwaysReasons: true,
+  },
 ]);
 
 export type AgentEffortPlan =
@@ -89,18 +145,34 @@ export type AgentEffortPlan =
       adjusted: boolean;
       rounding: EffortRounding;
     }
-  | { status: "unsupported"; requested: AgentEffort; reason: "unknown-effort" | "unknown-rounding" | "no-profile" | "endpoint-mismatch" };
+  | {
+      status: "unsupported";
+      requested: AgentEffort;
+      reason: "unknown-effort" | "unknown-rounding" | "no-profile" | "endpoint-mismatch";
+    };
 
-const TARGET: Record<AgentEffort, ProviderEffort> = { none: "none", low: "low", medium: "medium", high: "high", max: "max" };
+const TARGET: Record<AgentEffort, ProviderEffort> = {
+  none: "none",
+  low: "low",
+  medium: "medium",
+  high: "high",
+  max: "max",
+};
 
-function nearestSupported(target: ProviderEffort, efforts: readonly ProviderEffort[], rounding: EffortRounding): ProviderEffort {
+function nearestSupported(
+  target: ProviderEffort,
+  efforts: readonly ProviderEffort[],
+  rounding: EffortRounding,
+): ProviderEffort {
   if (efforts.includes(target)) return target;
   const rank = PROVIDER_ORDER.indexOf(target);
-  const weaker = PROVIDER_ORDER.slice(0, rank).reverse().find(e => efforts.includes(e));
-  const stronger = PROVIDER_ORDER.slice(rank + 1).find(e => efforts.includes(e));
+  const weaker = PROVIDER_ORDER.slice(0, rank)
+    .reverse()
+    .find((e) => efforts.includes(e));
+  const stronger = PROVIDER_ORDER.slice(rank + 1).find((e) => efforts.includes(e));
   // Preferred direction first; the other direction only when nothing exists that way
   // (e.g. "none" on a model that always reasons can only go up).
-  return (rounding === "down" ? weaker ?? stronger : stronger ?? weaker)!;
+  return (rounding === "down" ? (weaker ?? stronger) : (stronger ?? weaker))!;
 }
 
 /**
@@ -120,22 +192,27 @@ export function planAgentEffort(
   const requested = effort as AgentEffort;
   const rounding = options.rounding ?? DEFAULT_EFFORT_ROUNDING;
   if (rounding !== "down" && rounding !== "up") return { status: "unsupported", requested, reason: "unknown-rounding" };
-  const profile = AGENT_EFFORT_PROFILES.find(p => p.provider === config.provider && p.models.includes(config.model));
+  const profile = AGENT_EFFORT_PROFILES.find((p) => p.provider === config.provider && p.models.includes(config.model));
   if (!profile) return { status: "unsupported", requested, reason: "no-profile" };
   const baseUrl = (config.baseUrl?.trim() || profile.baseUrl).replace(/\/+$/, "");
   if (baseUrl !== profile.baseUrl) return { status: "unsupported", requested, reason: "endpoint-mismatch" };
 
   const target = TARGET[requested];
   const providerEffort = nearestSupported(target, profile.efforts, rounding);
-  const wire = profile.transport === "anthropic-messages"
-    ? { output_config: { effort: providerEffort } }
-    : { reasoning_effort: providerEffort };
+  const wire =
+    profile.transport === "anthropic-messages"
+      ? { output_config: { effort: providerEffort } }
+      : { reasoning_effort: providerEffort };
   return { status: "applied", requested, providerEffort, wire, adjusted: providerEffort !== target, rounding };
 }
 
 /** Efforts an agent can meaningfully choose for this model (for pickers); empty when unprofiled. */
-export function agentEffortsFor(config: { provider: AIProviderType; model: string; baseUrl?: string }): readonly AgentEffort[] {
-  return AGENT_EFFORTS.filter(e => {
+export function agentEffortsFor(config: {
+  provider: AIProviderType;
+  model: string;
+  baseUrl?: string;
+}): readonly AgentEffort[] {
+  return AGENT_EFFORTS.filter((e) => {
     const plan = planAgentEffort(config, e);
     return plan.status === "applied" && !plan.adjusted;
   });

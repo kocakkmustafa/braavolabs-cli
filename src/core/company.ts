@@ -40,7 +40,10 @@ export const AgentSpecSchema = z.object({
   budgetUsdMonthly: z.number().nonnegative().max(100_000).optional(),
   heartbeatRrule: z.string().max(500).optional(),
   /** `native` = our agent loop; `acp:<name>` = an external agent over ACP; `process` = a local command. */
-  engine: z.string().regex(/^(native|process|acp:[a-z0-9-]{1,40})$/).default("native"),
+  engine: z
+    .string()
+    .regex(/^(native|process|acp:[a-z0-9-]{1,40})$/)
+    .default("native"),
 });
 export type AgentSpec = z.infer<typeof AgentSpecSchema>;
 
@@ -52,14 +55,15 @@ export type OrgIssue =
 
 /** Every agent has at most one manager in the same company; no self-reports, unknown managers or cycles. */
 export function validateOrg(agents: readonly Pick<AgentSpec, "id" | "companyId" | "reportsToAgentId">[]): OrgIssue[] {
-  const byId = new Map(agents.map(a => [a.id, a]));
+  const byId = new Map(agents.map((a) => [a.id, a]));
   const issues: OrgIssue[] = [];
   for (const a of agents) {
     const m = a.reportsToAgentId;
     if (m === null || m === undefined) continue;
     if (m === a.id) issues.push({ kind: "self-report", agentId: a.id });
     else if (!byId.has(m)) issues.push({ kind: "unknown-manager", agentId: a.id, managerId: m });
-    else if (byId.get(m)!.companyId !== a.companyId) issues.push({ kind: "cross-company", agentId: a.id, managerId: m });
+    else if (byId.get(m)!.companyId !== a.companyId)
+      issues.push({ kind: "cross-company", agentId: a.id, managerId: m });
   }
   const reported = new Set<string>();
   for (const start of agents) {
@@ -67,7 +71,8 @@ export function validateOrg(agents: readonly Pick<AgentSpec, "id" | "companyId" 
     const onPath = new Set<string>();
     let cur: string | null | undefined = start.id;
     while (cur && byId.has(cur) && !onPath.has(cur)) {
-      path.push(cur); onPath.add(cur);
+      path.push(cur);
+      onPath.add(cur);
       const next: string | null | undefined = byId.get(cur)!.reportsToAgentId;
       if (next === cur) break; // self-report is reported above
       cur = next;
@@ -75,16 +80,23 @@ export function validateOrg(agents: readonly Pick<AgentSpec, "id" | "companyId" 
     if (cur && onPath.has(cur) && byId.get(cur)!.reportsToAgentId !== cur) {
       const cycle = path.slice(path.indexOf(cur)).sort();
       const key = cycle.join(",");
-      if (!reported.has(key)) { reported.add(key); issues.push({ kind: "cycle", agentIds: cycle }); }
+      if (!reported.has(key)) {
+        reported.add(key);
+        issues.push({ kind: "cycle", agentIds: cycle });
+      }
     }
   }
   return issues;
 }
 
 /** True when `toId` is a direct or indirect report of `fromId` (delegation only flows down). */
-export function canDelegate(agents: readonly Pick<AgentSpec, "id" | "reportsToAgentId">[], fromId: string, toId: string): boolean {
+export function canDelegate(
+  agents: readonly Pick<AgentSpec, "id" | "reportsToAgentId">[],
+  fromId: string,
+  toId: string,
+): boolean {
   if (fromId === toId) return false;
-  const byId = new Map(agents.map(a => [a.id, a]));
+  const byId = new Map(agents.map((a) => [a.id, a]));
   const seen = new Set<string>();
   let cur = byId.get(toId)?.reportsToAgentId ?? null;
   while (cur && !seen.has(cur)) {
@@ -95,21 +107,25 @@ export function canDelegate(agents: readonly Pick<AgentSpec, "id" | "reportsToAg
   return false;
 }
 
-export interface OrgNode { id: string; children: OrgNode[] }
+export interface OrgNode {
+  id: string;
+  children: OrgNode[];
+}
 
 /** Forest of reporting lines (roots report to a human). Agents caught in a cycle are omitted; validate first. */
 export function orgTree(agents: readonly Pick<AgentSpec, "id" | "reportsToAgentId">[]): OrgNode[] {
   const children = new Map<string | null, string[]>();
-  const ids = new Set(agents.map(a => a.id));
+  const ids = new Set(agents.map((a) => a.id));
   for (const a of agents) {
-    const parent = a.reportsToAgentId && ids.has(a.reportsToAgentId) && a.reportsToAgentId !== a.id ? a.reportsToAgentId : null;
+    const parent =
+      a.reportsToAgentId && ids.has(a.reportsToAgentId) && a.reportsToAgentId !== a.id ? a.reportsToAgentId : null;
     children.set(parent, [...(children.get(parent) ?? []), a.id]);
   }
   const build = (nodeId: string, seen: Set<string>): OrgNode => ({
     id: nodeId,
-    children: (children.get(nodeId) ?? []).filter(c => !seen.has(c)).map(c => build(c, new Set([...seen, c]))),
+    children: (children.get(nodeId) ?? []).filter((c) => !seen.has(c)).map((c) => build(c, new Set([...seen, c]))),
   });
-  return (children.get(null) ?? []).map(root => build(root, new Set([root])));
+  return (children.get(null) ?? []).map((root) => build(root, new Set([root])));
 }
 
 // ─── Routines ───────────────────────────────────────────────────────────
@@ -117,7 +133,12 @@ export function orgTree(agents: readonly Pick<AgentSpec, "id" | "reportsToAgentI
 export const NOTIFY_KINDS = ["price", "plans", "promo", "release", "text"] as const;
 
 function isTimeZone(value: string): boolean {
-  try { new Intl.DateTimeFormat("en-US", { timeZone: value }); return true; } catch { return false; }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export const RoutineSpecSchema = z.object({
@@ -127,15 +148,37 @@ export const RoutineSpecSchema = z.object({
   name: z.string().min(1).max(120),
   prompt: z.string().min(1).max(20_000),
   /** RFC 5545 recurrence rule, e.g. FREQ=HOURLY;INTERVAL=6. */
-  rrule: z.string().regex(/^(RRULE:)?FREQ=(MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[A-Za-z0-9,+-]+)*$/).max(500),
+  rrule: z
+    .string()
+    .regex(/^(RRULE:)?FREQ=(MINUTELY|HOURLY|DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[A-Za-z0-9,+-]+)*$/)
+    .max(500),
   timezone: z.string().refine(isTimeZone, "unknown IANA time zone"),
   enabled: z.boolean().default(true),
-  preflight: z.discriminatedUnion("type", [
-    z.object({ type: z.literal("none") }),
-    z.object({ type: z.literal("web"), urls: z.array(z.url({ protocol: /^https?$/ })).min(1).max(20), notify: z.array(z.enum(NOTIFY_KINDS)).min(1) }),
-    z.object({ type: z.literal("rss"), urls: z.array(z.url({ protocol: /^https?$/ })).min(1).max(20) }),
-    z.object({ type: z.literal("script"), command: z.string().min(1).max(2000), allowedDomains: z.array(z.string().max(253)).max(20).default([]) }),
-  ]).default({ type: "none" }),
+  preflight: z
+    .discriminatedUnion("type", [
+      z.object({ type: z.literal("none") }),
+      z.object({
+        type: z.literal("web"),
+        urls: z
+          .array(z.url({ protocol: /^https?$/ }))
+          .min(1)
+          .max(20),
+        notify: z.array(z.enum(NOTIFY_KINDS)).min(1),
+      }),
+      z.object({
+        type: z.literal("rss"),
+        urls: z
+          .array(z.url({ protocol: /^https?$/ }))
+          .min(1)
+          .max(20),
+      }),
+      z.object({
+        type: z.literal("script"),
+        command: z.string().min(1).max(2000),
+        allowedDomains: z.array(z.string().max(253)).max(20).default([]),
+      }),
+    ])
+    .default({ type: "none" }),
   delivery: z.enum(["inbox", "push", "silent-unless-change"]).default("inbox"),
   catchUp: z.enum(["skip", "once"]).default("once"),
   concurrency: z.enum(["skip-if-running", "queue"]).default("skip-if-running"),
@@ -147,6 +190,8 @@ export const RoutineSpecSchema = z.object({
 export type RoutineSpec = z.infer<typeof RoutineSpecSchema>;
 
 /** Runaway guard: routines may not create routines. */
-export function canCreateRoutine(context: { origin: "manual" | "chat" | "delegate" | "routine" | "heartbeat" }): boolean {
+export function canCreateRoutine(context: {
+  origin: "manual" | "chat" | "delegate" | "routine" | "heartbeat";
+}): boolean {
   return context.origin !== "routine";
 }

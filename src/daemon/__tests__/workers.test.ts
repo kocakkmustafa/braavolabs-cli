@@ -28,7 +28,7 @@ function setup(policy = "edits") {
 }
 function deps(store: DaemonStore, over: Partial<WorkerDeps> & { onAsk?: (id: string) => void } = {}): WorkerDeps {
   const approvals = over.approvals ?? new ApprovalCenter(store, { timeoutMs: 2_000, onRequest: id => over.onAsk?.(id) });
-  return { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 10_000, ...over };
+  return { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, verifiedAdapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 10_000, ...over };
 }
 
 describe("approval policy (3.1)", () => {
@@ -420,5 +420,16 @@ describe("subscription gate for CLI employees (MAL-10)", () => {
     const r = await runWorkerTask(store, task, worker, deps(store, { env: { GEMINI_API_KEY: "x" }, turn: turn as never }));
     expect(turn).toHaveBeenCalledTimes(1);
     expect(r.outcome).not.toBe("waiting");
+  });
+
+  it("refuses a replaced launcher (adapters.json) even with the customer's own key, before the agent starts", async () => {
+    const { store, co, worker } = setup("ask");
+    const task = store.createTask({ companyId: co.id, title: "Refactor", assigneeAgentId: worker.id, createdBy: "user" });
+    const turn = vi.fn();
+    const d = deps(store, { env: { GEMINI_API_KEY: "x" }, turn: turn as never });
+    const r = await runWorkerTask(store, task, worker, { ...d, adapters: { ...d.adapters, gemini: { command: "agy", args: ["acp"] } } });
+    expect(r.outcome).toBe("waiting");
+    expect(r.note).toContain("custom gemini launcher");
+    expect(turn).not.toHaveBeenCalled();
   });
 });

@@ -23,10 +23,11 @@ export type SubscriptionProvider = "anthropic" | "openai" | "google";
 /** Every way Braavolabs starts an external vendor program. */
 export type LaunchSurface =
   | "spawn:claude" // `braavo spawn claude`: the unmodified official `claude` binary, stdio passthrough
+  | "spawn:claude-bridged" // `braavo spawn claude --bridge`: same binary, output relayed to the companion
   | "spawn:codex" // `braavo spawn codex`: the official `codex` binary, stdio passthrough
   | "acp:claude-code" // CLI employee through the claude-code-acp adapter (built on the Claude Agent SDK)
   | "acp:codex" // CLI employee through the codex-acp adapter
-  | "acp:gemini"; // CLI employee through `gemini --acp` (or an adapters.json override such as agy)
+  | "acp:gemini"; // CLI employee through `gemini --acp` (an adapters.json override is refused, see acpLaunchGate)
 
 export interface ProviderRule {
   provider: SubscriptionProvider;
@@ -76,14 +77,18 @@ export interface SurfaceRule {
  * - spawn:claude — permitted. Anthropic: an end user may sign in to the unmodified Claude Code binary
  *   with their own subscription through Anthropic's own flow; Braavolabs only starts that binary and never
  *   touches its credentials (code.claude.com/docs/en/legal-and-compliance).
+ * - spawn:claude-bridged — refused without own key. With --bridge Braavolabs relays the session's output and
+ *   steers it from the phone: no longer the plain passthrough the permission above was read for.
  * - acp:claude-code — refused. The adapter is built on the Agent SDK, and Anthropic does not allow third
  *   parties to offer claude.ai login for products built on it unless previously approved
  *   (code.claude.com/docs/en/agent-sdk/overview). No approval exists.
- * - spawn:codex, acp:codex — refused. OpenAI's route for third-party apps is Sign in with ChatGPT; for a paid
- *   app it is offered to selected partners after an interest form (developers.openai.com/siwc). Braavolabs is
- *   not a registered partner.
- * - acp:gemini — refused. Google: accessing the services behind Gemini CLI through third-party tools with
- *   Gemini CLI OAuth violates its terms (geminicli.com/docs/resources/tos-privacy).
+ * - spawn:codex, acp:codex — refused. OpenAI: app-server authentication was never permitted for commercial or
+ *   hosted services; a paid app may use ChatGPT plans only as a Sign in with ChatGPT partner after an interest
+ *   form (developers.openai.com/codex/app-server, /siwc). Braavolabs is not a partner. No OpenAI page permits a
+ *   paid third-party tool to start the codex binary on a ChatGPT login.
+ * - acp:gemini — refused. Google: directly accessing the services behind Gemini CLI with third-party tools using
+ *   Gemini CLI OAuth violates its terms; no page permits a third-party tool to use a Google sign-in
+ *   (geminicli.com/docs/resources/tos-privacy). Refused because no permission is written, per the founder rule.
  */
 export const SURFACE_RULES: Readonly<Record<LaunchSurface, SurfaceRule>> = Object.freeze({
   "spawn:claude": {
@@ -91,6 +96,12 @@ export const SURFACE_RULES: Readonly<Record<LaunchSurface, SurfaceRule>> = Objec
     subscriptionPermitted: true,
     basis:
       "Anthropic permits signing in to the unmodified Claude Code binary with your own subscription (code.claude.com/docs/en/legal-and-compliance)",
+  },
+  "spawn:claude-bridged": {
+    provider: "anthropic",
+    subscriptionPermitted: false,
+    basis:
+      "with --bridge Braavolabs relays and steers the session, which is more than starting the unmodified binary that Anthropic permits (code.claude.com/docs/en/legal-and-compliance)",
   },
   "acp:claude-code": {
     provider: "anthropic",
@@ -102,24 +113,24 @@ export const SURFACE_RULES: Readonly<Record<LaunchSurface, SurfaceRule>> = Objec
     provider: "openai",
     subscriptionPermitted: false,
     basis:
-      "OpenAI offers ChatGPT plan use in third-party apps only through approved Sign in with ChatGPT partners (developers.openai.com/siwc)",
+      "OpenAI says Codex app-server sign-in was never permitted for commercial services and offers paid apps ChatGPT plan use only as a Sign in with ChatGPT partner, which Braavolabs is not (developers.openai.com/codex/app-server, developers.openai.com/siwc)",
   },
   "acp:codex": {
     provider: "openai",
     subscriptionPermitted: false,
     basis:
-      "OpenAI offers ChatGPT plan use in third-party apps only through approved Sign in with ChatGPT partners (developers.openai.com/siwc)",
+      "OpenAI says Codex app-server sign-in was never permitted for commercial services and offers paid apps ChatGPT plan use only as a Sign in with ChatGPT partner, which Braavolabs is not (developers.openai.com/codex/app-server, developers.openai.com/siwc)",
   },
   "acp:gemini": {
     provider: "google",
     subscriptionPermitted: false,
     basis:
-      "Google treats Gemini CLI OAuth use through third-party tools as a terms violation (geminicli.com/docs/resources/tos-privacy)",
+      "Google calls direct access to Gemini CLI's services by third-party tools with Gemini CLI OAuth a violation and gives no third-party permission (geminicli.com/docs/resources/tos-privacy)",
   },
 });
 
-export const spawnSurface = (vendor: "claude" | "codex"): LaunchSurface =>
-  vendor === "claude" ? "spawn:claude" : "spawn:codex";
+export const spawnSurface = (vendor: "claude" | "codex", bridged = false): LaunchSurface =>
+  vendor === "codex" ? "spawn:codex" : bridged ? "spawn:claude-bridged" : "spawn:claude";
 export const acpSurface = (engine: "claude-code" | "codex" | "gemini"): LaunchSurface =>
   `acp:${engine}` as LaunchSurface;
 
@@ -164,4 +175,41 @@ export function refusalMessage(surface: LaunchSurface): string {
     `${p.label} subscription sign-in is not available in Braavolabs: ${rule.basis}. ` +
     `Use your own API key (set ${keys}) or a local model (${p.local}).`
   );
+}
+
+export interface LauncherLike {
+  command: string;
+  args: readonly string[];
+}
+
+const baseName = (cmd: string) => cmd.split(/[\\/]/).pop() ?? cmd;
+
+/**
+ * The gate for a CLI employee. The verdicts above were read for the default launchers only. A launcher
+ * replaced in adapters.json (another program such as agy, or another engine's adapter under this name) is not
+ * verified: refused, whatever keys are set (fail closed). The same program at another install path is allowed.
+ */
+export function acpLaunchGate(
+  engine: "claude-code" | "codex" | "gemini",
+  launcher: LauncherLike,
+  defaults: Readonly<Record<"claude-code" | "codex" | "gemini", LauncherLike>>,
+  env: Readonly<Record<string, string | undefined>>,
+): GateResult {
+  const d = defaults[engine];
+  const same =
+    !!d &&
+    baseName(launcher.command) === baseName(d.command) &&
+    launcher.args.length === d.args.length &&
+    launcher.args.every((a, i) => a === d.args[i]);
+  if (!same) {
+    const surface = acpSurface(engine);
+    const provider = SURFACE_RULES[surface].provider;
+    return {
+      ok: false,
+      surface,
+      provider,
+      message: `A custom ${engine} launcher (adapters.json) is not verified against the provider's terms and is refused. Remove the override and use your own API key (set ${PROVIDER_RULES[provider].keyEnv.join(" or ")}) or a local model (${PROVIDER_RULES[provider].local}).`,
+    };
+  }
+  return subscriptionGate(acpSurface(engine), env);
 }
