@@ -13,21 +13,21 @@ For a signed skill sample the chain is checked offline by `sampleProvenance()`
 | --- | --- | --- |
 | Source | `sourceRepo`, 40-hex `sourceRef` | the curator's record AND the `catalog.json` inside the signed bundle (exact match) |
 | Bundle | `bundleSha256` | the signed manifest's `sha256`, every file's path, size, hash |
-| Manifest | `manifestSha256`, `publisher`, `trust` (OFFICIAL/VERIFIED), `approvedAt` | ed25519 signature of the registry key |
+| Manifest | `manifestSha256`, `publisher`, `trust` (OFFICIAL/VERIFIED), `approvedAt` | ed25519 signature checked against the caller-supplied key (callers must pass the pinned registry key; the report does not itself prove the key is the registry's) |
 | Signer | `signerKeySha256` (fingerprint, never the key) | the trusted key passed in by the caller |
-| Revocation | `revocationListSha256`, `revocationListIssuedAt` | the signed, fresh (at most 1 hour old) revocation list; a revoked name/version/hash fails |
+| Revocation | `revocationListSha256`, `revocationListIssuedAt` | the signed, fresh (at most 1 hour old) revocation list; a name that matches by version or by hash fails; `revocationListIssuedAt` is the signed date |
 
 Rules: at most 5 samples, no duplicates, the trusted key is an argument (never
 read from the environment), all-or-nothing, no network, no file write.
 
-## Selected samples today
+## Candidate samples today (not reportable yet)
 
 1. **Weekly customer e-mail draft pilot** (platform `template-pilot`,
    `pilot-scenario.ts`, pinned by `pilot-scenario.test.ts`, platform commit
    `fdce586f`). Source link: deterministic builder plus fixed seed, synthetic data
    only (no ids, credentials, URLs, e-mail). Signature link: **none exists**. The
    micro-app package is unsigned. Status: source documented, signature NOT
-   present.
+   present. The platform commit and files were not re-verified from this repo.
 
 No signed skill sample exists yet: the registry key in
 `skill-registry-key.ts` is empty (key custody is a founder decision, deferred

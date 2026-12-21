@@ -75,6 +75,13 @@ describe("sample provenance (selected samples only)", () => {
     expect(JSON.stringify(r)).not.toContain(KEY);
   });
 
+  it("takes the list date from the signed copy, never the unsigned outer field", () => {
+    const l = { ...list(), issuedAt: "2030-01-01T00:00:00.000Z" };
+    const r = sampleProvenance([a.row], [a.item], l, KEY);
+    if (!r.ok) throw new Error("unreachable");
+    expect(r.samples[0].revocationListIssuedAt).toBe(JSON.parse(l.signedList).issuedAt);
+  });
+
   it("does not open the catalog", () => {
     sampleProvenance([a.row], [a.item], list(), KEY);
     expect(localCatalog).toEqual([]);

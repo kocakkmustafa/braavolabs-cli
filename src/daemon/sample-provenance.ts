@@ -41,8 +41,8 @@ const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex")
 
 /**
  * Offline report of the source and signature chain of explicitly selected samples
- * (EK3-03, BRA-480). Verification is exactly previewCatalog's (EK3-01): the registry's
- * ed25519 signature over each manifest, bundle and file hashes, a signed `catalog.json`
+ * (EK3-03, BRA-480). Verification is exactly previewCatalog's (EK3-01): the ed25519
+ * signature (checked against the caller-supplied key; the caller must pass the pinned registry key) over each manifest, bundle and file hashes, a signed `catalog.json`
  * that repeats the curator's source repository and 40-hex commit, publisher and trust,
  * and the signed revocation list. All or nothing: one failing sample fails the report.
  *
@@ -66,6 +66,8 @@ export function sampleProvenance(
   if (verified.length !== selected.length) return fail("a selected sample does not verify");
   try {
     verifyRevocations(list, trustedKey);
+    // Only the signed copy of issuedAt is evidence; the outer field is unsigned.
+    const issuedAt = (JSON.parse(list.signedList) as { issuedAt: string }).issuedAt;
     const keyDigest = sha(Buffer.from(trustedKey, "base64"));
     const byName = new Map(packages.map((p) => [p.name, p]));
     const samples = verified.map((row): SampleChain => {
@@ -83,7 +85,7 @@ export function sampleProvenance(
         manifestSha256: sha(pkg.signedManifest),
         signerKeySha256: keyDigest,
         revocationListSha256: sha(list.signedList),
-        revocationListIssuedAt: list.issuedAt,
+        revocationListIssuedAt: issuedAt,
       };
     });
     return { ok: true, scope, samples };
