@@ -121,8 +121,10 @@ it("clears the credential at timeout, revocation or end", async () => {
     if (reason === "expiry") vi.advanceTimersByTime(300_000);
     if (reason === "revocation") revoke.abort();
     if (reason === "end") await transport.postEvent("relay", { type: "status", state: "ended" });
-    await transport.postEvent("relay", { ...event, actionId: "next" });
-    expect(JSON.stringify(calls.at(-1))).not.toContain(handle);
+    // DGR-04: no live owner mirror means refusal, never the account-wide relay.
+    const before = calls.length;
+    await expect(transport.postEvent("relay", { ...event, actionId: "next" })).rejects.toThrow("Owner mirror unavailable");
+    expect(calls.length).toBe(before);
     expect(await transport.openOwner(password)).toBe(false);
     stop();
     vi.useRealTimers();

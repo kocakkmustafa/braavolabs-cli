@@ -17,6 +17,7 @@ import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
  *   or late command finds nothing pending and is refused;
  * - the DESTRUCTIVE class (see `remoteClass`) can never be approved from the phone until D3's signed,
  *   device-bound approval: the phone is told to approve it on the computer; a phone reject is allowed;
+ * - DGR-04: a request is mirrored only after `ApprovalCenter.sourceVerified` (it equals the stored pending row of a live agent);
  * - every refusal is told to the phone as an audit line, never silently swallowed;
  * - a lost mirror or a throwing bridge changes nothing: the request waits, then times out to a reject.
  */
@@ -84,9 +85,16 @@ export class RelayApprovals {
   private onRequest(info: ApprovalInfo): void {
     const sessionId = this.bridge.getSessionId();
     if (!sessionId) return; // not on the relay: nobody can answer from the phone, the request times out to a reject
+    // DGR-04: only a request this daemon itself stored for a live agent of that company may reach a phone.
+    // Anything else gets one fixed audit line, no card, and a phone approve stays refused (`local`).
+    const refuseSource = (): void => {
+      this.mirrored.set(info.id, { sessionId, info, local: true, private: true });
+      this.audit(t("Approval refused: the request source could not be verified."));
+    };
     // Never derive indicators from a title, transcript, path or clipped summary.
     // Withhold the title on settlement too. An old bridge gets its legacy audit.
     if (info.tool === "execute" && this.bridge.emitCommandReview) {
+      if (!this.approvals.sourceVerified(info)) return refuseSource();
       if (!this.approvals.isPending(info.id)) return;
       this.mirrored.set(info.id, { sessionId, info, local: true, private: true });
       const risks = commandRisk(this.approvals.pendingCommand(info.id));
@@ -105,6 +113,8 @@ export class RelayApprovals {
     } catch { /* unreadable: hidden, nothing to show */ }
     const local = !klass.remote || hid.hidden;
     this.mirrored.set(info.id, { sessionId, info, local, private: !!text?.private });
+    // An unreadable request (BRA-350) keeps its own fixed line below; a readable one must come from a verified source.
+    if (text && !this.approvals.sourceVerified(info)) return refuseSource();
     if (!text) {
       // BRA-350: nothing can be shown, but the phone must not stay silent: one fixed line, no card, the approve stays closed (`local` above).
       this.audit(t("Approve on your computer: the request could not be shown"));
