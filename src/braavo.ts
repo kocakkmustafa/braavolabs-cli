@@ -3475,6 +3475,25 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "member-key": {
+      // EKP-03 b: own provider key per team. OFF unless BRAAVO_MEMBER_PROVIDER_KEYS=1; otherwise an unknown command.
+      const mk = await import("./forge/member-provider-keys");
+      if (!mk.memberProviderKeysEnabled()) { console.log(HELP(ui)); process.exit(EXIT.USAGE); }
+      requireAuth(cfg);
+      const readKey = async () => {
+        if (process.stdin.isTTY) return promptHidden("Provider key (hidden): ");
+        let value = "";
+        process.stdin.setEncoding("utf8");
+        for await (const chunk of process.stdin) { value += chunk; if (value.length > 8200) break; }
+        return value.trim();
+      };
+      try { return await mk.runMemberKey(cfg, positionals, flags, { readKey }); }
+      catch (error) {
+        if (!(error instanceof mk.MemberKeyCliError)) throw error;
+        die(error.message, error.kind === "usage" ? EXIT.USAGE : error.kind === "auth" ? EXIT.AUTH : error.kind === "not_found" ? EXIT.NOT_FOUND : EXIT.API);
+      }
+    }
+
     default: {
       console.log(HELP(ui));
       if (cmd && cmd !== "help" && cmd !== "--help" && cmd !== "-h") process.exit(EXIT.USAGE);
