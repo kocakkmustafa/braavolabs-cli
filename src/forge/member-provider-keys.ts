@@ -23,7 +23,7 @@ export const MEMBER_PROVIDERS = [
   "ANTHROPIC", "OPENAI", "GOOGLE", "MISTRAL", "GROQ", "OPENROUTER", "DEEPSEEK", "KIMI", "QWEN", "CEREBRAS", "ZHIPU",
 ] as const;
 type Provider = (typeof MEMBER_PROVIDERS)[number];
-const TEAM_ID = /^[^\s/?#%\\]{1,256}$/;
+const TEAM_ID = /^(?!\.{1,2}$)[^\s/?#%\\]{1,256}$/;
 export const validMemberKey = (v: string) => /^[!-~]{1,8192}$/.test(v);
 
 export const USAGE = "usage: braavo member-key list --team <id> [--json] | set --team <id> --provider <NAME> --yes (key from hidden prompt or stdin) | delete --team <id> --provider <NAME> --yes";
@@ -43,7 +43,9 @@ function explain(e: unknown): MemberKeyCliError {
       ? new MemberKeyCliError("You are not a member of this team, or the team does not exist. Nothing was changed.", "not_found")
       : new MemberKeyCliError("Member keys are not available on this server yet.", "not_found");
   }
-  // Transport and session errors are not safe to render verbatim.
+  // Safety refusals keep their own message and exit code (main handles them).
+  if (e instanceof Error && (e.name === "UntrustedHostError" || e.name === "SessionChangedError" || e.name === "ConfirmationRequiredError")) throw e;
+  // Other transport errors are not safe to render verbatim.
   return new MemberKeyCliError("Request failed. Check the state before retrying.", "api");
 }
 
@@ -53,10 +55,10 @@ export async function runMemberKey(
 ): Promise<void> {
   if (!(io.enabled ?? memberProviderKeysEnabled)()) throw new MemberKeyCliError("Member keys are not available.", "usage");
   const [op, ...rest] = args;
-  const known = ["team", "provider", "yes", "json", "approval"];
+  const known = ["team", "provider", "yes", "json", "approval", "api", "allow-custom-host"];
   // A key on the command line would land in shell history and process lists.
-  const bad = Object.keys(flags).find(k => !known.includes(k));
-  if (bad !== undefined) throw new MemberKeyCliError(bad === "key" || bad === "api-key" || bad === "apikey"
+  const bad = Object.keys(flags).find(k => !known.includes(k.split("=")[0]));
+  if (bad !== undefined) throw new MemberKeyCliError(["key", "api-key", "apikey"].includes(bad.split("=")[0])
     ? "Never pass a key as a flag. Run the command without it and enter the key at the prompt or on stdin."
     : USAGE, "usage");
   const team = typeof flags.team === "string" ? flags.team : "";

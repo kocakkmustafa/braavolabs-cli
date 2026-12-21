@@ -3481,7 +3481,12 @@ async function main(): Promise<void> {
       if (!mk.memberProviderKeysEnabled()) { console.log(HELP(ui)); process.exit(EXIT.USAGE); }
       requireAuth(cfg);
       const readKey = async () => {
-        if (process.stdin.isTTY) return promptHidden("Provider key (hidden): ");
+        if (process.stdin.isTTY) {
+          // Prompt on stderr so --json keeps stdout to one document.
+          const rl = createInterface({ input: process.stdin, output: process.stderr });
+          (rl as any)._writeToOutput = (str: string) => { if (str.includes("Provider key")) process.stderr.write(str); };
+          return new Promise<string>(resolve => rl.question("Provider key (hidden): ", ans => { rl.close(); process.stderr.write("\n"); resolve(ans.trim()); }));
+        }
         let value = "";
         process.stdin.setEncoding("utf8");
         for await (const chunk of process.stdin) { value += chunk; if (value.length > 8200) break; }

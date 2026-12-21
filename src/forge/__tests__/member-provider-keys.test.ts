@@ -68,7 +68,7 @@ it("refuses without --yes (and never reads or sends the key), and refuses a key 
 it("validates usage and key shape locally before any request", async () => {
   const s = server();
   for (const [args, flags] of [[[], {}], [["set"], { provider: "OPENAI", yes: true }], [["set"], { team: "t1", yes: true }],
-    [["set"], { team: "t1", provider: "NOPE", yes: true }], [["set"], { team: "../x", provider: "OPENAI", yes: true }],
+    [["set"], { team: "t1", provider: "NOPE", yes: true }], [["set"], { team: "..", provider: "OPENAI", yes: true }], [["set"], { team: "../x", provider: "OPENAI", yes: true }],
     [["list", "extra"], { team: "t1" }]] as [string[], Record<string, string | boolean>][])
     await expect(run(args, flags, s)).rejects.toMatchObject({ kind: "usage" });
   await expect(run(["set"], { team: "t1", provider: "OPENAI", yes: true }, s, "has space")).rejects.toMatchObject({ kind: "usage" });
