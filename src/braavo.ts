@@ -30,6 +30,7 @@ import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, capt
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
+import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, type CostConsent } from "./forge/run-cost-consent";
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
 import { makeUi, Ui } from "./forge/ui";
@@ -1770,9 +1771,29 @@ async function main(): Promise<void> {
     case "run": {
       requireAuth(cfg);
       const id = positionals[0];
-      if (!id) usage("usage: braavo run <pipelineId> --yes [--json]");
+      if (!id) usage("usage: braavo run <pipelineId> --yes [--approve-cost <limit|unknown>] [--json]");
       requireConfirmation(flags, t("start run for pipeline {0}", id));
-      const d = await apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, { method: "POST", body: { input: {} }, cfg });
+      // MAL-02 (flag OFF): show the cost offer and send the exact approval with the start.
+      let costConsent: CostConsent | undefined;
+      if (!runCostConsentEnabled() && flags["approve-cost"] !== undefined) {
+        usage("--approve-cost needs BRAAVO_RUN_COST_CONSENT=1; nothing was started.");
+      }
+      if (runCostConsentEnabled()) {
+        costConsent = await obtainCostConsent({
+          pipelineId: id,
+          approveFlag: flags["approve-cost"],
+          fetchQuote: () => apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: {}, cfg }),
+          print: line => (flags.json ? console.error(line) : console.log(line)),
+          ask: process.stdin.isTTY && process.stderr.isTTY ? q => new Promise<string>(resolve => {
+            const rl = createInterface({ input: process.stdin, output: process.stderr });
+            rl.once("close", () => resolve(""));
+            rl.question(q, ans => { resolve(ans.trim()); rl.close(); });
+          }) : undefined,
+        });
+      }
+      const d = await apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
+        method: "POST", body: costConsent ? { input: {}, costConsent } : { input: {} }, cfg,
+      }).catch(err => { throw costConsent ? explainStartRefusal(err) : err; });
       if (typeof d?.id !== "string" || !d.id.trim()) {
         throw new ApiError(502, t("Invalid run response; inspect recent runs before retrying."));
       }
