@@ -19,10 +19,13 @@ export type SessionAction = "register" | "reuse" | "retry";
 export function decideRelaySession(stored: string | null, response: SessionResponse): SessionAction {
   if (!stored) return "register";
   switch (response) {
-    case "404": return "register";
+    case "404":
+      return "register";
     case "auth":
-    case "transient": return "retry";
-    default: return "reuse";
+    case "transient":
+      return "retry";
+    default:
+      return "reuse";
   }
 }
 

@@ -30,7 +30,17 @@
  * source it names; it is not cryptographic proof. (A named pipe on Windows relies on the default pipe ACL.)
  */
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createConnection, createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -66,7 +76,11 @@ export const PROGRAM_ID_POLICY: Record<string, ProgramIdPolicy> = {
   },
 };
 
-const NO_POLICY: ProgramIdPolicy = { session: [], turn: [], note: "no documented id: braavo wraps the turn and mints the id." };
+const NO_POLICY: ProgramIdPolicy = {
+  session: [],
+  turn: [],
+  note: "no documented id: braavo wraps the turn and mints the id.",
+};
 export const policyFor = (program: string): ProgramIdPolicy => PROGRAM_ID_POLICY[program] ?? NO_POLICY;
 
 // ── Records ────────────────────────────────────────────────────────────────
@@ -200,23 +214,52 @@ export class RunTurns {
     this.dir = o.dir === undefined ? defaultRunsDir() : o.dir;
     this.onOperation = o.onOperation;
     this.snap = {
-      v: 1, runId: this.runId, program: o.program, pid: o.pid, startedAt: this.now().toISOString(),
-      state: "running", currentTurnId: null, turns: [], idPolicy: this.policy.note,
+      v: 1,
+      runId: this.runId,
+      program: o.program,
+      pid: o.pid,
+      startedAt: this.now().toISOString(),
+      state: "running",
+      currentTurnId: null,
+      turns: [],
+      idPolicy: this.policy.note,
     };
     if (this.dir) {
       // the record is best effort: an unwritable state directory keeps the run in memory and never blocks the session
-      try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); chmodSync(this.dir, 0o700); } catch { if (!existsSync(this.dir)) this.dir = null; }
+      try {
+        mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+        chmodSync(this.dir, 0o700);
+      } catch {
+        if (!existsSync(this.dir)) this.dir = null;
+      }
     }
   }
 
   /** The state directory (null: memory only). */
-  get stateDir() { return this.dir; }
-  bind(driver: RunDriver) { this.driver = driver; }
-  setPid(pid: number | undefined) { this.snap.pid = pid; this.save(); }
-  setControl(address: string | undefined) { if (this.snap.state === "ended") return; this.snap.control = address; this.save(); }
-  snapshot(): RunSnapshot { return JSON.parse(JSON.stringify(this.snap)) as RunSnapshot; }
-  get currentTurnId() { return this.snap.currentTurnId; }
-  get state() { return this.snap.state; }
+  get stateDir() {
+    return this.dir;
+  }
+  bind(driver: RunDriver) {
+    this.driver = driver;
+  }
+  setPid(pid: number | undefined) {
+    this.snap.pid = pid;
+    this.save();
+  }
+  setControl(address: string | undefined) {
+    if (this.snap.state === "ended") return;
+    this.snap.control = address;
+    this.save();
+  }
+  snapshot(): RunSnapshot {
+    return JSON.parse(JSON.stringify(this.snap)) as RunSnapshot;
+  }
+  get currentTurnId() {
+    return this.snap.currentTurnId;
+  }
+  get state() {
+    return this.snap.state;
+  }
 
   /** Turn 1: the launch itself. Call once, as the child starts. */
   launch(): OpResult {
@@ -233,61 +276,133 @@ export class RunTurns {
    * `refused_expired` (its turn was no longer current when it reached the head of the queue: never retargeted to newer
    * work) or `refused_not_running`, all carrying the same `instructionId`. Message text is not stored.
    */
-  steer(message: string, t: { runId?: string; expectedTurnId?: string; bindAtReceipt?: boolean; onQueued?: (receipt: OpResult) => void } = {}): Promise<OpResult> {
+  steer(
+    message: string,
+    t: {
+      runId?: string;
+      expectedTurnId?: string;
+      bindAtReceipt?: boolean;
+      onQueued?: (receipt: OpResult) => void;
+    } = {},
+  ): Promise<OpResult> {
     const target = t.runId ? "explicit" : "implicit-current";
     let expected = t.expectedTurnId;
     let instructionId: string | undefined;
     if (t.bindAtReceipt) {
       const refusal = this.guard(t.runId, t.expectedTurnId);
-      if (refusal) return Promise.resolve(this.record("steer", refusal, target, this.snap.currentTurnId, { messageLength: message.length }));
+      if (refusal)
+        return Promise.resolve(
+          this.record("steer", refusal, target, this.snap.currentTurnId, { messageLength: message.length }),
+        );
       const cur = this.currentTurn();
-      if (!cur || !this.driver) return Promise.resolve(this.record("steer", "refused_not_running", target, this.snap.currentTurnId, { messageLength: message.length }));
-      if (this.queued >= MAX_QUEUED_STEERS) return Promise.resolve(this.record("steer", "refused_busy", target, cur.turnId, { messageLength: message.length, detail: "earlier instructions are still waiting" }));
+      if (!cur || !this.driver)
+        return Promise.resolve(
+          this.record("steer", "refused_not_running", target, this.snap.currentTurnId, {
+            messageLength: message.length,
+          }),
+        );
+      if (this.queued >= MAX_QUEUED_STEERS)
+        return Promise.resolve(
+          this.record("steer", "refused_busy", target, cur.turnId, {
+            messageLength: message.length,
+            detail: "earlier instructions are still waiting",
+          }),
+        );
       expected = cur.turnId;
-      const receipt = this.record("queue", "queued", target, cur.turnId, { messageLength: message.length, detail: "accepted into the queue and bound to this turn; not yet written" });
+      const receipt = this.record("queue", "queued", target, cur.turnId, {
+        messageLength: message.length,
+        detail: "accepted into the queue and bound to this turn; not yet written",
+      });
       instructionId = receipt.opId;
       this.pendingIx.set(instructionId, message.length);
-      try { t.onQueued?.({ ...receipt, instructionId }); } catch { /* an observer must not break the queue */ }
+      try {
+        t.onQueued?.({ ...receipt, instructionId });
+      } catch {
+        /* an observer must not break the queue */
+      }
     } else if (this.queued >= MAX_QUEUED_STEERS) {
-      return Promise.resolve(this.record("steer", "refused_busy", target, this.snap.currentTurnId, { messageLength: message.length, detail: "earlier steers are still unconfirmed" }));
+      return Promise.resolve(
+        this.record("steer", "refused_busy", target, this.snap.currentTurnId, {
+          messageLength: message.length,
+          detail: "earlier steers are still unconfirmed",
+        }),
+      );
     }
     this.queued++;
     return this.chain(async () => {
-      try { return await this.steerNow(message, { runId: t.runId, expectedTurnId: expected }, instructionId); } finally { this.queued--; }
+      try {
+        return await this.steerNow(message, { runId: t.runId, expectedTurnId: expected }, instructionId);
+      } finally {
+        this.queued--;
+      }
     });
   }
 
-  private async steerNow(message: string, t: { runId?: string; expectedTurnId?: string }, instructionId?: string): Promise<OpResult> {
+  private async steerNow(
+    message: string,
+    t: { runId?: string; expectedTurnId?: string },
+    instructionId?: string,
+  ): Promise<OpResult> {
     {
       const target = t.runId ? "explicit" : "implicit-current";
       const rec = (outcome: Outcome, turnId: string | null, extra: Partial<OperationRecord> = {}): OpResult => {
         if (instructionId) {
           // exit() already gave this instruction its final record: do not write a second one
-          if (!this.pendingIx.delete(instructionId)) return { ok: false, outcome: "refused_not_running", opId: instructionId, runId: this.runId, turnId, instructionId };
+          if (!this.pendingIx.delete(instructionId))
+            return {
+              ok: false,
+              outcome: "refused_not_running",
+              opId: instructionId,
+              runId: this.runId,
+              turnId,
+              instructionId,
+            };
         }
-        return this.record("steer", outcome, target, turnId, { messageLength: message.length, ...(instructionId ? { instructionId } : {}), ...extra });
+        return this.record("steer", outcome, target, turnId, {
+          messageLength: message.length,
+          ...(instructionId ? { instructionId } : {}),
+          ...extra,
+        });
       };
       const refusal = this.guard(t.runId, t.expectedTurnId);
       if (refusal) {
         const expired = !!instructionId && refusal === "refused_stale_turn";
-        return rec(expired ? "refused_expired" : refusal, this.snap.currentTurnId, expired ? { detail: "the turn this instruction was bound to is no longer current; not written, not retargeted" } : {});
+        return rec(
+          expired ? "refused_expired" : refusal,
+          this.snap.currentTurnId,
+          expired
+            ? { detail: "the turn this instruction was bound to is no longer current; not written, not retargeted" }
+            : {},
+        );
       }
       if (!this.driver) return rec("refused_not_running", this.snap.currentTurnId);
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), this.writeTimeoutMs); timer.unref?.(); });
+      const timedOut = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), this.writeTimeoutMs);
+        timer.unref?.();
+      });
       const result = await Promise.race([this.driver.deliver(message), timedOut]);
       clearTimeout(timer);
       if (result === "timeout") {
         // The pipe did not confirm in time. The line may still be written later and is not retried; no turn is opened.
-        return rec("write_failed", this.snap.currentTurnId, { detail: "write unconfirmed in time; it may still be written later, not retried" });
+        return rec("write_failed", this.snap.currentTurnId, {
+          detail: "write unconfirmed in time; it may still be written later, not retried",
+        });
       }
       if (result === "refused") return rec("refused_invalid", this.snap.currentTurnId);
-      if (result === "failed") return rec("write_failed", this.snap.currentTurnId, { detail: "stdin write failed or backpressure; not retried" });
-      if (this.snap.state === "ended") return rec("written", this.snap.currentTurnId, { detail: "written while the program ended; no new turn, execution is not confirmed" });
+      if (result === "failed")
+        return rec("write_failed", this.snap.currentTurnId, {
+          detail: "stdin write failed or backpressure; not retried",
+        });
+      if (this.snap.state === "ended")
+        return rec("written", this.snap.currentTurnId, {
+          detail: "written while the program ended; no new turn, execution is not confirmed",
+        });
       const previous = this.snap.currentTurnId;
       const turn = this.openTurn("steer", "braavo-wrapper");
       return rec("written", turn.turnId, {
-        supersedes: previous ?? undefined, idSource: "braavo-wrapper",
+        supersedes: previous ?? undefined,
+        idSource: "braavo-wrapper",
         detail: "written to program stdin; execution is not confirmed",
       });
     }
@@ -298,7 +413,8 @@ export class RunTurns {
     const target = t.runId ? "explicit" : "implicit-current";
     const refusal = this.guard(t.runId, t.turnId, true);
     if (refusal) return this.record("stop", refusal, target, this.snap.currentTurnId);
-    if (!this.driver || this.driver.stop() === "no_child") return this.record("stop", "refused_not_running", target, this.snap.currentTurnId);
+    if (!this.driver || this.driver.stop() === "no_child")
+      return this.record("stop", "refused_not_running", target, this.snap.currentTurnId);
     this.snap.state = "stopping";
     return this.record("stop", "accepted", target, this.snap.currentTurnId, { detail: "process group signalled" });
   }
@@ -310,37 +426,60 @@ export class RunTurns {
     if (stale) return this.record("report", stale, target, this.snap.currentTurnId);
     const allowed = r.kind === "session" ? this.policy.session : this.policy.turn;
     const source = allowed.find((s) => s === r.source);
-    if (!source) return this.record("report", "refused_source", target, this.snap.currentTurnId, { detail: `${r.kind} id source "${String(r.source).slice(0, 40)}" is not documented for ${this.program}` });
-    if (typeof r.id !== "string" || !ID_RE.test(r.id)) return this.record("report", "refused_invalid", target, this.snap.currentTurnId, { detail: "malformed id" });
+    if (!source)
+      return this.record("report", "refused_source", target, this.snap.currentTurnId, {
+        detail: `${r.kind} id source "${String(r.source).slice(0, 40)}" is not documented for ${this.program}`,
+      });
+    if (typeof r.id !== "string" || !ID_RE.test(r.id))
+      return this.record("report", "refused_invalid", target, this.snap.currentTurnId, { detail: "malformed id" });
     if (r.kind === "session") {
       const have = this.snap.providerSession;
-      if (have && have.id !== r.id) return this.record("report", "refused_conflict", target, this.snap.currentTurnId, { detail: "a different provider session id is already recorded", idSource: source });
+      if (have && have.id !== r.id)
+        return this.record("report", "refused_conflict", target, this.snap.currentTurnId, {
+          detail: "a different provider session id is already recorded",
+          idSource: source,
+        });
       this.snap.providerSession = { id: r.id, source };
       this.save();
       return this.record("report", "accepted", target, this.snap.currentTurnId, { idSource: source });
     }
     const cur = this.currentTurn();
-    if (cur && cur.providerTurnId === r.id) return this.record("report", "accepted", target, cur.turnId, { idSource: source, detail: "already recorded" });
+    if (cur && cur.providerTurnId === r.id)
+      return this.record("report", "accepted", target, cur.turnId, { idSource: source, detail: "already recorded" });
     if (cur && !cur.providerTurnId && cur.state === "open") {
-      cur.providerTurnId = r.id; cur.idSource = source; this.save();
+      cur.providerTurnId = r.id;
+      cur.idSource = source;
+      this.save();
       return this.record("report", "accepted", target, cur.turnId, { idSource: source });
     }
     const previous = this.snap.currentTurnId;
     const turn = this.openTurn("provider", source, r.id);
-    return this.record("report", "accepted", target, turn.turnId, { idSource: source, supersedes: previous ?? undefined, detail: "provider opened a new turn" });
+    return this.record("report", "accepted", target, turn.turnId, {
+      idSource: source,
+      supersedes: previous ?? undefined,
+      detail: "provider opened a new turn",
+    });
   }
 
   /** The program ended. Records it; later commands are refused. */
   exit(code: number | null): OpResult {
     const cur = this.currentTurn();
     if (cur && cur.state === "open") cur.state = this.snap.state === "stopping" ? "aborted" : "ended";
-    this.snap.state = "ended"; this.snap.exitCode = code; this.snap.control = undefined;
+    this.snap.state = "ended";
+    this.snap.exitCode = code;
+    this.snap.control = undefined;
     // instructions still waiting get their final record now (the process may end before the queue drains)
     for (const [instructionId, messageLength] of [...this.pendingIx]) {
       this.pendingIx.delete(instructionId);
-      this.record("steer", "refused_not_running", "implicit-current", this.snap.currentTurnId, { instructionId, messageLength, detail: "the run ended before this instruction was confirmed written" });
+      this.record("steer", "refused_not_running", "implicit-current", this.snap.currentTurnId, {
+        instructionId,
+        messageLength,
+        detail: "the run ended before this instruction was confirmed written",
+      });
     }
-    return this.record("exit", "accepted", "implicit-current", this.snap.currentTurnId, { detail: `exit code ${code === null ? "signal" : code}` });
+    return this.record("exit", "accepted", "implicit-current", this.snap.currentTurnId, {
+      detail: `exit code ${code === null ? "signal" : code}`,
+    });
   }
 
   private chain<T>(fn: () => Promise<T>): Promise<T> {
@@ -349,7 +488,9 @@ export class RunTurns {
     return next;
   }
 
-  private currentTurn() { return this.snap.turns.find((x) => x.turnId === this.snap.currentTurnId); }
+  private currentTurn() {
+    return this.snap.turns.find((x) => x.turnId === this.snap.currentTurnId);
+  }
 
   private guard(runId: string | undefined, turnId: string | undefined, allowStopping = false): Outcome | null {
     if (runId !== undefined && runId !== this.runId) return "refused_stale_run";
@@ -364,19 +505,53 @@ export class RunTurns {
   private openTurn(openedBy: TurnRecord["openedBy"], idSource: IdSource, providerTurnId?: string): TurnRecord {
     const prev = this.currentTurn();
     if (prev && prev.state === "open") prev.state = "superseded";
-    const turn: TurnRecord = { turnId: this.mint("turn"), seq: this.snap.turns.length + 1, openedBy, idSource, state: "open", ...(providerTurnId ? { providerTurnId } : {}) };
+    const turn: TurnRecord = {
+      turnId: this.mint("turn"),
+      seq: this.snap.turns.length + 1,
+      openedBy,
+      idSource,
+      state: "open",
+      ...(providerTurnId ? { providerTurnId } : {}),
+    };
     this.snap.turns.push(turn);
     this.snap.currentTurnId = turn.turnId;
     return turn;
   }
 
-  private record(kind: OpKind, outcome: Outcome, target: OperationRecord["target"], turnId: string | null, extra: Partial<OperationRecord> = {}): OpResult {
-    const op: OperationRecord = { v: 1, opId: this.mint("op"), at: this.now().toISOString(), kind, runId: this.runId, turnId, target, outcome, ...extra };
+  private record(
+    kind: OpKind,
+    outcome: Outcome,
+    target: OperationRecord["target"],
+    turnId: string | null,
+    extra: Partial<OperationRecord> = {},
+  ): OpResult {
+    const op: OperationRecord = {
+      v: 1,
+      opId: this.mint("op"),
+      at: this.now().toISOString(),
+      kind,
+      runId: this.runId,
+      turnId,
+      target,
+      outcome,
+      ...extra,
+    };
     if (this.operations.length >= 500) this.operations.shift();
     this.operations.push(op);
     this.save(op);
-    try { this.onOperation?.(op); } catch { /* an observer must not break the run */ }
-    return { ok: !outcome.startsWith("refused") && outcome !== "write_failed", outcome, opId: op.opId, runId: this.runId, turnId, ...(extra.instructionId ? { instructionId: extra.instructionId } : {}) };
+    try {
+      this.onOperation?.(op);
+    } catch {
+      /* an observer must not break the run */
+    }
+    return {
+      ok: !outcome.startsWith("refused") && outcome !== "write_failed",
+      outcome,
+      opId: op.opId,
+      runId: this.runId,
+      turnId,
+      ...(extra.instructionId ? { instructionId: extra.instructionId } : {}),
+    };
   }
 
   private save(op?: OperationRecord) {
@@ -386,7 +561,9 @@ export class RunTurns {
       const tmp = join(this.dir, `${this.runId}.json.tmp`);
       writeFileSync(tmp, JSON.stringify(this.snap), { mode: 0o600 });
       renameSync(tmp, join(this.dir, `${this.runId}.json`));
-    } catch { /* the record is best effort: a full disk must not end the user's session */ }
+    } catch {
+      /* the record is best effort: a full disk must not end the user's session */
+    }
   }
 }
 
@@ -397,10 +574,19 @@ export const controlAddress = (dir: string, runId: string) =>
 
 export type ControlRequest =
   | { op: "stop"; runId: string; turnId?: string }
-  | { op: "steer"; runId: string; message: string; expectedTurnId?: string; /** SOH-04: bind to the turn current at receipt and record a queued receipt. */ bindAtReceipt?: boolean }
+  | {
+      op: "steer";
+      runId: string;
+      message: string;
+      expectedTurnId?: string /** SOH-04: bind to the turn current at receipt and record a queued receipt. */;
+      bindAtReceipt?: boolean;
+    }
   | { op: "report"; runId: string; kind: "session" | "turn"; id: string; source: string }
   | { op: "status"; runId: string };
-export type ControlResponse = OpResult | { ok: true; outcome: "accepted"; run: RunSnapshot } | { ok: false; outcome: "refused_invalid"; detail: string };
+export type ControlResponse =
+  | OpResult
+  | { ok: true; outcome: "accepted"; run: RunSnapshot }
+  | { ok: false; outcome: "refused_invalid"; detail: string };
 
 const MAX_LINE = 16 * 1024;
 
@@ -417,49 +603,79 @@ export function serveRunControl(turns: RunTurns, dir: string): Promise<{ address
       sock.on("data", (chunk: string) => {
         if (served) return; // one request per connection
         buf += chunk;
-        if (buf.length > MAX_LINE) { sock.destroy(); return; }
+        if (buf.length > MAX_LINE) {
+          sock.destroy();
+          return;
+        }
         const nl = buf.indexOf("\n");
         if (nl < 0) return;
         const line = buf.slice(0, nl);
         served = true;
-        void respond(turns, line).then((res) => sock.end(JSON.stringify(res) + "\n"), () => sock.destroy());
+        void respond(turns, line).then(
+          (res) => sock.end(JSON.stringify(res) + "\n"),
+          () => sock.destroy(),
+        );
       });
     });
     server.once("error", reject);
     server.maxConnections = 8;
     server.listen(address, () => {
-      try { if (process.platform !== "win32") chmodSync(address, 0o600); } catch { /* best effort */ }
+      try {
+        if (process.platform !== "win32") chmodSync(address, 0o600);
+      } catch {
+        /* best effort */
+      }
       turns.setControl(address);
-      resolve({ address, close() { server.close(); if (process.platform !== "win32") rmSync(address, { force: true }); } });
+      resolve({
+        address,
+        close() {
+          server.close();
+          if (process.platform !== "win32") rmSync(address, { force: true });
+        },
+      });
     });
   });
 }
 
 async function respond(turns: RunTurns, line: string): Promise<ControlResponse> {
   let req: Partial<ControlRequest> & Record<string, unknown>;
-  try { req = JSON.parse(line) as typeof req; } catch { return { ok: false, outcome: "refused_invalid", detail: "not JSON" }; }
+  try {
+    req = JSON.parse(line) as typeof req;
+  } catch {
+    return { ok: false, outcome: "refused_invalid", detail: "not JSON" };
+  }
   // A control request must name its run: this socket serves one run, and a request meant for another is refused.
-  if (typeof req !== "object" || req === null || typeof req.runId !== "string") return { ok: false, outcome: "refused_invalid", detail: "runId required" };
+  if (typeof req !== "object" || req === null || typeof req.runId !== "string")
+    return { ok: false, outcome: "refused_invalid", detail: "runId required" };
   const runId = req.runId;
   switch (req.op) {
-    case "stop": return turns.stop({ runId, turnId: typeof req.turnId === "string" ? req.turnId : undefined });
+    case "stop":
+      return turns.stop({ runId, turnId: typeof req.turnId === "string" ? req.turnId : undefined });
     case "steer":
       if (typeof req.message !== "string") return { ok: false, outcome: "refused_invalid", detail: "message required" };
-    {
-      const expectedTurnId = typeof req.expectedTurnId === "string" ? req.expectedTurnId : undefined;
-      if (req.bindAtReceipt !== true) return turns.steer(req.message, { runId, expectedTurnId });
-      // the durable queued receipt is answered at once; the later outcome is read with `spawn queue`
-      return new Promise<OpResult>((resolve) => {
-        void turns.steer(req.message as string, { runId, expectedTurnId, bindAtReceipt: true, onQueued: resolve }).then(resolve, () => undefined);
-      });
-    }
+      {
+        const expectedTurnId = typeof req.expectedTurnId === "string" ? req.expectedTurnId : undefined;
+        if (req.bindAtReceipt !== true) return turns.steer(req.message, { runId, expectedTurnId });
+        // the durable queued receipt is answered at once; the later outcome is read with `spawn queue`
+        return new Promise<OpResult>((resolve) => {
+          void turns
+            .steer(req.message as string, { runId, expectedTurnId, bindAtReceipt: true, onQueued: resolve })
+            .then(resolve, () => undefined);
+        });
+      }
     case "report":
-      if ((req.kind !== "session" && req.kind !== "turn") || typeof req.id !== "string" || typeof req.source !== "string") return { ok: false, outcome: "refused_invalid", detail: "kind, id and source required" };
+      if (
+        (req.kind !== "session" && req.kind !== "turn") ||
+        typeof req.id !== "string" ||
+        typeof req.source !== "string"
+      )
+        return { ok: false, outcome: "refused_invalid", detail: "kind, id and source required" };
       return turns.report({ runId, kind: req.kind, id: req.id, source: req.source });
     case "status":
       if (runId !== turns.runId) return { ok: false, outcome: "refused_invalid", detail: "stale run" };
       return { ok: true, outcome: "accepted", run: turns.snapshot() };
-    default: return { ok: false, outcome: "refused_invalid", detail: "unknown op" };
+    default:
+      return { ok: false, outcome: "refused_invalid", detail: "unknown op" };
   }
 }
 
@@ -467,28 +683,49 @@ export function controlRequest(address: string, req: ControlRequest, timeoutMs =
   return new Promise((resolve, reject) => {
     const sock = createConnection(address);
     let buf = "";
-    const timer = setTimeout(() => { sock.destroy(); reject(new Error("control timeout")); }, timeoutMs);
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error("control timeout"));
+    }, timeoutMs);
     sock.setEncoding("utf8");
     sock.on("connect", () => sock.write(JSON.stringify(req) + "\n"));
-    sock.on("data", (c: string) => { buf += c; });
-    sock.on("error", (e) => { clearTimeout(timer); reject(e); });
+    sock.on("data", (c: string) => {
+      buf += c;
+    });
+    sock.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
     sock.on("close", () => {
       clearTimeout(timer);
-      try { resolve(JSON.parse(buf.trim()) as ControlResponse); } catch { reject(new Error("no control answer")); }
+      try {
+        resolve(JSON.parse(buf.trim()) as ControlResponse);
+      } catch {
+        reject(new Error("no control answer"));
+      }
     });
   });
 }
 
 // ── `braavo spawn runs | stop | steer | queue` (dispatched from braavo.ts) ────
 
-export interface RunsCommandIo { dir?: string; out: (line: string) => void; err: (line: string) => void }
+export interface RunsCommandIo {
+  dir?: string;
+  out: (line: string) => void;
+  err: (line: string) => void;
+}
 
 export function listRuns(dir: string): RunSnapshot[] {
   if (!existsSync(dir)) return [];
   const runs: RunSnapshot[] = [];
   for (const f of readdirSync(dir)) {
     if (!/^run_[0-9a-f]{16}\.json$/.test(f)) continue;
-    try { const r: unknown = JSON.parse(readFileSync(join(dir, f), "utf8")); if (validRun(r)) runs.push(r); } catch { /* half-written */ }
+    try {
+      const r: unknown = JSON.parse(readFileSync(join(dir, f), "utf8"));
+      if (validRun(r)) runs.push(r);
+    } catch {
+      /* half-written */
+    }
   }
   return runs.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 }
@@ -508,17 +745,34 @@ export interface InstructionStatus {
 export function listInstructions(dir: string, runId: string): InstructionStatus[] {
   if (!RUN_ID_RE.test(runId)) return [];
   let raw: string;
-  try { raw = readFileSync(join(dir, `${runId}.jsonl`), "utf8"); } catch { return []; }
+  try {
+    raw = readFileSync(join(dir, `${runId}.jsonl`), "utf8");
+  } catch {
+    return [];
+  }
   const byId = new Map<string, InstructionStatus>();
   for (const line of raw.split("\n")) {
     if (!line) continue;
     let op: Partial<OperationRecord>;
-    try { op = JSON.parse(line) as Partial<OperationRecord>; } catch { continue; }
+    try {
+      op = JSON.parse(line) as Partial<OperationRecord>;
+    } catch {
+      continue;
+    }
     if (op.kind === "queue" && op.outcome === "queued" && typeof op.opId === "string" && typeof op.at === "string") {
-      byId.set(op.opId, { instructionId: op.opId, boundTurnId: op.turnId ?? null, at: op.at, messageLength: op.messageLength, state: "pending" });
+      byId.set(op.opId, {
+        instructionId: op.opId,
+        boundTurnId: op.turnId ?? null,
+        at: op.at,
+        messageLength: op.messageLength,
+        state: "pending",
+      });
     } else if (op.kind === "steer" && typeof op.instructionId === "string" && typeof op.outcome === "string") {
       const have = byId.get(op.instructionId);
-      if (have) { have.state = op.outcome; have.finalTurnId = op.turnId ?? null; }
+      if (have) {
+        have.state = op.outcome;
+        have.finalTurnId = op.turnId ?? null;
+      }
     }
   }
   return [...byId.values()];
@@ -526,7 +780,15 @@ export function listInstructions(dir: string, runId: string): InstructionStatus[
 
 function validRun(r: unknown): r is RunSnapshot {
   const x = r as Partial<RunSnapshot> | null;
-  return !!x && typeof x === "object" && typeof x.runId === "string" && RUN_ID_RE.test(x.runId) && typeof x.startedAt === "string" && Array.isArray(x.turns) && typeof x.state === "string";
+  return (
+    !!x &&
+    typeof x === "object" &&
+    typeof x.runId === "string" &&
+    RUN_ID_RE.test(x.runId) &&
+    typeof x.startedAt === "string" &&
+    Array.isArray(x.turns) &&
+    typeof x.state === "string"
+  );
 }
 
 /** Returns the process exit code. `args` start after `spawn` (`runs`, `stop <runId> [--turn id]`, `steer <runId> [--turn id] <text...>`). */
@@ -538,36 +800,92 @@ export async function runSpawnRunsCommand(args: string[], io: RunsCommandIo): Pr
     if (!runs.length) io.out("no spawned runs recorded");
     for (const r of runs) {
       const cur = r.turns.find((x) => x.turnId === r.currentTurnId);
-      io.out([r.runId, r.program, r.state, `turn=${r.currentTurnId ?? "-"}`, `turn-id-source=${cur ? (cur.providerTurnId ? cur.idSource : "braavo-wrapper") : "-"}`, `provider-session=${r.providerSession ? `${r.providerSession.id} (${r.providerSession.source})` : "none"}`].join("  "));
+      io.out(
+        [
+          r.runId,
+          r.program,
+          r.state,
+          `turn=${r.currentTurnId ?? "-"}`,
+          `turn-id-source=${cur ? (cur.providerTurnId ? cur.idSource : "braavo-wrapper") : "-"}`,
+          `provider-session=${r.providerSession ? `${r.providerSession.id} (${r.providerSession.source})` : "none"}`,
+        ].join("  "),
+      );
     }
     return 0;
   }
-  if (sub !== "stop" && sub !== "steer" && sub !== "queue") { io.err("usage: braavo spawn runs | stop <runId> [--turn <turnId>] | steer <runId> [--turn <turnId>] [--queue] <message> | queue <runId>"); return 2; }
+  if (sub !== "stop" && sub !== "steer" && sub !== "queue") {
+    io.err(
+      "usage: braavo spawn runs | stop <runId> [--turn <turnId>] | steer <runId> [--turn <turnId>] [--queue] <message> | queue <runId>",
+    );
+    return 2;
+  }
   const runId = rest.shift();
-  if (!runId || !RUN_ID_RE.test(runId)) { io.err("a valid run id is required (see `braavo spawn runs`)"); return 2; }
+  if (!runId || !RUN_ID_RE.test(runId)) {
+    io.err("a valid run id is required (see `braavo spawn runs`)");
+    return 2;
+  }
   if (sub === "queue") {
     const items = listInstructions(dir, runId);
     if (!items.length) io.out("no queued instructions recorded");
-    for (const i of items) io.out([i.instructionId, `bound-turn=${i.boundTurnId ?? "-"}`, `state=${i.state}`, `length=${i.messageLength ?? "-"}`, i.at].join("  "));
+    for (const i of items)
+      io.out(
+        [
+          i.instructionId,
+          `bound-turn=${i.boundTurnId ?? "-"}`,
+          `state=${i.state}`,
+          `length=${i.messageLength ?? "-"}`,
+          i.at,
+        ].join("  "),
+      );
     return 0;
   }
   let turnId: string | undefined;
   let queue = false;
   for (;;) {
-    if (rest[0] === "--turn") { rest.shift(); turnId = rest.shift(); if (!turnId) { io.err("--turn needs a turn id"); return 2; } }
-    else if (rest[0] === "--queue") { rest.shift(); queue = true; }
-    else break;
+    if (rest[0] === "--turn") {
+      rest.shift();
+      turnId = rest.shift();
+      if (!turnId) {
+        io.err("--turn needs a turn id");
+        return 2;
+      }
+    } else if (rest[0] === "--queue") {
+      rest.shift();
+      queue = true;
+    } else break;
   }
   let run: RunSnapshot;
-  try { const r: unknown = JSON.parse(readFileSync(join(dir, `${runId}.json`), "utf8")); if (!validRun(r)) throw new Error("shape"); run = r; } catch { io.err(`unknown run ${runId}`); return 1; }
-  if (run.state === "ended" || !run.control) { io.err(`run ${runId} has ended`); return 1; }
-  const req: ControlRequest = sub === "stop"
-    ? { op: "stop", runId, ...(turnId ? { turnId } : {}) }
-    : { op: "steer", runId, message: rest.join(" "), ...(turnId ? { expectedTurnId: turnId } : {}), ...(queue ? { bindAtReceipt: true } : {}) };
-  if (req.op === "steer" && !req.message.trim()) { io.err("a message is required"); return 2; }
+  try {
+    const r: unknown = JSON.parse(readFileSync(join(dir, `${runId}.json`), "utf8"));
+    if (!validRun(r)) throw new Error("shape");
+    run = r;
+  } catch {
+    io.err(`unknown run ${runId}`);
+    return 1;
+  }
+  if (run.state === "ended" || !run.control) {
+    io.err(`run ${runId} has ended`);
+    return 1;
+  }
+  const req: ControlRequest =
+    sub === "stop"
+      ? { op: "stop", runId, ...(turnId ? { turnId } : {}) }
+      : {
+          op: "steer",
+          runId,
+          message: rest.join(" "),
+          ...(turnId ? { expectedTurnId: turnId } : {}),
+          ...(queue ? { bindAtReceipt: true } : {}),
+        };
+  if (req.op === "steer" && !req.message.trim()) {
+    io.err("a message is required");
+    return 2;
+  }
   try {
     const res = await controlRequest(run.control, req);
-    io.out(`${res.outcome}${"turnId" in res && res.turnId ? ` run=${runId} turn=${res.turnId}` : ""}${"opId" in res ? ` op=${res.opId}` : ""}${"instructionId" in res && res.instructionId ? ` instruction=${res.instructionId}` : ""}`);
+    io.out(
+      `${res.outcome}${"turnId" in res && res.turnId ? ` run=${runId} turn=${res.turnId}` : ""}${"opId" in res ? ` op=${res.opId}` : ""}${"instructionId" in res && res.instructionId ? ` instruction=${res.instructionId}` : ""}`,
+    );
     return res.ok ? 0 : 1;
   } catch {
     io.err(`run ${runId} did not answer`);

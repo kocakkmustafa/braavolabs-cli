@@ -1,26 +1,49 @@
-import { turnJournal } from "../../daemon/turn-rewind";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { once } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { turnJournal } from "../../daemon/turn-rewind";
 import { EXIT } from "../exit-codes";
 
 // This fixture executes the actual compiled CLI with an isolated home and
 // scripted fetch. It cannot reach a provider, a real config, or the keychain.
-let buildRoot: string; let bin: string; let preload: string;
+let buildRoot: string;
+let bin: string;
+let preload: string;
 beforeAll(() => {
   const artifactDir = process.env.BRAAVO_LIFECYCLE_ARTIFACT_DIR;
   if (artifactDir) mkdirSync(artifactDir, { recursive: true });
   buildRoot = mkdtempSync(join(artifactDir ?? tmpdir(), "braavo-lifecycle-"));
-  bin = join(buildRoot, "dist", "braavo.js"); preload = join(buildRoot, "isolated.cjs");
+  bin = join(buildRoot, "dist", "braavo.js");
+  preload = join(buildRoot, "isolated.cjs");
   copyFileSync(join(process.cwd(), "package.json"), join(buildRoot, "package.json"));
-  symlinkSync(join(process.cwd(), "node_modules"), join(buildRoot, "node_modules"), process.platform === "win32" ? "junction" : "dir");
-  const build = spawnSync(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json", "--outDir", join(buildRoot, "dist")],
-    { cwd: process.cwd(), encoding: "utf8", timeout: 30000 });
-  expect(build.error, build.stderr).toBeUndefined(); expect(build.status, build.stdout + build.stderr).toBe(0);
-  writeFileSync(preload, `
+  symlinkSync(
+    join(process.cwd(), "node_modules"),
+    join(buildRoot, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const build = spawnSync(
+    process.execPath,
+    [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json", "--outDir", join(buildRoot, "dist")],
+    { cwd: process.cwd(), encoding: "utf8", timeout: 30000 },
+  );
+  expect(build.error, build.stderr).toBeUndefined();
+  expect(build.status, build.stdout + build.stderr).toBe(0);
+  writeFileSync(
+    preload,
+    `
 const fs = require("node:fs"); const os = require("node:os");
 os.freemem = () => 4 * 2 ** 30;
 os.homedir = () => process.env.BRAAVO_TEST_HOME;
@@ -95,40 +118,93 @@ globalThis.fetch = async (url, init = {}) => {
   return new Response(JSON.stringify(step.body), { status: step.status ?? 200,
     headers: step.snapshot ? { "Content-Type": "application/json", "Cache-Control": "private, no-store" } : {} });
 };
-`);
+`,
+  );
 }, 40000);
 afterAll(() => {
   if (buildRoot && !process.env.BRAAVO_LIFECYCLE_ARTIFACT_DIR) rmSync(buildRoot, { recursive: true, force: true });
 });
 
-interface Step { answers?: string[]; crash?: string; snapshot?: boolean; changeSession?: boolean; reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
-function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void,
-  home = mkdtempSync(join(buildRoot, "home-")), input?: string, preview: boolean | "ordered" = false) {
-  const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
+interface Step {
+  answers?: string[];
+  crash?: string;
+  snapshot?: boolean;
+  changeSession?: boolean;
+  reply?: string;
+  interruptApproval?: boolean;
+  sse?: string;
+  status?: number;
+  body?: unknown;
+  interrupt?: boolean;
+  interruptAfterResponse?: boolean;
+  offline?: boolean;
+}
+function run(
+  args: string[],
+  script: Step[],
+  authenticated = true,
+  prepare?: (home: string) => void,
+  home = mkdtempSync(join(buildRoot, "home-")),
+  input?: string,
+  preview: boolean | "ordered" = false,
+) {
+  const calls = join(home, "calls.jsonl");
+  const aborted = join(home, "aborted");
   if (authenticated) {
     mkdirSync(join(home, ".braavo"), { mode: 0o700 });
-    writeFileSync(join(home, ".braavo", "config.json"), JSON.stringify({
-      apiUrl: "https://braavolabs.com/api/v1", token: "synthetic-access", defaultCompany: "synthetic-company",
-    }), { mode: 0o600 });
+    writeFileSync(
+      join(home, ".braavo", "config.json"),
+      JSON.stringify({
+        apiUrl: "https://braavolabs.com/api/v1",
+        token: "synthetic-access",
+        defaultCompany: "synthetic-company",
+      }),
+      { mode: 0o600 },
+    );
   }
   prepare?.(home);
   const result = spawnSync(process.execPath, ["--require", preload, bin, ...args], {
-    cwd: home, encoding: "utf8", timeout: 8000, input,
-    env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home, BRAAVO_NO_KEYCHAIN: "1",
+    cwd: home,
+    encoding: "utf8",
+    timeout: 8000,
+    input,
+    env: {
+      PATH: process.env.PATH,
+      LANG: "C",
+      TERM: "dumb",
+      NO_COLOR: "1",
+      BRAAVO_TEST_HOME: home,
+      BRAAVO_NO_KEYCHAIN: "1",
       ...(preview ? { BRAAVO_MCP_AUTHORITY_PREVIEW: "1" } : {}),
       ...(preview === "ordered" ? { BRAAVO_ORDERED_RULES_PREVIEW: "1" } : {}),
-      BRAAVO_TEST_CALLS: calls, BRAAVO_TEST_ABORTED: aborted, BRAAVO_TEST_SCRIPT: JSON.stringify(script) },
+      BRAAVO_TEST_CALLS: calls,
+      BRAAVO_TEST_ABORTED: aborted,
+      BRAAVO_TEST_SCRIPT: JSON.stringify(script),
+    },
   });
   expect(result.error).toBeUndefined();
-  return { ...result, aborted: existsSync(aborted), calls: existsSync(calls)
-    ? readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [] };
+  return {
+    ...result,
+    aborted: existsSync(aborted),
+    calls: existsSync(calls)
+      ? readFileSync(calls, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      : [],
+  };
 }
 
 describe("compiled CLI lifecycle", () => {
-  it.each([
-    ["--pair-owner"], ["--pair-owner=secret"], ["--pair-owner", "--password=secret"],
-    ["--pair-owner", "--pair-owner"], ["--pair-owner", "secret"],
-  ].map(args => ({ args })))("refuses disabled or ambiguous owner arguments $args before startup", ({ args }) => {
+  it.each(
+    [
+      ["--pair-owner"],
+      ["--pair-owner=secret"],
+      ["--pair-owner", "--password=secret"],
+      ["--pair-owner", "--pair-owner"],
+      ["--pair-owner", "secret"],
+    ].map((args) => ({ args })),
+  )("refuses disabled or ambiguous owner arguments $args before startup", ({ args }) => {
     const result = run(["daemon", "run", "--relay", ...args], []);
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
@@ -143,20 +219,33 @@ describe("compiled CLI lifecycle", () => {
     { status: 500, body: { error: "private" } },
     { body: { companies: [{ id: ["co_abcd"] }] } },
     { body: { companies: [null] } },
-  ])("hides malformed or failed company discovery in risk mode", step => {
+  ])("hides malformed or failed company discovery in risk mode", (step) => {
     const result = run(["company", "approvals", "--risk-labels"], [step], false, daemonFixture);
     expect(result.stderr).toContain("Risk unknown");
     expect(result.stderr).not.toContain("private");
-    expect(result.calls.map(c => c.path)).toEqual(["/v1/companies"]);
+    expect(result.calls.map((c) => c.path)).toEqual(["/v1/companies"]);
   });
   const riskArgs = ["--company", "co_abcd", "--risk-labels"];
   it("shows fixed labels for exact pending actions with no preview, title, paths or decisions", () => {
     const id = "ap_12345678-abcd";
-    const result = run(["company", "approvals", ...riskArgs, "--json"], [
-      { body: { approvals: [{ id, tool: "execute", title: "private", paths: ["private"] }, { id: "ap_aaaa", tool: "execute" }, { id: ["ap_ffff"], tool: "execute" }] } },
-      { body: { id, command: ["sh", "-c", "rm .env; echo private"] } },
-      { status: 404, body: { error: "private" } },
-    ], false, daemonFixture);
+    const result = run(
+      ["company", "approvals", ...riskArgs, "--json"],
+      [
+        {
+          body: {
+            approvals: [
+              { id, tool: "execute", title: "private", paths: ["private"] },
+              { id: "ap_aaaa", tool: "execute" },
+              { id: ["ap_ffff"], tool: "execute" },
+            ],
+          },
+        },
+        { body: { id, command: ["sh", "-c", "rm .env; echo private"] } },
+        { status: 404, body: { error: "private" } },
+      ],
+      false,
+      daemonFixture,
+    );
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual([
       { id, risks: ["destructive", "secret"], reviewOnly: true },
@@ -164,35 +253,47 @@ describe("compiled CLI lifecycle", () => {
       { risks: ["unknown"], reviewOnly: true },
     ]);
     expect(result.stderr).not.toContain("private");
-    expect(result.calls.map(c => c.method)).toEqual(["GET", "GET", "GET"]);
+    expect(result.calls.map((c) => c.method)).toEqual(["GET", "GET", "GET"]);
   });
 
   it("uses the resolved short reference in a local review-only card", () => {
     const id = "ap_12345678-abcd";
-    const result = run(["company", "approvals", "show", "ap_12345678", ...riskArgs],
-      [{ body: { id, command: "git reset --hard; echo private" } }], false, daemonFixture);
+    const result = run(
+      ["company", "approvals", "show", "ap_12345678", ...riskArgs],
+      [{ body: { id, command: "git reset --hard; echo private" } }],
+      false,
+      daemonFixture,
+    );
     expect(result.stdout).toContain(id);
     expect(result.stdout).toContain("Potentially destructive");
     expect(result.stdout).not.toContain("private");
-    expect(result.calls.map(c => c.path)).toEqual(["/v1/companies/co_abcd/approvals/ap_12345678"]);
+    expect(result.calls.map((c) => c.path)).toEqual(["/v1/companies/co_abcd/approvals/ap_12345678"]);
   });
 
-  it.each([["approve", "ap_12345678", "--risk-labels"], ["approvals", "--risk-labels=false"],
-    ["approvals", "--risk-labels", "true"]])("rejects unsafe risk view arguments %j", (...args) => {
+  it.each([
+    ["approve", "ap_12345678", "--risk-labels"],
+    ["approvals", "--risk-labels=false"],
+    ["approvals", "--risk-labels", "true"],
+  ])("rejects unsafe risk view arguments %j", (...args) => {
     const result = run(["company", ...args], [], false, daemonFixture);
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
   });
 
-  it.each([["--project-events"], ["--event-hooks", "--plan"], ["--event-hooks", "--review-turns"], ["--event-hooks=true"], ["--event-hooks", "false", "--event-hooks"]])(
-    "refuses invalid lifecycle opt-in %j before model selection", (...args) => {
-      const result = run(["code", "task", ...args], [], false);
-      expect(result.status).toBe(EXIT.USAGE);
-      expect(result.calls).toEqual([]);
-    });
+  it.each([
+    ["--project-events"],
+    ["--event-hooks", "--plan"],
+    ["--event-hooks", "--review-turns"],
+    ["--event-hooks=true"],
+    ["--event-hooks", "false", "--event-hooks"],
+  ])("refuses invalid lifecycle opt-in %j before model selection", (...args) => {
+    const result = run(["code", "task", ...args], [], false);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+  });
 
   it("fails closed on a project event without a user grant", () => {
-    const result = run(["code", "task", "--dir", "project", "--event-hooks", "--project-events"], [], false, home => {
+    const result = run(["code", "task", "--dir", "project", "--event-hooks", "--project-events"], [], false, (home) => {
       mkdirSync(join(home, "project", ".braavo"), { recursive: true });
       writeFileSync(join(home, "project", ".braavo", "hooks.json"), '{"events":{"sessionStart":["private"]}}');
     });
@@ -202,25 +303,37 @@ describe("compiled CLI lifecycle", () => {
   });
 
   it.each([["task"], ["undo"], ["task", "--yes"], ["task", "--shell"], ["task", "--project-hooks"]])(
-    "requires interactive, isolated turn review before model discovery %j", (...args) => {
+    "requires interactive, isolated turn review before model discovery %j",
+    (...args) => {
       const result = run(["code", ...args, "--review-turns"], [], false);
       expect(result.status).toBe(args.length === 1 && args[0] === "task" ? EXIT.GENERAL : EXIT.USAGE);
       expect(result.calls).toEqual([]);
-    });
+    },
+  );
 
   const importArgs = ["setup", "--import-settings", "claude", "--dir", ".", "--json"];
-  const seedSettings = (home: string) => writeFileSync(join(home, "settings.json"),
-    JSON.stringify({ model: "claude-sonnet-5-5", effortLevel: "low", env: { TOKEN: "private" }, hooks: ["private"] }));
+  const seedSettings = (home: string) =>
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ model: "claude-sonnet-5-5", effortLevel: "low", env: { TOKEN: "private" }, hooks: ["private"] }),
+    );
   it("imports only normalized preferences offline, then selects the saved model without provider fallback", () => {
     let folder = "";
-    const result = run([...importArgs, "--yes"], [], false, home => { folder = home; seedSettings(home); });
+    const result = run([...importArgs, "--yes"], [], false, (home) => {
+      folder = home;
+      seedSettings(home);
+    });
     expect(result.status, result.stderr).toBe(0);
     const data = JSON.parse(result.stdout);
-    expect(data).toEqual({ id: expect.stringMatching(/^[a-f0-9]{32}$/), model: "ANTHROPIC/claude-sonnet-5-5", effort: "low" });
+    expect(data).toEqual({
+      id: expect.stringMatching(/^[a-f0-9]{32}$/),
+      model: "ANTHROPIC/claude-sonnet-5-5",
+      effort: "low",
+    });
     expect(result.calls).toEqual([]);
     expect(result.stderr).not.toContain("private");
     const file = data.id + ".json";
-    const code = run(["code", "synthetic", "--preset", data.id], [], false, home => {
+    const code = run(["code", "synthetic", "--preset", data.id], [], false, (home) => {
       mkdirSync(join(home, ".braavo", "presets"), { recursive: true });
       copyFileSync(join(folder, ".braavo", "presets", file), join(home, ".braavo", "presets", file));
     });
@@ -230,18 +343,23 @@ describe("compiled CLI lifecycle", () => {
 
   it.each([[], ["--yes", "true"], ["--approval", "private"]])("refuses unconfirmed settings import %j", (...extra) => {
     let folder = "";
-    const result = run([...importArgs, ...extra], [], false, home => { folder = home; seedSettings(home); });
+    const result = run([...importArgs, ...extra], [], false, (home) => {
+      folder = home;
+      seedSettings(home);
+    });
     expect(result.status).toBe(EXIT.CONFIRMATION_REQUIRED);
     expect(existsSync(join(folder, ".braavo", "presets"))).toBe(false);
     expect(result.calls).toEqual([]);
   });
 
   it.each([["undo"], ["task", "--model=OLLAMA/local"], ["task", "--effort=high"], ["task", "--preset", "other"]])(
-    "rejects ambiguous preset use before dispatch %j", (...args) => {
+    "rejects ambiguous preset use before dispatch %j",
+    (...args) => {
       const result = run(["code", ...args, "--preset", "a".repeat(32)], [], false);
       expect(result.status).toBe(EXIT.USAGE);
       expect(result.calls).toEqual([]);
-    });
+    },
+  );
 
   it("does not fall back to automatic discovery on an absent preset", () => {
     const result = run(["code", "synthetic", "--preset", "a".repeat(32)], [], false);
@@ -257,8 +375,11 @@ describe("compiled CLI lifecycle", () => {
     };
     const result = run(["skills", "inspect", "--project-formats", "--json"], [], false, seed);
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ instructions: [{ file: "AGENTS.md", characters: 7 }],
-      skills: [{ file: ".agents/skills/demo/SKILL.md", name: "demo" }], limited: false });
+    expect(JSON.parse(result.stdout)).toEqual({
+      instructions: [{ file: "AGENTS.md", characters: 7 }],
+      skills: [{ file: ".agents/skills/demo/SKILL.md", name: "demo" }],
+      limited: false,
+    });
     expect(result.calls).toEqual([]);
     const off = run(["skills", "inspect", "--json"], [], false, seed);
     expect(off.status).not.toBe(0);
@@ -267,7 +388,8 @@ describe("compiled CLI lifecycle", () => {
 
   const toolsInventory = [
     { body: { models: [{ name: "a" }, { name: "b" }, { name: "c-tools" }] } },
-    { body: { capabilities: ["completion", "tools"] } }, { body: { capabilities: ["completion"] } },
+    { body: { capabilities: ["completion", "tools"] } },
+    { body: { capabilities: ["completion"] } },
     { status: 503, body: { error: "private" } },
   ];
   it("labels reported tool support without claiming live verification", () => {
@@ -278,24 +400,47 @@ describe("compiled CLI lifecycle", () => {
     expect(result.stdout).toContain("c-tools | Unknown support");
     expect(result.stdout).not.toContain("private");
     expect(result.stdout).toContain("direct (BYOK)");
-    expect(result.calls.map(c => c.path)).toEqual(["/api/tags", "/api/show", "/api/show", "/api/show"]);
+    expect(result.calls.map((c) => c.path)).toEqual(["/api/tags", "/api/show", "/api/show", "/api/show"]);
   });
   it("exposes tool declarations as unverified JSON", () => {
     const result = run(["models", "--check-local", "--json"], toolsInventory, false);
-    expect(JSON.parse(result.stdout)).toEqual({ ollamaReachable: true, verified: false,
-      models: [{ model: "a", tools: "declared" }, { model: "b", tools: "not-declared" }, { model: "c-tools", tools: "unknown" }] });
+    expect(JSON.parse(result.stdout)).toEqual({
+      ollamaReachable: true,
+      verified: false,
+      models: [
+        { model: "a", tools: "declared" },
+        { model: "b", tools: "not-declared" },
+        { model: "c-tools", tools: "unknown" },
+      ],
+    });
   });
   it("does not probe capabilities by default", () => {
     expect(run(["models"], toolsInventory, false).calls).toEqual([{ path: "/api/tags" }]);
   });
 
-  const inventory = [{ body: { models: [{ name: "large", size: 6 * 2 ** 30 }, { name: "small", size: 2 ** 30 }] } },
-      { body: { data: [{ id: "unknown" }, { id: "unsafe\x1b" }] } }];
+  const inventory = [
+    {
+      body: {
+        models: [
+          { name: "large", size: 6 * 2 ** 30 },
+          { name: "small", size: 2 ** 30 },
+        ],
+      },
+    },
+    { body: { data: [{ id: "unknown" }, { id: "unsafe\x1b" }] } },
+  ];
   it("checks only eligible local models on explicit setup opt-in", () => {
-    const result = run(["setup", "--check-local", "true", "--json"], [...inventory, { body: { capabilities: ["completion"] } }], false);
+    const result = run(
+      ["setup", "--check-local", "true", "--json"],
+      [...inventory, { body: { capabilities: ["completion"] } }],
+      false,
+    );
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ usable: true, suggestions: { light: { model: "small" } },
-      fit: { rows: [{ fit: "insufficient" }, { fit: "estimated" }] } });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      usable: true,
+      suggestions: { light: { model: "small" } },
+      fit: { rows: [{ fit: "insufficient" }, { fit: "estimated" }] },
+    });
     expect(result.stdout).not.toContain("unsafe");
     expect(result.calls[2]).toEqual({ path: "/api/show", method: "POST", body: { model: "small" } });
   });
@@ -313,7 +458,7 @@ describe("compiled CLI lifecycle", () => {
   it.each([
     { status: 503, body: { error: "private" }, diagnostic: "Ollama request failed (503)" },
     { status: 200, body: { models: [null] }, diagnostic: "Invalid response" },
-  ])("keeps the direct provider table on model discovery failure ($status)", step => {
+  ])("keeps the direct provider table on model discovery failure ($status)", (step) => {
     const result = run(["models", "list"], [step], false);
     expect(result.status).toBe(EXIT.OK);
     expect(result.stdout).toContain(step.diagnostic);
@@ -330,7 +475,11 @@ describe("compiled CLI lifecycle", () => {
     expect(good.stdout).toBe("first reply\n");
     expect(good.calls).toEqual([
       { path: "/api/tags" },
-      { path: "/api/chat", method: "POST", body: { model: "installed", stream: false, messages: [{ role: "user", content: "hello" }] } },
+      {
+        path: "/api/chat",
+        method: "POST",
+        body: { model: "installed", stream: false, messages: [{ role: "user", content: "hello" }] },
+      },
     ]);
     const bad = run(args, [...replies, { body: { message: { content: { private: true } } } }], false);
     expect(bad.status).toBe(EXIT.GENERAL);
@@ -341,114 +490,197 @@ describe("compiled CLI lifecycle", () => {
   });
 
   it("executes explicit model selection through pending/running/completed polling", () => {
-    const result = run(["ask", "synthetic question", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", "high"], [
-      { status: 201, body: { id: "research", status: "PENDING" } }, { body: { status: "RUNNING" } },
-      { body: { status: "COMPLETED", findings: { multiModel: { finalAnswer: "Synthetic complete answer" } } } },
+    const result = run(
+      ["ask", "synthetic question", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", "high"],
+      [
+        { status: 201, body: { id: "research", status: "PENDING" } },
+        { body: { status: "RUNNING" } },
+        { body: { status: "COMPLETED", findings: { multiModel: { finalAnswer: "Synthetic complete answer" } } } },
+      ],
+    );
+    expect(result.status).toBe(EXIT.OK);
+    expect(result.stdout).toContain("Synthetic complete answer");
+    expect(result.calls.map((call) => call.path)).toEqual([
+      "/api/v1/research/compare/selected",
+      "/api/v1/research/research",
+      "/api/v1/research/research",
     ]);
-    expect(result.status).toBe(EXIT.OK); expect(result.stdout).toContain("Synthetic complete answer");
-    expect(result.calls.map(call => call.path)).toEqual(["/api/v1/research/compare/selected", "/api/v1/research/research", "/api/v1/research/research"]);
-    expect(result.calls[0].body).toEqual({ companyId: "synthetic-company", query: "synthetic question",
-      selections: [{ provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: "high" }] });
+    expect(result.calls[0].body).toEqual({
+      companyId: "synthetic-company",
+      query: "synthetic question",
+      selections: [{ provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: "high" }],
+    });
   });
 
-  it.each(["FAILED", "CANCELLED"])("reports terminal compare %s without synthesis", status => {
-    const result = run(["ask", "synthetic question"], [{ body: { id: "research" } }, { body: { status, error: "synthetic failure" } }]);
-    expect(result.status).toBe(EXIT.API); expect(result.stderr).toContain(`Compare ${status.toLowerCase()}: synthetic failure`);
-    expect(result.stdout).not.toContain("synthesis"); expect(result.calls).toHaveLength(2);
+  it.each(["FAILED", "CANCELLED"])("reports terminal compare %s without synthesis", (status) => {
+    const result = run(
+      ["ask", "synthetic question"],
+      [{ body: { id: "research" } }, { body: { status, error: "synthetic failure" } }],
+    );
+    expect(result.status).toBe(EXIT.API);
+    expect(result.stderr).toContain(`Compare ${status.toLowerCase()}: synthetic failure`);
+    expect(result.stdout).not.toContain("synthesis");
+    expect(result.calls).toHaveLength(2);
   });
 
-  it.each(["COMPLETED", "FAILED", "CANCELLED"])("explicit cancel preserves stored %s in JSON", status => {
+  it.each(["COMPLETED", "FAILED", "CANCELLED"])("explicit cancel preserves stored %s in JSON", (status) => {
     const result = run(["cancel", "a/b c", "--yes", "--json"], [{ body: { success: true, status } }]);
-    expect(result.status).toBe(EXIT.OK); expect(result.stderr).toBe("");
+    expect(result.status).toBe(EXIT.OK);
+    expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual({ id: "a/b c", action: "cancel", result: { success: true, status } });
-    expect(result.calls).toEqual([{ path: "/api/v1/research/a%2Fb%20c/cancel", method: "POST", body: {}, authorization: "Bearer synthetic-access" }]);
+    expect(result.calls).toEqual([
+      { path: "/api/v1/research/a%2Fb%20c/cancel", method: "POST", body: {}, authorization: "Bearer synthetic-access" },
+    ]);
   });
 
-  it.each([{ flags: [] }, { flags: ["--yes", "true"] }, { flags: ["--yes", "--approval", "unverified"] }])("cancel refuses missing or unverified confirmation %j", ({ flags }) => {
-    const result = run(["cancel", "research", "--json", ...flags], []);
-    expect(result.status).toBe(EXIT.CONFIRMATION_REQUIRED); expect(result.stdout).toBe(""); expect(result.calls).toEqual([]);
-  });
+  it.each([{ flags: [] }, { flags: ["--yes", "true"] }, { flags: ["--yes", "--approval", "unverified"] }])(
+    "cancel refuses missing or unverified confirmation %j",
+    ({ flags }) => {
+      const result = run(["cancel", "research", "--json", ...flags], []);
+      expect(result.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+      expect(result.stdout).toBe("");
+      expect(result.calls).toEqual([]);
+    },
+  );
 
   it("cancel requires auth before dispatch", () => {
     const result = run(["cancel", "research", "--yes", "--json"], [], false);
-    expect(result.status).toBe(EXIT.AUTH); expect(result.stdout).toBe(""); expect(result.calls).toEqual([]);
+    expect(result.status).toBe(EXIT.AUTH);
+    expect(result.stdout).toBe("");
+    expect(result.calls).toEqual([]);
   });
 
   it("cancel requires an ID before dispatch", () => {
     const result = run(["cancel", "--yes"], []);
-    expect(result.status).toBe(EXIT.USAGE); expect(result.calls).toEqual([]);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
   });
 
-  it.each([[401, EXIT.AUTH], [404, EXIT.NOT_FOUND], [503, EXIT.API]])("cancel HTTP %s returns documented exit %s without success", (status, exit) => {
+  it.each([
+    [401, EXIT.AUTH],
+    [404, EXIT.NOT_FOUND],
+    [503, EXIT.API],
+  ])("cancel HTTP %s returns documented exit %s without success", (status, exit) => {
     const result = run(["cancel", "research", "--yes", "--json"], [{ status, body: { error: "synthetic error" } }]);
-    expect(result.status).toBe(exit); expect(result.stdout).toBe(""); expect(result.stderr).toContain("synthetic error"); expect(result.calls).toHaveLength(1);
+    expect(result.status).toBe(exit);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("synthetic error");
+    expect(result.calls).toHaveLength(1);
   });
 
-  it.each([{}, { success: false, status: "CANCELLED" }, { success: true, status: "RUNNING" }])("cancel fails closed on malformed success %j", body => {
-    const result = run(["cancel", "research", "--yes", "--json"], [{ body }]);
-    expect(result.status).toBe(EXIT.API); expect(result.stdout).toBe(""); expect(result.stderr).toContain("Invalid cancellation response"); expect(result.calls).toHaveLength(1);
-  });
+  it.each([{}, { success: false, status: "CANCELLED" }, { success: true, status: "RUNNING" }])(
+    "cancel fails closed on malformed success %j",
+    (body) => {
+      const result = run(["cancel", "research", "--yes", "--json"], [{ body }]);
+      expect(result.status).toBe(EXIT.API);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("Invalid cancellation response");
+      expect(result.calls).toHaveLength(1);
+    },
+  );
 
-  it.each(["COMPLETED", "FAILED", "CANCELLED", "STOPPED"])("watch emits one final JSON document for %s", status => {
+  it.each(["COMPLETED", "FAILED", "CANCELLED", "STOPPED"])("watch emits one final JSON document for %s", (status) => {
     const result = run(["watch", "a/b c", "--json"], [{ body: { status: "RUNNING" } }, { body: { status } }]);
     expect(result.status).toBe(status === "COMPLETED" ? EXIT.OK : EXIT.GENERAL);
-    expect(JSON.parse(result.stdout)).toEqual({ id: "a/b c", status, terminal: true }); expect(result.stderr).toBe("");
-    expect(result.calls.map(call => call.path)).toEqual(["/api/v1/runs/a%2Fb%20c", "/api/v1/runs/a%2Fb%20c"]);
+    expect(JSON.parse(result.stdout)).toEqual({ id: "a/b c", status, terminal: true });
+    expect(result.stderr).toBe("");
+    expect(result.calls.map((call) => call.path)).toEqual(["/api/v1/runs/a%2Fb%20c", "/api/v1/runs/a%2Fb%20c"]);
   });
 
-  it.each(["ask", "watch"])("Ctrl-C aborts an active %s request and leaves remote cancellation explicit", command => {
+  it.each(["ask", "watch"])("Ctrl-C aborts an active %s request and leaves remote cancellation explicit", (command) => {
     const script = command === "ask" ? [{ body: { id: "research" } }, { interrupt: true }] : [{ interrupt: true }];
     const result = run(command === "ask" ? ["ask", "synthetic question"] : ["watch", "run", "--json"], script);
-    expect(result.status).toBe(EXIT.INTERRUPTED); expect(result.aborted).toBe(true);
+    expect(result.status).toBe(EXIT.INTERRUPTED);
+    expect(result.aborted).toBe(true);
     expect(result.stderr).toContain(command === "ask" ? "braavo cancel research --yes" : "braavo stop run --yes");
     expect(result.calls).toHaveLength(command === "ask" ? 2 : 1);
-    expect(result.calls.every(call => !/\/(cancel|stop)$/.test(call.path))).toBe(true);
+    expect(result.calls.every((call) => !/\/(cancel|stop)$/.test(call.path))).toBe(true);
     if (command === "watch") expect(result.stdout).toBe("");
   });
 
   it("Ctrl-C interrupts compare submission before a session ID is known", () => {
     const result = run(["ask", "synthetic question"], [{ interrupt: true }]);
-    expect(result.status).toBe(EXIT.INTERRUPTED); expect(result.aborted).toBe(true);
+    expect(result.status).toBe(EXIT.INTERRUPTED);
+    expect(result.aborted).toBe(true);
     expect(result.stderr).toContain("inspect research sessions before retrying");
-    expect(result.calls).toHaveLength(1); expect(result.calls[0].method).toBe("POST");
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0].method).toBe("POST");
   });
 
   it("Ctrl-C stops a watch backoff without another poll", () => {
     const result = run(["watch", "run", "--json"], [{ body: { status: "RUNNING" }, interruptAfterResponse: true }]);
-    expect(result.status).toBe(EXIT.INTERRUPTED); expect(result.calls).toHaveLength(1); expect(result.stdout).toBe("");
+    expect(result.status).toBe(EXIT.INTERRUPTED);
+    expect(result.calls).toHaveLength(1);
+    expect(result.stdout).toBe("");
   });
 
   it("run emits the actual started run as JSON", () => {
     const body = { id: "run", status: "PENDING", jobId: "job" };
     const result = run(["run", "a/b c", "--yes", "--json"], [{ status: 201, body }]);
-    expect(result.status).toBe(EXIT.OK); expect(JSON.parse(result.stdout)).toEqual(body); expect(result.stderr).toBe("");
-    expect(result.calls).toEqual([{ path: "/api/v1/pipelines/a%2Fb%20c/run", method: "POST", body: { input: {} }, authorization: "Bearer synthetic-access" }]);
+    expect(result.status).toBe(EXIT.OK);
+    expect(JSON.parse(result.stdout)).toEqual(body);
+    expect(result.stderr).toBe("");
+    expect(result.calls).toEqual([
+      {
+        path: "/api/v1/pipelines/a%2Fb%20c/run",
+        method: "POST",
+        body: { input: {} },
+        authorization: "Bearer synthetic-access",
+      },
+    ]);
   });
 
   it("stop acknowledges the actual pipeline CANCELLED response", () => {
     const result = run(["stop", "a/b c", "--yes", "--json"], [{ body: { success: true, status: "CANCELLED" } }]);
-    expect(result.status).toBe(EXIT.OK); expect(JSON.parse(result.stdout)).toMatchObject({ action: "stop", result: { status: "CANCELLED" } });
+    expect(result.status).toBe(EXIT.OK);
+    expect(JSON.parse(result.stdout)).toMatchObject({ action: "stop", result: { status: "CANCELLED" } });
     expect(result.calls[0].path).toBe("/api/v1/runs/a%2Fb%20c/stop");
   });
 
-  it.each(["run", "stop"])("%s rejects malformed success without a retry", command => {
+  it.each(["run", "stop"])("%s rejects malformed success without a retry", (command) => {
     const result = run([command, "target", "--yes", "--json"], [{ body: {} }]);
-    expect(result.status).toBe(EXIT.API); expect(result.stdout).toBe(""); expect(result.stderr).toContain(`Invalid ${command} response`);
+    expect(result.status).toBe(EXIT.API);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(`Invalid ${command} response`);
     expect(result.calls).toHaveLength(1);
   });
 
   it("watch rejects malformed status instead of waiting forever", () => {
     const result = run(["watch", "run", "--json"], [{ body: {} }]);
-    expect(result.status).toBe(EXIT.API); expect(result.stdout).toBe(""); expect(result.calls).toHaveLength(1);
+    expect(result.status).toBe(EXIT.API);
+    expect(result.stdout).toBe("");
+    expect(result.calls).toHaveLength(1);
   });
 });
 
 describe("read-only platform MCP restrictions", () => {
-  const args = ["mcp", "restrictions", "mcp_demo_read", "--tenant", "t_demo", "--account", "u_demo",
-    "--company", "c_demo", "--agent", "a_demo", "--installation", "i_demo"];
-  const body = { version: "mcp-authority.v1", tenantId: "t_demo", accountId: "u_demo", companyId: "c_demo",
-    agentId: "a_demo", installationId: "i_demo", toolName: "mcp_demo_read", authorizationRevision: "a".repeat(64),
-    baseline: "require-approval", effective: "require-approval" };
+  const args = [
+    "mcp",
+    "restrictions",
+    "mcp_demo_read",
+    "--tenant",
+    "t_demo",
+    "--account",
+    "u_demo",
+    "--company",
+    "c_demo",
+    "--agent",
+    "a_demo",
+    "--installation",
+    "i_demo",
+  ];
+  const body = {
+    version: "mcp-authority.v1",
+    tenantId: "t_demo",
+    accountId: "u_demo",
+    companyId: "c_demo",
+    agentId: "a_demo",
+    installationId: "i_demo",
+    toolName: "mcp_demo_read",
+    authorizationRevision: "a".repeat(64),
+    baseline: "require-approval",
+    effective: "require-approval",
+  };
   const step = { snapshot: true, body };
   const read = (script: Step[], extra: string[] = [], prepare?: (home: string) => void) =>
     run([...args, ...extra], script, true, prepare, undefined, undefined, true);
@@ -467,10 +699,22 @@ describe("read-only platform MCP restrictions", () => {
   it("shows matching #652 restrictions without returning credentials or dispatch authority", () => {
     const result = read([step, step], ["--json", "--revision", body.authorizationRevision]);
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ version: body.version, toolName: body.toolName, baseline: body.baseline,
-      effective: body.effective, authorizationRevision: body.authorizationRevision, authorized: false });
-    expect(result.calls).toEqual(Array(2).fill({ path: "/api/v1/marketplace/tool-authority",
-      method: "GET", cache: "no-store", authorization: "Bearer synthetic-access" }));
+    expect(JSON.parse(result.stdout)).toEqual({
+      version: body.version,
+      toolName: body.toolName,
+      baseline: body.baseline,
+      effective: body.effective,
+      authorizationRevision: body.authorizationRevision,
+      authorized: false,
+    });
+    expect(result.calls).toEqual(
+      Array(2).fill({
+        path: "/api/v1/marketplace/tool-authority",
+        method: "GET",
+        cache: "no-store",
+        authorization: "Bearer synthetic-access",
+      }),
+    );
     const deny = { ...step, body: { ...body, effective: "deny" } };
     const human = read([deny, deny]);
     expect(human.stdout).toContain("Blocked");
@@ -478,7 +722,7 @@ describe("read-only platform MCP restrictions", () => {
     expect(human.stdout).toContain("No tool was run");
   });
 
-  it.each([400, 401, 404])("never reuses an earlier snapshot after HTTP %i", status => {
+  it.each([400, 401, 404])("never reuses an earlier snapshot after HTTP %i", (status) => {
     const result = read([step, { status, body: { error: "private" } }], ["--json"]);
     expect(result.status).not.toBe(0);
     expect(result.stdout).toBe("");
@@ -487,15 +731,20 @@ describe("read-only platform MCP restrictions", () => {
   });
 
   it.each([{ authorizationRevision: "b".repeat(64) }, { effective: "deny" }, { accountId: "other" }])(
-    "discards a changed snapshot %#", patch => {
+    "discards a changed snapshot %#",
+    (patch) => {
       const result = read([step, { ...step, body: { ...body, ...patch } }]);
       expect(result.status).not.toBe(0);
       expect(result.stdout).toBe("");
-    });
+    },
+  );
 
   it("rejects a stale pin, cacheable snapshot or concurrent logout", () => {
-    for (const result of [read([step, step], ["--revision", "b".repeat(64)]),
-      read([{ body }, step]), read([{ ...step, changeSession: true }, step])]) {
+    for (const result of [
+      read([step, step], ["--revision", "b".repeat(64)]),
+      read([{ body }, step]),
+      read([{ ...step, changeSession: true }, step]),
+    ]) {
       expect(result.status).not.toBe(0);
       expect(result.calls).toHaveLength(1);
       expect(result.stdout).toBe("");
@@ -505,12 +754,39 @@ describe("read-only platform MCP restrictions", () => {
 
 // EK2-03: the ordered-rules verdict on the server's current policy version.
 describe("platform MCP ordered verdict", () => {
-  const args = ["mcp", "restrictions", "mcp_demo_read", "--tenant", "t_demo", "--account", "u_demo",
-    "--company", "c_demo", "--agent", "a_demo", "--installation", "i_demo", "--ordered"];
-  const scope = { tenantId: "t_demo", accountId: "u_demo", companyId: "c_demo", agentId: "a_demo",
-    installationId: "i_demo", toolName: "mcp_demo_read", authorizationRevision: "a".repeat(64) };
-  const verdict = { snapshot: true, body: { version: "ordered-verdict.v1", ...scope, policyRevision: "7", effect: "require-approval" } };
-  const restriction = { snapshot: true, body: { version: "mcp-authority.v1", ...scope, baseline: "require-approval", effective: "require-approval" } };
+  const args = [
+    "mcp",
+    "restrictions",
+    "mcp_demo_read",
+    "--tenant",
+    "t_demo",
+    "--account",
+    "u_demo",
+    "--company",
+    "c_demo",
+    "--agent",
+    "a_demo",
+    "--installation",
+    "i_demo",
+    "--ordered",
+  ];
+  const scope = {
+    tenantId: "t_demo",
+    accountId: "u_demo",
+    companyId: "c_demo",
+    agentId: "a_demo",
+    installationId: "i_demo",
+    toolName: "mcp_demo_read",
+    authorizationRevision: "a".repeat(64),
+  };
+  const verdict = {
+    snapshot: true,
+    body: { version: "ordered-verdict.v1", ...scope, policyRevision: "7", effect: "require-approval" },
+  };
+  const restriction = {
+    snapshot: true,
+    body: { version: "mcp-authority.v1", ...scope, baseline: "require-approval", effective: "require-approval" },
+  };
   const order = [verdict, restriction, restriction, verdict];
   const read = (script: Step[], extra: string[] = [], preview: boolean | "ordered" = "ordered") =>
     run([...args, ...extra], script, true, undefined, undefined, undefined, preview);
@@ -520,7 +796,15 @@ describe("platform MCP ordered verdict", () => {
       expect(result.status).not.toBe(0);
       expect(result.calls).toEqual([]);
     }
-    const unpinned = run([...args.slice(0, -1), "--policy", "7"], order, true, undefined, undefined, undefined, "ordered");
+    const unpinned = run(
+      [...args.slice(0, -1), "--policy", "7"],
+      order,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      "ordered",
+    );
     expect(unpinned.status).toBe(EXIT.USAGE);
     expect(unpinned.calls).toEqual([]);
     for (const bad of [["--policy", "0"], ["--policy", "abc"], ["--policy"]]) {
@@ -533,12 +817,21 @@ describe("platform MCP ordered verdict", () => {
   it("shows the server verdict with both pinned revisions and grants nothing", () => {
     const result = read(order, ["--json", "--policy", "7", "--revision", scope.authorizationRevision]);
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ version: "ordered-verdict.v1", toolName: scope.toolName,
-      baseline: "require-approval", effective: "require-approval", authorizationRevision: scope.authorizationRevision,
-      policyRevision: "7", authorized: false });
-    expect(result.calls.map(c => c.path)).toEqual([
-      "/api/v1/marketplace/tool-authority/ordered", "/api/v1/marketplace/tool-authority",
-      "/api/v1/marketplace/tool-authority", "/api/v1/marketplace/tool-authority/ordered"]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      version: "ordered-verdict.v1",
+      toolName: scope.toolName,
+      baseline: "require-approval",
+      effective: "require-approval",
+      authorizationRevision: scope.authorizationRevision,
+      policyRevision: "7",
+      authorized: false,
+    });
+    expect(result.calls.map((c) => c.path)).toEqual([
+      "/api/v1/marketplace/tool-authority/ordered",
+      "/api/v1/marketplace/tool-authority",
+      "/api/v1/marketplace/tool-authority",
+      "/api/v1/marketplace/tool-authority/ordered",
+    ]);
     const deny = { ...verdict, body: { ...verdict.body, effect: "deny" } };
     const human = read([deny, restriction, restriction, deny]);
     expect(human.status, human.stderr).toBe(0);
@@ -552,7 +845,15 @@ describe("platform MCP ordered verdict", () => {
     [[], [verdict, restriction, restriction, { ...verdict, body: { ...verdict.body, policyRevision: "8" } }]],
     [[], [verdict, restriction, restriction, { ...verdict, body: { ...verdict.body, effect: "deny" } }]],
     [[], [{ ...verdict, body: { ...verdict.body, effect: "inherit" } }]],
-    [[], [verdict, { ...restriction, body: { ...restriction.body, baseline: "deny", effective: "deny" } }, { ...restriction, body: { ...restriction.body, baseline: "deny", effective: "deny" } }, verdict]],
+    [
+      [],
+      [
+        verdict,
+        { ...restriction, body: { ...restriction.body, baseline: "deny", effective: "deny" } },
+        { ...restriction, body: { ...restriction.body, baseline: "deny", effective: "deny" } },
+        verdict,
+      ],
+    ],
   ] as Array<[string[], Step[]]>)("refuses a stale, moved, relaxing or weaker verdict %#", (extra, script) => {
     const result = read(script, extra);
     expect(result.status).toBe(EXIT.VERIFICATION_FAILED);
@@ -564,9 +865,16 @@ describe("offline pre-import permissions", () => {
   const args = ["skills", "catalog", "--import-from", "micro-app", "--dir", "."];
   // EK3-06 #642 synthetic CLI fixture with its optional plugin.
   const bundle = {
-    schemaVersion: "2", name: "Example", description: null, version: "1.0.0", syntheticDataRef: null,
-    agents: [{ handle: "agent-1", name: "Reporter", role: "writer", model: "local", maxTokens: 256, toolNames: ["list"] }],
-    pipelines: [], connectorRequests: [{ provider: "demo", scopes: ["items:read"] }],
+    schemaVersion: "2",
+    name: "Example",
+    description: null,
+    version: "1.0.0",
+    syntheticDataRef: null,
+    agents: [
+      { handle: "agent-1", name: "Reporter", role: "writer", model: "local", maxTokens: 256, toolNames: ["list"] },
+    ],
+    pipelines: [],
+    connectorRequests: [{ provider: "demo", scopes: ["items:read"] }],
     skillRequests: [{ name: "summary", version: "1.0.0", permissions: ["items:read"] }],
     pluginRequests: [{ name: "formatter", version: "1.0.0", permissions: ["items:read"] }],
   };
@@ -575,23 +883,44 @@ describe("offline pre-import permissions", () => {
     const home = mkdtempSync(join(buildRoot, "preview-"));
     const result = run(args, [], false, prepare, home);
     expect(result.status, result.stderr).toBe(0);
-    for (const term of ["Skill", "Plugin", "Connector", "Agent", "items:read", "formatter", "summary", "demo", "list", "No access granted"])
+    for (const term of [
+      "Skill",
+      "Plugin",
+      "Connector",
+      "Agent",
+      "items:read",
+      "formatter",
+      "summary",
+      "demo",
+      "list",
+      "No access granted",
+    ])
       expect(result.stdout).toContain(term);
     expect(result.stdout).not.toMatch(/Example|Reporter|writer/);
     expect(result.calls).toEqual([]);
     expect(existsSync(join(home, ".braavo", "external-catalogs"))).toBe(false);
     const json = run([...args, "--json"], [], false, undefined, home);
-    expect(JSON.parse(json.stdout)).toMatchObject({ schemaVersion: "2", access: "requested", authorized: false,
-      skillRequests: bundle.skillRequests, pluginRequests: bundle.pluginRequests, connectorRequests: bundle.connectorRequests,
-      agents: [{ handle: "agent-1", toolNames: ["list"] }] });
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      schemaVersion: "2",
+      access: "requested",
+      authorized: false,
+      skillRequests: bundle.skillRequests,
+      pluginRequests: bundle.pluginRequests,
+      connectorRequests: bundle.connectorRequests,
+      agents: [{ handle: "agent-1", toolNames: ["list"] }],
+    });
   });
   it("shows only explicit local restrictions and rejects an invalid comparison", () => {
     const home = mkdtempSync(join(buildRoot, "preview-"));
     prepare(home);
     const file = join(home, "review.json");
-    writeFileSync(file, JSON.stringify({ contract: "g28.v1", denied: [
-      { kind: "connector", target: "demo", permissions: ["items:read"] },
-    ] }));
+    writeFileSync(
+      file,
+      JSON.stringify({
+        contract: "g28.v1",
+        denied: [{ kind: "connector", target: "demo", permissions: ["items:read"] }],
+      }),
+    );
     const cmd = [...args, "--review-dir", "."];
     const result = run(cmd, [], false, undefined, home);
     expect(result.stdout).toContain("Locally denied · items:read");
@@ -602,17 +931,28 @@ describe("offline pre-import permissions", () => {
     expect(invalid.stdout).toBe("");
   });
   it.each([["--yes"], ["--install"], ["--external", "x"], ["--import-from", "claude"], ["--json", "true"]])(
-    "rejects mixed preview modes %s", (...extra) => {
+    "rejects mixed preview modes %s",
+    (...extra) => {
       const result = run([...args, ...extra], [], false, prepare);
       expect(result.status).toBe(EXIT.USAGE);
       expect(result.calls).toEqual([]);
-    });
+    },
+  );
   // EK3-02: the shared policy is read per tool from the platform, only on the preview switch.
   describe("shared policy before installation", () => {
-    const withTools = (home: string) => writeFileSync(join(home, "manifest.json"), JSON.stringify({
-      ...bundle, connectorRequests: [{ provider: "demo", scopes: ["read"] }] }));
+    const withTools = (home: string) =>
+      writeFileSync(
+        join(home, "manifest.json"),
+        JSON.stringify({
+          ...bundle,
+          connectorRequests: [{ provider: "demo", scopes: ["read"] }],
+        }),
+      );
     const policy = ["--company", "c_demo", "--agent", "a_demo", "--installation", "i_demo"];
-    const answer = (effective: string) => ({ snapshot: true, body: { toolName: "mcp_demo_read", effective, previewOnly: true } });
+    const answer = (effective: string) => ({
+      snapshot: true,
+      body: { toolName: "mcp_demo_read", effective, previewOnly: true },
+    });
     it("is off without the preview switch and refuses partial targets before HTTP", () => {
       const off = run([...args, ...policy], [answer("deny")], true, withTools);
       expect(off.stderr).toContain("preview is disabled");
@@ -623,26 +963,59 @@ describe("offline pre-import permissions", () => {
       expect(partial.calls).toEqual([]);
     });
     it("shows the server restriction beside the request and never a grant", () => {
-      const result = run([...args, ...policy, "--json"], [answer("require-approval")], true, withTools, undefined, undefined, true);
+      const result = run(
+        [...args, ...policy, "--json"],
+        [answer("require-approval")],
+        true,
+        withTools,
+        undefined,
+        undefined,
+        true,
+      );
       expect(result.status, result.stderr).toBe(0);
-      expect(JSON.parse(result.stdout).policy).toEqual({ source: "platform", status: "available", authorized: false, unchecked: 0,
-        tools: [{ toolName: "mcp_demo_read", provider: "demo", scope: "read", effective: "require-approval" }] });
-      expect(result.calls).toEqual([{ path: "/api/v1/export/c_demo/micro-app/policy", method: "POST", cache: "no-store",
-        authorization: "Bearer synthetic-access",
-        body: { manifest: expect.objectContaining({ schemaVersion: "2" }), agentId: "a_demo", installationId: "i_demo", toolName: "mcp_demo_read" } }]);
+      expect(JSON.parse(result.stdout).policy).toEqual({
+        source: "platform",
+        status: "available",
+        authorized: false,
+        unchecked: 0,
+        tools: [{ toolName: "mcp_demo_read", provider: "demo", scope: "read", effective: "require-approval" }],
+      });
+      expect(result.calls).toEqual([
+        {
+          path: "/api/v1/export/c_demo/micro-app/policy",
+          method: "POST",
+          cache: "no-store",
+          authorization: "Bearer synthetic-access",
+          body: {
+            manifest: expect.objectContaining({ schemaVersion: "2" }),
+            agentId: "a_demo",
+            installationId: "i_demo",
+            toolName: "mcp_demo_read",
+          },
+        },
+      ]);
       const human = run([...args, ...policy], [answer("deny")], true, withTools, undefined, undefined, true);
       expect(human.stdout).toContain("demo · read · Blocked");
       expect(human.stdout).toContain("Grants nothing");
     });
     it("fails closed when the platform cannot answer", () => {
-      const result = run([...args, ...policy], [{ status: 500, body: {} }], true, withTools, undefined, undefined, true);
+      const result = run(
+        [...args, ...policy],
+        [{ status: 500, body: {} }],
+        true,
+        withTools,
+        undefined,
+        undefined,
+        true,
+      );
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("No tool access verified");
     });
   });
   it("withholds invalid display text and partial results", () => {
-    const result = run([...args, "--json"], [], false, home => writeFileSync(join(home, "manifest.json"),
-      JSON.stringify({ ...bundle, name: "token=private" })));
+    const result = run([...args, "--json"], [], false, (home) =>
+      writeFileSync(join(home, "manifest.json"), JSON.stringify({ ...bundle, name: "token=private" })),
+    );
     expect(result.status).not.toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).not.toContain("private");
@@ -656,9 +1029,13 @@ it("imports external metadata only after confirmation, offline and without activ
   const prepare = (path: string) => {
     home = path;
     mkdirSync(join(home, ".claude-plugin"));
-    writeFileSync(join(home, ".claude-plugin", "marketplace.json"), JSON.stringify({
-      name: "demo", plugins: [{ name: "sample", source: "./private", hooks: ["private"] }],
-    }));
+    writeFileSync(
+      join(home, ".claude-plugin", "marketplace.json"),
+      JSON.stringify({
+        name: "demo",
+        plugins: [{ name: "sample", source: "./private", hooks: ["private"] }],
+      }),
+    );
   };
   for (const extra of [[], ["--yes", "--install"], ["--yes", "--yes"]]) {
     const denied = run([...args, ...extra], [], false, prepare);
@@ -674,7 +1051,7 @@ it("imports external metadata only after confirmation, offline and without activ
   expect(report).toMatchObject({ trust: "external-unverified", plugins: [{ name: "sample" }] });
   expect(existsSync(join(home, ".braavo", "skills"))).toBe(false);
   const saved = join(home, ".braavo", "external-catalogs", report.id + ".json");
-  const show = run(["skills", "catalog", "--external", report.id], [], false, path => {
+  const show = run(["skills", "catalog", "--external", report.id], [], false, (path) => {
     mkdirSync(join(path, ".braavo", "external-catalogs"), { recursive: true });
     copyFileSync(saved, join(path, ".braavo", "external-catalogs", report.id + ".json"));
   });
@@ -688,12 +1065,14 @@ describe("workspace-bound undo", () => {
     const home = mkdtempSync(join(buildRoot, "undo-root-"));
     const root = join(home, "project");
     const dir = join(home, ".braavo", "checkpoints");
-    mkdirSync(root); mkdirSync(dir, { recursive: true });
+    mkdirSync(root);
+    mkdirSync(dir, { recursive: true });
     const file = join(root, "note.txt");
     writeFileSync(file, "first");
     const journal = turnJournal(realpathSync(root), dir, "scope");
     journal.apply({ path: "note.txt", before: "first", after: "second", diff: "" })("keep");
-    const undo = (options: string[], script: Step[] = []) => run(["code", "undo", ...options], script, false, undefined, home);
+    const undo = (options: string[], script: Step[] = []) =>
+      run(["code", "undo", ...options], script, false, undefined, home);
     return { home, root, dir, file, journal, undo };
   }
   const selected = ["--session", "scope", "--dir", "project"];
@@ -718,7 +1097,10 @@ describe("workspace-bound undo", () => {
     expect(declined.stderr + declined.stdout).not.toContain("synthetic-private-token");
     expect(readFileSync(join(root, ".npmrc"), "utf8")).toBe("other");
   });
-  it.each([["--json", "wrong-id"], ["--json", "--json"]])("refuses ambiguous undo output options %s", (...args) => {
+  it.each([
+    ["--json", "wrong-id"],
+    ["--json", "--json"],
+  ])("refuses ambiguous undo output options %s", (...args) => {
     const { undo, file } = setup();
     expect(undo([...selected, ...args]).status).toBe(EXIT.USAGE);
     expect(readFileSync(file, "utf8")).toBe("second");
@@ -755,7 +1137,12 @@ it("never falls back to global undo on ambiguous session or worktree arguments",
       writeFileSync(join(dir, id + ".jsonl"), JSON.stringify({ root, path: "note.txt", before: id }) + "\n");
     }
   };
-  for (const args of [["--session"], ["--session=alpha"], ["--session", "alpha", "--session", "beta"], ["--dir", "."]]) {
+  for (const args of [
+    ["--session"],
+    ["--session=alpha"],
+    ["--session", "alpha", "--session", "beta"],
+    ["--dir", "."],
+  ]) {
     const result = run(["code", "undo", ...args], [], false, prepare);
     expect(result.status).not.toBe(0);
     expect(readFileSync(file, "utf8")).toBe("retained");
@@ -773,10 +1160,18 @@ describe("local MCP stdio connection failures", () => {
   function server(mode: string, home: string) {
     const folder = join(home, ".braavo");
     mkdirSync(folder);
-    writeFileSync(join(folder, "mcp.json"), JSON.stringify({
-      demo: { command: mode === "missing" ? join(home, "private-missing") : process.execPath, args: ["server.cjs", mode] },
-    }));
-    writeFileSync(join(home, "server.cjs"), `
+    writeFileSync(
+      join(folder, "mcp.json"),
+      JSON.stringify({
+        demo: {
+          command: mode === "missing" ? join(home, "private-missing") : process.execPath,
+          args: ["server.cjs", mode],
+        },
+      }),
+    );
+    writeFileSync(
+      join(home, "server.cjs"),
+      `
 const mode = process.argv[2];
 const fs = require("node:fs");
 console.error("private diagnostic");
@@ -798,11 +1193,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     : mode === "malformed" ? {} : { tools: [{ name: "sample" }] };
   console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
 });
-`);
+`,
+    );
   }
 
-  it.each(["missing", "exit", "rpc", "malformed", "timeout"])("gives safe actionable guidance on %s", mode => {
-    const result = run(["mcp", "tools", "demo", "--timeout", mode === "timeout" ? "100" : "4000"], [], false, home => server(mode, home));
+  it.each(["missing", "exit", "rpc", "malformed", "timeout"])("gives safe actionable guidance on %s", (mode) => {
+    const result = run(["mcp", "tools", "demo", "--timeout", mode === "timeout" ? "100" : "4000"], [], false, (home) =>
+      server(mode, home),
+    );
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("MCP needs attention");
     expect(result.stderr).toContain(mode === "timeout" ? "timed out" : "Check the server command");
@@ -812,7 +1210,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
   it("does not replay an interrupted call and suggests checking its outcome", () => {
     let file = "";
-    const result = run(["mcp", "call", "demo", "sample"], [], false, home => {
+    const result = run(["mcp", "call", "demo", "sample"], [], false, (home) => {
       server("disconnect", home);
       file = join(home, "requests");
     });
@@ -824,7 +1222,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
   it("stops its own server when graceful shutdown is ignored", () => {
     let file = "";
-    const result = run(["mcp", "tools", "demo"], [], false, home => {
+    const result = run(["mcp", "tools", "demo"], [], false, (home) => {
       server("stubborn", home);
       file = join(home, "worker-pid");
     });
@@ -833,7 +1231,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   });
 
   it("opens a fresh session for discovery without exposing child stderr", () => {
-    const result = run(["mcp", "tools", "demo"], [], false, home => server("healthy", home));
+    const result = run(["mcp", "tools", "demo"], [], false, (home) => server("healthy", home));
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("sample");
     expect(result.stderr).not.toContain("private");
@@ -846,9 +1244,21 @@ describe("private local coding evidence", () => {
   const response = (delta: unknown, finish_reason: string) => ({
     sse: "data: " + JSON.stringify({ choices: [{ delta, finish_reason }] }) + "\n\ndata: [DONE]\n\n",
   });
-  const edit = response({ tool_calls: [{ index: 0, id: "private", function: {
-    name: "write_file", arguments: JSON.stringify({ path: "private.txt", content: "private bytes" }),
-  } }] }, "tool_calls");
+  const edit = response(
+    {
+      tool_calls: [
+        {
+          index: 0,
+          id: "private",
+          function: {
+            name: "write_file",
+            arguments: JSON.stringify({ path: "private.txt", content: "private bytes" }),
+          },
+        },
+      ],
+    },
+    "tool_calls",
+  );
   const done = response({ content: "private claim" }, "stop");
 
   const save = [...args.slice(0, -1), "--save-review", "work"];
@@ -859,7 +1269,13 @@ describe("private local coding evidence", () => {
     const home = mkdtempSync(join(buildRoot, "paired-scope-"));
     prepare(home);
     const file = join(home, "project", "package.json");
-    const result = run(save, [{ ...reviewed, sse: edit.sse.replace("private.txt", "package.json") }, done], false, undefined, home);
+    const result = run(
+      save,
+      [{ ...reviewed, sse: edit.sse.replace("private.txt", "package.json") }, done],
+      false,
+      undefined,
+      home,
+    );
     expect(result.status, result.stderr).toBe(0);
     const view = () => run(reopen, [], false, undefined, home);
     const original = view().stdout;
@@ -867,9 +1283,17 @@ describe("private local coding evidence", () => {
     const unattended = run(rewind, [], false, undefined, home);
     expect(unattended.status).toBe(EXIT.CONFIRMATION_REQUIRED);
     expect(unattended.stderr).toContain("terminal confirmation");
-    for (const attempt of [unattended,
-      run(rewind.map(a => a === "project" ? "." : a), [{ reply: "yes" }], false, undefined, home),
-      run(rewind, [{ reply: "no" }], false, undefined, home)]) {
+    for (const attempt of [
+      unattended,
+      run(
+        rewind.map((a) => (a === "project" ? "." : a)),
+        [{ reply: "yes" }],
+        false,
+        undefined,
+        home,
+      ),
+      run(rewind, [{ reply: "no" }], false, undefined, home),
+    ]) {
       expect(attempt.status).not.toBe(0);
       expect(attempt.stdout).toBe("");
     }
@@ -901,10 +1325,16 @@ describe("private local coding evidence", () => {
     expect(readFileSync(file, "utf8")).toBe("private bytes");
     const restored = execute(rewind);
     expect(restored.status, restored.stderr).toBe(0);
-    expect(JSON.parse(restored.stdout)).toMatchObject({ edits: 0, messages: [{ role: "user", content: "private-task" }] });
+    expect(JSON.parse(restored.stdout)).toMatchObject({
+      edits: 0,
+      messages: [{ role: "user", content: "private-task" }],
+    });
     expect(readFileSync(file, "utf8")).toBe("before");
     expect(execute(rewind).status).not.toBe(0);
-    const next = execute(["code", "continue", ...reopen.slice(1), "--model", "OLLAMA/private-model"], [{ ...done, answers: [] }]);
+    const next = execute(
+      ["code", "continue", ...reopen.slice(1), "--model", "OLLAMA/private-model"],
+      [{ ...done, answers: [] }],
+    );
     expect(next.status, next.stderr).toBe(0);
     expect(next.calls).toHaveLength(3);
     const sent = JSON.stringify(next.calls.at(-1).body.messages);
@@ -920,8 +1350,13 @@ describe("private local coding evidence", () => {
     expect(first.status).toBe(EXIT.INTERRUPTED);
     const view = run(reopen, [], false, undefined, home);
     expect(view.status).toBe(0);
-    const wrong = run(["code", "continue", ...reopen.slice(1), "--model", "OLLAMA/other"],
-      [{ ...done, answers: [] }], false, undefined, home);
+    const wrong = run(
+      ["code", "continue", ...reopen.slice(1), "--model", "OLLAMA/other"],
+      [{ ...done, answers: [] }],
+      false,
+      undefined,
+      home,
+    );
     expect(wrong.status).not.toBe(0);
     expect(wrong.calls).toHaveLength(2);
     const file = join(home, "project", "private.txt");
@@ -946,30 +1381,36 @@ describe("private local coding evidence", () => {
   });
 
   it.each([["--shell"], ["--yes"], ["--project-hooks"], ["--model", "OPENAI/example"], ["--rewind", "stale"]])(
-    "refuses incompatible paired options %s before a call", (...extra) => {
+    "refuses incompatible paired options %s before a call",
+    (...extra) => {
       const result = run([...save, ...extra], [reviewed], false, prepare);
       expect(result.status).toBe(EXIT.USAGE);
       expect(result.calls).toEqual([]);
-    });
+    },
+  );
 
-  it.each(["before", "after"])("recovers paired history on process death %s the rewind swap", crash => {
-    const home = mkdtempSync(join(buildRoot, "paired-"));
-    prepare(home);
-    const file = join(home, "project", "private.txt");
-    writeFileSync(file, "before");
-    const execute = (argv: string[], script: Step[] = []) => run(argv, script, false, undefined, home);
-    expect(execute(save, [reviewed, done]).status).toBe(0);
-    const revision = JSON.parse(execute(reopen).stdout).revision;
-    const rewind = [...reopen, "--rewind", revision];
-    expect(execute(rewind, [{ crash }]).signal).toBe("SIGKILL");
-    const again = execute(reopen);
-    expect(again.status, again.stderr).toBe(0);
-    expect(again.calls).toHaveLength(2);
-    expect(again.stdout.includes("private claim")).toBe(crash === "before");
-    expect(readFileSync(file, "utf8")).toBe(crash === "before" ? "private bytes" : "before");
-    if (crash === "before") expect(execute(rewind).status).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe("before");
-  }, 20000);
+  it.each(["before", "after"])(
+    "recovers paired history on process death %s the rewind swap",
+    (crash) => {
+      const home = mkdtempSync(join(buildRoot, "paired-"));
+      prepare(home);
+      const file = join(home, "project", "private.txt");
+      writeFileSync(file, "before");
+      const execute = (argv: string[], script: Step[] = []) => run(argv, script, false, undefined, home);
+      expect(execute(save, [reviewed, done]).status).toBe(0);
+      const revision = JSON.parse(execute(reopen).stdout).revision;
+      const rewind = [...reopen, "--rewind", revision];
+      expect(execute(rewind, [{ crash }]).signal).toBe("SIGKILL");
+      const again = execute(reopen);
+      expect(again.status, again.stderr).toBe(0);
+      expect(again.calls).toHaveLength(2);
+      expect(again.stdout.includes("private claim")).toBe(crash === "before");
+      expect(readFileSync(file, "utf8")).toBe(crash === "before" ? "private bytes" : "before");
+      if (crash === "before") expect(execute(rewind).status).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe("before");
+    },
+    20000,
+  );
 
   it("distinguishes a live local writer from a killed writer without taking over either lock", async () => {
     const home = mkdtempSync(join(buildRoot, "killed-"));
@@ -978,10 +1419,19 @@ describe("private local coding evidence", () => {
     const start = [...base, "--start-code", "owned"];
     const resume = [...base, "--resume-code", "owned"];
     const child = spawn(process.execPath, ["--require", preload, bin, ...start], {
-      cwd: home, stdio: ["ignore", "ignore", "pipe", "ipc"], timeout: 12000,
-      env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home,
-        BRAAVO_NO_KEYCHAIN: "1", BRAAVO_TEST_CALLS: join(home, "calls.jsonl"),
-        BRAAVO_TEST_SCRIPT: JSON.stringify([{ ...edit, reply: "yes" }, { hold: true }]) },
+      cwd: home,
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      timeout: 12000,
+      env: {
+        PATH: process.env.PATH,
+        LANG: "C",
+        TERM: "dumb",
+        NO_COLOR: "1",
+        BRAAVO_TEST_HOME: home,
+        BRAAVO_NO_KEYCHAIN: "1",
+        BRAAVO_TEST_CALLS: join(home, "calls.jsonl"),
+        BRAAVO_TEST_SCRIPT: JSON.stringify([{ ...edit, reply: "yes" }, { hold: true }]),
+      },
     });
     const exit = once(child, "exit");
     const denied = (argv: string[]) => {
@@ -1014,7 +1464,7 @@ describe("private local coding evidence", () => {
     const first = run(start, [{ interrupt: true }], false, prepare, home);
     expect(first.aborted).toBe(true);
     expect(first.stderr).not.toContain("Local session finished");
-    for (const bad of [start, resume.map(x => x === "private-task" ? "other" : x), [...resume, "--yes"]]) {
+    for (const bad of [start, resume.map((x) => (x === "private-task" ? "other" : x)), [...resume, "--yes"]]) {
       const blocked = run(bad, [done], false, undefined, home);
       expect(blocked.status).not.toBe(0);
       expect(blocked.calls).toHaveLength(1);
@@ -1033,16 +1483,29 @@ describe("private local coding evidence", () => {
     expect(duplicate.stderr).not.toContain("Local session finished");
   }, 20000);
 
-  it.each(['data: broken', 'data: {"error":"failure"}', 'data: {"choices":[{"finish_reason":["stop"]}]}'])(
-    "keeps malformed streams incomplete (%s)", line => {
-      const result = run([...args.slice(0, -1), "--start-code", "strict"], [{ sse: line + "\n\n" + done.sse }], false, prepare);
+  it.each(["data: broken", 'data: {"error":"failure"}', 'data: {"choices":[{"finish_reason":["stop"]}]}'])(
+    "keeps malformed streams incomplete (%s)",
+    (line) => {
+      const result = run(
+        [...args.slice(0, -1), "--start-code", "strict"],
+        [{ sse: line + "\n\n" + done.sse }],
+        false,
+        prepare,
+      );
       expect(result.status).not.toBe(0);
       expect(result.stderr).not.toContain("Local session finished");
-    });
+    },
+  );
 
-  it.each(["abort", "all", "yes"])("keeps local approval explicit for %s", reply => {
+  it.each(["abort", "all", "yes"])("keeps local approval explicit for %s", (reply) => {
     const home = mkdtempSync(join(buildRoot, "approval-"));
-    const first = run([...args.slice(0, -1), "--start-code", "review"], [{ ...edit, reply }, { interrupt: true }], false, prepare, home);
+    const first = run(
+      [...args.slice(0, -1), "--start-code", "review"],
+      [{ ...edit, reply }, { interrupt: true }],
+      false,
+      prepare,
+      home,
+    );
     expect(first.aborted).toBe(true);
     expect(existsSync(join(home, "project", "private.txt"))).toBe(reply === "yes");
     expect(first.stderr).not.toContain("Local session finished");
@@ -1051,7 +1514,7 @@ describe("private local coding evidence", () => {
     expect(JSON.stringify(next.calls.at(-1).body)).not.toContain("private bytes");
   });
 
-  it.each(["OPENAI/remote", "OLLAMA/example:cloud"])("refuses resume model %s before calling", model => {
+  it.each(["OPENAI/remote", "OLLAMA/example:cloud"])("refuses resume model %s before calling", (model) => {
     const result = run(["code", "task", "--model", model, "--start-code", "one"], [], false, prepare);
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
@@ -1060,8 +1523,14 @@ describe("private local coding evidence", () => {
   it("checks exact local draft bytes, replaces and cancels across processes without accepting receipts", () => {
     const home = mkdtempSync(join(buildRoot, "draft-"));
     prepare(home);
-    const generate = (kind: string, step = done) => run([...args.slice(0, -1), "--plan", "--review-draft", kind,
-      "--track-draft", "work"], [step], false, undefined, home);
+    const generate = (kind: string, step = done) =>
+      run(
+        [...args.slice(0, -1), "--plan", "--review-draft", kind, "--track-draft", "work"],
+        [step],
+        false,
+        undefined,
+        home,
+      );
     const local = (mode: string, extra: string[] = [], input?: string) =>
       run(["code", "--draft-" + mode, "work", "project", ...extra], [], false, undefined, home, input);
     const text = "Review the local release plan. No dispatch.";
@@ -1089,7 +1558,7 @@ describe("private local coding evidence", () => {
     expect(status.calls).toHaveLength(2);
   }, 20000);
 
-  it.each(["PLAN", "SPEC"])("produces a local %s revision without a relay call", kind => {
+  it.each(["PLAN", "SPEC"])("produces a local %s revision without a relay call", (kind) => {
     const result = run([...args.slice(0, -1), "--plan", "--review-draft", kind], [done], false, prepare);
     expect(result.status, result.stderr).toBe(EXIT.OK);
     expect(result.stdout).toBe("private claim");
@@ -1098,13 +1567,16 @@ describe("private local coding evidence", () => {
     expect(result.calls).toHaveLength(1);
   });
 
-  it.each([["--review-draft", "PLAN"], ["--plan", "--review-draft", "OTHER"],
-    ["--plan", "--review-draft", "SPEC", "--yes"], ["--plan", "--review-draft", "PLAN", "--review-draft", "SPEC"]])(
-    "rejects ambiguous draft requests before inference", (...options) => {
-      const result = run([...args.slice(0, -1), ...options], [], false, prepare);
-      expect(result.status).toBe(EXIT.USAGE);
-      expect(result.calls).toEqual([]);
-    });
+  it.each([
+    ["--review-draft", "PLAN"],
+    ["--plan", "--review-draft", "OTHER"],
+    ["--plan", "--review-draft", "SPEC", "--yes"],
+    ["--plan", "--review-draft", "PLAN", "--review-draft", "SPEC"],
+  ])("rejects ambiguous draft requests before inference", (...options) => {
+    const result = run([...args.slice(0, -1), ...options], [], false, prepare);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+  });
 
   it.each([
     { runState: "completed", script: [edit, done], status: 0 },
@@ -1114,8 +1586,12 @@ describe("private local coding evidence", () => {
     const result = run([...args, "--yes"], script, false, prepare);
     expect(result.status, result.stderr).toBe(status);
     expect(result.stdout + result.stderr).not.toContain("private");
-    expect(JSON.parse(result.stdout)).toMatchObject({ run: runState, verification: "unverified", checks: [],
-      files: runState === "failed" ? [] : [{ file: 1, state: "created" }] });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      run: runState,
+      verification: "unverified",
+      checks: [],
+      files: runState === "failed" ? [] : [{ file: 1, state: "created" }],
+    });
   });
 
   it("closes the pending approval on external interruption", () => {
@@ -1132,7 +1608,7 @@ describe("private local coding evidence", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ run: "failed", files: [], toolErrors: 1 });
   });
 
-  it.each([["--evidence"], ["--evidence=false"]])("rejects ambiguous evidence options", extra => {
+  it.each([["--evidence"], ["--evidence=false"]])("rejects ambiguous evidence options", (extra) => {
     const result = run([...args, ...extra], [], false);
     expect(result.status).not.toBe(0);
     expect(result.calls).toEqual([]);
@@ -1156,7 +1632,9 @@ describe("opt-in execution host", () => {
     expect(result.status, result.stderr).toBe(EXIT.OK);
     expect(JSON.parse(result.stdout)).toEqual({ executionHost });
     expect(result.stdout + result.stderr).not.toContain("private");
-    expect(result.calls).toEqual([{ path: "/api/v1/runs/run_1", method: "GET", cache: "no-store", authorization: "Bearer synthetic-access" }]);
+    expect(result.calls).toEqual([
+      { path: "/api/v1/runs/run_1", method: "GET", cache: "no-store", authorization: "Bearer synthetic-access" },
+    ]);
   });
 
   it("reports unknown in plain text when the capability is off", () => {
@@ -1164,13 +1642,17 @@ describe("opt-in execution host", () => {
     expect(result.stdout).toContain("Run location unknown");
   });
 
-  it.each([["--execution-host"], ["--execution-host", ".."], ["--execution-host=demo"],
-    ["--execution-host", "demo", "--execution-host", "other"], ["--execution-host", "demo", "--yes"]])(
-    "refuses ambiguous requests before access", (...extra) => {
-      const result = run(["runs", ...extra], []);
-      expect(result.calls).toEqual([]);
-      expect(result.status).toBe(EXIT.USAGE);
-    });
+  it.each([
+    ["--execution-host"],
+    ["--execution-host", ".."],
+    ["--execution-host=demo"],
+    ["--execution-host", "demo", "--execution-host", "other"],
+    ["--execution-host", "demo", "--yes"],
+  ])("refuses ambiguous requests before access", (...extra) => {
+    const result = run(["runs", ...extra], []);
+    expect(result.calls).toEqual([]);
+    expect(result.status).toBe(EXIT.USAGE);
+  });
 
   it("refuses unauthenticated and denied requests without repeating an error body", () => {
     const guest = run(args, [], false);
@@ -1199,18 +1681,23 @@ describe("watch cost attribution", () => {
   });
 
   it("handles each field separately and never echoes unknown values", () => {
-    const sources = [{ keySource: "byok-fallback", model: "private", key: "private" },
-      { model: source.model, keySource: ["byok-default"], payer: "private" }];
+    const sources = [
+      { keySource: "byok-fallback", model: "private", key: "private" },
+      { model: source.model, keySource: ["byok-default"], payer: "private" },
+    ];
     const result = run(["watch", "r"], [{ body: { ...body, costAttribution: { ...attribution, sources } } }]);
     expect(result.stdout).toContain("Model: unknown · Key source: fallback BYOK · Payer: unknown");
     expect(result.stdout).toContain("Model: deepseek-chat · Key source: unknown · Payer: unknown");
     expect(result.stdout + result.stderr).not.toContain("private");
   });
 
-  it.each([{ id: "other" }, { costAttribution: { ...attribution, version: "future" } },
+  it.each([
+    { id: "other" },
+    { costAttribution: { ...attribution, version: "future" } },
     { costAttribution: { ...attribution, status: "unknown" } },
     { costAttribution: { ...attribution, sources: Array(17).fill(source) } },
-    { costAttribution: { ...attribution, sources: [source, null] } }])("ignores unsupported attribution", patch => {
+    { costAttribution: { ...attribution, sources: [source, null] } },
+  ])("ignores unsupported attribution", (patch) => {
     const result = run(["watch", "r"], [{ body: { ...body, ...patch } }]);
     expect(result.stdout).toBe(run(["watch", "r"], [{ body: { status: "COMPLETED" } }]).stdout);
   });
@@ -1220,12 +1707,17 @@ describe("read-only coding run comparison", () => {
   const args = ["code", "--compare-runs", "alpha", "left", "beta", "right"];
   const prepare = (home: string) => {
     const folder = join(home, ".braavo", "checkpoints");
-    for (const [side, id] of [["left", "alpha"], ["right", "beta"]]) {
+    for (const [side, id] of [
+      ["left", "alpha"],
+      ["right", "beta"],
+    ]) {
       const root = realpathSync(mkdirSync(join(home, side), { recursive: true })!);
       const journal = turnJournal(root, folder, id);
       for (const [path, before, after] of [
-        ["private-same", null, "one"], ["private-change", "old", side],
-        ["private-base", side, "same"], ["private-" + side, null, "new"],
+        ["private-same", null, "one"],
+        ["private-change", "old", side],
+        ["private-base", side, "same"],
+        ["private-" + side, null, "new"],
       ] as const) {
         if (before !== null) writeFileSync(join(root, path), before);
         journal.apply({ path, before, after, diff: "" });
@@ -1236,7 +1728,10 @@ describe("read-only coding run comparison", () => {
 
   it("compares final checked bytes, counts unique paths and never invents costs", () => {
     let dir = "";
-    const result = run([...args, "--json"], [], false, home => { prepare(home); dir = home; });
+    const result = run([...args, "--json"], [], false, (home) => {
+      prepare(home);
+      dir = home;
+    });
     expect(result.status, result.stderr).toBe(0);
     expect(result.calls).toEqual([]);
     expect(result.stdout + result.stderr).not.toContain("private");
@@ -1251,7 +1746,7 @@ describe("read-only coding run comparison", () => {
   });
 
   it("does not compare a file changed after its last edit", () => {
-    const result = run([...args, "--json"], [], false, home => {
+    const result = run([...args, "--json"], [], false, (home) => {
       prepare(home);
       writeFileSync(join(home, "right/private-same"), "private drift");
     });
@@ -1259,14 +1754,17 @@ describe("read-only coding run comparison", () => {
     expect(result.stdout + result.stderr).not.toContain("private");
   });
 
-  it.each(["legacy", "broken", "partial"])("refuses %s history without leaking raw data", mode => {
-    const result = run(args, [], false, home => {
+  it.each(["legacy", "broken", "partial"])("refuses %s history without leaking raw data", (mode) => {
+    const result = run(args, [], false, (home) => {
       prepare(home);
       const path = join(home, ".braavo/checkpoints/alpha.jsonl");
-      const rows = readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      const rows = readFileSync(path, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
       if (mode === "legacy") delete rows[0].identity;
       if (mode === "broken") rows.at(-1).before = "private";
-      writeFileSync(path, rows.map(row => JSON.stringify(row)).join("\n") + (mode === "partial" ? "" : "\n"));
+      writeFileSync(path, rows.map((row) => JSON.stringify(row)).join("\n") + (mode === "partial" ? "" : "\n"));
     });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Cannot compare");
@@ -1275,7 +1773,7 @@ describe("read-only coding run comparison", () => {
   });
 
   it("ignores an injected cost and prints no amount", () => {
-    const result = run(args, [], false, home => {
+    const result = run(args, [], false, (home) => {
       prepare(home);
       const path = join(home, ".braavo/checkpoints/alpha.jsonl");
       writeFileSync(path, readFileSync(path, "utf8").replace("{", '{"costMicroUsd":123456789,'));
@@ -1285,14 +1783,18 @@ describe("read-only coding run comparison", () => {
     expect(result.stdout).not.toContain("123456789");
   });
 
-  it.each([["alpha", "left", "alpha", "left"], ["alpha", "left", "beta", "left"], ["alpha", "right", "beta", "left"],
-    ["../private", "left", "beta", "right"], ["alpha", "left", "beta", "right", "--yes"]])(
-    "refuses invalid or mismatched sessions without dispatch", (...options) => {
-      const result = run(["code", "--compare-runs", ...options], [], false, prepare);
-      expect(result.status).not.toBe(0);
-      expect(result.calls).toEqual([]);
-      expect(result.stdout + result.stderr).not.toContain("private");
-    });
+  it.each([
+    ["alpha", "left", "alpha", "left"],
+    ["alpha", "left", "beta", "left"],
+    ["alpha", "right", "beta", "left"],
+    ["../private", "left", "beta", "right"],
+    ["alpha", "left", "beta", "right", "--yes"],
+  ])("refuses invalid or mismatched sessions without dispatch", (...options) => {
+    const result = run(["code", "--compare-runs", ...options], [], false, prepare);
+    expect(result.status).not.toBe(0);
+    expect(result.calls).toEqual([]);
+    expect(result.stdout + result.stderr).not.toContain("private");
+  });
 });
 
 describe("approval conflict feedback", () => {
@@ -1305,9 +1807,10 @@ describe("approval conflict feedback", () => {
     [["Approval expired"], "conflict"],
   ] as const)("classifies a single refused decision without reporting success (%j)", (error, reason) => {
     for (const deny of [true, false]) {
-      const result = run(["approve", "approval1", ...(deny ? ["--deny"] : []), "--yes", "--json"], [
-        { status: 409, body: { error, success: true, decision: "APPROVED", private: "private" } },
-      ]);
+      const result = run(
+        ["approve", "approval1", ...(deny ? ["--deny"] : []), "--yes", "--json"],
+        [{ status: 409, body: { error, success: true, decision: "APPROVED", private: "private" } }],
+      );
       expect(result.status).toBe(EXIT.API);
       expect(result.stdout).toBe("");
       expect(JSON.parse(result.stderr)).toEqual({ status: 409, reason, retryable: false, next: "refresh" });
@@ -1316,29 +1819,52 @@ describe("approval conflict feedback", () => {
     }
   });
 
-  it.each(["Approval expired", "Approval was just decided by another admin"])("advises a fresh check for %s", error => {
-    const result = run(["approve", "approval1", "--yes"], [{ status: 409, body: { error } }]);
-    expect(result.status).toBe(EXIT.API);
-    expect(result.calls).toHaveLength(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(error === "Approval expired" ? "expired" : "already decided");
-    expect(result.stderr).toContain("Do not resend");
-  });
+  it.each(["Approval expired", "Approval was just decided by another admin"])(
+    "advises a fresh check for %s",
+    (error) => {
+      const result = run(["approve", "approval1", "--yes"], [{ status: 409, body: { error } }]);
+      expect(result.status).toBe(EXIT.API);
+      expect(result.calls).toHaveLength(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(error === "Approval expired" ? "expired" : "already decided");
+      expect(result.stderr).toContain("Do not resend");
+    },
+  );
 });
 
-const receipt = { id: "rc1", runId: "r1", outcome: "COMPLETED", resultStatus: "UNVERIFIED",
-  contentHash: "a".repeat(64), createdAt: "2026-01-01T00:00:00Z", approvalIds: [], evidence: [] };
-const missing = { status:"unavailable", source:null, value:null, reason:"no calls" };
-const pack = { version:1, receipt, runId:"r1", packHash:"b".repeat(64), truncated:false,
-  code:{ commits:missing, pullRequest:{...missing, reason:"yalnız dry-run: gerçek PR açılmadı"}, tests:missing, diff:missing, ci:missing } };
+const receipt = {
+  id: "rc1",
+  runId: "r1",
+  outcome: "COMPLETED",
+  resultStatus: "UNVERIFIED",
+  contentHash: "a".repeat(64),
+  createdAt: "2026-01-01T00:00:00Z",
+  approvalIds: [],
+  evidence: [],
+};
+const missing = { status: "unavailable", source: null, value: null, reason: "no calls" };
+const pack = {
+  version: 1,
+  receipt,
+  runId: "r1",
+  packHash: "b".repeat(64),
+  truncated: false,
+  code: {
+    commits: missing,
+    pullRequest: { ...missing, reason: "yalnız dry-run: gerçek PR açılmadı" },
+    tests: missing,
+    diff: missing,
+    ci: missing,
+  },
+};
 it("reads only the requested server evidence and never upgrades a dry run", () => {
-  const args = ["audit","evidence","--run","r1"];
-  const result = run(args, [{body:receipt},{body:pack}]);
+  const args = ["audit", "evidence", "--run", "r1"];
+  const result = run(args, [{ body: receipt }, { body: pack }]);
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toContain("UNVERIFIED");
   expect(result.stdout).toContain("UNAVAILABLE · yalnız dry-run");
-  expect(result.calls.map(c => c.path)).toEqual(["/api/v1/runs/r1/receipt","/api/v1/runs/r1/evidence"]);
-  const absent = run([...args,"--json"], [{status:404,body:{error:"private"}}]);
+  expect(result.calls.map((c) => c.path)).toEqual(["/api/v1/runs/r1/receipt", "/api/v1/runs/r1/evidence"]);
+  const absent = run([...args, "--json"], [{ status: 404, body: { error: "private" } }]);
   expect(absent.status).toBe(1);
-  expect(JSON.parse(absent.stdout)).toEqual({status:"UNAVAILABLE",reason:"receipt_missing"});
+  expect(JSON.parse(absent.stdout)).toEqual({ status: "UNAVAILABLE", reason: "receipt_missing" });
 });

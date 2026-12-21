@@ -1,23 +1,23 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { rmSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderMcpCallResult, renderMcpList, renderMcpTools } from "../../braavo";
 import {
-  parseMcpAdd,
   addMcpServer,
+  callServerTool,
+  listServerTools,
+  loadMcpConfig,
+  MAX_MCP_FRAME_BYTES,
+  MCP_PROTOCOL_VERSION,
+  type McpChildLike,
+  McpClient,
+  McpTimeoutError,
+  type McpTool,
+  parseMcpAdd,
   removeMcpServer,
   saveMcpConfig,
-  loadMcpConfig,
-  listServerTools,
-  callServerTool,
-  MCP_PROTOCOL_VERSION,
-  McpTimeoutError,
-  McpClient,
-  MAX_MCP_FRAME_BYTES,
-  type McpChildLike,
-  type McpTool,
 } from "../mcp";
-import { renderMcpList, renderMcpTools, renderMcpCallResult } from "../../braavo";
 import { makeUi } from "../ui";
 
 let colorUi: ReturnType<typeof makeUi>;
@@ -141,10 +141,10 @@ function makeFakeServer(opts: FakeServerOpts = {}) {
 const DEF = { command: "my-mcp", args: ["--stdio"] };
 
 describe("bounded MCP output", () => {
-  it.each(["", "\n"])("closes an oversized UTF-8 frame, with terminator %j", async suffix => {
+  it.each(["", "\n"])("closes an oversized UTF-8 frame, with terminator %j", async (suffix) => {
     const server = makeFakeServer({ respond: false });
     const client = new McpClient(server.child, { timeoutMs: 1000 });
-    const result = client.request("tools/list").catch(error => error);
+    const result = client.request("tools/list").catch((error) => error);
     server.emitStdout("é".repeat(MAX_MCP_FRAME_BYTES / 2 + 1) + suffix);
     expect(await result).toMatchObject({ name: "McpError", message: expect.stringContaining("1 MiB") });
     expect(server.killed).toBe(true);
@@ -155,23 +155,31 @@ describe("bounded MCP output", () => {
   it("accepts several bounded frames delivered in one large stdout chunk", async () => {
     const server = makeFakeServer({ respond: false });
     const client = new McpClient(server.child, { timeoutMs: 1000 });
-    const a = client.request("tools/call"); const b = client.request("tools/call");
+    const a = client.request("tools/call");
+    const b = client.request("tools/call");
     const content = "界".repeat(200_000);
-    server.emitStdout([1, 2].map(id => JSON.stringify({ jsonrpc: "2.0", id, result: { content } }) + "\n").join(""));
-    expect((await a).content).toBe(content); expect((await b).content).toBe(content);
-    expect(server.killed).toBe(false); client.close();
+    server.emitStdout([1, 2].map((id) => JSON.stringify({ jsonrpc: "2.0", id, result: { content } }) + "\n").join(""));
+    expect((await a).content).toBe(content);
+    expect((await b).content).toBe(content);
+    expect(server.killed).toBe(false);
+    client.close();
   });
 
-  it.each([NaN, Infinity, 0, -1, 2_147_483_648])("rejects invalid timeouts before starting a child: %s", async timeoutMs => {
-    const spawnImpl = vi.fn();
-    await expect(listServerTools(DEF, spawnImpl, { timeoutMs })).rejects.toThrow("timeoutMs");
-    expect(spawnImpl).not.toHaveBeenCalled();
-  });
+  it.each([NaN, Infinity, 0, -1, 2_147_483_648])(
+    "rejects invalid timeouts before starting a child: %s",
+    async (timeoutMs) => {
+      const spawnImpl = vi.fn();
+      await expect(listServerTools(DEF, spawnImpl, { timeoutMs })).rejects.toThrow("timeoutMs");
+      expect(spawnImpl).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("listServerTools — full JSON-RPC handshake", () => {
   it("runs initialize → notifications/initialized → tools/list and returns the tools", async () => {
-    const server = makeFakeServer({ tools: [{ name: "read_file", description: "read a file" }, { name: "write_file" }] });
+    const server = makeFakeServer({
+      tools: [{ name: "read_file", description: "read a file" }, { name: "write_file" }],
+    });
     let spawnedWith: { command: string; args: string[] } | undefined;
     const spawnImpl = (command: string, args: string[]) => {
       spawnedWith = { command, args };
@@ -294,24 +302,35 @@ describe("mcp renderers", () => {
   });
 });
 
-it.each([{ id: 1, result: {} }, { jsonrpc: "2.0", id: 1 }, { jsonrpc: "2.0", id: 1, error: null, result: {} }])(
-  "rejects an invalid response envelope", async frame => {
-    const server = makeFakeServer({ respond: false });
-    const client = new McpClient(server.child, { timeoutMs: 1000 });
-    const request = client.request("tools/list");
-    server.emitStdout(JSON.stringify(frame) + "\n");
-    await expect(request).rejects.toThrow("Invalid or failed MCP response");
-    client.close();
-  });
+it.each([
+  { id: 1, result: {} },
+  { jsonrpc: "2.0", id: 1 },
+  { jsonrpc: "2.0", id: 1, error: null, result: {} },
+])("rejects an invalid response envelope", async (frame) => {
+  const server = makeFakeServer({ respond: false });
+  const client = new McpClient(server.child, { timeoutMs: 1000 });
+  const request = client.request("tools/list");
+  server.emitStdout(JSON.stringify(frame) + "\n");
+  await expect(request).rejects.toThrow("Invalid or failed MCP response");
+  client.close();
+});
 
 it("never dispatches a call after an incompatible handshake", async () => {
   const server = makeFakeServer({ respond: false });
   const call = callServerTool(DEF, "demo", {}, () => server.child);
-  server.emitStdout(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
-    capabilities: {}, protocolVersion: "unknown", serverInfo: { name: "demo" },
-  } }) + "\n");
+  server.emitStdout(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        capabilities: {},
+        protocolVersion: "unknown",
+        serverInfo: { name: "demo" },
+      },
+    }) + "\n",
+  );
   await expect(call).rejects.toThrow("Invalid MCP handshake");
-  expect(server.sent.map(msg => msg.method)).toEqual(["initialize"]);
+  expect(server.sent.map((msg) => msg.method)).toEqual(["initialize"]);
   expect(server.killed).toBe(true);
 });
 

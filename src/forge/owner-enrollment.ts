@@ -9,7 +9,8 @@ const binding = z.strictObject({ deviceId: identifier, keyId: identifier });
 const review = binding.extend({ intentId: digest, fingerprint: digest, expiresAtMs: instant });
 const issue = z.strictObject({
   qrText: z.string().regex(/^BRAAVO-PAIR\|1\|[a-f0-9]{64}$/),
-  link: z.string().regex(/^braavolabs:\/\/pair\/v1#[a-f0-9]{64}$/), expiresAtMs: instant,
+  link: z.string().regex(/^braavolabs:\/\/pair\/v1#[a-f0-9]{64}$/),
+  expiresAtMs: instant,
 });
 type Device = z.infer<typeof binding>;
 type Operation = "issue" | "delegation/review" | "delegation/decide" | "delegation/status" | "list" | "revoke";
@@ -22,8 +23,13 @@ function requireMatch(ok: unknown): asserts ok {
 // Every string in these responses is an ASCII identifier, QR, link or literal.
 // Reject escaped keys and duplicates before exposing any field to the terminal.
 async function read(response: Response, url: string, status = 200): Promise<unknown> {
-  if (response.status !== status || response.redirected || (response.url && response.url !== url) ||
-      response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" || !response.body) {
+  if (
+    response.status !== status ||
+    response.redirected ||
+    (response.url && response.url !== url) ||
+    response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" ||
+    !response.body
+  ) {
     void response.body?.cancel().catch(() => {});
     throw new Error("Pairing unavailable");
   }
@@ -61,7 +67,8 @@ export async function enrollOwner(options: {
   }
   async function ask(message: string, until?: number) {
     check(until);
-    const abort = until === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, until - Date.now()))]);
+    const abort =
+      until === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, until - Date.now()))]);
     const reply = await input(abort, message);
     abort.throwIfAborted();
     check(until);
@@ -69,7 +76,9 @@ export async function enrollOwner(options: {
   }
   const label = (d: Device) => JSON.stringify({ deviceId: d.deviceId, keyId: d.keyId });
   async function revoke(device: Device) {
-    const response = binding.parse(await call("revoke", { deviceId: device.deviceId, keyId: device.keyId, confirmed: true }));
+    const response = binding.parse(
+      await call("revoke", { deviceId: device.deviceId, keyId: device.keyId, confirmed: true }),
+    );
     requireMatch(label(response) === label(device));
   }
   const action = await ask("PAIR / LINK / LIST / CANCEL");
@@ -77,12 +86,12 @@ export async function enrollOwner(options: {
     // An inventory entry cannot authorize a mirror.
     const { devices } = z.strictObject({ devices: binding.array().max(100) }).parse(await call("list", {}));
     requireMatch(new Set(devices.map(label)).size === devices.length);
-    const selection = await ask([...devices.map((d, i) => (i + 1) + " " + label(d)), "REVOKE <#> / CANCEL"].join("\n"));
+    const selection = await ask([...devices.map((d, i) => i + 1 + " " + label(d)), "REVOKE <#> / CANCEL"].join("\n"));
     if (selection === "CANCEL") return;
     const n = /^REVOKE ([1-9][0-9]{0,2})$/.exec(selection);
     requireMatch(n);
     const device = devices[Number(n[1]) - 1];
-    requireMatch(device && await ask(label(device) + "\nREVOKE / CANCEL") === "REVOKE");
+    requireMatch(device && (await ask(label(device) + "\nREVOKE / CANCEL")) === "REVOKE");
     await revoke(device);
     return;
   }
@@ -93,8 +102,12 @@ export async function enrollOwner(options: {
   const challengeHash = createHash("sha256").update(qr.qrText, "ascii").digest("hex");
   // readOwner clears its alternate TTY screen on answer, abort and timeout.
   // Only the explicit LINK command may present the verified one-time URI.
-  requireMatch(await ask(t("Enter this code on your phone, then type REVIEW.") + "\n" +
-    (action === "LINK" ? qr.link : qr.qrText), expiry) === "REVIEW");
+  requireMatch(
+    (await ask(
+      t("Enter this code on your phone, then type REVIEW.") + "\n" + (action === "LINK" ? qr.link : qr.qrText),
+      expiry,
+    )) === "REVIEW",
+  );
   const row = review.parse(await call("delegation/review", { challengeHash }, expiry));
   requireMatch(row.expiresAtMs === expiry);
   const { intentId, fingerprint } = row;
@@ -103,7 +116,9 @@ export async function enrollOwner(options: {
   requireMatch(typed === fingerprint);
   const decision = await ask(label(row) + "\nSHA-256 " + fingerprint + "\nAPPROVE / DENY / CANCEL", expiry);
   requireMatch(decision === "APPROVE" || decision === "DENY");
-  const password = await options.password(AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, expiry - Date.now()))]));
+  const password = await options.password(
+    AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, expiry - Date.now()))]),
+  );
   requireMatch(password && Buffer.byteLength(password) <= 72);
   const outcome = await call("delegation/decide", { intentId, decision, fingerprint, password }, expiry);
   if (decision === "DENY") {
@@ -113,7 +128,7 @@ export async function enrollOwner(options: {
   const { validUntil } = z.strictObject({ decision: z.literal("APPROVE"), validUntil: instant }).parse(outcome);
   requireMatch(validUntil <= Math.min(expiry, Date.now() + 60_000));
   check(validUntil);
-  requireMatch(await ask(t("Finish enrollment on your phone, then type CHECK.")) === "CHECK");
+  requireMatch((await ask(t("Finish enrollment on your phone, then type CHECK."))) === "CHECK");
 
   // validUntil bounds phone enrollment. Only status proves both original sessions.
   const verify = async (deadline?: number) => {
@@ -128,21 +143,32 @@ export async function enrollOwner(options: {
   async function requestReview(pipeline: string) {
     if (attempted) return;
     attempted = true;
-    const confirmation = label(row) + "\nPipeline " + pipeline +
+    const confirmation =
+      label(row) +
+      "\nPipeline " +
+      pipeline +
       "\nReview a snapshot only. Uses one run quota unit. No execution. SEND / CANCEL";
-    if (await ask(confirmation, deadline) !== "SEND") return;
+    if ((await ask(confirmation, deadline)) !== "SEND") return;
     await verify(deadline);
     check(deadline);
     const path = "/pipelines/" + pipeline + "/paired-review";
-    const pairedStep = { surface: "cli", relaySessionId: options.relaySessionId, requestId: randomUUID(),
-      deviceId: row.deviceId, keyId: row.keyId, challengeHash };
+    const pairedStep = {
+      surface: "cli",
+      relaySessionId: options.relaySessionId,
+      requestId: randomUUID(),
+      deviceId: row.deviceId,
+      keyId: row.keyId,
+      challengeHash,
+    };
     // Ambiguous delivery consumes this attempt. Never fall back to /run.
     const response = await post(path, JSON.stringify({ pairedStep }));
-    const receipt = z.strictObject({
-      reviewOnly: z.literal(true),
-      approvalId: z.string().regex(/^p16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
-      runId: z.string().regex(/^pr16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
-    }).parse(await read(response, base + path, 201));
+    const receipt = z
+      .strictObject({
+        reviewOnly: z.literal(true),
+        approvalId: z.string().regex(/^p16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+        runId: z.string().regex(/^pr16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+      })
+      .parse(await read(response, base + path, 201));
     await verify(deadline);
     return "Review requested only. " + receipt.runId + " " + receipt.approvalId;
   }
@@ -150,7 +176,12 @@ export async function enrollOwner(options: {
     deadline,
     verify: () => verify(deadline),
     async manage(disarm: () => void) {
-      let choice = await ask(label(row) + "\nREVIEW <pipeline ID> / " + t("Pair verified. Type REVOKE to unlink or STOP to end this session."), deadline);
+      let choice = await ask(
+        label(row) +
+          "\nREVIEW <pipeline ID> / " +
+          t("Pair verified. Type REVOKE to unlink or STOP to end this session."),
+        deadline,
+      );
       const pipeline = /^REVIEW ([A-Za-z0-9_-]{1,200})$/.exec(choice);
       if (pipeline) {
         const message = await requestReview(pipeline[1]);
@@ -158,7 +189,7 @@ export async function enrollOwner(options: {
       }
       disarm();
       if (choice !== "REVOKE") return;
-      requireMatch(await ask(label(row) + "\nREVOKE / CANCEL", deadline) === "REVOKE");
+      requireMatch((await ask(label(row) + "\nREVOKE / CANCEL", deadline)) === "REVOKE");
       await revoke(row);
     },
   };

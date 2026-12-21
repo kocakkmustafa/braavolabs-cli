@@ -46,15 +46,18 @@ export interface FixDeps {
   tailLines?: number;
 }
 
-export type FixOutcome =
-  | { green: true; code: 0 }
-  | { green: false; code: number; suggestion: string; prompt: string };
+export type FixOutcome = { green: true; code: 0 } | { green: false; code: number; suggestion: string; prompt: string };
 
 /** Default runner: sh -c "<cmd>" — the user's own command, verbatim. */
 export function defaultRunCmd(cmd: string): RunResult {
   // Combined stream so the model sees stderr (where most test failures print)
   // alongside stdout. A signal-killed process has status null → treat as failure.
-  const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 });
+  const r = spawnSync("sh", ["-c", cmd], {
+    encoding: "utf8",
+    timeout: 120_000,
+    killSignal: "SIGKILL",
+    maxBuffer: 1024 * 1024,
+  });
   const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   return { code: r.status ?? 1, output, ...(r.error ? { incomplete: true } : {}) };
 }
@@ -85,7 +88,12 @@ export function buildFixPrompt(tail: string, repoBlock?: string): string {
  */
 export async function runFix(cmd: string, deps: FixDeps): Promise<FixOutcome> {
   const res = deps.run(cmd);
-  if (res.incomplete) throw new Error(t("Test command exceeded its time/output limit or failed to start. No model was called; inspect the command before retrying."));
+  if (res.incomplete)
+    throw new Error(
+      t(
+        "Test command exceeded its time/output limit or failed to start. No model was called; inspect the command before retrying.",
+      ),
+    );
   if (res.code === 0) {
     return { green: true, code: 0 };
   }

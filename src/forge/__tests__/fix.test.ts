@@ -1,7 +1,7 @@
-import { describe, it, expect, vi } from "vitest";
-import { lastLines, buildFixPrompt, runFix, defaultRunCmd, SUGGESTION_NOTE } from "../fix";
+import { describe, expect, it, vi } from "vitest";
 // renderFixLines is the entrypoint-owned renderer (ui in, string[] out).
 import { renderFixLines } from "../../braavo";
+import { buildFixPrompt, defaultRunCmd, lastLines, runFix, SUGGESTION_NOTE } from "../fix";
 import { makeUi } from "../ui";
 
 const colorUi = makeUi({ tty: true });

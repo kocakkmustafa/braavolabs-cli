@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from "vitest";
-import { createRelayTransport, splitSseEvents, parseSseEvent } from "../relay-transport";
+import { describe, expect, it, vi } from "vitest";
 import type { Config } from "../config";
+import { createRelayTransport, parseSseEvent, splitSseEvents } from "../relay-transport";
 
 function resp(status: number, body: unknown) {
   return {
@@ -28,9 +28,9 @@ describe("splitSseEvents — pure SSE framing", () => {
   });
 
   it("reassembles a frame split across two chunks via the rest tail", () => {
-    const first = splitSseEvents("id: 1\ndata: {\"type\":\"kil");
+    const first = splitSseEvents('id: 1\ndata: {"type":"kil');
     expect(first.events).toEqual([]);
-    const second = splitSseEvents(first.rest + "l\"}\n\n");
+    const second = splitSseEvents(first.rest + 'l"}\n\n');
     expect(second.events).toEqual(['id: 1\ndata: {"type":"kill"}']);
   });
 });
@@ -150,8 +150,17 @@ describe("createRelayTransport — subscribeCommands (fetch+SSE)", () => {
     let capturedSignal: AbortSignal | undefined;
     const fetchImpl = vi.fn(async (_url: string, init: any) => {
       capturedSignal = init.signal;
-      return { ...resp(200, {}), body: { getReader: () => ({ read: () => new Promise(resolve =>
-        init.signal.addEventListener("abort", () => resolve({ done: true }), { once: true })) }) } };
+      return {
+        ...resp(200, {}),
+        body: {
+          getReader: () => ({
+            read: () =>
+              new Promise((resolve) =>
+                init.signal.addEventListener("abort", () => resolve({ done: true }), { once: true }),
+              ),
+          }),
+        },
+      };
     });
     const transport = createRelayTransport({ cfg: baseCfg(), fetchImpl });
     const unsubscribe = transport.subscribeCommands("sess_1", () => {});

@@ -1,11 +1,17 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
-  rmSync, symlinkSync, writeFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-codes";
 
 // Compile the actual entry point once, without requiring a stale dist/ or a
@@ -21,15 +27,21 @@ beforeAll(() => {
   bin = join(buildRoot, "dist", "braavo.js");
   preload = join(buildRoot, "isolated.cjs");
   copyFileSync(join(process.cwd(), "package.json"), join(buildRoot, "package.json"));
-  symlinkSync(join(process.cwd(), "node_modules"), join(buildRoot, "node_modules"),
-    process.platform === "win32" ? "junction" : "dir");
-  const build = spawnSync(process.execPath, [
-    require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json",
-    "--outDir", join(buildRoot, "dist"),
-  ], { cwd: process.cwd(), encoding: "utf8", timeout: 30000 });
+  symlinkSync(
+    join(process.cwd(), "node_modules"),
+    join(buildRoot, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const build = spawnSync(
+    process.execPath,
+    [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json", "--outDir", join(buildRoot, "dist")],
+    { cwd: process.cwd(), encoding: "utf8", timeout: 30000 },
+  );
   expect(build.error, build.stderr).toBeUndefined();
   expect(build.status, build.stdout + build.stderr).toBe(0);
-  writeFileSync(preload, `
+  writeFileSync(
+    preload,
+    `
 const os = require("node:os");
 const fs = require("node:fs");
 os.homedir = () => process.env.BRAAVO_TEST_HOME;
@@ -58,7 +70,8 @@ globalThis.fetch = async (url, init = {}) => {
     : (process.env.BRAAVO_TEST_RESPONSE ? JSON.parse(process.env.BRAAVO_TEST_RESPONSE) : { error: "fixture error" });
   return new Response(JSON.stringify(body), { status });
 };
-`);
+`,
+  );
 }, 40000);
 
 afterAll(() => {
@@ -74,16 +87,26 @@ function fixture(config?: Record<string, unknown>) {
     writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
   }
   return {
-    config: () => existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined,
-    calls: () => existsSync(callsPath)
-      ? readFileSync(callsPath, "utf8").trim().split("\n").map((line) => JSON.parse(line))
-      : [],
+    config: () => (existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined),
+    calls: () =>
+      existsSync(callsPath)
+        ? readFileSync(callsPath, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+        : [],
     run: (args: string[], env: Record<string, string> = {}) => {
       const result = spawnSync(process.execPath, ["--require", preload, bin, ...args], {
-        cwd: home, encoding: "utf8", timeout: 10000,
+        cwd: home,
+        encoding: "utf8",
+        timeout: 10000,
         env: {
-          PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1",
-          BRAAVO_TEST_HOME: home, BRAAVO_TEST_CALLS: callsPath,
+          PATH: process.env.PATH,
+          LANG: "C",
+          TERM: "dumb",
+          NO_COLOR: "1",
+          BRAAVO_TEST_HOME: home,
+          BRAAVO_TEST_CALLS: callsPath,
           BRAAVO_NO_KEYCHAIN: "1", // never touch the developer's real keychain
           ...env,
         },
@@ -120,10 +143,22 @@ describe("compiled CLI version and exit contract", () => {
   });
 
   for (const args of [
-    ["unknown-contract-command"], ["local"], ["direct"], ["direct", "unknown", "question"],
-    ["cascade"], ["ask"], ["run"], ["steer"], ["watch"], ["approve"], ["stop"],
-    ["policy", "unknown"], ["mcp", "call"], ["image", "prompt", "--n", "0"],
-    ["image", "prompt", "--size", "not-a-size"], ["fix"],
+    ["unknown-contract-command"],
+    ["local"],
+    ["direct"],
+    ["direct", "unknown", "question"],
+    ["cascade"],
+    ["ask"],
+    ["run"],
+    ["steer"],
+    ["watch"],
+    ["approve"],
+    ["stop"],
+    ["policy", "unknown"],
+    ["mcp", "call"],
+    ["image", "prompt", "--n", "0"],
+    ["image", "prompt", "--size", "not-a-size"],
+    ["fix"],
   ]) {
     it(`${args.join(" ")} rejects bad invocation as USAGE without a request`, () => {
       const f = fixture(authenticated);
@@ -147,13 +182,19 @@ describe("compiled CLI version and exit contract", () => {
     const f = fixture();
     const r = f.run(["doctor", "--json"]);
     expect(JSON.parse(r.stdout).checks).toContainEqual({
-      name: "api reachable", status: "ok", detail: "https://braavolabs.com/api/v1/health → 200",
+      name: "api reachable",
+      status: "ok",
+      detail: "https://braavolabs.com/api/v1/health → 200",
     });
     expect(r.stdout).not.toContain("\u001b[");
     expect(r.stderr).toBe("");
   });
 
-  for (const [status, exit] of [[401, EXIT.AUTH], [404, EXIT.NOT_FOUND], [503, EXIT.API]]) {
+  for (const [status, exit] of [
+    [401, EXIT.AUTH],
+    [404, EXIT.NOT_FOUND],
+    [503, EXIT.API],
+  ]) {
     it(`preserves API ${status} exit ${exit}`, () => {
       const f = fixture(authenticated);
       const r = f.run(["runs"], { BRAAVO_TEST_STATUS: String(status) });
@@ -164,24 +205,42 @@ describe("compiled CLI version and exit contract", () => {
 });
 
 describe("compiled CLI relay and handoff failures", () => {
-  it.each([[401, EXIT.AUTH], [404, EXIT.NOT_FOUND], [503, EXIT.API]])("session HTTP %s preserves exit %s and emits no empty-success JSON", (status, exit) => {
-    const f = fixture(authenticated); const result = f.run(["session", "--json"], { BRAAVO_TEST_STATUS: String(status) });
-    expect(result.status).toBe(exit); expect(result.stdout).toBe(""); expect(result.stderr).toContain("fixture error");
+  it.each([
+    [401, EXIT.AUTH],
+    [404, EXIT.NOT_FOUND],
+    [503, EXIT.API],
+  ])("session HTTP %s preserves exit %s and emits no empty-success JSON", (status, exit) => {
+    const f = fixture(authenticated);
+    const result = f.run(["session", "--json"], { BRAAVO_TEST_STATUS: String(status) });
+    expect(result.status).toBe(exit);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("fixture error");
     expect(f.calls()).toHaveLength(1);
   });
 
-  it.each([[401, EXIT.AUTH], [404, EXIT.NOT_FOUND], [409, EXIT.API], [503, EXIT.API]])("continue HTTP %s preserves exit %s without replay", (status, exit) => {
-    const f = fixture(authenticated); const result = f.run(["continue", "run", "--provider", "OPENAI", "--yes"], { BRAAVO_TEST_STATUS: String(status) });
-    expect(result.status).toBe(exit); expect(result.stdout).not.toContain("Checkpoint still freezing");
-    expect(result.stderr).toContain("fixture error"); expect(f.calls()).toHaveLength(1);
+  it.each([
+    [401, EXIT.AUTH],
+    [404, EXIT.NOT_FOUND],
+    [409, EXIT.API],
+    [503, EXIT.API],
+  ])("continue HTTP %s preserves exit %s without replay", (status, exit) => {
+    const f = fixture(authenticated);
+    const result = f.run(["continue", "run", "--provider", "OPENAI", "--yes"], { BRAAVO_TEST_STATUS: String(status) });
+    expect(result.status).toBe(exit);
+    expect(result.stdout).not.toContain("Checkpoint still freezing");
+    expect(result.stderr).toContain("fixture error");
+    expect(f.calls()).toHaveLength(1);
   });
 
   it("cancelled compare returns an API failure instead of successful synthesis", () => {
-    const f = fixture(authenticated); const result = f.run(["ask", "question", "--company", "company"], {
+    const f = fixture(authenticated);
+    const result = f.run(["ask", "question", "--company", "company"], {
       BRAAVO_TEST_RESPONSE: JSON.stringify({ id: "session", status: "CANCELLED", findings: {} }),
     });
-    expect(result.status).toBe(EXIT.API); expect(result.stderr).toContain("Compare cancelled");
-    expect(result.stdout).not.toContain("synthesis"); expect(f.calls()).toHaveLength(2);
+    expect(result.status).toBe(EXIT.API);
+    expect(result.stderr).toContain("Compare cancelled");
+    expect(result.stdout).not.toContain("synthesis");
+    expect(f.calls()).toHaveLength(2);
   });
 });
 
@@ -251,7 +310,6 @@ describe("compiled CLI current-host opt-in", () => {
   });
 });
 
-
 describe("compiled CLI approval decision contract", () => {
   for (const deny of [false, true]) {
     const args = ["approve", "synthetic-approval", ...(deny ? ["--deny"] : [])];
@@ -263,11 +321,16 @@ describe("compiled CLI approval decision contract", () => {
       expect(r.status).toBe(EXIT.OK);
       expect(r.stderr).toBe("");
       expect(JSON.parse(r.stdout)).toMatchObject({ id: "synthetic-approval", decision });
-      expect(f.calls()).toEqual([{
-        origin: "https://braavolabs.com", redirect: "manual",
-        path: "/api/v1/approvals/synthetic-approval/decide", method: "POST",
-        body: { decision, reason: "via braavo cli" }, authorization: "Bearer synthetic-access",
-      }]);
+      expect(f.calls()).toEqual([
+        {
+          origin: "https://braavolabs.com",
+          redirect: "manual",
+          path: "/api/v1/approvals/synthetic-approval/decide",
+          method: "POST",
+          body: { decision, reason: "via braavo cli" },
+          authorization: "Bearer synthetic-access",
+        },
+      ]);
     });
 
     it(`${decision} requires explicit confirmation before dispatch`, () => {
@@ -292,8 +355,11 @@ describe("compiled CLI approval decision contract", () => {
     for (const reason of ["  operator rationale ✓  ", ""]) {
       it(`preserves ${deny ? "rejected" : "approved"} reason ${JSON.stringify(reason)} without an INPUT answer note`, () => {
         const f = fixture(authenticated);
-        expect(f.run(["approve", "synthetic-approval", ...(deny ? ["--deny"] : []), "--yes", "--reason", reason],
-          { BRAAVO_TEST_CAPTURE_REQUEST: "1" }).status).toBe(EXIT.OK);
+        expect(
+          f.run(["approve", "synthetic-approval", ...(deny ? ["--deny"] : []), "--yes", "--reason", reason], {
+            BRAAVO_TEST_CAPTURE_REQUEST: "1",
+          }).status,
+        ).toBe(EXIT.OK);
         expect(f.calls()[0].body).toEqual({ decision: deny ? "REJECTED" : "APPROVED", reason });
       });
     }
@@ -302,8 +368,9 @@ describe("compiled CLI approval decision contract", () => {
   for (const status of [401, 403]) {
     it(`API ${status} refuses denial without emitting success`, () => {
       const f = fixture(authenticated);
-      const r = f.run(["approve", "synthetic-approval", "--deny", "--yes", "--json"],
-        { BRAAVO_TEST_STATUS: String(status) });
+      const r = f.run(["approve", "synthetic-approval", "--deny", "--yes", "--json"], {
+        BRAAVO_TEST_STATUS: String(status),
+      });
       expect(r.status).not.toBe(EXIT.OK);
       expect(r.stdout).toBe("");
       expect(r.stderr).toContain("fixture error");
@@ -312,8 +379,10 @@ describe("compiled CLI approval decision contract", () => {
   }
 });
 
-
-for (const confirmation of [["--yes", "true"], ["--yes", "--approval", "unverified"]]) {
+for (const confirmation of [
+  ["--yes", "true"],
+  ["--yes", "--approval", "unverified"],
+]) {
   it(`denial rejects unverified confirmation ${confirmation.join(" ")}`, () => {
     const f = fixture(authenticated);
     const r = f.run(["approve", "synthetic-approval", "--deny", "--json", ...confirmation]);
@@ -330,107 +399,234 @@ it("human denial output uses the accepted rejection label", () => {
   expect(r.stdout).toBe("REJECTED  synthetic-approval\n");
 });
 
-
 describe("compiled explicit models contract", () => {
-  it.each(["low", "medium", "high"])("forwards %s in the actual binary and fails closed against the old strict selector contract", effort => {
-    const f = fixture({...authenticated, defaultCompany: "synthetic-company"});
-    const result = f.run(["ask", "Question for models", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", effort],
-      {BRAAVO_TEST_OLD_COMPARE: "1", BRAAVO_TEST_CAPTURE_REQUEST: "1"});
-    expect(result.status).toBe(EXIT.API); expect(f.calls()).toHaveLength(1);
-    expect(f.calls()[0]).toMatchObject({path: "/api/v1/research/compare/selected", method: "POST",
-      body: {selections: [{provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: effort}]}});
-  });
+  it.each(["low", "medium", "high"])(
+    "forwards %s in the actual binary and fails closed against the old strict selector contract",
+    (effort) => {
+      const f = fixture({ ...authenticated, defaultCompany: "synthetic-company" });
+      const result = f.run(
+        ["ask", "Question for models", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", effort],
+        { BRAAVO_TEST_OLD_COMPARE: "1", BRAAVO_TEST_CAPTURE_REQUEST: "1" },
+      );
+      expect(result.status).toBe(EXIT.API);
+      expect(f.calls()).toHaveLength(1);
+      expect(f.calls()[0]).toMatchObject({
+        path: "/api/v1/research/compare/selected",
+        method: "POST",
+        body: { selections: [{ provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: effort }] },
+      });
+    },
+  );
   it("the actual binary posts nested effort and completes polling without losing it", () => {
-    const f = fixture({...authenticated, defaultCompany: "synthetic-company"});
-    const result = f.run(["ask", "Question for models", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", "low"],
-      {BRAAVO_TEST_CAPTURE_REQUEST: "1", BRAAVO_TEST_RESPONSE: JSON.stringify({id: "synthetic-session", status: "COMPLETED"})});
-    expect(result.status).toBe(0); expect(f.calls()).toHaveLength(2);
-    expect(f.calls()[0]).toMatchObject({path: "/api/v1/research/compare/selected", body: {
-      selections: [{provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: "low"}]}});
+    const f = fixture({ ...authenticated, defaultCompany: "synthetic-company" });
+    const result = f.run(
+      ["ask", "Question for models", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", "low"],
+      {
+        BRAAVO_TEST_CAPTURE_REQUEST: "1",
+        BRAAVO_TEST_RESPONSE: JSON.stringify({ id: "synthetic-session", status: "COMPLETED" }),
+      },
+    );
+    expect(result.status).toBe(0);
+    expect(f.calls()).toHaveLength(2);
+    expect(f.calls()[0]).toMatchObject({
+      path: "/api/v1/research/compare/selected",
+      body: {
+        selections: [{ provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: "low" }],
+      },
+    });
     expect(f.calls()[1].path).toBe("/api/v1/research/synthetic-session");
   });
   it.each([
     ["ask", "Question", "--reasoning-effort", "high"],
     ["ask", "Question", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort"],
     ["ask", "Question", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort=high"],
-    ...["default", "none", "xhigh", "HIGH"].map(v => ["ask", "Question", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", v]),
-    ...["cascade", "direct", "local", "login", "models", "--version"].map(cmd => [cmd, "Question", "--models", "CEREBRAS/gpt-oss-120b", "--reasoning-effort", "high"]),
+    ...["default", "none", "xhigh", "HIGH"].map((v) => [
+      "ask",
+      "Question",
+      "--models",
+      "CEREBRAS/gpt-oss-120b",
+      "--reasoning-effort",
+      v,
+    ]),
+    ...["cascade", "direct", "local", "login", "models", "--version"].map((cmd) => [
+      cmd,
+      "Question",
+      "--models",
+      "CEREBRAS/gpt-oss-120b",
+      "--reasoning-effort",
+      "high",
+    ]),
   ])("rejects invalid or misplaced effort before network: %j", (...args) => {
-    const f = fixture({...authenticated, defaultCompany: "synthetic-company"});
-    expect(f.run(args).status).toBe(EXIT.USAGE); expect(f.calls()).toHaveLength(0);
-  });
-  it("forwards exact pairs on the selected endpoint and fails closed on old platforms", () => {
-    const f = fixture({token: "synthetic-token", apiUrl: "https://braavolabs.com/api/v1", defaultCompany: "synthetic-company"});
-    const result = f.run(["ask", "Question for models", "--models", "OPENAI/gpt-4o,GROQ/llama-3.3-70b-versatile"], {BRAAVO_TEST_STATUS: "404", BRAAVO_TEST_CAPTURE_REQUEST: "1"});
-    expect(result.status).not.toBe(0);
-    expect(f.calls()).toHaveLength(1);
-    expect(f.calls()[0]).toMatchObject({path: "/api/v1/research/compare/selected", body: {selections: [{provider: "OPENAI", model: "gpt-4o"}, {provider: "GROQ", model: "llama-3.3-70b-versatile"}]}});
-  });
-  it.each(["gpt-4o", "", "OPENAI/gpt-4o,", "OPENAI/gpt-4o,OPENAI/gpt-4o"])("rejects malformed selectors without a request: %s", models => {
-    const f = fixture({token: "synthetic-token", defaultCompany: "synthetic-company"});
-    expect(f.run(["ask", "Question for models", "--models", models]).status).not.toBe(0);
+    const f = fixture({ ...authenticated, defaultCompany: "synthetic-company" });
+    expect(f.run(args).status).toBe(EXIT.USAGE);
     expect(f.calls()).toHaveLength(0);
   });
+  it("forwards exact pairs on the selected endpoint and fails closed on old platforms", () => {
+    const f = fixture({
+      token: "synthetic-token",
+      apiUrl: "https://braavolabs.com/api/v1",
+      defaultCompany: "synthetic-company",
+    });
+    const result = f.run(["ask", "Question for models", "--models", "OPENAI/gpt-4o,GROQ/llama-3.3-70b-versatile"], {
+      BRAAVO_TEST_STATUS: "404",
+      BRAAVO_TEST_CAPTURE_REQUEST: "1",
+    });
+    expect(result.status).not.toBe(0);
+    expect(f.calls()).toHaveLength(1);
+    expect(f.calls()[0]).toMatchObject({
+      path: "/api/v1/research/compare/selected",
+      body: {
+        selections: [
+          { provider: "OPENAI", model: "gpt-4o" },
+          { provider: "GROQ", model: "llama-3.3-70b-versatile" },
+        ],
+      },
+    });
+  });
+  it.each(["gpt-4o", "", "OPENAI/gpt-4o,", "OPENAI/gpt-4o,OPENAI/gpt-4o"])(
+    "rejects malformed selectors without a request: %s",
+    (models) => {
+      const f = fixture({ token: "synthetic-token", defaultCompany: "synthetic-company" });
+      expect(f.run(["ask", "Question for models", "--models", models]).status).not.toBe(0);
+      expect(f.calls()).toHaveLength(0);
+    },
+  );
 });
-
 
 describe("compiled CLI handoff outcome contract", () => {
   for (const json of [false, true]) {
     it(`committed approval with blocked handoff is nonzero and explicit (json=${json})`, () => {
       const f = fixture(authenticated);
       const outcome = { success: true, decision: "APPROVED", claimFailed: true, error: "not frozen" };
-      const result = f.run(["approve", "synthetic-approval", "--yes", ...(json ? ["--json"] : [])],
-        { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome), BRAAVO_TEST_CAPTURE_REQUEST: "1" });
-      expect(result.status).toBe(EXIT.API); expect(f.calls()).toHaveLength(1);
-      if (json) expect(JSON.parse(result.stdout)).toEqual({ id: "synthetic-approval", decision: "APPROVED", result: outcome });
-      else { expect(result.stdout).toContain("APPROVED"); expect(result.stdout).toMatch(/handoff.*(incomplete|attention|failed|blocked)/i); expect(result.stdout).toContain("not frozen"); }
+      const result = f.run(["approve", "synthetic-approval", "--yes", ...(json ? ["--json"] : [])], {
+        BRAAVO_TEST_RESPONSE: JSON.stringify(outcome),
+        BRAAVO_TEST_CAPTURE_REQUEST: "1",
+      });
+      expect(result.status).toBe(EXIT.API);
+      expect(f.calls()).toHaveLength(1);
+      if (json)
+        expect(JSON.parse(result.stdout)).toEqual({ id: "synthetic-approval", decision: "APPROVED", result: outcome });
+      else {
+        expect(result.stdout).toContain("APPROVED");
+        expect(result.stdout).toMatch(/handoff.*(incomplete|attention|failed|blocked)/i);
+        expect(result.stdout).toContain("not frozen");
+      }
     });
   }
-  it.each([{}, { success: true, decision: "APPROVED", claimFailed: "true" }, { success: true, decision: "REJECTED" }])("invalid successful decision response is not success (%j)", outcome => {
-    const f = fixture(authenticated);
-    const result = f.run(["approve", "synthetic-approval", "--yes", "--json"], { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome) });
-    expect(result.status).not.toBe(EXIT.OK); expect(result.stdout).toBe(""); expect(f.calls()).toHaveLength(1);
-  });
-  it.each([undefined, false])("true decision success accepts legacy absent/false claimFailed (%j)", claimFailed => {
+  it.each([{}, { success: true, decision: "APPROVED", claimFailed: "true" }, { success: true, decision: "REJECTED" }])(
+    "invalid successful decision response is not success (%j)",
+    (outcome) => {
+      const f = fixture(authenticated);
+      const result = f.run(["approve", "synthetic-approval", "--yes", "--json"], {
+        BRAAVO_TEST_RESPONSE: JSON.stringify(outcome),
+      });
+      expect(result.status).not.toBe(EXIT.OK);
+      expect(result.stdout).toBe("");
+      expect(f.calls()).toHaveLength(1);
+    },
+  );
+  it.each([undefined, false])("true decision success accepts legacy absent/false claimFailed (%j)", (claimFailed) => {
     const f = fixture(authenticated);
     const outcome = { success: true, decision: "APPROVED", claimFailed };
-    const result = f.run(["approve", "synthetic-approval", "--yes", "--json"], { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome) });
-    expect(result.status).toBe(EXIT.OK); expect(JSON.parse(result.stdout).result).toEqual(JSON.parse(JSON.stringify(outcome))); expect(f.calls()).toHaveLength(1);
+    const result = f.run(["approve", "synthetic-approval", "--yes", "--json"], {
+      BRAAVO_TEST_RESPONSE: JSON.stringify(outcome),
+    });
+    expect(result.status).toBe(EXIT.OK);
+    expect(JSON.parse(result.stdout).result).toEqual(JSON.parse(JSON.stringify(outcome)));
+    expect(f.calls()).toHaveLength(1);
   });
 });
 
 // Actual compiled command entry, temporary homes, injected fetch only.
 describe("compiled fourteen-language CLI", () => {
   const locales = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"];
-  const commands = ["login","logout","use","ask","cancel","cascade","savings","keys","media-key","image","voice","local","direct","models","spawn","fix","mcp","whoami","runs","run","steer","handoffs","handoff","continue","connections","doctor","init","watch","approve","pause","stop","cost","policy","audit","connect","agent","session","monitor","daemon","chat","company","code","setup","skills"];
+  const commands = [
+    "login",
+    "logout",
+    "use",
+    "ask",
+    "cancel",
+    "cascade",
+    "savings",
+    "keys",
+    "media-key",
+    "image",
+    "voice",
+    "local",
+    "direct",
+    "models",
+    "spawn",
+    "fix",
+    "mcp",
+    "whoami",
+    "runs",
+    "run",
+    "steer",
+    "handoffs",
+    "handoff",
+    "continue",
+    "connections",
+    "doctor",
+    "init",
+    "watch",
+    "approve",
+    "pause",
+    "stop",
+    "cost",
+    "policy",
+    "audit",
+    "connect",
+    "agent",
+    "session",
+    "monitor",
+    "daemon",
+    "chat",
+    "company",
+    "code",
+    "setup",
+    "skills",
+  ];
   for (const locale of locales) {
     it(`${locale}: help and all44 command-help routes require no config, credential or network`, () => {
-      const f = fixture(); const full = f.run(["--lang", locale, "help"]);
-      expect(full.status).toBe(EXIT.OK); expect(full.stdout).not.toContain("�");
+      const f = fixture();
+      const full = f.run(["--lang", locale, "help"]);
+      expect(full.status).toBe(EXIT.OK);
+      expect(full.stdout).not.toContain("�");
       for (const command of commands) {
         expect(full.stdout).toContain(`braavo ${command}`);
         const result = f.run(["--lang", locale, command, "--help"]);
-        expect(result.status, result.stderr).toBe(EXIT.OK); expect(result.stdout).toContain(`braavo ${command}`);
+        expect(result.status, result.stderr).toBe(EXIT.OK);
+        expect(result.stdout).toContain(`braavo ${command}`);
       }
-      expect(f.calls()).toHaveLength(0); expect(f.config()).toBeUndefined();
+      expect(f.calls()).toHaveLength(0);
+      expect(f.config()).toBeUndefined();
     }, 60000); // 44 sequential CLI processes per locale; 30 s left no headroom on a shared machine
     it(`${locale}: refusal sends no request and leaves the account untouched`, () => {
-      const f = fixture(authenticated); const result = f.run(["--lang", locale, "stop", "synthetic-run"]);
-      expect(result.status).toBe(EXIT.CONFIRMATION_REQUIRED); expect(result.stderr).toContain("synthetic-run");
-      expect(f.calls()).toHaveLength(0); expect(f.config()).toEqual(authenticated);
+      const f = fixture(authenticated);
+      const result = f.run(["--lang", locale, "stop", "synthetic-run"]);
+      expect(result.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+      expect(result.stderr).toContain("synthetic-run");
+      expect(f.calls()).toHaveLength(0);
+      expect(f.config()).toEqual(authenticated);
     });
     it(`${locale}: JSON retains raw protocol and provider text`, () => {
       const body = { status: "COMPLETED", providerText: "No keys stored. 日本語 العربية", costUsd: 1234.5 };
-      const f = fixture(authenticated); const result = f.run(["cost", "--json", "--lang", locale], { BRAAVO_TEST_RESPONSE: JSON.stringify(body) });
-      expect(result.status).toBe(EXIT.OK); expect(JSON.parse(result.stdout)).toEqual({ usage: body, savings: body, days: 30 });
+      const f = fixture(authenticated);
+      const result = f.run(["cost", "--json", "--lang", locale], { BRAAVO_TEST_RESPONSE: JSON.stringify(body) });
+      expect(result.status).toBe(EXIT.OK);
+      expect(JSON.parse(result.stdout)).toEqual({ usage: body, savings: body, days: 30 });
       expect(f.calls()).toHaveLength(2);
     });
   }
   it("BRAAVO_LOCALE selects Japanese and an explicit flag overrides it", () => {
-    const f = fixture(); expect(f.run(["help"], { BRAAVO_LOCALE: "ja" }).stdout).toContain("コマンド");
+    const f = fixture();
+    expect(f.run(["help"], { BRAAVO_LOCALE: "ja" }).stdout).toContain("コマンド");
     expect(f.run(["help", "--lang", "tr"], { BRAAVO_LOCALE: "ja" }).stdout).toContain("Komutlar");
     const fallback = f.run(["help"], { BRAAVO_LOCALE: "unknown" });
-    expect(fallback.status).toBe(EXIT.OK); expect(fallback.stdout).toContain("Commands"); expect(fallback.stderr).toContain("using en");
-    expect(f.calls()).toHaveLength(0); expect(f.config()).toBeUndefined();
+    expect(fallback.status).toBe(EXIT.OK);
+    expect(fallback.stdout).toContain("Commands");
+    expect(fallback.stderr).toContain("using en");
+    expect(f.calls()).toHaveLength(0);
+    expect(f.config()).toBeUndefined();
   });
 });

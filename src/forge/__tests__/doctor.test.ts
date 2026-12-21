@@ -1,9 +1,9 @@
-import { afterAll, afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { rmSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { runDoctor, humanDoctorCheck } from "../doctor";
-import { LOCALES, catalogue, setLocale } from "../locale";
+import { rmSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONFIG_DIR, type Config } from "../config";
+import { humanDoctorCheck, runDoctor } from "../doctor";
+import { catalogue, LOCALES, setLocale } from "../locale";
 import { addMcpServer, loadMcpConfig, MCP_PATH, removeMcpServer, saveMcpConfig } from "../mcp";
 
 vi.mock("../config", async (importOriginal) => {
@@ -30,10 +30,11 @@ afterEach(() => setLocale("en"));
  */
 const base: Config = { apiUrl: "https://braavolabs.com/api/v1" };
 const okFetch = (async () => ({ ok: true, status: 200 })) as unknown as typeof fetch;
-const deadFetch = (async () => { throw new Error("ECONNREFUSED"); }) as unknown as typeof fetch;
+const deadFetch = (async () => {
+  throw new Error("ECONNREFUSED");
+}) as unknown as typeof fetch;
 
-const find = (checks: Awaited<ReturnType<typeof runDoctor>>, name: string) =>
-  checks.find((c) => c.name === name)!;
+const find = (checks: Awaited<ReturnType<typeof runDoctor>>, name: string) => checks.find((c) => c.name === name)!;
 
 describe("braavo doctor", () => {
   it("translates authored human diagnostics while preserving the JSON contract and transport detail", async () => {
@@ -49,7 +50,8 @@ describe("braavo doctor", () => {
       expect(humanDoctorCheck(find(checks, "api reachable")).detail).toContain("ECONNREFUSED");
       expect(JSON.stringify(checks)).toBe(raw);
     }
-    setLocale("tr"); expect(humanDoctorCheck(find(checks, "credentials")).detail).toContain("oturum");
+    setLocale("tr");
+    expect(humanDoctorCheck(find(checks, "credentials")).detail).toContain("oturum");
   });
 
   it("cancels its unused health body within the request scope", async () => {
@@ -63,7 +65,9 @@ describe("braavo doctor", () => {
 
     const checks = await runDoctor(base, okFetch);
     expect(find(checks, "mcp servers")).toEqual({
-      name: "mcp servers", status: "ok", detail: "1 registered — inspect with: braavo mcp list",
+      name: "mcp servers",
+      status: "ok",
+      detail: "1 registered — inspect with: braavo mcp list",
     });
     expect(spawn).not.toHaveBeenCalled();
     expect(JSON.stringify(checks)).not.toContain("private-fixture-argument");
@@ -74,7 +78,9 @@ describe("braavo doctor", () => {
 
   it("reports no servers when the registry is absent", async () => {
     expect(find(await runDoctor(base, okFetch), "mcp servers")).toEqual({
-      name: "mcp servers", status: "warn", detail: "none registered",
+      name: "mcp servers",
+      status: "warn",
+      detail: "none registered",
     });
     expect(spawn).not.toHaveBeenCalled();
   });
@@ -96,10 +102,7 @@ describe("braavo doctor", () => {
   });
 
   it("downgrades an opted-into custom host to a warning, not a pass", async () => {
-    const checks = await runDoctor(
-      { apiUrl: "https://forge.acme.example/api/v1", allowCustomHost: true },
-      okFetch,
-    );
+    const checks = await runDoctor({ apiUrl: "https://forge.acme.example/api/v1", allowCustomHost: true }, okFetch);
     // A self-hoster should still SEE that they are off the official host.
     expect(find(checks, "api host").status).toBe("warn");
   });

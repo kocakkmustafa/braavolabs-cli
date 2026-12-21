@@ -7,7 +7,7 @@
  * independently.
  */
 import { createHash } from "node:crypto";
-import { t, numberText } from "./locale";
+import { numberText, t } from "./locale";
 
 export interface ChainResult {
   ok: boolean;
@@ -31,7 +31,8 @@ export function humanChainReason(result: ChainResult): string {
   const content = /^content hash mismatch \(recomputed (.+)\)$/.exec(reason);
   if (content) return t("content hash mismatch (recomputed {0})", content[1]);
   const count = /^trusted count (\d+) does not match response count (\d+)$/.exec(reason);
-  if (count) return t("trusted count {0} does not match response count {1}", numberText(count[1]), numberText(count[2]));
+  if (count)
+    return t("trusted count {0} does not match response count {1}", numberText(count[1]), numberText(count[2]));
   return t(reason);
 }
 
@@ -86,7 +87,12 @@ export function verifyEvidenceChain(payload: unknown, anchor?: TrustedChainAncho
     }
     const recomputed = computeRecordHash(r);
     if (recomputed !== r.currentHash) {
-      return { ok: false, checked, brokenAt: id, reason: `content hash mismatch (recomputed ${recomputed.slice(0, 12)}…)` };
+      return {
+        ok: false,
+        checked,
+        brokenAt: id,
+        reason: `content hash mismatch (recomputed ${recomputed.slice(0, 12)}…)`,
+      };
     }
     previous = r.currentHash;
     checked++;
@@ -97,11 +103,16 @@ export function verifyEvidenceChain(payload: unknown, anchor?: TrustedChainAncho
       ok: false,
       checked,
       subsetConsistent: true,
-      reason: "records are internally consistent, but completeness is unverified without a trusted count/genesis/head anchor",
+      reason:
+        "records are internally consistent, but completeness is unverified without a trusted count/genesis/head anchor",
     };
   }
-  if (!Number.isSafeInteger(anchor.count) || anchor.count < 1 ||
-      !/^[a-f0-9]{64}$/i.test(anchor.genesisHash) || !/^[a-f0-9]{64}$/i.test(anchor.headHash)) {
+  if (
+    !Number.isSafeInteger(anchor.count) ||
+    anchor.count < 1 ||
+    !/^[a-f0-9]{64}$/i.test(anchor.genesisHash) ||
+    !/^[a-f0-9]{64}$/i.test(anchor.headHash)
+  ) {
     return { ok: false, checked, subsetConsistent: true, reason: "trusted anchor is malformed" };
   }
   if (anchor.count !== records.length) {
@@ -113,7 +124,12 @@ export function verifyEvidenceChain(payload: unknown, anchor?: TrustedChainAncho
     };
   }
   if (records[0]!.currentHash !== anchor.genesisHash) {
-    return { ok: false, checked, subsetConsistent: true, reason: "trusted genesis hash does not match the first record" };
+    return {
+      ok: false,
+      checked,
+      subsetConsistent: true,
+      reason: "trusted genesis hash does not match the first record",
+    };
   }
   if (records.at(-1)!.currentHash !== anchor.headHash) {
     return { ok: false, checked, subsetConsistent: true, reason: "trusted head hash does not match the last record" };

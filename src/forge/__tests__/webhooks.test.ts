@@ -11,13 +11,20 @@ function transport() {
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
     const body = init.body && JSON.parse(String(init.body));
     calls.push([path, body]);
-    const data = path.endsWith("/me") ? { role }
-      : path.endsWith("/external-connections") ? [
-        { id: "one", enabled: true, platform: "GENERIC", label: url },
-        { id: "two", enabled: false, platform: "ZAPIER" }]
-      : path.endsWith("/workflows") ? binding ? [{ id: binding, active: true }] : []
-      : path.endsWith("/webhook") ? { connectionId: "one", targetId: binding = body.webhookUrl ? target : null }
-      : { ok: true, detail: url };
+    const data = path.endsWith("/me")
+      ? { role }
+      : path.endsWith("/external-connections")
+        ? [
+            { id: "one", enabled: true, platform: "GENERIC", label: url },
+            { id: "two", enabled: false, platform: "ZAPIER" },
+          ]
+        : path.endsWith("/workflows")
+          ? binding
+            ? [{ id: binding, active: true }]
+            : []
+          : path.endsWith("/webhook")
+            ? { connectionId: "one", targetId: (binding = body.webhookUrl ? target : null) }
+            : { ok: true, detail: url };
     return Response.json(data);
   });
 }
@@ -35,8 +42,13 @@ test("authenticated registration, selection, execution and revocation isolate th
   expect(await api.bind("one", url)).toBe(target);
   expect(await api.target("one")).toBe(target);
   await api.trigger("one", target);
-  expect(calls.at(-1)).toEqual([cfg.apiUrl + "/external-connections/one/control", { type: "TRIGGER", targetId: target }]);
-  expect(calls.filter(c => JSON.stringify(c).includes(url))).toEqual([[cfg.apiUrl + "/external-connections/one/webhook", { webhookUrl: url }]]);
+  expect(calls.at(-1)).toEqual([
+    cfg.apiUrl + "/external-connections/one/control",
+    { type: "TRIGGER", targetId: target },
+  ]);
+  expect(calls.filter((c) => JSON.stringify(c).includes(url))).toEqual([
+    [cfg.apiUrl + "/external-connections/one/webhook", { webhookUrl: url }],
+  ]);
   expect(await api.bind("one", null)).toBeNull();
   await expect(api.trigger("one", target)).rejects.toThrow();
 });
@@ -53,8 +65,12 @@ test("refuse untrusted workflows, disabled connections and insufficient privileg
 });
 
 test("discard reflected errors", async () => {
-  vi.stubGlobal("fetch", async () => { throw new Error(url); });
-  await expect(webhookSession(cfg).connections()).rejects.toThrow(/^Webhook request failed. Check state before retrying\.$/);
+  vi.stubGlobal("fetch", async () => {
+    throw new Error(url);
+  });
+  await expect(webhookSession(cfg).connections()).rejects.toThrow(
+    /^Webhook request failed. Check state before retrying\.$/,
+  );
 });
 
 test("CLI binds confirmation to a safe selection and never echoes a URL argument", async () => {
@@ -68,7 +84,9 @@ test("CLI binds confirmation to a safe selection and never echoes a URL argument
     await runWebhook(cfg, ["trigger", "one", target], { yes: true, json: true });
     expect(calls.at(-1)?.[1]).toEqual({ type: "TRIGGER", targetId: target });
     expect(JSON.stringify(output.mock.calls)).not.toContain(url);
-  } finally { output.mockRestore(); }
+  } finally {
+    output.mockRestore();
+  }
 });
 
 test("reject a changed disk session before registration", async () => {
@@ -78,5 +96,7 @@ test("reject a changed disk session before registration", async () => {
   try {
     await expect(webhookSession(cfg).bind("one", url)).rejects.toThrow("Session changed");
     expect(calls).toHaveLength(0);
-  } finally { owner.mockRestore(); }
+  } finally {
+    owner.mockRestore();
+  }
 });

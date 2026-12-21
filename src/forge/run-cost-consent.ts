@@ -62,16 +62,25 @@ export function parseCostQuote(body: unknown): CostQuote {
   };
 }
 
-/** The exact string the person must approve: the amount, or the word "unknown". */
+/** The exact string the person must approve: the amount, "unknown" (budget set, not verified) or "unknown-unbounded" (no budget at all). */
 export function offerValue(q: CostQuote): string {
-  return q.upperBoundUsd ?? "unknown";
+  return q.upperBoundUsd ?? (q.status === "unbounded" ? "unknown-unbounded" : "unknown");
 }
 
 const strip = (s: string) =>
   Array.from(s, (ch) => {
     const c = ch.charCodeAt(0);
-    return c < 0x20 || (c >= 0x7f && c <= 0x9f) ? "?" : ch;
-  }).join("");
+    const bad =
+      c < 0x20 ||
+      (c >= 0x7f && c <= 0x9f) ||
+      (c >= 0x200b && c <= 0x200f) ||
+      (c >= 0x2028 && c <= 0x202e) ||
+      (c >= 0x2066 && c <= 0x2069) ||
+      c === 0xfeff;
+    return bad ? "?" : ch;
+  })
+    .join("")
+    .slice(0, 80);
 
 /** Human offer lines. Unknown is never rendered as an amount, zero included. */
 export function renderOffer(q: CostQuote, pipelineId: string): string[] {
@@ -83,7 +92,7 @@ export function renderOffer(q: CostQuote, pipelineId: string): string[] {
   } else if (q.status === "unverified") {
     lines.push("  Upper limit: unknown (NOT verified)");
     if (q.taskBudgetUsd) lines.push(`  Task budget set: $${q.taskBudgetUsd}, but it is not guaranteed.`);
-    lines.push(`  Reasons: ${q.unverifiedReasons.map(strip).join(", ")}`);
+    lines.push(`  Reasons: ${q.unverifiedReasons.slice(0, 10).map(strip).join(", ")}`);
   } else {
     lines.push("  Upper limit: unknown (NOT verified)");
     lines.push("  Reason: no task budget is set, so the run has no upper cost limit.");
@@ -122,7 +131,7 @@ export async function obtainCostConsent(io: ConsentIo): Promise<CostConsent> {
   if (typeof io.approveFlag === "string") typed = io.approveFlag;
   else if (io.ask) {
     typed = await io.ask(
-      `Type ${want === "unknown" ? 'the word "unknown"' : want} to approve exactly this limit, anything else cancels: `,
+      `Type ${want.startsWith("unknown") ? `the word "${want}"` : want} to approve exactly this limit, anything else cancels: `,
     );
   } else {
     throw new ConfirmationRequiredError(
@@ -137,9 +146,9 @@ export async function obtainCostConsent(io: ConsentIo): Promise<CostConsent> {
 
 /** A refused start (stale or expired offer) becomes a clear, non-started message. */
 export function explainStartRefusal(err: unknown): Error {
-  if (err instanceof ApiError && (err.status === 409 || err.status === 400) && /cost limit/i.test(err.message)) {
+  if (err instanceof ApiError && err.status === 409 && /cost limit/i.test(err.message)) {
     return new ConfirmationRequiredError(
-      "The cost limit offer changed or expired, so the run was refused. Nothing was started. Run the command again to see the new offer.",
+      "The cost limit offer changed, so the run was refused. Nothing was started. Run the command again to see the new offer.",
     );
   }
   return err as Error;

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { OFFICIAL_API_HOSTS } from "./config";
 import type { DraftKind } from "../daemon/review-draft";
+import { OFFICIAL_API_HOSTS } from "./config";
 
 // KOD-07 (BRA-434) CLI client for the signed plan/spec review (platform
 // artifact-review.v1). OFF by default and not mounted in any command.
@@ -46,8 +46,15 @@ export interface LocalDraft {
 }
 
 export type Outcome =
-  | { state: "committed"; approvalId: string; revision: string; decision: "APPROVED" | "REJECTED";
-      receiptRef: string; decidedAtMs: number; authorizes: false }
+  | {
+      state: "committed";
+      approvalId: string;
+      revision: string;
+      decision: "APPROVED" | "REJECTED";
+      receiptRef: string;
+      decidedAtMs: number;
+      authorizes: false;
+    }
   | { state: "invalidated"; approvalId: string; revision: string; authorizes: false }
   | { state: "denied"; authorizes: false };
 
@@ -55,7 +62,11 @@ const denied = (): Outcome => ({ state: "denied", authorizes: false });
 
 export type PublishResult =
   | { ok: true; approvalId: string; authorizes: false }
-  | { ok: false; reason: "disabled" | "lease" | "producer-route" | "local" | "rejected" | "unknown"; authorizes: false };
+  | {
+      ok: false;
+      reason: "disabled" | "lease" | "producer-route" | "local" | "rejected" | "unknown";
+      authorizes: false;
+    };
 export type AbortResult = { localCancelled: boolean; remote: "done" | "skipped" | "failed"; authorizes: false };
 
 export interface ClientOptions {
@@ -69,25 +80,34 @@ export interface ClientOptions {
 }
 
 async function readJson(response: Response) {
-  if (response.redirected || response.status !== 200 || !response.body ||
-      response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+  if (
+    response.redirected ||
+    response.status !== 200 ||
+    !response.body ||
+    response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json"
+  ) {
     void response.body?.cancel().catch(() => {});
     return undefined;
   }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response.body) {
-    if ((size += chunk.length) > MAX_RESPONSE) { void response.body.cancel().catch(() => {}); return undefined; }
+    if ((size += chunk.length) > MAX_RESPONSE) {
+      void response.body.cancel().catch(() => {});
+      return undefined;
+    }
     chunks.push(Buffer.from(chunk));
   }
   try {
     const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-  } catch { return undefined; }
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const exactKeys = (value: Record<string, unknown>, keys: string[]) =>
-  Object.keys(value).length === keys.length && keys.every(k => k in value);
+  Object.keys(value).length === keys.length && keys.every((k) => k in value);
 
 export function createArtifactReviewClient(options: ClientOptions) {
   const { lease } = options;
@@ -98,10 +118,28 @@ export function createArtifactReviewClient(options: ClientOptions) {
     if (!artifactReviewEnabled(options.env)) return undefined;
     const handle = lease.handle();
     let base: URL;
-    try { base = new URL(lease.apiUrl); } catch { return undefined; }
-    if (!handle || !/^[a-f0-9]{64}$/.test(handle) || !lease.token || lease.signal.aborted || !lease.current() ||
-        Date.now() >= lease.expiresAtMs || lease.expiresAtMs - Date.now() > LEASE_MS || base.protocol !== "https:" || base.port || base.search || base.hash ||
-        base.username || base.password || !(OFFICIAL_API_HOSTS as readonly string[]).includes(base.hostname)) return undefined;
+    try {
+      base = new URL(lease.apiUrl);
+    } catch {
+      return undefined;
+    }
+    if (
+      !handle ||
+      !/^[a-f0-9]{64}$/.test(handle) ||
+      !lease.token ||
+      lease.signal.aborted ||
+      !lease.current() ||
+      Date.now() >= lease.expiresAtMs ||
+      lease.expiresAtMs - Date.now() > LEASE_MS ||
+      base.protocol !== "https:" ||
+      base.port ||
+      base.search ||
+      base.hash ||
+      base.username ||
+      base.password ||
+      !(OFFICIAL_API_HOSTS as readonly string[]).includes(base.hostname)
+    )
+      return undefined;
     return { handle, base: base.origin + base.pathname.replace(/\/$/, "") };
   }
 
@@ -115,17 +153,32 @@ export function createArtifactReviewClient(options: ClientOptions) {
     const url = live.base + path;
     try {
       const response = await request(url, {
-        method: "POST", redirect: "error", credentials: "omit",
+        method: "POST",
+        redirect: "error",
+        credentials: "omit",
         signal: AbortSignal.any([lease.signal, AbortSignal.timeout(10_000)]),
-        headers: { Authorization: "Bearer " + lease.token, "Content-Type": "application/json", [HANDLE_HEADER]: live.handle },
+        headers: {
+          Authorization: "Bearer " + lease.token,
+          "Content-Type": "application/json",
+          [HANDLE_HEADER]: live.handle,
+        },
         body: JSON.stringify(body),
       });
-      if (response.url && response.url !== url) { void response.body?.cancel().catch(() => {}); return undefined; }
+      if (response.url && response.url !== url) {
+        void response.body?.cancel().catch(() => {});
+        return undefined;
+      }
       // The lease may have ended while the request was in flight.
       const json = await readJson(response);
-      if (lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs) { ended = true; return undefined; }
+      if (lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs) {
+        ended = true;
+        return undefined;
+      }
       return json;
-    } catch { ended = !!lease.signal.aborted; return undefined; }
+    } catch {
+      ended = !!lease.signal.aborted;
+      return undefined;
+    }
   }
 
   const aborted = new Set<string>();
@@ -135,40 +188,100 @@ export function createArtifactReviewClient(options: ClientOptions) {
     async outcome(approvalId: string): Promise<Outcome> {
       if (!UUID.test(approvalId)) return denied();
       const r = await post(REVIEW_BASE + "/outcome", { approvalId });
-      if (!r || r.version !== VERSION || r.approvalId !== approvalId || r.executes !== false ||
-          typeof r.revision !== "string" || !UUID.test(r.revision)) return denied();
-      if (r.decision === "INVALIDATED" && r.committed === false && exactKeys(r, ["version", "approvalId", "revision", "executes", "decision", "committed"]))
+      if (
+        !r ||
+        r.version !== VERSION ||
+        r.approvalId !== approvalId ||
+        r.executes !== false ||
+        typeof r.revision !== "string" ||
+        !UUID.test(r.revision)
+      )
+        return denied();
+      if (
+        r.decision === "INVALIDATED" &&
+        r.committed === false &&
+        exactKeys(r, ["version", "approvalId", "revision", "executes", "decision", "committed"])
+      )
         return { state: "invalidated", approvalId, revision: r.revision, authorizes: false };
-      if ((r.decision === "APPROVED" || r.decision === "REJECTED") && r.committed === true &&
-          exactKeys(r, ["version", "approvalId", "revision", "executes", "decision", "committed", "receiptRef", "decidedAtMs"]) &&
-          typeof r.receiptRef === "string" && /^[0-9a-f]{32}$/.test(r.receiptRef) &&
-          typeof r.decidedAtMs === "number" && Number.isSafeInteger(r.decidedAtMs) && r.decidedAtMs > 0)
-        return { state: "committed", approvalId, revision: r.revision, decision: r.decision,
-          receiptRef: r.receiptRef, decidedAtMs: r.decidedAtMs, authorizes: false };
+      if (
+        (r.decision === "APPROVED" || r.decision === "REJECTED") &&
+        r.committed === true &&
+        exactKeys(r, [
+          "version",
+          "approvalId",
+          "revision",
+          "executes",
+          "decision",
+          "committed",
+          "receiptRef",
+          "decidedAtMs",
+        ]) &&
+        typeof r.receiptRef === "string" &&
+        /^[0-9a-f]{32}$/.test(r.receiptRef) &&
+        typeof r.decidedAtMs === "number" &&
+        Number.isSafeInteger(r.decidedAtMs) &&
+        r.decidedAtMs > 0
+      )
+        return {
+          state: "committed",
+          approvalId,
+          revision: r.revision,
+          decision: r.decision,
+          receiptRef: r.receiptRef,
+          decidedAtMs: r.decidedAtMs,
+          authorizes: false,
+        };
       return denied();
     },
 
     /** Publish the complete cleared draft. Refuses unless the text still matches
      * the local ready draft, and unless the platform supplies a producer route. */
-    async publish(draft: { kind: DraftKind; sessionId: string; revision: string; text: string }, local: LocalDraft,
-      replaces: string | null = null): Promise<PublishResult> {
-      const no = (reason: Exclude<PublishResult, { ok: true }>["reason"]): PublishResult => ({ ok: false, reason, authorizes: false });
+    async publish(
+      draft: { kind: DraftKind; sessionId: string; revision: string; text: string },
+      local: LocalDraft,
+      replaces: string | null = null,
+    ): Promise<PublishResult> {
+      const no = (reason: Exclude<PublishResult, { ok: true }>["reason"]): PublishResult => ({
+        ok: false,
+        reason,
+        authorizes: false,
+      });
       if (!artifactReviewEnabled(options.env)) return no("disabled");
       if (!options.producer) return no("producer-route");
-      if (!UUID.test(draft.revision) || (replaces !== null && !UUID.test(replaces)) || !draft.sessionId.trim() ||
-          !draft.text.trim() || draft.text.length > MAX_TEXT || Buffer.byteLength(draft.text) > 1_000_000 || Buffer.from(draft.text).toString("utf8") !== draft.text) return no("local");
-      try { local.match(draft.kind, draft.revision, draft.text); } catch { return no("local"); }
+      if (
+        !UUID.test(draft.revision) ||
+        (replaces !== null && !UUID.test(replaces)) ||
+        !draft.sessionId.trim() ||
+        !draft.text.trim() ||
+        draft.text.length > MAX_TEXT ||
+        Buffer.byteLength(draft.text) > 1_000_000 ||
+        Buffer.from(draft.text).toString("utf8") !== draft.text
+      )
+        return no("local");
+      try {
+        local.match(draft.kind, draft.revision, draft.text);
+      } catch {
+        return no("local");
+      }
       if (!ready()) return no("lease");
       const digest = createHash("sha256").update(draft.text, "utf8").digest("hex");
       aborted.delete(draft.revision);
       const { kind, sessionId, revision, text } = draft;
-      const r = await post(options.producer.publishPath, { replaces, draft: { kind, sessionId, revision, digest, text } });
+      const r = await post(options.producer.publishPath, {
+        replaces,
+        draft: { kind, sessionId, revision, digest, text },
+      });
       if (!r || !exactKeys(r, ["approvalId"]) || typeof r.approvalId !== "string" || !UUID.test(r.approvalId))
         return no(ended ? "unknown" : "rejected");
       // An abort or a replacement of the local draft during the request wins:
       // never report a published review for a draft that is no longer current.
       let current = !aborted.has(revision);
-      if (current) try { local.match(kind, revision, text); } catch { current = false; }
+      if (current)
+        try {
+          local.match(kind, revision, text);
+        } catch {
+          current = false;
+        }
       if (!current) {
         await post(options.producer.abortPath, { revision, approvalId: r.approvalId });
         return no("local");
@@ -181,9 +294,17 @@ export function createArtifactReviewClient(options: ClientOptions) {
     async abort(kind: DraftKind, revision: string, local: LocalDraft, approvalId?: string): Promise<AbortResult> {
       let localCancelled = false;
       aborted.add(revision);
-      try { localCancelled = local.cancel(kind, revision); } catch { /* unavailable local state is not a cancel */ }
-      if (!artifactReviewEnabled(options.env) || !options.producer || !UUID.test(revision)) return { localCancelled, remote: "skipped", authorizes: false };
-      const r = await post(options.producer.abortPath, { revision, ...(approvalId && UUID.test(approvalId) ? { approvalId } : {}) });
+      try {
+        localCancelled = local.cancel(kind, revision);
+      } catch {
+        /* unavailable local state is not a cancel */
+      }
+      if (!artifactReviewEnabled(options.env) || !options.producer || !UUID.test(revision))
+        return { localCancelled, remote: "skipped", authorizes: false };
+      const r = await post(options.producer.abortPath, {
+        revision,
+        ...(approvalId && UUID.test(approvalId) ? { approvalId } : {}),
+      });
       return { localCancelled, remote: r ? "done" : "failed", authorizes: false };
     },
   };

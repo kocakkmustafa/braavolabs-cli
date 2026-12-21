@@ -1,3 +1,10 @@
+import {
+  assertHostSafeForCredentials,
+  type Config,
+  isConfigOwnerCurrent,
+  saveConfigIfCurrent,
+  UntrustedHostError,
+} from "./config";
 import { t } from "./locale";
 /**
  * braavo API client — the same dep-free fetch + single-401-refresh pattern the
@@ -11,8 +18,14 @@ import { t } from "./locale";
  *   POST /research/cascade    → synchronous result (NO companyId in body)
  *   GET  /billing/savings     → savings report (tenant-scoped, no companyId)
  */
-import { requestScope, withRequestScope, waitWithAbort, positiveTimeout, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
-import { Config, isConfigOwnerCurrent, saveConfigIfCurrent, assertHostSafeForCredentials, UntrustedHostError } from "./config";
+import {
+  DEFAULT_INFERENCE_TIMEOUT_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  positiveTimeout,
+  requestScope,
+  waitWithAbort,
+  withRequestScope,
+} from "./request-scope";
 
 export class ApiError extends Error {
   status: number;
@@ -86,7 +99,9 @@ function currentSession(cfg: Config): SessionSnapshot {
     sessions.set(cfg, state);
   } else if (state.apiUrl !== cfg.apiUrl || state.token !== cfg.token || state.refreshToken !== cfg.refreshToken) {
     state.revision++;
-    state.apiUrl = cfg.apiUrl; state.token = cfg.token; state.refreshToken = cfg.refreshToken;
+    state.apiUrl = cfg.apiUrl;
+    state.token = cfg.token;
+    state.refreshToken = cfg.refreshToken;
   }
   return state;
 }
@@ -126,15 +141,22 @@ async function refreshSession(
   }
   if (!owner.refreshToken) return undefined;
   let flight = refreshes.get(cfg);
-  if (!flight || flight.owner.revision !== owner.revision || flight.owner.apiUrl !== owner.apiUrl ||
-      flight.owner.token !== owner.token || flight.owner.refreshToken !== owner.refreshToken) {
-    const promise = withRequestScope({ timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS }, async scope => {
-      const r = await scope.wait(doFetch(`${owner.apiUrl}/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken: owner.refreshToken }),
-        signal: scope.signal,
-      }));
+  if (
+    !flight ||
+    flight.owner.revision !== owner.revision ||
+    flight.owner.apiUrl !== owner.apiUrl ||
+    flight.owner.token !== owner.token ||
+    flight.owner.refreshToken !== owner.refreshToken
+  ) {
+    const promise = withRequestScope({ timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS }, async (scope) => {
+      const r = await scope.wait(
+        doFetch(`${owner.apiUrl}/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken: owner.refreshToken }),
+          signal: scope.signal,
+        }),
+      );
       assertNotAborted(scope.signal);
       assertSession(cfg, owner);
       if (!r.ok) {
@@ -144,36 +166,48 @@ async function refreshSession(
         return undefined;
       }
       let d: { token?: string; refreshToken?: string };
-      try { d = await scope.wait(r.json()); }
-      catch (error) {
-        if (error instanceof SyntaxError) throw new AuthenticationProtocolError(503, t("Invalid authentication response"));
+      try {
+        d = await scope.wait(r.json());
+      } catch (error) {
+        if (error instanceof SyntaxError)
+          throw new AuthenticationProtocolError(503, t("Invalid authentication response"));
         throw error; // A dropped refresh response body is still a transport failure.
       }
       assertSession(cfg, owner);
       assertNotAborted(scope.signal);
-      if (typeof d?.token !== "string" || !d.token.trim() ||
-          (d.refreshToken !== undefined && (typeof d.refreshToken !== "string" || !d.refreshToken.trim()))) {
+      if (
+        typeof d?.token !== "string" ||
+        !d.token.trim() ||
+        (d.refreshToken !== undefined && (typeof d.refreshToken !== "string" || !d.refreshToken.trim()))
+      ) {
         throw new AuthenticationProtocolError(503, t("Invalid authentication response"));
       }
       cfg.token = d.token;
       if (d.refreshToken !== undefined) cfg.refreshToken = d.refreshToken;
       // These writes are our own rotation, not a new account/session.
-      current.token = cfg.token; current.refreshToken = cfg.refreshToken;
-      try { await save(cfg); }
-      catch (error) { throw new AuthenticationPersistenceError(error); }
-      finally { assertSession(cfg, owner); assertNotAborted(scope.signal); }
+      current.token = cfg.token;
+      current.refreshToken = cfg.refreshToken;
+      try {
+        await save(cfg);
+      } catch (error) {
+        throw new AuthenticationPersistenceError(error);
+      } finally {
+        assertSession(cfg, owner);
+        assertNotAborted(scope.signal);
+      }
       return cfg.token;
     });
     flight = { owner, promise };
     refreshes.set(cfg, flight);
-    const cleanup = () => { if (refreshes.get(cfg) === flight) refreshes.delete(cfg); };
+    const cleanup = () => {
+      if (refreshes.get(cfg) === flight) refreshes.delete(cfg);
+    };
     void promise.then(cleanup, cleanup);
   }
   const token = await flight.promise;
   assertSession(cfg, owner);
   return token === undefined ? undefined : cfg.token;
 }
-
 
 /**
  * JSON request against the configured API base. Mirrors braavo's behavior:
@@ -188,7 +222,10 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
     if (opts.stream && !opts.raw && result?.body) return scope.streamResponse(result);
     scope.dispose();
     return result;
-  } catch (error) { scope.dispose(); throw error; }
+  } catch (error) {
+    scope.dispose();
+    throw error;
+  }
 }
 
 async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any> {
@@ -201,18 +238,21 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
   // attacker-influenceable via `--api`, BRAAVO_API_URL and ~/.braavo/config.json.
   assertHostSafeForCredentials(owner.apiUrl, { allowCustomHost: cfg.allowCustomHost });
   const authed = opts.auth !== false;
-  const save = opts.save ?? ((next: Config) => {
-    let persisted = false;
-    try {
-      persisted = saveConfigIfCurrent(next, owner);
-    } finally {
-      if (!persisted) {
-        invalidateSession(next);
-        next.token = undefined; next.refreshToken = undefined;
+  const save =
+    opts.save ??
+    ((next: Config) => {
+      let persisted = false;
+      try {
+        persisted = saveConfigIfCurrent(next, owner);
+      } finally {
+        if (!persisted) {
+          invalidateSession(next);
+          next.token = undefined;
+          next.refreshToken = undefined;
+        }
       }
-    }
-    if (!persisted) throw new SessionChangedError();
-  });
+      if (!persisted) throw new SessionChangedError();
+    });
   const doFetch: FetchLike = opts.fetchImpl ?? (globalThis.fetch as FetchLike);
   const expectedOrigin = new URL(owner.apiUrl).origin;
 
@@ -261,7 +301,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
 
   let res = await req(authed ? owner.token : undefined);
   assertSession(cfg, owner);
-    assertNotAborted(opts.signal);
+  assertNotAborted(opts.signal);
 
   // Transparent single refresh on 401 (never on /auth/* to avoid loops).
   if (res.status === 401 && authed && owner.refreshToken && !path.startsWith("/auth/")) {
@@ -270,7 +310,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
       token = await waitWithAbort(refreshSession(cfg, owner, checkedFetch, save), opts.signal);
     } catch (error) {
       assertSession(cfg, owner);
-    assertNotAborted(opts.signal);
+      assertNotAborted(opts.signal);
       if (opts.raw && error instanceof TransientRefreshError) {
         return { status: error.status, statusText: error.message, body: { error: error.message } } satisfies RawResult;
       }
@@ -282,14 +322,25 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
   }
 
   if (opts.raw) {
-    const body = res.status === 204 ? null : await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; });
+    const body =
+      res.status === 204
+        ? null
+        : await waitWithAbort(res.json(), opts.signal).catch((error) => {
+            assertNotAborted(opts.signal);
+            if (error instanceof SyntaxError) return {};
+            throw error;
+          });
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
     return { status: res.status, statusText: res.statusText, body } satisfies RawResult;
   }
 
   if (!res.ok) {
-    const b = (await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; })) as { error?: string; message?: string };
+    const b = (await waitWithAbort(res.json(), opts.signal).catch((error) => {
+      assertNotAborted(opts.signal);
+      if (error instanceof SyntaxError) return {};
+      throw error;
+    })) as { error?: string; message?: string };
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
     throw new ApiError(res.status, b.error ?? b.message ?? res.statusText);
@@ -298,7 +349,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
   if (res.status === 204) return null;
   const body = await waitWithAbort(res.json(), opts.signal);
   assertSession(cfg, owner);
-    assertNotAborted(opts.signal);
+  assertNotAborted(opts.signal);
   return body;
 }
 
@@ -349,9 +400,17 @@ export async function startCompare(
   if (p.maxTokensPerCandidate !== undefined) body.maxTokensPerCandidate = p.maxTokensPerCandidate;
   if (p.maxCostUsd !== undefined) body.maxCostUsd = p.maxCostUsd;
   if (p.selections !== undefined) body.selections = p.selections;
-  const result = await abortable(apiFetch(p.selections === undefined ? "/research/compare" : "/research/compare/selected", {
-    method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal: o.signal,
-  }), o.signal);
+  const result = await abortable(
+    apiFetch(p.selections === undefined ? "/research/compare" : "/research/compare/selected", {
+      method: "POST",
+      body,
+      cfg,
+      fetchImpl: o.fetchImpl,
+      save: o.save,
+      signal: o.signal,
+    }),
+    o.signal,
+  );
   if (typeof result?.id !== "string" || !result.id.trim()) {
     throw new ApiError(502, t("Invalid compare response; inspect research sessions before retrying."));
   }
@@ -381,10 +440,21 @@ function assertNotAborted(signal?: AbortSignal): void {
 function abortable<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return pending;
   return new Promise((resolve, reject) => {
-    const abort = () => { cleanup(); reject(signal.reason ?? new Error(t("Request aborted"))); };
+    const abort = () => {
+      cleanup();
+      reject(signal.reason ?? new Error(t("Request aborted")));
+    };
     const cleanup = () => signal.removeEventListener("abort", abort);
-    pending.then(value => { cleanup(); signal.aborted ? abort() : resolve(value); },
-      error => { cleanup(); reject(error); });
+    pending.then(
+      (value) => {
+        cleanup();
+        signal.aborted ? abort() : resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      },
+    );
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
   });
@@ -392,9 +462,18 @@ function abortable<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
 
 function pollDelay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
-    const abort = () => { cleanup(); reject(signal?.reason ?? new Error(t("Request aborted"))); };
-    const timer = setTimeout(() => { cleanup(); resolve(); }, ms);
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    const abort = () => {
+      cleanup();
+      reject(signal?.reason ?? new Error(t("Request aborted")));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
     if (signal?.aborted) abort();
     else signal?.addEventListener("abort", abort, { once: true });
   });
@@ -410,7 +489,11 @@ export async function getSession(
 }
 
 async function pollResource(
-  cfg: Config, path: string, terminal: Set<string>, label: string, o: PollOptions,
+  cfg: Config,
+  path: string,
+  terminal: Set<string>,
+  label: string,
+  o: PollOptions,
 ): Promise<any> {
   const owner = captureSession(cfg);
   const assertOwner = () => {
@@ -418,9 +501,11 @@ async function pollResource(
     if (!isConfigOwnerCurrent(cfg)) throw new SessionChangedError();
   };
   const maxAttempts = o.maxAttempts ?? 150;
-  if (maxAttempts !== Infinity && (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1)) throw new RangeError(t("maxAttempts must be a positive integer"));
+  if (maxAttempts !== Infinity && (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1))
+    throw new RangeError(t("maxAttempts must be a positive integer"));
   const intervalMs = o.intervalMs ?? 2000;
-  if (!Number.isFinite(intervalMs) || intervalMs < 0) throw new RangeError(t("intervalMs must be a finite non-negative number"));
+  if (!Number.isFinite(intervalMs) || intervalMs < 0)
+    throw new RangeError(t("intervalMs must be a finite non-negative number"));
   const deadline = Date.now() + positiveTimeout(o.timeoutMs, 300_000);
   const requestMs = positiveTimeout(o.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -428,9 +513,16 @@ async function pollResource(
     assertOwner();
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) break;
-    const result = await abortable(apiFetch(path, {
-      cfg, fetchImpl: o.fetchImpl, save: o.save, signal: o.signal, timeoutMs: Math.min(requestMs, remainingMs),
-    }), o.signal);
+    const result = await abortable(
+      apiFetch(path, {
+        cfg,
+        fetchImpl: o.fetchImpl,
+        save: o.save,
+        signal: o.signal,
+        timeoutMs: Math.min(requestMs, remainingMs),
+      }),
+      o.signal,
+    );
     assertNotAborted(o.signal);
     assertOwner();
     if (typeof result?.status !== "string" || !result.status.trim()) {
@@ -447,14 +539,17 @@ async function pollResource(
 
 /** Stop waiting by aborting signal; this does not cancel remote inference. */
 export async function pollCompare(cfg: Config, id: string, o: PollOptions = {}): Promise<any> {
-  return pollResource(cfg, `/research/${encodeURIComponent(id)}`, COMPARE_TERMINAL_STATES,
-    `research session ${id}`, o);
+  return pollResource(cfg, `/research/${encodeURIComponent(id)}`, COMPARE_TERMINAL_STATES, `research session ${id}`, o);
 }
 
 /** Watch until terminal or a 30-minute local waiting budget; remote work is unchanged. */
 export async function pollRun(cfg: Config, id: string, o: PollOptions = {}): Promise<any> {
-  return pollResource(cfg, `/runs/${encodeURIComponent(id)}`, RUN_TERMINAL_STATES, `run ${id}`,
-    { intervalMs: 3000, maxAttempts: Infinity, timeoutMs: 1_800_000, ...o });
+  return pollResource(cfg, `/runs/${encodeURIComponent(id)}`, RUN_TERMINAL_STATES, `run ${id}`, {
+    intervalMs: 3000,
+    maxAttempts: Infinity,
+    timeoutMs: 1_800_000,
+    ...o,
+  });
 }
 
 export interface CancelCompareResult {
@@ -464,12 +559,19 @@ export interface CancelCompareResult {
 
 /** Explicit server soft-cancel; terminal COMPLETED/FAILED results are preserved. */
 export async function cancelCompare(
-  cfg: Config, id: string,
+  cfg: Config,
+  id: string,
   o: { fetchImpl?: FetchLike; save?: (c: Config) => void; signal?: AbortSignal } = {},
 ): Promise<CancelCompareResult> {
-  const result = await abortable(apiFetch(`/research/${encodeURIComponent(id)}/cancel`, {
-    cfg, method: "POST", body: {}, ...o,
-  }), o.signal);
+  const result = await abortable(
+    apiFetch(`/research/${encodeURIComponent(id)}/cancel`, {
+      cfg,
+      method: "POST",
+      body: {},
+      ...o,
+    }),
+    o.signal,
+  );
   if (result?.success !== true || !COMPARE_TERMINAL_STATES.has(result?.status)) {
     throw new ApiError(502, t("Invalid cancellation response; inspect the research session before retrying."));
   }
@@ -496,7 +598,13 @@ export async function cascade(
   if (p.confidenceThreshold !== undefined) body.confidenceThreshold = p.confidenceThreshold;
   if (p.secondOpinion !== undefined) body.secondOpinion = p.secondOpinion;
   if (p.budgetUsdCap !== undefined) body.budgetUsdCap = p.budgetUsdCap;
-  return apiFetch("/research/cascade", { method: "POST", body, cfg, ...o, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS });
+  return apiFetch("/research/cascade", {
+    method: "POST",
+    body,
+    cfg,
+    ...o,
+    timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS,
+  });
 }
 
 /** POST /auth/logout — best-effort server-side refresh-token revocation. Sends
@@ -510,7 +618,14 @@ export async function logout(
   cfg: Config,
   o: { fetchImpl?: FetchLike; save?: (c: Config) => void } = {},
 ): Promise<RawResult> {
-  return apiFetch("/auth/logout", { method: "POST", body: { refreshToken: cfg.refreshToken }, cfg, raw: true, fetchImpl: o.fetchImpl, save: o.save });
+  return apiFetch("/auth/logout", {
+    method: "POST",
+    body: { refreshToken: cfg.refreshToken },
+    cfg,
+    raw: true,
+    fetchImpl: o.fetchImpl,
+    save: o.save,
+  });
 }
 
 /** GET /billing/savings?days=N — tenant-scoped, no companyId. */
@@ -561,7 +676,13 @@ export async function mediaKeyPut(
   apiKey: string,
   o: { fetchImpl?: FetchLike; save?: (c: Config) => void } = {},
 ): Promise<any> {
-  return apiFetch(`/media/keys/${encodeURIComponent(provider)}`, { method: "PUT", body: { apiKey }, cfg, fetchImpl: o.fetchImpl, save: o.save });
+  return apiFetch(`/media/keys/${encodeURIComponent(provider)}`, {
+    method: "PUT",
+    body: { apiKey },
+    cfg,
+    fetchImpl: o.fetchImpl,
+    save: o.save,
+  });
 }
 
 /** DELETE /media/keys/:provider. */
@@ -570,5 +691,11 @@ export async function mediaKeyDelete(
   provider: string,
   o: { fetchImpl?: FetchLike; save?: (c: Config) => void } = {},
 ): Promise<RawResult> {
-  return apiFetch(`/media/keys/${encodeURIComponent(provider)}`, { method: "DELETE", cfg, raw: true, fetchImpl: o.fetchImpl, save: o.save });
+  return apiFetch(`/media/keys/${encodeURIComponent(provider)}`, {
+    method: "DELETE",
+    cfg,
+    raw: true,
+    fetchImpl: o.fetchImpl,
+    save: o.save,
+  });
 }

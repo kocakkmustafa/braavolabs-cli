@@ -11,8 +11,20 @@ import { controlRequest, listInstructions, RunTurns, runSpawnRunsCommand } from 
 // be written, the second is expired, never retargeted to the newer turn, and the program receives exactly one line.
 
 const cleanups: Array<() => void> = [];
-afterEach(() => { while (cleanups.length) { try { cleanups.pop()!(); } catch { /* already gone */ } } });
-async function until(cond: () => boolean, ms = 8_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 25)); return cond(); }
+afterEach(() => {
+  while (cleanups.length) {
+    try {
+      cleanups.pop()!();
+    } catch {
+      /* already gone */
+    }
+  }
+});
+async function until(cond: () => boolean, ms = 8_000) {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+  return cond();
+}
 
 const FAKE = `
 const fs = require("node:fs");
@@ -30,12 +42,33 @@ describe("SOH-04 end to end with a fake external program", () => {
     const pidFile = join(root, "a.pid");
     const dir = join(root, "runs");
     const turns = new RunTurns({ program: "claude", dir });
-    const t: RelayTransport = { async register() { return { sessionId: "sess_a" }; }, async postEvent() {}, subscribeCommands() { return () => {}; } };
+    const t: RelayTransport = {
+      async register() {
+        return { sessionId: "sess_a" };
+      },
+      async postEvent() {},
+      subscribeCommands() {
+        return () => {};
+      },
+    };
     const childRef = makeChildRef();
     const handlers = makeSpawnBridgeHandlers(childRef, undefined, undefined, { killGraceMs: 300 }, undefined, turns);
     const bridge = new RelayBridge(t, handlers);
-    const done = spawnVendorBridged(process.execPath, [script, pidFile], { cwd: root, bridge, childRef, turns, runsDir: dir });
-    cleanups.push(() => { try { process.kill(-Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* gone */ } rmSync(root, { recursive: true, force: true }); });
+    const done = spawnVendorBridged(process.execPath, [script, pidFile], {
+      cwd: root,
+      bridge,
+      childRef,
+      turns,
+      runsDir: dir,
+    });
+    cleanups.push(() => {
+      try {
+        process.kill(-Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+      } catch {
+        /* gone */
+      }
+      rmSync(root, { recursive: true, force: true });
+    });
 
     expect(await until(() => existsSync(pidFile) && !!turns.snapshot().control)).toBe(true);
     const addr = turns.snapshot().control!;
@@ -43,14 +76,34 @@ describe("SOH-04 end to end with a fake external program", () => {
 
     // two instructions arrive together while turn 1 is current (one connection each, like two phone taps)
     const [r1, r2] = await Promise.all([
-      controlRequest(addr, { op: "steer", runId: turns.runId, message: "first", expectedTurnId: turn1, bindAtReceipt: true }),
-      controlRequest(addr, { op: "steer", runId: turns.runId, message: "second", expectedTurnId: turn1, bindAtReceipt: true }),
+      controlRequest(addr, {
+        op: "steer",
+        runId: turns.runId,
+        message: "first",
+        expectedTurnId: turn1,
+        bindAtReceipt: true,
+      }),
+      controlRequest(addr, {
+        op: "steer",
+        runId: turns.runId,
+        message: "second",
+        expectedTurnId: turn1,
+        bindAtReceipt: true,
+      }),
     ]);
     // both name turn 1. The control answer is the durable queued receipt (or a stale refusal if it arrived after the write);
     // the final outcome is in the ledger: exactly one is written, the other expired (or was refused stale at receipt).
     for (const r of [r1, r2]) expect(["queued", "refused_stale_turn"]).toContain(r.outcome);
-    expect(await until(() => listInstructions(dir, turns.runId).every((i) => i.state !== "pending") && existsSync(pidFile + ".in"))).toBe(true);
-    expect(readFileSync(pidFile + ".in", "utf8").trim().split("\n")).toHaveLength(1); // exactly one line reached the program
+    expect(
+      await until(
+        () => listInstructions(dir, turns.runId).every((i) => i.state !== "pending") && existsSync(pidFile + ".in"),
+      ),
+    ).toBe(true);
+    expect(
+      readFileSync(pidFile + ".in", "utf8")
+        .trim()
+        .split("\n"),
+    ).toHaveLength(1); // exactly one line reached the program
     const ledger = listInstructions(dir, turns.runId);
     expect(ledger.length).toBeGreaterThanOrEqual(1);
     expect(ledger.every((i) => i.boundTurnId === turn1)).toBe(true);

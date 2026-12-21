@@ -1,5 +1,6 @@
-import { withRequestScope, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
 import { t } from "./locale";
+import { DEFAULT_INFERENCE_TIMEOUT_MS, withRequestScope } from "./request-scope";
+
 /**
  * braavo direct — single-shot BYOK completions straight to a provider's API,
  * bypassing the Braavolabs server entirely. Uses whatever key `braavo keys
@@ -116,34 +117,43 @@ export async function directChat(
 ): Promise<DirectChatResult> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
   const spec = SPECS[provider];
-  return withRequestScope({ ...o, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS }, async scope => {
-  const res = await scope.wait(fetchImpl(spec.url, {
-    signal: scope.signal,
-    method: "POST",
-    headers: spec.headers(apiKey),
-    body: JSON.stringify(spec.body(model, question)),
-    redirect: "manual",
-  }));
-  // Provider-specific auth headers (including x-api-key) must not be replayed
-  // to a redirect target. Keep the same fail-closed boundary as apiFetch.
-  if ((res.status >= 300 && res.status < 400) || res.redirected === true) {
-    throw new DirectApiError(provider, 502, t("Refusing a redirected provider response"));
-  }
-  if (typeof res.url === "string" && res.url) {
-    let origin: string;
-    try { origin = new URL(res.url).origin; }
-    catch { throw new DirectApiError(provider, 502, t("Invalid provider response URL")); }
-    if (origin !== new URL(spec.url).origin) {
-      throw new DirectApiError(provider, 502, t("Provider response escaped its configured origin"));
+  return withRequestScope({ ...o, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS }, async (scope) => {
+    const res = await scope.wait(
+      fetchImpl(spec.url, {
+        signal: scope.signal,
+        method: "POST",
+        headers: spec.headers(apiKey),
+        body: JSON.stringify(spec.body(model, question)),
+        redirect: "manual",
+      }),
+    );
+    // Provider-specific auth headers (including x-api-key) must not be replayed
+    // to a redirect target. Keep the same fail-closed boundary as apiFetch.
+    if ((res.status >= 300 && res.status < 400) || res.redirected === true) {
+      throw new DirectApiError(provider, 502, t("Refusing a redirected provider response"));
     }
-  }
-  const json: any = await scope.wait(res.json()).catch(error => { if (scope.signal.aborted) throw scope.signal.reason; if (error instanceof SyntaxError) return {}; throw error; });
-  if (!res.ok) {
-    const message = json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`;
-    // Some providers echo the rejected credential in their error text.
-    const safeMessage = apiKey ? String(message).split(apiKey).join("[redacted]") : String(message);
-    throw new DirectApiError(provider, res.status, safeMessage);
-  }
-  return { content: spec.parse(json), model, provider };
+    if (typeof res.url === "string" && res.url) {
+      let origin: string;
+      try {
+        origin = new URL(res.url).origin;
+      } catch {
+        throw new DirectApiError(provider, 502, t("Invalid provider response URL"));
+      }
+      if (origin !== new URL(spec.url).origin) {
+        throw new DirectApiError(provider, 502, t("Provider response escaped its configured origin"));
+      }
+    }
+    const json: any = await scope.wait(res.json()).catch((error) => {
+      if (scope.signal.aborted) throw scope.signal.reason;
+      if (error instanceof SyntaxError) return {};
+      throw error;
+    });
+    if (!res.ok) {
+      const message = json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`;
+      // Some providers echo the rejected credential in their error text.
+      const safeMessage = apiKey ? String(message).split(apiKey).join("[redacted]") : String(message);
+      throw new DirectApiError(provider, res.status, safeMessage);
+    }
+    return { content: spec.parse(json), model, provider };
   });
 }

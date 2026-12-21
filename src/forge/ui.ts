@@ -21,8 +21,12 @@ function paletteFor(theme: string | undefined, background: string | undefined) {
   const explicit = theme?.trim().toLowerCase();
   if (explicit === "light" || explicit === "dark") return PALETTES[explicit];
   // COLORFGBG is an optional hint, not a probe or a claim about customized ANSI colors.
-  if (background && background.trim() === background && /^(?:\d{1,2};){1,2}\d{1,2}$/.test(background)
-      && background.split(";").every(value => Number(value) <= 15)) {
+  if (
+    background &&
+    background.trim() === background &&
+    /^(?:\d{1,2};){1,2}\d{1,2}$/.test(background) &&
+    background.split(";").every((value) => Number(value) <= 15)
+  ) {
     const last = Number(background.split(";").at(-1));
     if (last === 0) return PALETTES.dark;
     if (last === 7 || last === 15) return PALETTES.light;
@@ -70,15 +74,21 @@ export interface UiOpts {
 export function makeUi(opts: UiOpts = {}): Ui {
   const palette = paletteFor(opts.theme ?? process.env.BRAAVO_THEME, process.env.COLORFGBG);
   const tty = opts.tty ?? Boolean(process.stdout.isTTY);
-  const enabled = tty && process.env.NO_COLOR === undefined
-    && process.env.BRAAVO_NO_COLOR === undefined && process.env.TERM !== "dumb";
+  const enabled =
+    tty &&
+    process.env.NO_COLOR === undefined &&
+    process.env.BRAAVO_NO_COLOR === undefined &&
+    process.env.TERM !== "dumb";
   const stderrTty = opts.stderrTty ?? Boolean(process.stderr.isTTY);
-  const stderrEnabled = stderrTty && process.env.NO_COLOR === undefined
-    && process.env.BRAAVO_NO_COLOR === undefined && process.env.TERM !== "dumb";
-  const animate = enabled && stderrEnabled
-    && !opts.reducedMotion && !process.env.BRAAVO_REDUCED_MOTION;
-  const colorCode = (code: number | undefined) => code === undefined ? "39" : `38;5;${code}`;
-  const stderrPaint = (code: number | undefined, s: string): string => stderrEnabled ? `\x1b[${colorCode(code)}m${s}\x1b[0m` : s;
+  const stderrEnabled =
+    stderrTty &&
+    process.env.NO_COLOR === undefined &&
+    process.env.BRAAVO_NO_COLOR === undefined &&
+    process.env.TERM !== "dumb";
+  const animate = enabled && stderrEnabled && !opts.reducedMotion && !process.env.BRAAVO_REDUCED_MOTION;
+  const colorCode = (code: number | undefined) => (code === undefined ? "39" : `38;5;${code}`);
+  const stderrPaint = (code: number | undefined, s: string): string =>
+    stderrEnabled ? `\x1b[${colorCode(code)}m${s}\x1b[0m` : s;
 
   const paint = (code: number | undefined, s: string): string => (enabled ? `\x1b[${colorCode(code)}m${s}\x1b[0m` : s);
   const attr = (code: number, s: string): string => (enabled ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -109,17 +119,22 @@ export function makeUi(opts: UiOpts = {}): Ui {
       if (!animate) {
         // A single plain status preserves loading information without animation.
         console.error(label);
-        return { update() {}, stop(final) {
-          if (stopped) return;
-          stopped = true;
-          if (final) console.error(final);
-        } };
+        return {
+          update() {},
+          stop(final) {
+            if (stopped) return;
+            stopped = true;
+            if (final) console.error(final);
+          },
+        };
       }
       let text = label;
       let i = 0;
       const timer = setInterval(() => {
         const width = Math.max(1, (opts.columns ?? process.stderr.columns ?? 80) - 3);
-        process.stderr.write(`\r\x1b[K${stderrPaint(palette?.highlight, COIN[i++ % COIN.length])} ${fitTerminalLine(text, width)}`);
+        process.stderr.write(
+          `\r\x1b[K${stderrPaint(palette?.highlight, COIN[i++ % COIN.length])} ${fitTerminalLine(text, width)}`,
+        );
       }, 180);
       // Don't wedge the event loop open if a caller forgets to stop().
       timer.unref?.();

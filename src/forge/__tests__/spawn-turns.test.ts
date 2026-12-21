@@ -2,20 +2,32 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { policyFor, RunTurns, type RunDriver } from "../spawn-turns";
+import { policyFor, type RunDriver, RunTurns } from "../spawn-turns";
 
 // MOB-07: run/turn identity and the operation record, with a scripted driver (no process).
 const dirs: string[] = [];
-afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
-const tmp = () => { const d = mkdtempSync(join(tmpdir(), "bt-")); dirs.push(d); return d; };
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+const tmp = () => {
+  const d = mkdtempSync(join(tmpdir(), "bt-"));
+  dirs.push(d);
+  return d;
+};
 
 function make(program = "claude", driver?: Partial<RunDriver>, dir: string | null = null) {
   const t = new RunTurns({ program, dir });
   const writes: string[] = [];
   let stops = 0;
   t.bind({
-    async deliver(m) { writes.push(m); return "written"; },
-    stop() { stops++; return "signalled"; },
+    async deliver(m) {
+      writes.push(m);
+      return "written";
+    },
+    stop() {
+      stops++;
+      return "signalled";
+    },
     ...driver,
   });
   t.launch();
@@ -27,7 +39,11 @@ describe("program id policy", () => {
     expect(policyFor("claude").turn).toEqual([]);
     expect(policyFor("claude").session).toEqual(["claude-hook-session_id"]);
     expect(policyFor("codex").turn).toEqual(["codex-app-server-turn-id"]);
-    expect(policyFor("somethingelse")).toEqual({ session: [], turn: [], note: expect.stringContaining("braavo wraps") });
+    expect(policyFor("somethingelse")).toEqual({
+      session: [],
+      turn: [],
+      note: expect.stringContaining("braavo wraps"),
+    });
   });
 });
 
@@ -48,7 +64,12 @@ describe("RunTurns", () => {
     expect(r.turnId).not.toBe(first);
     expect(writes).toEqual(["do x"]);
     expect(t.snapshot().turns[0].state).toBe("superseded");
-    expect(t.operations.at(-1)).toMatchObject({ kind: "steer", target: "explicit", supersedes: first, messageLength: 4 });
+    expect(t.operations.at(-1)).toMatchObject({
+      kind: "steer",
+      target: "explicit",
+      supersedes: first,
+      messageLength: 4,
+    });
     expect(t.operations.at(-1)!.detail).toContain("not confirmed");
   });
 
@@ -87,7 +108,13 @@ describe("RunTurns", () => {
 
   it("serialises steers so every line gets its own turn in order", async () => {
     const order: string[] = [];
-    const { t } = make("claude", { deliver: async (m) => { await new Promise((r) => setTimeout(r, m === "a" ? 20 : 0)); order.push(m); return "written"; } });
+    const { t } = make("claude", {
+      deliver: async (m) => {
+        await new Promise((r) => setTimeout(r, m === "a" ? 20 : 0));
+        order.push(m);
+        return "written";
+      },
+    });
     const [a, b] = await Promise.all([t.steer("a"), t.steer("b")]);
     expect(order).toEqual(["a", "b"]);
     expect(a.turnId).not.toBe(b.turnId);
@@ -96,12 +123,18 @@ describe("RunTurns", () => {
 
   it("adopts a provider session id only from a documented source and keeps it verbatim", () => {
     const { t } = make("claude");
-    expect(t.report({ kind: "session", id: "abc-123", source: "codex-app-server-thread-id" }).outcome).toBe("refused_source");
+    expect(t.report({ kind: "session", id: "abc-123", source: "codex-app-server-thread-id" }).outcome).toBe(
+      "refused_source",
+    );
     expect(t.report({ kind: "turn", id: "x1", source: "claude-hook-session_id" }).outcome).toBe("refused_source");
-    expect(t.report({ kind: "session", id: "bad id!", source: "claude-hook-session_id" }).outcome).toBe("refused_invalid");
+    expect(t.report({ kind: "session", id: "bad id!", source: "claude-hook-session_id" }).outcome).toBe(
+      "refused_invalid",
+    );
     expect(t.report({ kind: "session", id: "abc-123", source: "claude-hook-session_id" }).ok).toBe(true);
     expect(t.snapshot().providerSession).toEqual({ id: "abc-123", source: "claude-hook-session_id" });
-    expect(t.report({ kind: "session", id: "other", source: "claude-hook-session_id" }).outcome).toBe("refused_conflict");
+    expect(t.report({ kind: "session", id: "other", source: "claude-hook-session_id" }).outcome).toBe(
+      "refused_conflict",
+    );
     expect(t.snapshot().providerSession!.id).toBe("abc-123");
   });
 
@@ -142,7 +175,12 @@ describe("RunTurns", () => {
     await t.steer("my secret instruction");
     const log = readFileSync(join(dir, `${t.runId}.jsonl`), "utf8");
     expect(log).not.toContain("secret");
-    expect(log.trim().split("\n").map((l) => JSON.parse(l).kind)).toEqual(["launch", "steer"]);
+    expect(
+      log
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l).kind),
+    ).toEqual(["launch", "steer"]);
     expect(JSON.parse(readFileSync(join(dir, `${t.runId}.json`), "utf8")).currentTurnId).toBe(t.currentTurnId);
   });
 });

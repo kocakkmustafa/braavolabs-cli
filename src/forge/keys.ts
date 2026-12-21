@@ -12,7 +12,7 @@
  * Dependencies (exec / fs / platform / paths) are injected so tests exercise
  * both the keychain and fallback branches without touching a real keychain.
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "./config";
 import { getSecretBackend, type SecretBackend } from "./secret-store";
@@ -60,7 +60,9 @@ function defaultDeps(): KeyStoreDeps {
   return {
     platform: process.platform,
     dir: CONFIG_DIR,
-    get secrets() { return getSecretBackend(); },
+    get secrets() {
+      return getSecretBackend();
+    },
     fs: {
       readFileSync: (p) => readFileSync(p, "utf8"),
       writeFileSync: (p, data) => writeFileSync(p, data),

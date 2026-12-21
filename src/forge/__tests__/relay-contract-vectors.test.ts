@@ -8,9 +8,24 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  ControlCommandSchema, MAX_ACTION_ID_LEN, MAX_ACTION_KIND_LEN, MAX_CWD_LEN, MAX_LABEL_LEN, MAX_OUTPUT_B64_LEN,
-  MAX_SNAPSHOT_AGENTS, MAX_SNAPSHOT_ROUTINES, MAX_TEXT_LEN, PANEL_SNAPSHOT, SESSION_STATES, SURFACES,
-  SessionEventInputSchema, SessionRegistrationSchema, redact, redactControlCommand, redactSessionEventInput, redactStructuredId,
+  ControlCommandSchema,
+  MAX_ACTION_ID_LEN,
+  MAX_ACTION_KIND_LEN,
+  MAX_CWD_LEN,
+  MAX_LABEL_LEN,
+  MAX_OUTPUT_B64_LEN,
+  MAX_SNAPSHOT_AGENTS,
+  MAX_SNAPSHOT_ROUTINES,
+  MAX_TEXT_LEN,
+  PANEL_SNAPSHOT,
+  redact,
+  redactControlCommand,
+  redactSessionEventInput,
+  redactStructuredId,
+  SESSION_STATES,
+  SessionEventInputSchema,
+  SessionRegistrationSchema,
+  SURFACES,
 } from "../relay-protocol";
 import { decideRelaySession, type SessionResponse } from "../relay-session";
 
@@ -30,8 +45,9 @@ const replay = (schema: { safeParse(i: unknown): { success: boolean; data?: unkn
 
 describe("CLI relay mirror replays the shared contract vectors", () => {
   it("the copied vector file is byte-identical to what the sidecar pins", () => {
-    expect(readFileSync(join(FIXTURES, "relay-contract.json.sha256"), "utf8"))
-      .toBe(`${createHash("sha256").update(bytes).digest("hex")}  relay-contract.json\n`);
+    expect(readFileSync(join(FIXTURES, "relay-contract.json.sha256"), "utf8")).toBe(
+      `${createHash("sha256").update(bytes).digest("hex")}  relay-contract.json\n`,
+    );
     expect(v.format).toBe(1);
   });
 
@@ -40,9 +56,14 @@ describe("CLI relay mirror replays the shared contract vectors", () => {
     expect([...SESSION_STATES]).toEqual(v.constants.sessionStates);
     expect(PANEL_SNAPSHOT).toBe(v.constants.panelSnapshot);
     expect(v.constants.limits).toEqual({
-      maxTextLen: MAX_TEXT_LEN, maxOutputB64Len: MAX_OUTPUT_B64_LEN, maxActionIdLen: MAX_ACTION_ID_LEN,
-      maxActionKindLen: MAX_ACTION_KIND_LEN, maxLabelLen: MAX_LABEL_LEN, maxCwdLen: MAX_CWD_LEN,
-      maxSnapshotAgents: MAX_SNAPSHOT_AGENTS, maxSnapshotRoutines: MAX_SNAPSHOT_ROUTINES,
+      maxTextLen: MAX_TEXT_LEN,
+      maxOutputB64Len: MAX_OUTPUT_B64_LEN,
+      maxActionIdLen: MAX_ACTION_ID_LEN,
+      maxActionKindLen: MAX_ACTION_KIND_LEN,
+      maxLabelLen: MAX_LABEL_LEN,
+      maxCwdLen: MAX_CWD_LEN,
+      maxSnapshotAgents: MAX_SNAPSHOT_AGENTS,
+      maxSnapshotRoutines: MAX_SNAPSHOT_ROUTINES,
     });
   });
 
@@ -53,8 +74,10 @@ describe("CLI relay mirror replays the shared contract vectors", () => {
   it("redaction: the CLI is the client profile", () => {
     for (const c of v.redactText) expect(redact(c.input), c.name).toBe(c.client);
     for (const c of v.redactStructured) expect(redactStructuredId(c.input), c.name).toBe(c.output);
-    for (const c of v.redactEvents) expect(json(redactSessionEventInput(SessionEventInputSchema.parse(c.input))), c.name).toEqual(c.output);
-    for (const c of v.redactCommands) expect(json(redactControlCommand(ControlCommandSchema.parse(c.input))), c.name).toEqual(c.output);
+    for (const c of v.redactEvents)
+      expect(json(redactSessionEventInput(SessionEventInputSchema.parse(c.input))), c.name).toEqual(c.output);
+    for (const c of v.redactCommands)
+      expect(json(redactControlCommand(ControlCommandSchema.parse(c.input))), c.name).toEqual(c.output);
   });
 
   it("daemon relay-session decision table (BRA-095)", () => {

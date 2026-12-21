@@ -67,10 +67,7 @@ export const MAX_CWD_LEN = 1024;
 // in `redact()`, silently breaking the approval flow (worse than the
 // redaction gap it would "fix"). So structured ids only pass through the
 // sk-/Bearer patterns.
-const STRUCTURED_ID_PATTERNS: RegExp[] = [
-  /sk-[A-Za-z0-9_-]{10,}/g,
-  /Bearer\s+[A-Za-z0-9._-]{10,}/gi,
-];
+const STRUCTURED_ID_PATTERNS: RegExp[] = [/sk-[A-Za-z0-9_-]{10,}/g, /Bearer\s+[A-Za-z0-9._-]{10,}/gi];
 
 export function redactStructuredId(text: string): string {
   let out = text;
@@ -95,19 +92,28 @@ export type SessionRegistration = z.infer<typeof SessionRegistrationSchema>;
 // Governed-action approval mirror. `kind` here is the governed action's OWN
 // kind (e.g. "browser.navigate"), unrelated to the outer union discriminant.
 // Advisory only. The reference lives outside the decision id namespace.
-const CommandRisks = z.array(z.enum(["destructive", "secret", "unknown"]))
-  .min(1).max(3).refine(values => new Set(values).size === values.length);
-export const ApprovalRequestEventSchema = z.object({
-  type: z.literal("approval-request"),
-  actionId: z.string().trim().min(1).max(MAX_ACTION_ID_LEN),
-  kind: z.string().trim().min(1).max(MAX_ACTION_KIND_LEN),
-  dialogText: z.string().trim().min(1).max(MAX_TEXT_LEN),
-  commandRisks: CommandRisks.optional(),
-}).refine(event => {
-  if (!event.kind.startsWith("command-review.") && event.commandRisks === undefined) return true;
-  return event.kind === "command-review.v1" && /^review_ap_[0-9a-f]{8}$/.test(event.actionId) &&
-    event.dialogText === "Review on computer only: " + event.actionId.slice(7) && !!event.commandRisks;
-}, "Invalid command review");
+const CommandRisks = z
+  .array(z.enum(["destructive", "secret", "unknown"]))
+  .min(1)
+  .max(3)
+  .refine((values) => new Set(values).size === values.length);
+export const ApprovalRequestEventSchema = z
+  .object({
+    type: z.literal("approval-request"),
+    actionId: z.string().trim().min(1).max(MAX_ACTION_ID_LEN),
+    kind: z.string().trim().min(1).max(MAX_ACTION_KIND_LEN),
+    dialogText: z.string().trim().min(1).max(MAX_TEXT_LEN),
+    commandRisks: CommandRisks.optional(),
+  })
+  .refine((event) => {
+    if (!event.kind.startsWith("command-review.") && event.commandRisks === undefined) return true;
+    return (
+      event.kind === "command-review.v1" &&
+      /^review_ap_[0-9a-f]{8}$/.test(event.actionId) &&
+      event.dialogText === "Review on computer only: " + event.actionId.slice(7) &&
+      !!event.commandRisks
+    );
+  }, "Invalid command review");
 
 // Redacted turn summary — never the raw transcript.
 export const AgentTurnEventSchema = z.object({
@@ -148,24 +154,32 @@ const structuredId = z.string().trim().min(1).max(MAX_ACTION_ID_LEN);
 export const PanelSnapshotEventSchema = z.object({
   type: z.literal(PANEL_SNAPSHOT),
   company: z.object({ name: shortText(120) }),
-  agents: z.array(z.object({
-    id: structuredId,
-    name: shortText(80),
-    role: shortText(80),
-    managerId: structuredId.nullable(),
-    /** `PROVIDER/model`, or null while the agent still needs a key or local model. */
-    model: z.string().trim().min(1).max(200).nullable(),
-    effort: z.enum(["none", "low", "medium", "high", "max"]).nullable(),
-    status: z.enum(["idle", "running", "waiting", "error", "paused"]),
-    runsThisMonth: z.number().int().min(0).max(1_000_000),
-  })).max(MAX_SNAPSHOT_AGENTS),
-  routines: z.array(z.object({
-    id: structuredId,
-    name: shortText(120),
-    agentId: structuredId,
-    nextFireAt: z.string().datetime().nullable(),
-    lastOutcome: z.string().trim().min(1).max(40).nullable(),
-  })).max(MAX_SNAPSHOT_ROUTINES),
+  agents: z
+    .array(
+      z.object({
+        id: structuredId,
+        name: shortText(80),
+        role: shortText(80),
+        managerId: structuredId.nullable(),
+        /** `PROVIDER/model`, or null while the agent still needs a key or local model. */
+        model: z.string().trim().min(1).max(200).nullable(),
+        effort: z.enum(["none", "low", "medium", "high", "max"]).nullable(),
+        status: z.enum(["idle", "running", "waiting", "error", "paused"]),
+        runsThisMonth: z.number().int().min(0).max(1_000_000),
+      }),
+    )
+    .max(MAX_SNAPSHOT_AGENTS),
+  routines: z
+    .array(
+      z.object({
+        id: structuredId,
+        name: shortText(120),
+        agentId: structuredId,
+        nextFireAt: z.string().datetime().nullable(),
+        lastOutcome: z.string().trim().min(1).max(40).nullable(),
+      }),
+    )
+    .max(MAX_SNAPSHOT_ROUTINES),
   month: z.object({ inputTokens: z.number().int().min(0), outputTokens: z.number().int().min(0) }),
 });
 
@@ -231,11 +245,20 @@ export function redactSessionEventInput(ev: SessionEventInput): SessionEventInpu
       return {
         ...ev,
         company: { name: redact(ev.company.name) },
-        agents: ev.agents.map(a => ({
-          ...a, id: redactStructuredId(a.id), name: redact(a.name), role: redact(a.role),
-          managerId: a.managerId === null ? null : redactStructuredId(a.managerId), model: a.model === null ? null : redact(a.model),
+        agents: ev.agents.map((a) => ({
+          ...a,
+          id: redactStructuredId(a.id),
+          name: redact(a.name),
+          role: redact(a.role),
+          managerId: a.managerId === null ? null : redactStructuredId(a.managerId),
+          model: a.model === null ? null : redact(a.model),
         })),
-        routines: ev.routines.map(r => ({ ...r, id: redactStructuredId(r.id), name: redact(r.name), agentId: redactStructuredId(r.agentId) })),
+        routines: ev.routines.map((r) => ({
+          ...r,
+          id: redactStructuredId(r.id),
+          name: redact(r.name),
+          agentId: redactStructuredId(r.agentId),
+        })),
       };
   }
 }

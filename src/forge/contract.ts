@@ -36,15 +36,10 @@ export type ContractCommand = (typeof CONTRACT_COMMANDS)[number];
  * so a failure says what to add.
  */
 export function helpCoversContract(sourcePath?: string): string[] {
-  const src = readFileSync(
-    sourcePath ?? join(process.cwd(), "src", "forge", "help.ts"),
-    "utf8",
-  );
+  const src = readFileSync(sourcePath ?? join(process.cwd(), "src", "forge", "help.ts"), "utf8");
   // Only look inside the HELP template so a command merely being implemented
   // in the switch does not count as documented.
   const start = src.indexOf("const HELP");
   const help = start >= 0 ? src.slice(start) : src;
-  return CONTRACT_COMMANDS.filter(
-    (cmd) => !new RegExp(`braavo ${cmd}\\b`).test(help),
-  );
+  return CONTRACT_COMMANDS.filter((cmd) => !new RegExp(`braavo ${cmd}\\b`).test(help));
 }

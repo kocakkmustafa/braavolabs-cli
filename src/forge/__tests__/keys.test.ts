@@ -1,9 +1,9 @@
 import "../../test-support/no-real-keychain";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
-import { makeKeyStore, maskKey, KEYCHAIN_SERVICE, type KeyStoreDeps } from "../keys";
+import { KEYCHAIN_SERVICE, type KeyStoreDeps, makeKeyStore, maskKey } from "../keys";
 
 /** In-memory fs + chmod recorder for injecting into makeKeyStore. */
 function fakeFs() {

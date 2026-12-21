@@ -1,5 +1,5 @@
-import { redact, stripZeroWidth } from "./relay-redaction";
 import { t } from "./locale";
+import { redact, stripZeroWidth } from "./relay-redaction";
 
 export type Risk = "destructive" | "secret" | "unknown";
 const limit = 65536;
@@ -20,15 +20,31 @@ export function commandRisk(input: unknown): Risk[] {
 
   const unquoted = stripZeroWidth(raw).toLowerCase().replace(/['"]/g, "");
   // Backslashes may be shell escapes or path separators.
-  const text = unquoted.includes("\\") ? unquoted.replaceAll("\\", "") + "\n" + unquoted.replaceAll("\\", "/") : unquoted;
+  const text = unquoted.includes("\\")
+    ? unquoted.replaceAll("\\", "") + "\n" + unquoted.replaceAll("\\", "/")
+    : unquoted;
   const risks: Risk[] = [];
-  if (/\b(?:rm|rmdir|unlink|shred|truncate|remove-item|erase|del|mkfs|wipefs|diskpart)\b|\bfind\b[^;&|\n]{0,512}-delete\b/.test(text) ||
-      /\bgit\b[^;&|\n]{0,512}\b(?:reset\s+--hard|clean\b|push\b[^;&|\n]{0,100}(?:--force|-f\b))/.test(text) ||
-      /\b(?:drop\s+(?:table|database|schema)|delete\s+from|dd\s+[^;\n]{0,200}of=)|(^|[^>])>(?![>&])/.test(text)) risks.push("destructive");
+  if (
+    /\b(?:rm|rmdir|unlink|shred|truncate|remove-item|erase|del|mkfs|wipefs|diskpart)\b|\bfind\b[^;&|\n]{0,512}-delete\b/.test(
+      text,
+    ) ||
+    /\bgit\b[^;&|\n]{0,512}\b(?:reset\s+--hard|clean\b|push\b[^;&|\n]{0,100}(?:--force|-f\b))/.test(text) ||
+    /\b(?:drop\s+(?:table|database|schema)|delete\s+from|dd\s+[^;\n]{0,200}of=)|(^|[^>])>(?![>&])/.test(text)
+  )
+    risks.push("destructive");
 
-  if (redact(raw) !== raw || /(?:^|[^a-z0-9])(?:token|password|passwd|authorization|bearer|secret|api[-_]?key|private[-_]?key|credentials?|printenv|env)(?![a-z0-9])/.test(text) ||
-      /(?:\.env\b|\.ssh[\/]|\.aws[\/]|\.npmrc\b|\.netrc\b|\.docker\/config|id_(?:rsa|ed25519)|sk-[\w-]{8}|:\/\/[^\s/]{1,256}@|\b(?:curl|wget)\b[^;\n]{0,160}\s(?:-u|--user)\b)/.test(text)) risks.push("secret");
-  if (/[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(raw) || /\$\(|`|\beval\b/.test(text)) risks.push("unknown");
+  if (
+    redact(raw) !== raw ||
+    /(?:^|[^a-z0-9])(?:token|password|passwd|authorization|bearer|secret|api[-_]?key|private[-_]?key|credentials?|printenv|env)(?![a-z0-9])/.test(
+      text,
+    ) ||
+    /(?:\.env\b|\.ssh[/]|\.aws[/]|\.npmrc\b|\.netrc\b|\.docker\/config|id_(?:rsa|ed25519)|sk-[\w-]{8}|:\/\/[^\s/]{1,256}@|\b(?:curl|wget)\b[^;\n]{0,160}\s(?:-u|--user)\b)/.test(
+      text,
+    )
+  )
+    risks.push("secret");
+  if (/[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(raw) || /\$\(|`|\beval\b/.test(text))
+    risks.push("unknown");
   return risks;
 }
 
@@ -45,5 +61,5 @@ export function riskLabels(risks: Risk[]): string {
     secret: t("Possible secret exposure"),
     unknown: t("Risk unknown"),
   };
-  return risks.length ? risks.map(r => labels[r]).join(" · ") : t("No known indicators. Review required.");
+  return risks.length ? risks.map((r) => labels[r]).join(" · ") : t("No known indicators. Review required.");
 }

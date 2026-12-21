@@ -1,11 +1,5 @@
-import { describe, it, expect } from "vitest";
-import {
-  parseSize,
-  estimateUsd,
-  renderMediaPreview,
-  renderImageResult,
-  decodeAudio,
-} from "../media";
+import { describe, expect, it } from "vitest";
+import { decodeAudio, estimateUsd, parseSize, renderImageResult, renderMediaPreview } from "../media";
 
 // Identity ui — render helpers just format strings; assert on content.
 const ui = {
@@ -59,7 +53,10 @@ describe("renderMediaPreview", () => {
 
 describe("renderImageResult", () => {
   it("lists the provider-CDN URLs", () => {
-    const lines = renderImageResult(ui, { images: [{ url: "https://cdn/a.png" }, { url: "https://cdn/b.png" }], urlNote: "expires" }).join("\n");
+    const lines = renderImageResult(ui, {
+      images: [{ url: "https://cdn/a.png" }, { url: "https://cdn/b.png" }],
+      urlNote: "expires",
+    }).join("\n");
     expect(lines).toContain("2 images");
     expect(lines).toContain("https://cdn/a.png");
     expect(lines).toContain("expires");

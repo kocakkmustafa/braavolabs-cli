@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { describe, expect, it } from "vitest";
 
 /**
  * DRIFT-GUARD (audit C3). The CLI and Desktop API clients are "verbatim ports"
@@ -39,10 +39,9 @@ const SECURITY_INVARIANTS = [
 describe("API client contract (drift-guard vs the Desktop port)", () => {
   for (const ep of SHARED_ENDPOINTS) {
     it(`wires the shared endpoint ${ep}`, () => {
-      expect(
-        clientSrc.includes(ep),
-        `client.ts no longer references ${ep} — shared CLI/Desktop contract drift`,
-      ).toBe(true);
+      expect(clientSrc.includes(ep), `client.ts no longer references ${ep} — shared CLI/Desktop contract drift`).toBe(
+        true,
+      );
     });
   }
 

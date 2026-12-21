@@ -1,7 +1,20 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
 import { catalogue, setLocale } from "../locale";
-import { LOGO_WIDTH, SYMBOL, detectTheme, fitLine, kindWord, lineWidth, logoLines, paint, paintSpan, plainText, statusSpans, type Kind } from "../tui/theme";
+import {
+  detectTheme,
+  fitLine,
+  type Kind,
+  kindWord,
+  LOGO_WIDTH,
+  lineWidth,
+  logoLines,
+  paint,
+  paintSpan,
+  plainText,
+  SYMBOL,
+  statusSpans,
+} from "../tui/theme";
 
 afterEach(() => setLocale("en"));
 const tty = { isTTY: true };
@@ -66,7 +79,10 @@ describe("tui status colours", () => {
 
 describe("tui line fitting", () => {
   it("measures the plain text, cuts with an ellipsis and pads to the exact width", () => {
-    const line = [["Braavolabs", "bold"], ["  hello world", "t3"]] as const;
+    const line = [
+      ["Braavolabs", "bold"],
+      ["  hello world", "t3"],
+    ] as const;
     expect(lineWidth([...line])).toBe(23);
     const cut = fitLine([...line], 14);
     expect(lineWidth(cut)).toBe(14);
@@ -101,11 +117,13 @@ describe("tui helmet (S2)", () => {
 describe("tui locale keys", () => {
   it("every authored t(...) in src/forge/tui is in the catalogue of all locales", () => {
     const missing: string[] = [];
-    for (const file of readdirSync("src/forge/tui").filter(f => f.endsWith(".ts"))) {
+    for (const file of readdirSync("src/forge/tui").filter((f) => f.endsWith(".ts"))) {
       const src = readFileSync(`src/forge/tui/${file}`, "utf8");
       for (const m of src.matchAll(/\bt\(\s*("(?:[^"\\]|\\.)*")/g)) {
         const key = JSON.parse(m[1]) as string;
-        for (const locale of Object.keys(catalogue)) if (!(key in (catalogue as Record<string, Record<string, string>>)[locale])) missing.push(`${file}:${locale}:${key}`);
+        for (const locale of Object.keys(catalogue))
+          if (!(key in (catalogue as Record<string, Record<string, string>>)[locale]))
+            missing.push(`${file}:${locale}:${key}`);
       }
     }
     expect(missing).toEqual([]);

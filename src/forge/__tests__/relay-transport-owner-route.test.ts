@@ -10,7 +10,9 @@ it("refuses a non-review approval request when owner pairing is on but no mirror
   const fetchImpl = vi.fn(async () => Response.json({}, { status: 202 }));
   const transport = createRelayTransport({ cfg, fetchImpl, owner: { enrolled: () => undefined } });
   await expect(transport.postEvent("relay", approval)).rejects.toThrow("Owner mirror unavailable");
-  await expect(transport.postEvent("relay", { ...approval, actionId: "ap_2" })).rejects.toThrow("Owner mirror unavailable");
+  await expect(transport.postEvent("relay", { ...approval, actionId: "ap_2" })).rejects.toThrow(
+    "Owner mirror unavailable",
+  );
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
@@ -18,8 +20,13 @@ it("still sends ordinary events and the computer-only command review on the norm
   const fetchImpl = vi.fn(async () => Response.json({}, { status: 202 }));
   const transport = createRelayTransport({ cfg, fetchImpl, owner: { enrolled: () => undefined } });
   await transport.postEvent("relay", { type: "status", state: "running" });
-  await transport.postEvent("relay", { type: "approval-request", actionId: "review_ap_0123abcd", kind: "command-review.v1",
-    dialogText: "Review on computer only: ap_0123abcd", commandRisks: ["unknown"] });
+  await transport.postEvent("relay", {
+    type: "approval-request",
+    actionId: "review_ap_0123abcd",
+    kind: "command-review.v1",
+    dialogText: "Review on computer only: ap_0123abcd",
+    commandRisks: ["unknown"],
+  });
   expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
 

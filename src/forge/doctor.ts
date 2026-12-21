@@ -1,5 +1,3 @@
-import { withRequestScope } from "./request-scope";
-import { t, numberText } from "./locale";
 /**
  * `braavo doctor` (BR-P1-002, roadmap §5.2: "doctor API host fingerprint,
  * keychain/config permission, sandbox, CLI vendor, MCP ve relay'i kontrol
@@ -8,9 +6,11 @@ import { t, numberText } from "./locale";
  * Deliberately does NOT require authentication: the most common reason to run
  * doctor is that authentication itself is what broke.
  */
-import { statSync, existsSync } from "node:fs";
-import { classifyApiHost, apiHostReasonText, CONFIG_PATH, CONFIG_DIR, type Config } from "./config";
+import { existsSync, statSync } from "node:fs";
+import { apiHostReasonText, CONFIG_DIR, CONFIG_PATH, type Config, classifyApiHost } from "./config";
+import { numberText, t } from "./locale";
 import { loadMcpConfig } from "./mcp";
+import { withRequestScope } from "./request-scope";
 
 export interface Check {
   name: string;
@@ -28,7 +28,22 @@ function check(name: string, status: Check["status"], source: string, ...values:
 }
 export function humanDoctorCheck(result: Check): Check {
   const text = humanText.get(result);
-  return { ...result, name: t(result.name), detail: text ? t(text.source, ...text.values.map((value, i) => text.source === "{0} is unusable ({1})" && i === 1 ? apiHostReasonText(String(value)) : typeof value === "number" ? numberText(value) : value)) : result.detail };
+  return {
+    ...result,
+    name: t(result.name),
+    detail: text
+      ? t(
+          text.source,
+          ...text.values.map((value, i) =>
+            text.source === "{0} is unusable ({1})" && i === 1
+              ? apiHostReasonText(String(value))
+              : typeof value === "number"
+                ? numberText(value)
+                : value,
+          ),
+        )
+      : result.detail,
+  };
 }
 
 /** Local config file permissions. It holds a bearer token and a refresh token. */
@@ -40,7 +55,13 @@ function checkConfigPermissions(): Check {
   // Group/other readability on a file containing a refresh token is a real
   // finding on a shared machine, not a style preference.
   if (mode & 0o077) {
-    return check("config permissions", "fail", "{0} is mode {1} — it holds a refresh token. Fix: chmod 600 {0}", CONFIG_PATH, mode.toString(8));
+    return check(
+      "config permissions",
+      "fail",
+      "{0} is mode {1} — it holds a refresh token. Fix: chmod 600 {0}",
+      CONFIG_PATH,
+      mode.toString(8),
+    );
   }
   return check("config permissions", "ok", "{0} (owner-only)", mode.toString(8));
 }
@@ -53,24 +74,40 @@ function checkApiHost(cfg: Config): Check {
   if (c.kind === "official") return check("api host", "ok", "{0} (official)", c.origin);
   if (c.kind === "loopback") return check("api host", "ok", "{0} (loopback/dev)", c.origin);
   if (!c.https) {
-    return check("api host", "fail", "{0} is plaintext HTTP — credentials would cross the network in the clear", c.origin);
+    return check(
+      "api host",
+      "fail",
+      "{0} is plaintext HTTP — credentials would cross the network in the clear",
+      c.origin,
+    );
   }
-  return check("api host", cfg.allowCustomHost ? "warn" : "fail", cfg.allowCustomHost
-    ? "{0} (custom host, explicitly trusted via --allow-custom-host)"
-    : "{0} is not an official host and has NOT been trusted — credentials will be refused", c.origin);
+  return check(
+    "api host",
+    cfg.allowCustomHost ? "warn" : "fail",
+    cfg.allowCustomHost
+      ? "{0} (custom host, explicitly trusted via --allow-custom-host)"
+      : "{0} is not an official host and has NOT been trusted — credentials will be refused",
+    c.origin,
+  );
 }
 
 function checkCredentials(cfg: Config): Check {
   if (!cfg.token) return check("credentials", "warn", "not logged in — run: braavo login");
   // Report presence only. Never print, prefix or fingerprint the token itself:
   // doctor output is the single most likely thing to be pasted into an issue.
-  return check("credentials", "ok", cfg.refreshToken ? "access token present (+ refresh token)" : "access token present (no refresh token — you will be logged out at expiry)");
+  return check(
+    "credentials",
+    "ok",
+    cfg.refreshToken
+      ? "access token present (+ refresh token)"
+      : "access token present (no refresh token — you will be logged out at expiry)",
+  );
 }
 
 async function checkApiReachable(cfg: Config, fetchImpl?: typeof fetch): Promise<Check> {
   const f = fetchImpl ?? globalThis.fetch;
   try {
-    const res = await withRequestScope({}, async scope => {
+    const res = await withRequestScope({}, async (scope) => {
       const response = await scope.wait(f(`${cfg.apiUrl}/health`, { method: "GET", signal: scope.signal }));
       // The health check needs only headers. Release the unused response body
       // within the same deadline rather than leaving a socket/body outstanding.

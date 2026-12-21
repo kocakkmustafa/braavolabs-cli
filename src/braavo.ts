@@ -1,4 +1,108 @@
 #!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { clearState, daemonPaths, ensureToken, runningDaemon, writeState } from "./daemon/lifecycle";
+import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
+import { humanChainReason, verifyEvidenceChain } from "./forge/audit";
+import {
+  ApiError,
+  apiFetch,
+  cancelCompare,
+  cascade,
+  invalidateSession,
+  login,
+  logout,
+  mediaCatalog,
+  mediaGenerate,
+  mediaKeyDelete,
+  mediaKeyPut,
+  mediaPreview,
+  pollCompare,
+  pollRun,
+  SessionChangedError,
+  savings,
+  startCompare,
+} from "./forge/client";
+import {
+  CONFIG_DIR,
+  CONFIG_PATH,
+  type Config,
+  captureConfigOwner,
+  classifyApiHost,
+  clearConfig,
+  commitLoginIfCurrent,
+  isConfigOwnerCurrent,
+  loadConfig,
+  saveConfig,
+  UntrustedHostError,
+} from "./forge/config";
+import { DIRECT_DEFAULT_MODEL, DIRECT_PROVIDERS, DirectApiError, directChat, isDirectProvider } from "./forge/direct";
+import { humanDoctorCheck, runDoctor } from "./forge/doctor";
+import { EXIT, type ExitCode } from "./forge/exit-codes";
+import { type AskFn, defaultRunCmd, type FixOutcome, runFix, SUGGESTION_NOTE } from "./forge/fix";
+import { renderHelp } from "./forge/help";
+import { makeKeyStore } from "./forge/keys";
+import {
+  listOllamaModels,
+  OllamaDiscoveryError,
+  OllamaUnreachableError,
+  ollamaChat,
+  resolveOllamaHost,
+  resolveOllamaModel,
+} from "./forge/local";
+import {
+  dateText,
+  dayText,
+  getLocale,
+  localeArgs,
+  moneyText,
+  numberText,
+  setLocale,
+  statusText,
+  t,
+} from "./forge/locale";
+import {
+  addMcpServer,
+  callServerTool,
+  defaultMcpSpawn,
+  listServerTools,
+  loadMcpConfig,
+  MCP_PROTOCOL_VERSION,
+  type McpCallResult,
+  type McpConfig,
+  McpProtocolError,
+  McpTimeoutError,
+  type McpTool,
+  parseMcpAdd,
+  removeMcpServer,
+  saveMcpConfig,
+} from "./forge/mcp";
+import {
+  decodeAudio,
+  estimateUsd,
+  IMAGE_MODELS,
+  parseSize,
+  renderImageResult,
+  renderMediaPreview,
+  TTS_PROVIDERS,
+} from "./forge/media";
+import {
+  assertMonitorUrl,
+  type CheckOutcome,
+  checkMonitor,
+  everyText,
+  isDue,
+  type MonitorDef,
+  makeMonitorStore,
+  newMonitorId,
+  notifyOf,
+  parseEvery,
+  parseNotify,
+  summaryPrompt,
+} from "./forge/monitor";
+import { ConfirmationRequiredError, emit, requireConfirmation } from "./forge/output";
+import { collectRepoContext, prependRepoContext } from "./forge/repo";
 /**
  * braavo — Braavolabs CLI (Pillar 7, terminal-noir).
  *
@@ -19,118 +123,29 @@
  * ai morghulis · ai dohaeris.
  */
 import { observationText } from "./forge/run-attribution";
-import { t, getLocale, setLocale, localeArgs, numberText, moneyText, dateText, statusText, dayText } from "./forge/locale";
-import { readEvidence, evidenceText } from "./server-evidence";
-import { renderHelp } from "./forge/help";
-import { createInterface } from "node:readline";
-import { writeFileSync } from "node:fs";
-import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
-import { signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
-import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
-import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
-import { EXIT, type ExitCode } from "./forge/exit-codes";
-import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
-import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, type CostConsent } from "./forge/run-cost-consent";
-import { runDoctor, humanDoctorCheck } from "./forge/doctor";
-import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
-import { makeUi, Ui } from "./forge/ui";
-import { detectTheme } from "./forge/tui/theme";
 import {
-  ApiError,
-  SessionChangedError,
-  apiFetch,
-  invalidateSession,
-  login,
-  logout,
-  startCompare,
-  pollCompare,
-  pollRun,
-  cancelCompare,
-  cascade,
-  savings,
-  mediaPreview,
-  mediaGenerate,
-  mediaCatalog,
-  mediaKeyPut,
-  mediaKeyDelete,
-} from "./forge/client";
+  type CostConsent,
+  explainStartRefusal,
+  obtainCostConsent,
+  runCostConsentEnabled,
+} from "./forge/run-cost-consent";
+import { chatUsage, sessionLines, sessionUsage, usageId } from "./forge/sessionUsage";
 import {
-  IMAGE_MODELS,
-  TTS_PROVIDERS,
-  parseSize,
-  estimateUsd,
-  renderMediaPreview,
-  renderImageResult,
-  decodeAudio,
-} from "./forge/media";
-import { makeKeyStore } from "./forge/keys";
-import {
-  resolveOllamaHost,
-  resolveOllamaModel,
-  listOllamaModels,
-  ollamaChat,
-  OllamaUnreachableError,
-  OllamaDiscoveryError,
-} from "./forge/local";
-import {
-  DIRECT_PROVIDERS,
-  DIRECT_DEFAULT_MODEL,
-  DirectApiError,
-  directChat,
-  isDirectProvider,
-} from "./forge/direct";
-import {
-  SPAWN_VENDORS,
-  VENDOR_SPECS,
   findBinary,
-  spawnVendor,
-  spawnVendorBridged,
+  isSpawnVendor,
   makeChildRef,
   makeSpawnBridgeHandlers,
   probeVendor,
-  isSpawnVendor,
+  SPAWN_VENDORS,
   type SpawnVendor,
+  spawnVendor,
+  spawnVendorBridged,
+  VENDOR_SPECS,
   type VendorStatus,
 } from "./forge/spawn";
-import {
-  assertMonitorUrl,
-  checkMonitor,
-  everyText,
-  isDue,
-  makeMonitorStore,
-  newMonitorId,
-  notifyOf,
-  parseEvery,
-  parseNotify,
-  summaryPrompt,
-  type CheckOutcome,
-  type MonitorDef,
-} from "./forge/monitor";
-import { daemonPaths, ensureToken, runningDaemon, writeState, clearState } from "./daemon/lifecycle";
-import { collectRepoContext, prependRepoContext } from "./forge/repo";
-import {
-  SUGGESTION_NOTE,
-  defaultRunCmd,
-  runFix,
-  type AskFn,
-  type FixOutcome,
-} from "./forge/fix";
-import {
-  loadMcpConfig,
-  saveMcpConfig,
-  addMcpServer,
-  removeMcpServer,
-  parseMcpAdd,
-  listServerTools,
-  callServerTool,
-  defaultMcpSpawn,
-  McpTimeoutError,
-  McpProtocolError,
-  MCP_PROTOCOL_VERSION,
-  type McpConfig,
-  type McpTool,
-  type McpCallResult,
-} from "./forge/mcp";
+import { detectTheme } from "./forge/tui/theme";
+import { makeUi, type Ui } from "./forge/ui";
+import { evidenceText, readEvidence } from "./server-evidence";
 
 // ── arg parsing: braavo <cmd> [positionals...] [--flag value | --flag] ────────
 export interface ParsedArgs {
@@ -176,8 +191,12 @@ const has = (flags: Record<string, string | boolean>, key: string): boolean =>
   flags[key] === true || flags[key] === "true";
 
 // ── formatting helpers (money / tokens) ──────────────────────────────────────
-function usd(n: unknown): string { return moneyText(n); }
-function tokens(n: unknown): string { return numberText(n); }
+function usd(n: unknown): string {
+  return moneyText(n);
+}
+function tokens(n: unknown): string {
+  return numberText(n);
+}
 
 /** Extract a genuine savings figure from compare findings, or null. Never fabricated. */
 export function extractSaved(findings: any): { usd: number; tokens?: number } | null {
@@ -226,7 +245,10 @@ export function renderCascadeLines(ui: Ui, res: any): string[] {
   const out: string[] = [];
   out.push(String(res?.answer ?? ""));
   out.push("");
-  const conf = typeof res?.confidence === "number" ? numberText(res.confidence, { style: "percent", maximumFractionDigits: 0 }) : "?";
+  const conf =
+    typeof res?.confidence === "number"
+      ? numberText(res.confidence, { style: "percent", maximumFractionDigits: 0 })
+      : "?";
   const esc = t(res?.escalated ? "escalated" : "no escalation");
   out.push(
     ui.steel(
@@ -237,7 +259,11 @@ export function renderCascadeLines(ui: Ui, res: any): string[] {
   const attempts: any[] = Array.isArray(res?.attempts) ? res.attempts : [];
   if (attempts.length > 1) {
     for (const a of attempts) {
-      out.push(ui.dim(`  ↳ ${a?.provider}/${a?.model} ${t("tier")}=${a?.tier} ${t("confidence")}=${numberText(a?.confidence, { style: "percent", maximumFractionDigits: 0 })} ${usd(a?.costUsd)}`));
+      out.push(
+        ui.dim(
+          `  ↳ ${a?.provider}/${a?.model} ${t("tier")}=${a?.tier} ${t("confidence")}=${numberText(a?.confidence, { style: "percent", maximumFractionDigits: 0 })} ${usd(a?.costUsd)}`,
+        ),
+      );
     }
   }
   if (res?.stoppedReason) out.push(ui.dim(`  ${t("stopped: {0}", res.stoppedReason)}`));
@@ -248,7 +274,10 @@ export function renderSavingsTable(ui: Ui, data: any): string[] {
   const r = data?.report ?? {};
   const b = r.breakdown ?? {};
   const days = data?.period?.days ?? "?";
-  const pct = typeof r.savedPct === "number" ? ` (${numberText(r.savedPct / 100, { style: "percent", maximumFractionDigits: 0 })})` : "";
+  const pct =
+    typeof r.savedPct === "number"
+      ? ` (${numberText(r.savedPct / 100, { style: "percent", maximumFractionDigits: 0 })})`
+      : "";
   const row = (label: string, value: string, accent = false): string =>
     `${ui.steel(label.padEnd(16))}${accent ? ui.primary(value) : value}`;
 
@@ -268,7 +297,14 @@ export function renderSavingsTable(ui: Ui, data: any): string[] {
 
 export function renderModelsTable(
   ui: Ui,
-  data: { ollamaHost: string; ollamaReachable: boolean; ollamaError?: string; ollamaModels: string[]; tools?: Map<string, import("./forge/model-fit").ToolSupport>; keyProviders: string[] },
+  data: {
+    ollamaHost: string;
+    ollamaReachable: boolean;
+    ollamaError?: string;
+    ollamaModels: string[];
+    tools?: Map<string, import("./forge/model-fit").ToolSupport>;
+    keyProviders: string[];
+  },
 ): string[] {
   const out: string[] = [];
   out.push(ui.primary(`── ${t("local (Ollama)")} ──`));
@@ -302,7 +338,8 @@ export function spawnRiskLine(ui: Ui, vendor: SpawnVendor): string {
   return ui.steel(`· ${t("Official CLI; your account and the provider terms apply.")}`);
 }
 
-const NO_SUBSCRIPTION_NOTE = "{0} CLI not found. Subscription sign-in is not available for it here; use your own API key or a local model (braavo local). API-key mode:";
+const NO_SUBSCRIPTION_NOTE =
+  "{0} CLI not found. Subscription sign-in is not available for it here; use your own API key or a local model (braavo local). API-key mode:";
 
 /** Honest "not installed" message + the graceful API-key fallback (rule g). */
 export function spawnFallbackLines(ui: Ui, vendor: SpawnVendor, bridged = false): string[] {
@@ -345,11 +382,19 @@ export function renderFixLines(ui: Ui, outcome: FixOutcome): string[] {
 
 // ── mcp (P-C4) renderers ──────────────────────────────────────────────────────
 function mcpFailure(error: unknown, call: boolean): string {
-  if (error instanceof RangeError && error.message === t("timeoutMs must be a finite positive number no greater than 2147483647")) return error.message;
-  if (error instanceof McpProtocolError) return t("MCP needs attention. Check that the server supports stdio and protocol {0}.", MCP_PROTOCOL_VERSION);
-  const message = error instanceof McpTimeoutError
-    ? t("MCP needs attention. The server timed out. Check the server and timeout setting.")
-    : t("MCP needs attention. Check the server command and stdio protocol, then reconnect with braavo mcp tools <name>.");
+  if (
+    error instanceof RangeError &&
+    error.message === t("timeoutMs must be a finite positive number no greater than 2147483647")
+  )
+    return error.message;
+  if (error instanceof McpProtocolError)
+    return t("MCP needs attention. Check that the server supports stdio and protocol {0}.", MCP_PROTOCOL_VERSION);
+  const message =
+    error instanceof McpTimeoutError
+      ? t("MCP needs attention. The server timed out. Check the server and timeout setting.")
+      : t(
+          "MCP needs attention. Check the server command and stdio protocol, then reconnect with braavo mcp tools <name>.",
+        );
   return call ? message + " " + t("Check the outcome before repeating the call. The CLI did not retry it.") : message;
 }
 
@@ -381,7 +426,9 @@ export function renderMcpTools(ui: Ui, server: string, tools: McpTool[]): string
 }
 
 export function renderMcpCallResult(ui: Ui, result: McpCallResult): string[] {
-  const texts = result.content.filter((c) => c.type === "text" && typeof c.text === "string").map((c) => String(c.text));
+  const texts = result.content
+    .filter((c) => c.type === "text" && typeof c.text === "string")
+    .map((c) => String(c.text));
   const body = texts.length ? texts.join("\n") : t("(no textual content)");
   if (result.isError) {
     return [ui.fail(t("tool reported an error:")), body];
@@ -410,8 +457,11 @@ async function interruptible<T>(message: () => string, action: (signal: AbortSig
   const controller = new AbortController();
   const interrupt = () => controller.abort(new CommandInterruptedError(message()));
   process.once("SIGINT", interrupt);
-  try { return await action(controller.signal); }
-  finally { process.removeListener("SIGINT", interrupt); }
+  try {
+    return await action(controller.signal);
+  } finally {
+    process.removeListener("SIGINT", interrupt);
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -452,21 +502,31 @@ const HELP = (ui: Ui): string => renderHelp(ui);
 
 async function reviewedRestore<T>(restore: (reply?: string) => T): Promise<T> {
   const { RestoreReview } = await import("./daemon/restore-review");
-  try { return restore(); }
-  catch (error) {
+  try {
+    return restore();
+  } catch (error) {
     if (!(error instanceof RestoreReview)) throw error;
-    if (!process.stdin.isTTY || !process.stderr.isTTY) throw new ConfirmationRequiredError(t("Protected undo requires terminal confirmation."));
+    if (!process.stdin.isTTY || !process.stderr.isTTY)
+      throw new ConfirmationRequiredError(t("Protected undo requires terminal confirmation."));
     for (const { path, before } of error.paths) {
-      const preview = JSON.stringify({ path, action: before === null ? "delete" : "restore", bytes: Buffer.byteLength(before ?? "") });
-      console.error(preview.replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, c =>
-        "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+      const preview = JSON.stringify({
+        path,
+        action: before === null ? "delete" : "restore",
+        bytes: Buffer.byteLength(before ?? ""),
+      });
+      console.error(
+        preview.replace(
+          /[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
+          (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+        ),
+      );
     }
     console.error("SHA-256 " + error.fingerprint);
-    const yes = await new Promise<boolean>(resolve => {
+    const yes = await new Promise<boolean>((resolve) => {
       const rl = createInterface({ input: process.stdin, output: process.stderr });
       rl.once("close", () => resolve(false));
       rl.once("SIGINT", () => rl.close());
-      rl.question(t("Undo these protected changes? [y/N] "), answer => {
+      rl.question(t("Undo these protected changes? [y/N] "), (answer) => {
         resolve(/^(y|yes)$/i.test(answer.trim()));
         rl.close();
       });
@@ -497,18 +557,26 @@ async function main(): Promise<void> {
   // `braavo --no-tui` alone is the plain no-argument behaviour (help); anything else parses as before.
   const bareNoTui = language.argv.length === 1 && language.argv[0] === "--no-tui";
   const { cmd, positionals, flags } = parseArgs(bareNoTui ? [] : language.argv);
-  const pairOwner = cmd === "daemon" && process.argv.slice(2).some(arg => /^--pair-owner(?:=|$)/.test(arg));
-  if (pairOwner && (process.argv.slice(2).join("\0") !== "daemon\0run\0--relay\0--pair-owner" ||
-      process.env.BRAAVO_PAIRING_OWNER !== "1" || !process.stdin.isTTY || !process.stdout.isTTY)) {
+  const pairOwner = cmd === "daemon" && process.argv.slice(2).some((arg) => /^--pair-owner(?:=|$)/.test(arg));
+  if (
+    pairOwner &&
+    (process.argv.slice(2).join("\0") !== "daemon\0run\0--relay\0--pair-owner" ||
+      process.env.BRAAVO_PAIRING_OWNER !== "1" ||
+      !process.stdin.isTTY ||
+      !process.stdout.isTTY)
+  ) {
     usage("usage: BRAAVO_PAIRING_OWNER=1 braavo daemon run --relay --pair-owner (TTY)");
   }
   if (language.missing) usage(t("--lang requires a language code."));
   if (language.unsupported) console.error(ui.fail(t("Unsupported language {0}; using en.", language.unsupported)));
-  if (Object.keys(flags).some(key => key.startsWith("reasoning-effort="))) usage(t("Use --reasoning-effort low|medium|high (separate flag and value)"));
+  if (Object.keys(flags).some((key) => key.startsWith("reasoning-effort=")))
+    usage(t("Use --reasoning-effort low|medium|high (separate flag and value)"));
   const effort = flag(flags, "reasoning-effort");
   if (flags["reasoning-effort"] !== undefined) {
-    if (cmd !== "ask" || flags.models === undefined) usage(t("--reasoning-effort requires ask with --models PROVIDER/model,..."));
-    if (effort !== "low" && effort !== "medium" && effort !== "high") usage(t("--reasoning-effort requires low, medium or high"));
+    if (cmd !== "ask" || flags.models === undefined)
+      usage(t("--reasoning-effort requires ask with --models PROVIDER/model,..."));
+    if (effort !== "low" && effort !== "medium" && effort !== "high")
+      usage(t("--reasoning-effort requires low, medium or high"));
   }
   if (cmd === "--version" || cmd === "-v") {
     console.log((require("../package.json") as { version: string }).version);
@@ -520,7 +588,15 @@ async function main(): Promise<void> {
     await launchBoard({ loggedIn: Boolean(loadConfig().token) });
     return;
   }
-  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h" || (flags.help === true && (cmd !== "spawn" || positionals.length === 0) && (language.argv.indexOf("--") < 0 || language.argv.indexOf("--help") < language.argv.indexOf("--")))) {
+  if (
+    !cmd ||
+    cmd === "help" ||
+    cmd === "--help" ||
+    cmd === "-h" ||
+    (flags.help === true &&
+      (cmd !== "spawn" || positionals.length === 0) &&
+      (language.argv.indexOf("--") < 0 || language.argv.indexOf("--help") < language.argv.indexOf("--")))
+  ) {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
@@ -529,7 +605,8 @@ async function main(): Promise<void> {
     const cfg = loadConfig();
     requireAuth(cfg);
     const result = await teamDefaults(cfg, language.argv.slice(2)).catch(() =>
-      die("braavo company team-defaults <tenant> <company> show | <BALANCED|SUPERVISED|revoke> <revision> --confirm"));
+      die("braavo company team-defaults <tenant> <company> show | <BALANCED|SUPERVISED|revoke> <revision> --confirm"),
+    );
     console.log(JSON.stringify(result));
     return;
   }
@@ -538,28 +615,44 @@ async function main(): Promise<void> {
     const cfg = loadConfig();
     requireAuth(cfg);
     const result = await transferTeamFile(cfg, language.argv.slice(2)).catch(() =>
-      die(language.locale === "tr" ? "Aktarım doğrulanamadı. Yeniden denemeden önce dosyayı ve şirket taslaklarını kontrol edin." :
-        "Transfer unconfirmed. Check the file and company drafts before retrying."));
+      die(
+        language.locale === "tr"
+          ? "Aktarım doğrulanamadı. Yeniden denemeden önce dosyayı ve şirket taslaklarını kontrol edin."
+          : "Transfer unconfirmed. Check the file and company drafts before retrying.",
+      ),
+    );
     console.log(JSON.stringify(result));
     return;
   }
   if (cmd === "company" && language.argv[1] === "platform-template") {
     const { templateRequest, transferTemplate } = await import("./forge/team-template");
     const request = templateRequest(language.argv.slice(2));
-    if (!request) usage("usage: braavo company platform-template save-or-replace-private <slug> <tenant> <company> <version> <name> <vendor> <description> --confirm | platform-template install <slug> <tenant> --confirm");
+    if (!request)
+      usage(
+        "usage: braavo company platform-template save-or-replace-private <slug> <tenant> <company> <version> <name> <vendor> <description> --confirm | platform-template install <slug> <tenant> --confirm",
+      );
     const cfg = loadConfig();
     requireAuth(cfg);
-    const result = await transferTemplate(cfg, request).catch(() => die(t("Template transfer unconfirmed. Check the library before retrying.")));
+    const result = await transferTemplate(cfg, request).catch(() =>
+      die(t("Template transfer unconfirmed. Check the library before retrying.")),
+    );
     console.log(JSON.stringify(result));
     return;
   }
-  if (cmd === "code" && language.argv.some(a => a.startsWith("--draft-"))) {
+  if (cmd === "code" && language.argv.some((a) => a.startsWith("--draft-"))) {
     const [, mode, name, dir, kind, revision] = language.argv;
     const stateOnly = mode === "--draft-state";
-    if (language.argv.slice(2).some(a => a.startsWith("--") || !a.trim()) ||
-        (stateOnly ? language.argv.length !== 4 : language.argv.length !== 6 ||
-          !["--draft-check", "--draft-cancel"].includes(mode) || (kind !== "PLAN" && kind !== "SPEC"))) {
-      usage("usage: braavo code --draft-state <name> <dir> | --draft-check|--draft-cancel <name> <dir> PLAN|SPEC <revision>");
+    if (
+      language.argv.slice(2).some((a) => a.startsWith("--") || !a.trim()) ||
+      (stateOnly
+        ? language.argv.length !== 4
+        : language.argv.length !== 6 ||
+          !["--draft-check", "--draft-cancel"].includes(mode) ||
+          (kind !== "PLAN" && kind !== "SPEC"))
+    ) {
+      usage(
+        "usage: braavo code --draft-state <name> <dir> | --draft-check|--draft-cancel <name> <dir> PLAN|SPEC <revision>",
+      );
     }
     const { draftState, draftInput } = await import("./daemon/draft-state");
     try {
@@ -575,15 +668,22 @@ async function main(): Promise<void> {
             console.log(JSON.stringify({ kind, revision, phase: "cancelled", localOnly: true, authorized: false }));
           }
         }
-      } finally { store.close(); }
-    } catch { die(t("Local draft unavailable or changed. Nothing sent or approved.")); }
+      } finally {
+        store.close();
+      }
+    } catch {
+      die(t("Local draft unavailable or changed. Nothing sent or approved."));
+    }
     return;
   }
-  if (cmd === "code" && language.argv.some(a => a === "--compare-runs" || a.startsWith("--compare-runs="))) {
+  if (cmd === "code" && language.argv.some((a) => a === "--compare-runs" || a.startsWith("--compare-runs="))) {
     const [, mode, left, leftDir, right, rightDir, json] = language.argv;
-    if (mode !== "--compare-runs" || ![6, 7].includes(language.argv.length) ||
-        language.argv.slice(2, 6).some(a => a.startsWith("--") || !a.trim()) ||
-        (json !== undefined && json !== "--json")) {
+    if (
+      mode !== "--compare-runs" ||
+      ![6, 7].includes(language.argv.length) ||
+      language.argv.slice(2, 6).some((a) => a.startsWith("--") || !a.trim()) ||
+      (json !== undefined && json !== "--json")
+    ) {
       usage("usage: braavo code --compare-runs <sessionA> <dirA> <sessionB> <dirB> [--json]");
     }
     const { compareRuns } = await import("./daemon/compare-runs");
@@ -591,36 +691,64 @@ async function main(): Promise<void> {
     try {
       const result = compareRuns(join(CONFIG_DIR, "checkpoints"), left, leftDir, right, rightDir);
       const line = (side: string, r: typeof result.left) =>
-        t("{0} · created {1}, modified {2}, unchanged {3}, unverified {4}", side, r.created, r.modified, r.unchanged, r.unverified);
+        t(
+          "{0} · created {1}, modified {2}, unchanged {3}, unverified {4}",
+          side,
+          r.created,
+          r.modified,
+          r.unchanged,
+          r.unverified,
+        );
       const s = result.shared;
-      emit(flags, result, () => [
-        line("A", result.left), line("B", result.right),
-        t("Shared paths · same {0}, different {1}, different base {2}, unverified {3}", s.same, s.different, s.differentBase, s.unverified),
-        t("Checkpointed text only. Task identity, model and cost are unverified."),
-      ].join("\n"));
-    } catch { die(t("Cannot compare these sessions. Check both IDs and their separate worktrees.")); }
+      emit(flags, result, () =>
+        [
+          line("A", result.left),
+          line("B", result.right),
+          t(
+            "Shared paths · same {0}, different {1}, different base {2}, unverified {3}",
+            s.same,
+            s.different,
+            s.differentBase,
+            s.unverified,
+          ),
+          t("Checkpointed text only. Task identity, model and cost are unverified."),
+        ].join("\n"),
+      );
+    } catch {
+      die(t("Cannot compare these sessions. Check both IDs and their separate worktrees."));
+    }
     return;
   }
   const riskView = flags["risk-labels"] === true;
-  if (Object.keys(flags).some(k => k === "risk-labels" || k.startsWith("risk-labels="))) {
-    if (!riskView || cmd !== "company" || positionals[0] !== "approvals" ||
-        language.argv.filter(a => a === "--risk-labels").length !== 1 ||
-        Object.keys(flags).some(k => !["company", "json", "risk-labels"].includes(k)) ||
-        (flags.company !== undefined && !flag(flags, "company"))) {
+  if (Object.keys(flags).some((k) => k === "risk-labels" || k.startsWith("risk-labels="))) {
+    if (
+      !riskView ||
+      cmd !== "company" ||
+      positionals[0] !== "approvals" ||
+      language.argv.filter((a) => a === "--risk-labels").length !== 1 ||
+      Object.keys(flags).some((k) => !["company", "json", "risk-labels"].includes(k)) ||
+      (flags.company !== undefined && !flag(flags, "company"))
+    ) {
       usage("usage: braavo company approvals [show <id>] --risk-labels [--company <id>] [--json]");
     }
   }
-  if (cmd === "runs" && Object.keys(flags).some(k => k === "session-usage" || k.startsWith("session-usage="))) {
+  if (cmd === "runs" && Object.keys(flags).some((k) => k === "session-usage" || k.startsWith("session-usage="))) {
     const id = flag(flags, "session-usage");
-    if (!usageId(id) || positionals.length || Object.keys(flags).some(k => k !== "session-usage" && k !== "json") ||
-        language.argv.filter(a => a === "--session-usage").length !== 1 ||
-        (flags.json !== undefined && (flags.json !== true || language.argv.filter(a => a === "--json").length !== 1))) {
+    if (
+      !usageId(id) ||
+      positionals.length ||
+      Object.keys(flags).some((k) => k !== "session-usage" && k !== "json") ||
+      language.argv.filter((a) => a === "--session-usage").length !== 1 ||
+      (flags.json !== undefined && (flags.json !== true || language.argv.filter((a) => a === "--json").length !== 1))
+    ) {
       usage("usage: braavo runs --session-usage <runId> [--json]");
     }
     const cfg = loadConfig();
     requireAuth(cfg);
     const result = await apiFetch("/runs/" + id, {
-      cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }),
+      cfg,
+      raw: true,
+      fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }),
     });
     const valid = result.status === 200 && !!cfg.token && isConfigOwnerCurrent(cfg);
     const view = sessionUsage(id, valid ? result.body : null);
@@ -628,49 +756,75 @@ async function main(): Promise<void> {
     if (!valid) process.exitCode = 1;
     return;
   }
-  if (cmd === "runs" && Object.keys(flags).some(k => k === "execution-host" || k.startsWith("execution-host="))) {
+  if (cmd === "runs" && Object.keys(flags).some((k) => k === "execution-host" || k.startsWith("execution-host="))) {
     const id = flag(flags, "execution-host");
-    if (!id || !/^[A-Za-z0-9_-]{1,160}$/.test(id) || positionals.length ||
-        Object.keys(flags).some(k => k !== "execution-host" && k !== "json") ||
-        language.argv.filter(a => a === "--execution-host").length !== 1 ||
-        (flags.json !== undefined && (flags.json !== true || language.argv.filter(a => a === "--json").length !== 1))) {
+    if (
+      !id ||
+      !/^[A-Za-z0-9_-]{1,160}$/.test(id) ||
+      positionals.length ||
+      Object.keys(flags).some((k) => k !== "execution-host" && k !== "json") ||
+      language.argv.filter((a) => a === "--execution-host").length !== 1 ||
+      (flags.json !== undefined && (flags.json !== true || language.argv.filter((a) => a === "--json").length !== 1))
+    ) {
       usage("usage: braavo runs --execution-host <runId> [--json]");
     }
     const cfg = loadConfig();
     requireAuth(cfg);
     const result = await apiFetch(`/runs/${encodeURIComponent(id)}`, {
-      cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }),
+      cfg,
+      raw: true,
+      fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }),
     });
     if (result.status !== 200) throw new ApiError(result.status, t("Could not read the current run location."));
     // G21: only an explicit, current API claim is evidence. A missing
     // capability or a completed run cannot identify a computer.
     const run = result.body;
-    const server = run?.status === "RUNNING" && run.executionHost === "server" &&
-      (run.id === undefined || run.id === id);
-    emit(flags, { executionHost: server ? "server" : "unknown" },
-      () => server ? t("Running on the server.") : t("Run location unknown."));
+    const server =
+      run?.status === "RUNNING" && run.executionHost === "server" && (run.id === undefined || run.id === id);
+    emit(flags, { executionHost: server ? "server" : "unknown" }, () =>
+      server ? t("Running on the server.") : t("Run location unknown."),
+    );
     return;
   }
-  if (cmd === "skills" && language.argv.some((a, i) => a === "--import-from=micro-app" ||
-      (a === "--import-from" && language.argv[i + 1] === "micro-app"))) {
+  if (
+    cmd === "skills" &&
+    language.argv.some(
+      (a, i) => a === "--import-from=micro-app" || (a === "--import-from" && language.argv[i + 1] === "micro-app"),
+    )
+  ) {
     const dir = flag(flags, "dir");
     const review = flag(flags, "review-dir");
     const { policyTarget } = await import("./forge/bundle-policy");
-    const policyFlags = ["company", "agent", "installation"].filter(k => flags[k] !== undefined);
-    const policy = policyFlags.length === 3 && ["company", "agent", "installation"].every(k => typeof flags[k] === "string")
-      ? policyTarget.safeParse({ companyId: flags.company, agentId: flags.agent, installationId: flags.installation })
-      : { success: false as const };
-    if ((flags["review-dir"] !== undefined && !review?.trim()) || language.argv[1] !== "catalog" || positionals.length !== 1 || !dir?.trim() ||
-        flag(flags, "import-from") !== "micro-app" || (flags.json !== undefined && flags.json !== true) ||
-        Object.keys(flags).some(k => !["dir", "import-from", "json", "review-dir", "company", "agent", "installation"].includes(k)) ||
-        (policyFlags.length > 0 && !policy.success) ||
-        language.argv.length !== (flags.json ? 7 : 6) + (review ? 2 : 0) + policyFlags.length * 2) {
-      usage("usage: braavo skills catalog --import-from micro-app --dir <root> [--review-dir <folder-with-review.json>] [--company <id> --agent <id> --installation <id>] [--json]");
+    const policyFlags = ["company", "agent", "installation"].filter((k) => flags[k] !== undefined);
+    const policy =
+      policyFlags.length === 3 && ["company", "agent", "installation"].every((k) => typeof flags[k] === "string")
+        ? policyTarget.safeParse({ companyId: flags.company, agentId: flags.agent, installationId: flags.installation })
+        : { success: false as const };
+    if (
+      (flags["review-dir"] !== undefined && !review?.trim()) ||
+      language.argv[1] !== "catalog" ||
+      positionals.length !== 1 ||
+      !dir?.trim() ||
+      flag(flags, "import-from") !== "micro-app" ||
+      (flags.json !== undefined && flags.json !== true) ||
+      Object.keys(flags).some(
+        (k) => !["dir", "import-from", "json", "review-dir", "company", "agent", "installation"].includes(k),
+      ) ||
+      (policyFlags.length > 0 && !policy.success) ||
+      language.argv.length !== (flags.json ? 7 : 6) + (review ? 2 : 0) + policyFlags.length * 2
+    ) {
+      usage(
+        "usage: braavo skills catalog --import-from micro-app --dir <root> [--review-dir <folder-with-review.json>] [--company <id> --agent <id> --installation <id>] [--json]",
+      );
     }
     const { previewBundleWithText } = await import("./daemon/bundle-preview");
-    let report: ReturnType<typeof previewBundleWithText>["report"]; let manifestText: string;
-    try { ({ report, text: manifestText } = previewBundleWithText(dir, review)); }
-    catch { die(t("Cannot preview this manifest. Check its version, format and permission fields.")); }
+    let report: ReturnType<typeof previewBundleWithText>["report"];
+    let manifestText: string;
+    try {
+      ({ report, text: manifestText } = previewBundleWithText(dir, review));
+    } catch {
+      die(t("Cannot preview this manifest. Check its version, format and permission fields."));
+    }
     const { permissionSummary } = await import("./permission-contract");
     if (!policy.success || !policy.data) {
       emit(flags, report, () => permissionSummary(report, getLocale() === "tr"));
@@ -681,76 +835,132 @@ async function main(): Promise<void> {
     const cfg = loadConfig();
     requireAuth(cfg);
     const { readBundlePolicy, unavailablePolicy, policySummary } = await import("./forge/bundle-policy");
-    const connectors = report.schemaVersion === "2" ? report.connectorRequests.map(r => ({ provider: r.provider, scopes: r.scopes })) : [];
-    const shared = report.schemaVersion === "2"
-      ? await readBundlePolicy(cfg, manifestText, policy.data, connectors).catch(() => unavailablePolicy())
-      : unavailablePolicy();
-    emit(flags, { ...report, policy: shared },
-      () => permissionSummary(report, getLocale() === "tr") + "\n" + policySummary(shared, getLocale() === "tr"));
+    const connectors =
+      report.schemaVersion === "2"
+        ? report.connectorRequests.map((r) => ({ provider: r.provider, scopes: r.scopes }))
+        : [];
+    const shared =
+      report.schemaVersion === "2"
+        ? await readBundlePolicy(cfg, manifestText, policy.data, connectors).catch(() => unavailablePolicy())
+        : unavailablePolicy();
+    emit(
+      flags,
+      { ...report, policy: shared },
+      () => permissionSummary(report, getLocale() === "tr") + "\n" + policySummary(shared, getLocale() === "tr"),
+    );
     return;
   }
   if (cmd === "skills" && positionals[0] === "catalog") {
     const source = flag(flags, "import-from");
     const dir = flag(flags, "dir");
     const id = flag(flags, "external");
-    const options = language.argv.filter(arg => arg.startsWith("--"));
+    const options = language.argv.filter((arg) => arg.startsWith("--"));
     const allowed = id ? ["external", "json"] : ["import-from", "dir", "yes", "approval", "json"];
-    if (positionals.length !== 1 || new Set(options).size !== options.length ||
-        Object.keys(flags).some(k => !allowed.includes(k)) || (!id && (!dir || (source !== "claude" && source !== "codex")))) {
+    if (
+      positionals.length !== 1 ||
+      new Set(options).size !== options.length ||
+      Object.keys(flags).some((k) => !allowed.includes(k)) ||
+      (!id && (!dir || (source !== "claude" && source !== "codex")))
+    ) {
       usage("usage: braavo skills catalog --import-from claude|codex --dir <root> --yes | --external <id> [--json]");
     }
     if (!id) requireConfirmation(flags, t("import external catalog metadata"));
     const { importCatalog, readCatalog } = await import("./daemon/external-catalog");
     let report: ReturnType<typeof readCatalog>;
-    try { report = id ? readCatalog(CONFIG_DIR, id) : importCatalog(dir!, CONFIG_DIR, source!); }
-    catch { die(t("Cannot read or save this external catalog. Check the format and location.")); }
-    emit(flags, report, () => [
-      t("External catalog · unverified · no installation"),
-      `${report.source} / ${report.catalog} · ${report.id}`,
-      ...report.plugins.map(p => `  ${p.name}${p.version ? " @ " + p.version : ""}`),
-    ].join("\n"));
+    try {
+      report = id ? readCatalog(CONFIG_DIR, id) : importCatalog(dir!, CONFIG_DIR, source!);
+    } catch {
+      die(t("Cannot read or save this external catalog. Check the format and location."));
+    }
+    emit(flags, report, () =>
+      [
+        t("External catalog · unverified · no installation"),
+        `${report.source} / ${report.catalog} · ${report.id}`,
+        ...report.plugins.map((p) => `  ${p.name}${p.version ? " @ " + p.version : ""}`),
+      ].join("\n"),
+    );
     return;
   }
-  if (cmd === "setup" && Object.keys(flags).some(k => k === "import-settings" || k.startsWith("import-settings="))) {
+  if (cmd === "setup" && Object.keys(flags).some((k) => k === "import-settings" || k.startsWith("import-settings="))) {
     const source = flag(flags, "import-settings");
     const dir = flag(flags, "dir");
-    const options = language.argv.filter(a => a.startsWith("--"));
-    if (!source || !dir || new Set(options).size !== options.length || positionals.length || Object.keys(flags).some(k => !["import-settings", "dir", "yes", "json", "approval"].includes(k))) {
-      usage("usage: braavo setup --import-settings claude|codex|cursor|opencode --dir <settings-folder> --yes [--json]");
+    const options = language.argv.filter((a) => a.startsWith("--"));
+    if (
+      !source ||
+      !dir ||
+      new Set(options).size !== options.length ||
+      positionals.length ||
+      Object.keys(flags).some((k) => !["import-settings", "dir", "yes", "json", "approval"].includes(k))
+    ) {
+      usage(
+        "usage: braavo setup --import-settings claude|codex|cursor|opencode --dir <settings-folder> --yes [--json]",
+      );
     }
     const { importSettings, savePreset } = await import("./daemon/settings-import");
     const preset = importSettings(dir, source);
     if (!preset) die(t("No supported settings found. Check the source folder, model and effort."));
     requireConfirmation(flags, t("save a local preset for {0}", preset.model));
     let id: string;
-    try { id = savePreset(CONFIG_DIR, preset); }
-    catch { die(t("Could not save the local preset. Existing settings were preserved.")); }
-    emit(flags, { id, ...preset }, () => [
-      t("Saved local preset for {0}. No credentials imported.", preset.model),
-      ...(preset.effort ? [t("Requested effort: {0}. Unsupported models use their default.", preset.effort)] : []),
-      `braavo code <task> --preset ${id}`,
-    ].join("\n"));
+    try {
+      id = savePreset(CONFIG_DIR, preset);
+    } catch {
+      die(t("Could not save the local preset. Existing settings were preserved."));
+    }
+    emit(flags, { id, ...preset }, () =>
+      [
+        t("Saved local preset for {0}. No credentials imported.", preset.model),
+        ...(preset.effort ? [t("Requested effort: {0}. Unsupported models use their default.", preset.effort)] : []),
+        `braavo code <task> --preset ${id}`,
+      ].join("\n"),
+    );
     return;
   }
   if (cmd === "mcp" && positionals[0] === "restrictions") {
     if (process.env.BRAAVO_MCP_AUTHORITY_PREVIEW !== "1") die(t("Platform MCP restriction preview is disabled."));
     const { authorityTarget, readRestrictions } = await import("./forge/mcp-authority");
     const target = authorityTarget.safeParse({
-      toolName: positionals[1], tenantId: flags.tenant, accountId: flags.account, companyId: flags.company,
-      agentId: flags.agent, installationId: flags.installation, expectedRevision: flags.revision,
+      toolName: positionals[1],
+      tenantId: flags.tenant,
+      accountId: flags.account,
+      companyId: flags.company,
+      agentId: flags.agent,
+      installationId: flags.installation,
+      expectedRevision: flags.revision,
     });
-    const options = language.argv.filter(a => a.startsWith("--"));
+    const options = language.argv.filter((a) => a.startsWith("--"));
     // EK2-03: --ordered reads the server's ordered-rules verdict on its current
     // policy version (separate preview switch); --policy pins that version.
     const ordered = flags.ordered !== undefined;
-    if (!target.success || language.argv[1] !== "restrictions" || positionals.length !== 2 ||
-        (flags.json !== undefined && flags.json !== true) || new Set(options).size !== options.length ||
-        (ordered && flags.ordered !== true) || (!ordered && flags.policy !== undefined) ||
-        (flags.policy !== undefined && (typeof flags.policy !== "string" || !/^[1-9][0-9]{0,18}$/.test(flags.policy))) ||
-        options.some(k => !["--tenant", "--account", "--company", "--agent", "--installation", "--revision", "--json", "--ordered", "--policy"].includes(k))) {
-      usage("usage: braavo mcp restrictions <tool> --tenant <id> --account <id> --company <id> --agent <id> --installation <id> [--revision <sha256>] [--ordered [--policy <n>]] [--json]");
+    if (
+      !target.success ||
+      language.argv[1] !== "restrictions" ||
+      positionals.length !== 2 ||
+      (flags.json !== undefined && flags.json !== true) ||
+      new Set(options).size !== options.length ||
+      (ordered && flags.ordered !== true) ||
+      (!ordered && flags.policy !== undefined) ||
+      (flags.policy !== undefined && (typeof flags.policy !== "string" || !/^[1-9][0-9]{0,18}$/.test(flags.policy))) ||
+      options.some(
+        (k) =>
+          ![
+            "--tenant",
+            "--account",
+            "--company",
+            "--agent",
+            "--installation",
+            "--revision",
+            "--json",
+            "--ordered",
+            "--policy",
+          ].includes(k),
+      )
+    ) {
+      usage(
+        "usage: braavo mcp restrictions <tool> --tenant <id> --account <id> --company <id> --agent <id> --installation <id> [--revision <sha256>] [--ordered [--policy <n>]] [--json]",
+      );
     }
-    if (ordered && process.env.BRAAVO_ORDERED_RULES_PREVIEW !== "1") die(t("Platform MCP restriction preview is disabled."));
+    if (ordered && process.env.BRAAVO_ORDERED_RULES_PREVIEW !== "1")
+      die(t("Platform MCP restriction preview is disabled."));
     const cfg = loadConfig();
     requireAuth(cfg);
     const read = async () => {
@@ -759,41 +969,71 @@ async function main(): Promise<void> {
       return readOrderedVerdict(cfg, orderedTarget.parse({ ...target.data, expectedPolicy: flags.policy }));
     };
     const report = await read().catch(() =>
-      die(t("Current MCP restrictions could not be verified. No tool was run."), EXIT.VERIFICATION_FAILED));
-    const label = (value: typeof report.effective) => value === "deny" ? t("Blocked") : t("Approval required");
-    emit(flags, report, () => [
-      t("Platform tool {0} · Baseline {1} · Effective {2}", report.toolName, label(report.baseline), label(report.effective)),
-      // The ordered verdict's line names both pinned values: authorization/policy.
-      t("Revision {0} · No access granted. No tool was run.",
-        report.authorizationRevision + ("policyRevision" in report ? "/" + report.policyRevision : "")),
-    ].join("\n"));
+      die(t("Current MCP restrictions could not be verified. No tool was run."), EXIT.VERIFICATION_FAILED),
+    );
+    const label = (value: typeof report.effective) => (value === "deny" ? t("Blocked") : t("Approval required"));
+    emit(flags, report, () =>
+      [
+        t(
+          "Platform tool {0} · Baseline {1} · Effective {2}",
+          report.toolName,
+          label(report.baseline),
+          label(report.effective),
+        ),
+        // The ordered verdict's line names both pinned values: authorization/policy.
+        t(
+          "Revision {0} · No access granted. No tool was run.",
+          report.authorizationRevision + ("policyRevision" in report ? "/" + report.policyRevision : ""),
+        ),
+      ].join("\n"),
+    );
     return;
   }
-  if (cmd === "code" && language.argv.some(a => /^--(save-review|reopen-review|rewind)(=|$)/.test(a))) {
+  if (cmd === "code" && language.argv.some((a) => /^--(save-review|reopen-review|rewind)(=|$)/.test(a))) {
     const opening = flags["reopen-review"] !== undefined;
     const key = opening ? "reopen-review" : "save-review";
     const id = flag(flags, key);
     const dir = flag(flags, "dir");
     const view = opening && !positionals.length;
-    const opts = language.argv.filter(a => a.startsWith("--"));
-    if (!id || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || (flags.dir !== undefined && !dir?.trim()) ||
-        new Set(opts).size !== opts.length || opts.some(k => !["--" + key, "--dir", view ? "--rewind" : "--model"].includes(k)) ||
-        (view ? flags.rewind !== undefined && !flag(flags, "rewind") :
-          positionals[0] === "undo" || !positionals.join(" ").trim() ||
-          !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") || /cloud/i.test(flag(flags, "model") ?? ""))) {
-      usage("usage: braavo code <task> --save-review <id> --model PROVIDER/model | code [task] --reopen-review <id> [--rewind <revision> | --model PROVIDER/model] [--dir <path>]");
+    const opts = language.argv.filter((a) => a.startsWith("--"));
+    if (
+      !id ||
+      !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
+      (flags.dir !== undefined && !dir?.trim()) ||
+      new Set(opts).size !== opts.length ||
+      opts.some((k) => !["--" + key, "--dir", view ? "--rewind" : "--model"].includes(k)) ||
+      (view
+        ? flags.rewind !== undefined && !flag(flags, "rewind")
+        : positionals[0] === "undo" ||
+          !positionals.join(" ").trim() ||
+          !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") ||
+          /cloud/i.test(flag(flags, "model") ?? ""))
+    ) {
+      usage(
+        "usage: braavo code <task> --save-review <id> --model PROVIDER/model | code [task] --reopen-review <id> [--rewind <revision> | --model PROVIDER/model] [--dir <path>]",
+      );
     }
     if (view) {
-      console.error(t("Rewind restores the last edit and removes dialogue from that turn onward. Shell and hook effects cannot be undone."));
+      console.error(
+        t(
+          "Rewind restores the last edit and removes dialogue from that turn onward. Shell and hook effects cannot be undone.",
+        ),
+      );
       const { savedReview } = await import("./daemon/saved-review");
       try {
         const saved = savedReview(CONFIG_DIR, dir ?? process.cwd(), id, false);
         try {
           const revision = flag(flags, "rewind");
-          if (revision) await reviewedRestore(reply => saved.rewind(revision, reply));
-          console.log(JSON.stringify(saved.view()).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, c =>
-            "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
-        } finally { saved.close(); }
+          if (revision) await reviewedRestore((reply) => saved.rewind(revision, reply));
+          console.log(
+            JSON.stringify(saved.view()).replace(
+              /[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
+              (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+            ),
+          );
+        } finally {
+          saved.close();
+        }
       } catch (error) {
         if (error instanceof ConfirmationRequiredError) throw error;
         die(t("Review unavailable. Check files, history and revision before retrying."));
@@ -823,8 +1063,8 @@ async function main(): Promise<void> {
           (!c.https
             ? t(" — plaintext HTTP; credentials will be refused. Use https://.")
             : cfg.allowCustomHost
-            ? t(" — allowed by --allow-custom-host.")
-            : t(" — credentials will be refused. Re-run with --allow-custom-host if you self-host.")),
+              ? t(" — allowed by --allow-custom-host.")
+              : t(" — credentials will be refused. Re-run with --allow-custom-host if you self-host.")),
       );
     }
     saveConfig(cfg);
@@ -894,34 +1134,46 @@ async function main(): Promise<void> {
       const modelsFlag = flag(flags, "models");
       let selections: NonNullable<Parameters<typeof startCompare>[1]["selections"]> | undefined;
       if (flags.models !== undefined) {
-        selections = (modelsFlag ?? "").split(",").map(value => {
+        selections = (modelsFlag ?? "").split(",").map((value) => {
           const separator = value.trim().indexOf("/");
-          if (separator <= 0 || separator === value.trim().length - 1) usage(t("--models requires PROVIDER/model pairs, e.g. OPENAI/gpt-4o"));
+          if (separator <= 0 || separator === value.trim().length - 1)
+            usage(t("--models requires PROVIDER/model pairs, e.g. OPENAI/gpt-4o"));
           return { provider: value.trim().slice(0, separator).toUpperCase(), model: value.trim().slice(separator + 1) };
         });
-        if (selections.length > 3 || new Set(selections.map(s => JSON.stringify(s))).size !== selections.length) usage(t("--models requires 1..3 distinct PROVIDER/model pairs"));
+        if (selections.length > 3 || new Set(selections.map((s) => JSON.stringify(s))).size !== selections.length)
+          usage(t("--models requires 1..3 distinct PROVIDER/model pairs"));
         if (effort === "low" || effort === "medium" || effort === "high") {
-          selections = selections.map(selection => ({...selection, reasoningEffort: effort}));
+          selections = selections.map((selection) => ({ ...selection, reasoningEffort: effort }));
         }
       }
       const n = selections?.length ?? 3;
       const spin = ui.spinner(t("asking models ({0})…", numberText(n)));
       try {
         let sessionId: string | undefined;
-        const session = await interruptible(() => sessionId
-          ? t("Stopped waiting. Research may still be running; cancel explicitly: {0}", `braavo cancel ${sessionId} --yes`)
-          : t("Stopped waiting. The compare request may have started; inspect research sessions before retrying."), async signal => {
-          const stub = await startCompare(cfg, { companyId, query, selections }, { signal });
-          sessionId = stub.id;
-          spin.update(`${t("asking models ({0})…", numberText(n))} (${stub.id})`);
-          return pollCompare(cfg, stub.id, {
-            signal,
-            onTick: (status) => spin.update(`${t("asking models ({0})…", numberText(n))} (${statusText(status)})`),
-          });
-        });
+        const session = await interruptible(
+          () =>
+            sessionId
+              ? t(
+                  "Stopped waiting. Research may still be running; cancel explicitly: {0}",
+                  `braavo cancel ${sessionId} --yes`,
+                )
+              : t("Stopped waiting. The compare request may have started; inspect research sessions before retrying."),
+          async (signal) => {
+            const stub = await startCompare(cfg, { companyId, query, selections }, { signal });
+            sessionId = stub.id;
+            spin.update(`${t("asking models ({0})…", numberText(n))} (${stub.id})`);
+            return pollCompare(cfg, stub.id, {
+              signal,
+              onTick: (status) => spin.update(`${t("asking models ({0})…", numberText(n))} (${statusText(status)})`),
+            });
+          },
+        );
         spin.stop();
         if (String(session.status) !== "COMPLETED") {
-          throw new ApiError(502, `${t(session.status === "CANCELLED" ? "Compare cancelled" : "Compare failed")}${session.error ? `: ${session.error}` : ""}`);
+          throw new ApiError(
+            502,
+            `${t(session.status === "CANCELLED" ? "Compare cancelled" : "Compare failed")}${session.error ? `: ${session.error}` : ""}`,
+          );
         }
         for (const line of renderCompareLines(ui, session)) console.log(line);
       } catch (e) {
@@ -944,7 +1196,8 @@ async function main(): Promise<void> {
     case "cascade": {
       requireAuth(cfg);
       const promptText = positionals.join(" ").trim();
-      if (!promptText) usage('usage: braavo cascade "<question>" [--threshold <0-1>] [--second-opinion] [--budget <usd>]');
+      if (!promptText)
+        usage('usage: braavo cascade "<question>" [--threshold <0-1>] [--second-opinion] [--budget <usd>]');
       const params: Parameters<typeof cascade>[1] = { prompt: promptText };
       const threshold = flag(flags, "threshold");
       if (threshold) params.confidenceThreshold = Number(threshold);
@@ -954,7 +1207,10 @@ async function main(): Promise<void> {
 
       const spin = ui.spinner(t("cascading…"));
       try {
-        const res = await interruptible(() => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."), signal => cascade(cfg, params, { signal }));
+        const res = await interruptible(
+          () => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."),
+          (signal) => cascade(cfg, params, { signal }),
+        );
         spin.stop();
         for (const line of renderCascadeLines(ui, res)) console.log(line);
       } catch (e) {
@@ -983,13 +1239,19 @@ async function main(): Promise<void> {
         const cat = await mediaCatalog(cfg);
         console.log(ui.primary(`── ${t("media provider keys")} ──`));
         for (const p of cat?.providers ?? []) {
-          console.log(p?.configured ? `  ${ui.primary(p.provider)} ${ui.dim(p.keyMasked ?? "")}` : `  ${ui.dim(`${p.provider} — ${t("no key")}`)}`);
+          console.log(
+            p?.configured
+              ? `  ${ui.primary(p.provider)} ${ui.dim(p.keyMasked ?? "")}`
+              : `  ${ui.dim(`${p.provider} — ${t("no key")}`)}`,
+          );
         }
         return;
       }
       const provider = (positionals[1] ?? "").toUpperCase();
       if (!["FAL", "GOOGLE_TTS", "ELEVENLABS"].includes(provider)) {
-        usage("usage: braavo media-key add <FAL|GOOGLE_TTS|ELEVENLABS> <secret>  |  braavo media-key rm <provider>  |  braavo media-key list");
+        usage(
+          "usage: braavo media-key add <FAL|GOOGLE_TTS|ELEVENLABS> <secret>  |  braavo media-key rm <provider>  |  braavo media-key list",
+        );
       }
       if (sub === "add") {
         const secret = positionals[2];
@@ -1008,9 +1270,11 @@ async function main(): Promise<void> {
     case "image": {
       requireAuth(cfg);
       const prompt = positionals.join(" ").trim();
-      if (!prompt) usage('usage: braavo image "<prompt>" [--model fal-ai/flux/schnell|dev] [--n 1] [--size 1024x1024] [--yes]');
+      if (!prompt)
+        usage('usage: braavo image "<prompt>" [--model fal-ai/flux/schnell|dev] [--n 1] [--size 1024x1024] [--yes]');
       const model = flag(flags, "model") ?? IMAGE_MODELS[0];
-      if (!(IMAGE_MODELS as readonly string[]).includes(model)) usage(t("--model must be one of: {0}", IMAGE_MODELS.join(", ")));
+      if (!(IMAGE_MODELS as readonly string[]).includes(model))
+        usage(t("--model must be one of: {0}", IMAGE_MODELS.join(", ")));
       const n = Number(flag(flags, "n") ?? 1);
       if (!Number.isInteger(n) || n < 1 || n > 4) usage(t("--n must be an integer 1..4"));
       let size: { width: number; height: number };
@@ -1023,17 +1287,20 @@ async function main(): Promise<void> {
       const body = { kind: "image", model, prompt, n, width: size.width, height: size.height };
       const preview = await mediaPreview(cfg, body);
       const optedIn = has(flags, "yes");
-      for (const line of renderMediaPreview(ui, preview?.estimate, !!preview?.keyConfigured, optedIn)) console.log(line);
+      for (const line of renderMediaPreview(ui, preview?.estimate, !!preview?.keyConfigured, optedIn))
+        console.log(line);
       if (!optedIn) return;
       const spin = ui.spinner(t("generating image…"));
       const res = await mediaGenerate(cfg, { ...body, acknowledgedCostUsd: estimateUsd(preview?.estimate) });
       spin.stop();
-      if (res.status === 402) die(res.body?.message ?? t("No {0} media key — run: braavo media-key add {0} <secret>", "FAL"));
+      if (res.status === 402)
+        die(res.body?.message ?? t("No {0} media key — run: braavo media-key add {0} <secret>", "FAL"));
       if (res.status === 400 && res.body?.code === "COST_ACK_REQUIRED") {
         for (const line of renderMediaPreview(ui, res.body?.estimate, true, false)) console.log(line);
         die(t("cost changed since preview — re-run to acknowledge the new estimate"));
       }
-      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, res.body?.message ?? res.statusText));
+      if (res.status < 200 || res.status >= 300)
+        die(t("generation failed ({0}): {1}", res.status, res.body?.message ?? res.statusText));
       for (const line of renderImageResult(ui, res.body?.result)) console.log(line);
       return;
     }
@@ -1041,9 +1308,13 @@ async function main(): Promise<void> {
     case "voice": {
       requireAuth(cfg);
       const text = positionals.join(" ").trim();
-      if (!text) usage('usage: braavo voice "<text>" [--provider GOOGLE_TTS|ELEVENLABS] [--voice <name>] [--model <id>] [--out voice.mp3] [--yes]');
+      if (!text)
+        usage(
+          'usage: braavo voice "<text>" [--provider GOOGLE_TTS|ELEVENLABS] [--voice <name>] [--model <id>] [--out voice.mp3] [--yes]',
+        );
       const provider = (flag(flags, "provider") ?? TTS_PROVIDERS[0]).toUpperCase();
-      if (!(TTS_PROVIDERS as readonly string[]).includes(provider)) usage(t("--provider must be one of: {0}", TTS_PROVIDERS.join(", ")));
+      if (!(TTS_PROVIDERS as readonly string[]).includes(provider))
+        usage(t("--provider must be one of: {0}", TTS_PROVIDERS.join(", ")));
       const voice = flag(flags, "voice");
       const model = flag(flags, "model");
       const body: Record<string, unknown> = { kind: "tts", provider, text };
@@ -1051,23 +1322,30 @@ async function main(): Promise<void> {
       if (model) body.model = model;
       const preview = await mediaPreview(cfg, body);
       const optedIn = has(flags, "yes");
-      for (const line of renderMediaPreview(ui, preview?.estimate, !!preview?.keyConfigured, optedIn)) console.log(line);
+      for (const line of renderMediaPreview(ui, preview?.estimate, !!preview?.keyConfigured, optedIn))
+        console.log(line);
       if (!optedIn) return;
       const spin = ui.spinner(t("synthesizing…"));
       const res = await mediaGenerate(cfg, { ...body, acknowledgedCostUsd: estimateUsd(preview?.estimate) });
       spin.stop();
-      if (res.status === 402) die(res.body?.message ?? t("No {0} media key — run: braavo media-key add {0} <secret>", provider));
+      if (res.status === 402)
+        die(res.body?.message ?? t("No {0} media key — run: braavo media-key add {0} <secret>", provider));
       if (res.status === 400 && res.body?.code === "COST_ACK_REQUIRED") {
         for (const line of renderMediaPreview(ui, res.body?.estimate, true, false)) console.log(line);
         die(t("cost changed since preview — re-run to acknowledge the new estimate"));
       }
-      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, res.body?.message ?? res.statusText));
+      if (res.status < 200 || res.status >= 300)
+        die(t("generation failed ({0}): {1}", res.status, res.body?.message ?? res.statusText));
       const audioB64 = res.body?.result?.audioBase64;
       if (!audioB64) die(t("no audio in response"));
       const out = flag(flags, "out") ?? "voice.mp3";
       writeFileSync(out, decodeAudio(audioB64));
       console.log(ui.primary(`── ${t("saved")} ──`));
-      console.log(ui.steel(`  ${out} ${ui.dim(`(${t("chars")}: ${numberText(res.body?.result?.chars ?? text.length)} · ${res.body?.result?.mime ?? "audio/mpeg"})`)}`));
+      console.log(
+        ui.steel(
+          `  ${out} ${ui.dim(`(${t("chars")}: ${numberText(res.body?.result?.chars ?? text.length)} · ${res.body?.result?.mime ?? "audio/mpeg"})`)}`,
+        ),
+      );
       return;
     }
 
@@ -1079,11 +1357,14 @@ async function main(): Promise<void> {
       const host = resolveOllamaHost(flag(flags, "host"));
       const spin = ui.spinner(t("asking local model…"));
       try {
-        const res = await interruptible(() => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."), async signal => {
-          const model = await resolveOllamaModel(host, flag(flags, "model"), { signal });
-          spin.update(t("asking {0}…", model));
-          return ollamaChat(host, model, query, { signal });
-        });
+        const res = await interruptible(
+          () => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."),
+          async (signal) => {
+            const model = await resolveOllamaModel(host, flag(flags, "model"), { signal });
+            spin.update(t("asking {0}…", model));
+            return ollamaChat(host, model, query, { signal });
+          },
+        );
         spin.stop();
         console.log(res.content);
       } catch (e) {
@@ -1109,7 +1390,10 @@ async function main(): Promise<void> {
       const model = flag(flags, "model") ?? DIRECT_DEFAULT_MODEL[provider];
       const spin = ui.spinner(t("asking {0}…", `${provider}/${model}`));
       try {
-        const res = await interruptible(() => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."), signal => directChat(provider, apiKey, model, query, { signal }));
+        const res = await interruptible(
+          () => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."),
+          (signal) => directChat(provider, apiKey, model, query, { signal }),
+        );
         spin.stop();
         console.log(res.content);
       } catch (e) {
@@ -1127,33 +1411,56 @@ async function main(): Promise<void> {
       const { suggestModel } = await import("./core/templates");
       const host = resolveOllamaHost(flag(flags, "host"));
       const live = runningDaemon(daemonPaths());
-      const keyNames = makeKeyStore().list().map(k => k.provider);
+      const keyNames = makeKeyStore()
+        .list()
+        .map((k) => k.provider);
       const sizes = has(flags, "check-local") ? new Map<string, number>() : undefined;
       const user = await detectUserModels(keyNames, { ollamaHost: host, sizes });
       const { assessLocal, explainFit } = await import("./forge/model-fit");
       if (sizes) {
         for (const provider of ["OLLAMA", "LMSTUDIO"] as const) {
-          user.local[provider] = user.local[provider].filter(name => !/[\s\p{Cc}\p{Cf}]/u.test(name));
+          user.local[provider] = user.local[provider].filter((name) => !/[\s\p{Cc}\p{Cf}]/u.test(name));
         }
       }
-      const fit = sizes && await assessLocal(host, user.local.OLLAMA, sizes);
+      const fit = sizes && (await assessLocal(host, user.local.OLLAMA, sizes));
       // Keep the inventory intact. Only eligible models enter the tier policy.
       const eligible = fit ? { keys: user.keys, local: { OLLAMA: fit.recommended ? [fit.recommended] : [] } } : user;
-      const suggestions = Object.fromEntries((["strong", "mid", "light", "analysis"] as const).map(tier => [tier, suggestModel(tier, eligible)]));
-      const usable = Object.values(suggestions).some(x => x.status === "ok");
-      const data = { daemon: live ?? null, keys: keyNames, local: user.local, suggestions, usable, ...(fit && { fit }) };
+      const suggestions = Object.fromEntries(
+        (["strong", "mid", "light", "analysis"] as const).map((tier) => [tier, suggestModel(tier, eligible)]),
+      );
+      const usable = Object.values(suggestions).some((x) => x.status === "ok");
+      const data = {
+        daemon: live ?? null,
+        keys: keyNames,
+        local: user.local,
+        suggestions,
+        usable,
+        ...(fit && { fit }),
+      };
       emit(flags, data, () => {
         const ok = (b: boolean) => (b ? "✓" : "–");
         const out = [
           `${ok(Boolean(live))} ${live ? t("Daemon running · pid {0} · port {1}", live.pid, live.port) : `${t("Daemon is not running.")} braavo daemon start`}`,
           `${ok(keyNames.length > 0)} ${keyNames.length ? t("Keys: {0}", keyNames.join(", ")) : t("No keys yet: braavo keys add <provider>")}`,
-          ...(["OLLAMA", "LMSTUDIO"] as const).map(p => `${ok(user.local[p].length > 0)} ${user.local[p].length ? t("Local models ({0}): {1}", p === "OLLAMA" ? "Ollama" : "LM Studio", user.local[p].slice(0, 6).join(", ")) : t("{0} is not reachable or has no models", p === "OLLAMA" ? "Ollama" : "LM Studio")}`),
+          ...(["OLLAMA", "LMSTUDIO"] as const).map(
+            (p) =>
+              `${ok(user.local[p].length > 0)} ${user.local[p].length ? t("Local models ({0}): {1}", p === "OLLAMA" ? "Ollama" : "LM Studio", user.local[p].slice(0, 6).join(", ")) : t("{0} is not reachable or has no models", p === "OLLAMA" ? "Ollama" : "LM Studio")}`,
+          ),
           ...(fit ? explainFit(fit, user.local.LMSTUDIO) : []),
-          "", t("Suggested models"),
-          ...Object.entries(suggestions).map(([tier, x]) => `  ${tier.padEnd(9)} ${x.status === "ok" ? `${x.provider}/${x.model}` : x.status === "model-required" ? `${x.provider}/? (--model)` : "—"}`),
           "",
-          fit && usable ? t("Estimate only. Select the model explicitly. Automatic selection is unchanged.") :
-          usable ? t("Next: {0}", live ? 'braavo company init "<name>" --watch <urls>' : "braavo daemon start") : fit ? t("No recommendation. Check memory and model capabilities.") : t("No usable model yet. Add a key or pull a local model: {0}", "braavo models pull qwen3:8b"),
+          t("Suggested models"),
+          ...Object.entries(suggestions).map(
+            ([tier, x]) =>
+              `  ${tier.padEnd(9)} ${x.status === "ok" ? `${x.provider}/${x.model}` : x.status === "model-required" ? `${x.provider}/? (--model)` : "—"}`,
+          ),
+          "",
+          fit && usable
+            ? t("Estimate only. Select the model explicitly. Automatic selection is unchanged.")
+            : usable
+              ? t("Next: {0}", live ? 'braavo company init "<name>" --watch <urls>' : "braavo daemon start")
+              : fit
+                ? t("No recommendation. Check memory and model capabilities.")
+                : t("No usable model yet. Add a key or pull a local model: {0}", "braavo models pull qwen3:8b"),
         ];
         return out.join("\n");
       });
@@ -1169,13 +1476,15 @@ async function main(): Promise<void> {
       if (action === "inspect" && has(flags, "project-formats")) {
         const { inspectProject } = await import("./daemon/project-formats");
         const report = inspectProject(process.cwd());
-        emit(flags, report, () => [
-          t("Local project inventory. No scripts executed."),
-          ...report.instructions.map(i => t("{0} · {1} characters", i.file, i.characters)),
-          ...report.skills.map(s => `${s.file} · ${s.name}`),
-          ...(!report.skills.length && !report.instructions.length ? [t("No readable project formats found.")] : []),
-          ...(report.limited ? [t("Skill scan incomplete.")] : []),
-        ].join("\n"));
+        emit(flags, report, () =>
+          [
+            t("Local project inventory. No scripts executed."),
+            ...report.instructions.map((i) => t("{0} · {1} characters", i.file, i.characters)),
+            ...report.skills.map((s) => `${s.file} · ${s.name}`),
+            ...(!report.skills.length && !report.instructions.length ? [t("No readable project formats found.")] : []),
+            ...(report.limited ? [t("Skill scan incomplete.")] : []),
+          ].join("\n"),
+        );
         return;
       }
       // Community skills: the registry on the platform; packages are signature-checked before anything is written.
@@ -1187,7 +1496,7 @@ async function main(): Promise<void> {
         // Installing wants a list at most an hour old; otherwise fetch and verify a new one.
         const cached = market.cachedRevocations(skillsDir, 60 * 60_000);
         if (cached) return cached.entries;
-        const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
+        const list = (await pub("/skills/revocations")) as import("./daemon/skill-market").RevocationList;
         return market.saveRevocations(skillsDir, list);
       };
       const confirmed = async (question: string) => {
@@ -1203,61 +1512,122 @@ async function main(): Promise<void> {
         const verified = market.verifyPackage(pkg, { name, version: v });
         const { manifest, files } = verified;
         const display = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "�");
-        const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? String(n) : "?";
-        const skillMd = display(files.find(f => f.path === "SKILL.md")!.content);
+        const count = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? String(n) : "?");
+        const skillMd = display(files.find((f) => f.path === "SKILL.md")!.content);
         if (!has(flags, "json")) {
-          console.log([`${manifest.name}@${v} · ${manifest.trust} · ${manifest.publisher} · ${t("downloads: {0}", count(info.downloads))} · ${t("open reports: {0}", count(info.openReports))}`,
-            `files: ${files.map(f => display(f.path)).join(", ")}`, "", skillMd].join("\n"));
+          console.log(
+            [
+              `${manifest.name}@${v} · ${manifest.trust} · ${manifest.publisher} · ${t("downloads: {0}", count(info.downloads))} · ${t("open reports: {0}", count(info.openReports))}`,
+              `files: ${files.map((f) => display(f.path)).join(", ")}`,
+              "",
+              skillMd,
+            ].join("\n"),
+          );
           if (previous !== undefined) {
             const { diffLines } = await import("./forge/monitor");
             const d = diffLines(display(previous), skillMd);
-            console.log(["", t("Changes in SKILL.md:"), ...d.removed.map(l => `- ${l}`), ...d.added.map(l => `+ ${l}`)].join("\n"));
+            console.log(
+              ["", t("Changes in SKILL.md:"), ...d.removed.map((l) => `- ${l}`), ...d.added.map((l) => `+ ${l}`)].join(
+                "\n",
+              ),
+            );
           }
         }
-        if (!(await confirmed(t("Install {0}? Its instructions go into the prompts of agents you give it to.", `${name}@${v}`)))) die(t("Not installed."));
-        if (market.isRevoked(await freshRevocations(), verified.manifest)) die(t("{0} was revoked by the registry; not installed.", `${name}@${v}`));
+        if (
+          !(await confirmed(
+            t("Install {0}? Its instructions go into the prompts of agents you give it to.", `${name}@${v}`),
+          ))
+        )
+          die(t("Not installed."));
+        if (market.isRevoked(await freshRevocations(), verified.manifest))
+          die(t("{0} was revoked by the registry; not installed.", `${name}@${v}`));
         return { dir: market.installPackage(skillsDir, verified, pkg), version: v };
       };
       try {
         if (action === "list") {
           const skills = registry.list([process.cwd()]);
-          emit(flags, { skills, projects: registry.config().projects }, () => skills.length
-            ? skills.map(s => `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${s.description.replace(/\s+/g, " ").slice(0, 100)}`).join("\n")
-            : t("No skills yet. Put a folder with SKILL.md in {0}, or run: braavo skills add-dir <project>", `${CONFIG_DIR}/skills`));
+          emit(flags, { skills, projects: registry.config().projects }, () =>
+            skills.length
+              ? skills
+                  .map(
+                    (s) =>
+                      `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${s.description.replace(/\s+/g, " ").slice(0, 100)}`,
+                  )
+                  .join("\n")
+              : t(
+                  "No skills yet. Put a folder with SKILL.md in {0}, or run: braavo skills add-dir <project>",
+                  `${CONFIG_DIR}/skills`,
+                ),
+          );
           return;
         }
         if (action === "show") {
           const skill = positionals[1] ? registry.get(positionals[1], [process.cwd()]) : null;
           if (!skill) die(t("No such skill: {0}", positionals[1] ?? ""));
-          emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${skill!.dir}`, skill!.description, ...(skill!.files.length ? [`files: ${skill!.files.join(", ")}`] : []), "", skill!.body].join("\n"));
+          emit(flags, skill, () =>
+            [
+              `${skill!.name} · ${skill!.source} · ${skill!.dir}`,
+              skill!.description,
+              ...(skill!.files.length ? [`files: ${skill!.files.join(", ")}`] : []),
+              "",
+              skill!.body,
+            ].join("\n"),
+          );
           return;
         }
         // Registry commands stop here, before any network request, while this build has no registry key.
         market.gateSkillsAction(action);
         if (action === "search") {
-          const { skills } = await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`) as { skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }> };
-          emit(flags, skills, () => skills.length ? skills.map(s => `${`${s.name}@${s.latest}`.padEnd(32)} ${s.trust.padEnd(10)} ${s.description.replace(/\s+/g, " ").slice(0, 90)}`).join("\n") : t("No community skills found."));
+          const { skills } = (await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`)) as {
+            skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }>;
+          };
+          emit(flags, skills, () =>
+            skills.length
+              ? skills
+                  .map(
+                    (s) =>
+                      `${`${s.name}@${s.latest}`.padEnd(32)} ${s.trust.padEnd(10)} ${s.description.replace(/\s+/g, " ").slice(0, 90)}`,
+                  )
+                  .join("\n")
+              : t("No community skills found."),
+          );
           return;
         }
         if (action === "info") {
           if (!positionals[1]) usage(skillsUsage);
           const info = await pub(`/skills/${encodeURIComponent(positionals[1])}`);
-          emit(flags, info, () => [`${info.name} · ${info.trust} · ${info.publisher?.handle ?? "?"} · ${t("downloads: {0}", String(info.downloads))} · ${t("open reports: {0}", String(info.openReports))}`, info.description,
-            `versions: ${info.versions.map((v: { version: string }) => v.version).join(", ")}`, `files: ${(info.latest?.files ?? []).map((f: { path: string }) => f.path).join(", ")}`, "", info.latest?.skillMd ?? ""].join("\n"));
+          emit(flags, info, () =>
+            [
+              `${info.name} · ${info.trust} · ${info.publisher?.handle ?? "?"} · ${t("downloads: {0}", String(info.downloads))} · ${t("open reports: {0}", String(info.openReports))}`,
+              info.description,
+              `versions: ${info.versions.map((v: { version: string }) => v.version).join(", ")}`,
+              `files: ${(info.latest?.files ?? []).map((f: { path: string }) => f.path).join(", ")}`,
+              "",
+              info.latest?.skillMd ?? "",
+            ].join("\n"),
+          );
           return;
         }
         if (action === "install") {
           const [name, version] = (positionals[1] ?? "").split("@");
           if (!name) usage(skillsUsage);
           const done = await installFromRegistry(name, version || undefined);
-          emit(flags, done, () => t("Installed {0} in {1}. Give it to an agent: braavo company set <agent> --skills {2}", `${name}@${done.version}`, done.dir, name));
+          emit(flags, done, () =>
+            t(
+              "Installed {0} in {1}. Give it to an agent: braavo company set <agent> --skills {2}",
+              `${name}@${done.version}`,
+              done.dir,
+              name,
+            ),
+          );
           return;
         }
         if (action === "recover") {
           const name = positionals[1];
           if (!name || positionals.length !== 2) usage(skillsUsage);
-          const dir = await market.recoverInterrupted(skillsDir, name, freshRevocations,
-            skill => confirmed(t("Restore {0} from an older backup? Confirm only if no installation is running.", skill)));
+          const dir = await market.recoverInterrupted(skillsDir, name, freshRevocations, (skill) =>
+            confirmed(t("Restore {0} from an older backup? Confirm only if no installation is running.", skill)),
+          );
           emit(flags, { restored: name, dir }, () => t("Restored {0}. Run update again to check for upgrades.", name));
           return;
         }
@@ -1265,12 +1635,14 @@ async function main(): Promise<void> {
           const pending = market.interruptedSkills(skillsDir, positionals[1]);
           const interrupted = [...pending.keys()];
           if (interrupted.length) {
-            const commands = interrupted.map(name => `braavo skills recover ${name}`);
+            const commands = interrupted.map((name) => `braavo skills recover ${name}`);
             const warning = t("Interrupted skill update. To recover: {0}", commands.join(", "));
             if (positionals[1]) throw new market.MarketError(warning);
             console.error(warning);
           }
-          const locks = [...market.installed(skillsDir).values()].filter(l => !l.revoked && (!positionals[1] || l.name === positionals[1]));
+          const locks = [...market.installed(skillsDir).values()].filter(
+            (l) => !l.revoked && (!positionals[1] || l.name === positionals[1]),
+          );
           const updated: string[] = [];
           for (const lock of locks) {
             const info = await pub(`/skills/${encodeURIComponent(lock.name)}`);
@@ -1281,7 +1653,12 @@ async function main(): Promise<void> {
             updated.push(`${lock.name}@${done.version}`);
           }
           emit(flags, interrupted.length ? { updated, interrupted } : { updated }, () =>
-            updated.length ? t("Updated: {0}", updated.join(", ")) : interrupted.length ? "" : t("All community skills are up to date."));
+            updated.length
+              ? t("Updated: {0}", updated.join(", "))
+              : interrupted.length
+                ? ""
+                : t("All community skills are up to date."),
+          );
           return;
         }
         if (action === "remove") {
@@ -1294,23 +1671,37 @@ async function main(): Promise<void> {
           return;
         }
         if (action === "report") {
-          const name = positionals[1]; const reason = flag(flags, "reason");
+          const name = positionals[1];
+          const reason = flag(flags, "reason");
           if (!name || !reason) usage(skillsUsage);
-          const r = await apiFetch(`/skills/${encodeURIComponent(name!)}/report`, { cfg, method: "POST", body: { reason, severity: has(flags, "high") ? "HIGH" : "LOW", ...(flag(flags, "version") ? { version: flag(flags, "version") } : {}) } });
+          const r = await apiFetch(`/skills/${encodeURIComponent(name!)}/report`, {
+            cfg,
+            method: "POST",
+            body: {
+              reason,
+              severity: has(flags, "high") ? "HIGH" : "LOW",
+              ...(flag(flags, "version") ? { version: flag(flags, "version") } : {}),
+            },
+          });
           emit(flags, r, () => t("Report sent. Thank you."));
           return;
         }
         if (action === "check") {
           market.assertMarketAvailable();
-          const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
+          const list = (await pub("/skills/revocations")) as import("./daemon/skill-market").RevocationList;
           const entries = market.saveRevocations(skillsDir, list);
           const revoked = market.applyRevocations(skillsDir, entries);
-          emit(flags, { revoked }, () => revoked.length ? t("Revoked and switched off: {0}", revoked.join(", ")) : t("No installed skill is revoked."));
+          emit(flags, { revoked }, () =>
+            revoked.length
+              ? t("Revoked and switched off: {0}", revoked.join(", "))
+              : t("No installed skill is revoked."),
+          );
           return;
         }
         if (action === "add-dir" || action === "rm-dir") {
           if (!positionals[1]) usage(skillsUsage);
-          const cfg = action === "add-dir" ? registry.addProject(positionals[1]) : registry.removeProject(positionals[1]);
+          const cfg =
+            action === "add-dir" ? registry.addProject(positionals[1]) : registry.removeProject(positionals[1]);
           emit(flags, cfg, () => t("Skill folders: {0}", cfg.projects.join(", ") || "—"));
           return;
         }
@@ -1330,17 +1721,31 @@ async function main(): Promise<void> {
         const pullHost = resolveOllamaHost(flag(flags, "host"));
         console.error(t("Pulling {0}…", name));
         let res: Response;
-        try { res = await fetch(`${pullHost}/api/pull`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, stream: true }) }); }
-        catch { die(t("{0} is not reachable or has no models", `Ollama (${pullHost})`)); }
+        try {
+          res = await fetch(`${pullHost}/api/pull`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, stream: true }),
+          });
+        } catch {
+          die(t("{0} is not reachable or has no models", `Ollama (${pullHost})`));
+        }
         if (!res!.ok || !res!.body) die(`Ollama: ${res!.status}`);
-        let buffer = ""; let last = ""; let failed: string | undefined;
+        let buffer = "";
+        let last = "";
+        let failed: string | undefined;
         for await (const chunk of res!.body as unknown as AsyncIterable<Uint8Array>) {
           buffer += Buffer.from(chunk).toString("utf8");
           let nl: number;
           while ((nl = buffer.indexOf("\n")) >= 0) {
-            const line = buffer.slice(0, nl); buffer = buffer.slice(nl + 1);
+            const line = buffer.slice(0, nl);
+            buffer = buffer.slice(nl + 1);
             let ev: { status?: string; completed?: number; total?: number; error?: string };
-            try { ev = JSON.parse(line); } catch { continue; }
+            try {
+              ev = JSON.parse(line);
+            } catch {
+              continue;
+            }
             if (ev.error) failed = ev.error;
             const pct = ev.total ? ` ${Math.floor(((ev.completed ?? 0) / ev.total) * 100)}%` : "";
             const text = `${ev.status ?? ""}${pct}`;
@@ -1365,19 +1770,34 @@ async function main(): Promise<void> {
         else throw e;
       }
       const check = has(flags, "check-local");
-      if (check && ollamaModels.some(name => name.length > 200 || /[\s\p{Cc}\p{Cf}]/u.test(name))) {
+      if (check && ollamaModels.some((name) => name.length > 200 || /[\s\p{Cc}\p{Cf}]/u.test(name))) {
         ollamaModels = [];
         ollamaError = t("Invalid response");
       }
       const tools = check ? await (await import("./forge/model-fit")).toolSupport(host, ollamaModels) : undefined;
       if (tools && has(flags, "json")) {
-        emit(flags, { ollamaReachable, ollamaError, verified: false,
-          models: Array.from(tools, ([model, support]) => ({ model, tools: support })) }, () => "");
+        emit(
+          flags,
+          {
+            ollamaReachable,
+            ollamaError,
+            verified: false,
+            models: Array.from(tools, ([model, support]) => ({ model, tools: support })),
+          },
+          () => "",
+        );
         return;
       }
       const store = makeKeyStore();
       const keyProviders = store.list().map((k) => k.provider);
-      for (const line of renderModelsTable(ui, { ollamaHost: host, ollamaReachable, ollamaError, ollamaModels, tools, keyProviders })) {
+      for (const line of renderModelsTable(ui, {
+        ollamaHost: host,
+        ollamaReachable,
+        ollamaError,
+        ollamaModels,
+        tools,
+        keyProviders,
+      })) {
         console.log(line);
       }
       return;
@@ -1385,7 +1805,12 @@ async function main(): Promise<void> {
 
     case "spawn": {
       // MOB-07 / SOH-04: manage runs started with `spawn --bridge` (local control socket, same user only).
-      if (positionals[0] === "runs" || positionals[0] === "stop" || positionals[0] === "steer" || positionals[0] === "queue") {
+      if (
+        positionals[0] === "runs" ||
+        positionals[0] === "stop" ||
+        positionals[0] === "steer" ||
+        positionals[0] === "queue"
+      ) {
         const { runSpawnRunsCommand } = await import("./forge/spawn-turns");
         const subArgs = language.argv.slice(language.argv.indexOf("spawn") + 1);
         process.exit(await runSpawnRunsCommand(subArgs, { out: (l) => console.log(l), err: (l) => console.error(l) }));
@@ -1398,7 +1823,9 @@ async function main(): Promise<void> {
       }
       const vendor = positionals[0];
       if (!vendor || !isSpawnVendor(vendor)) {
-        usage(`usage: braavo spawn <${SPAWN_VENDORS.join("|")}> [...args]  |  braavo spawn --list  |  braavo spawn runs|stop|steer|queue`);
+        usage(
+          `usage: braavo spawn <${SPAWN_VENDORS.join("|")}> [...args]  |  braavo spawn --list  |  braavo spawn runs|stop|steer|queue`,
+        );
       }
       // Everything after the vendor is passed VERBATIM to the child (arg array —
       // no shell, no injection). --dir/--quiet/--bridge carve out their own
@@ -1444,13 +1871,24 @@ async function main(): Promise<void> {
         const childRef = makeChildRef();
         const { RunTurns } = await import("./forge/spawn-turns");
         const turns = new RunTurns({ program: vendor });
-        const handlers = makeSpawnBridgeHandlers(childRef, undefined, text => { void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined); },
-          {}, process.env.BRAAVO_STEER_FEEDBACK === "1" ? () => bridge.getSessionId() : undefined, turns);
+        const handlers = makeSpawnBridgeHandlers(
+          childRef,
+          undefined,
+          (text) => {
+            void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined);
+          },
+          {},
+          process.env.BRAAVO_STEER_FEEDBACK === "1" ? () => bridge.getSessionId() : undefined,
+          turns,
+        );
         // zod + the relay contract load only on this opt-in path (and `daemon run --relay`).
         const { createRelayTransport } = await import("./forge/relay-transport");
         const { RelayBridge } = await import("./forge/relay-bridge");
         const transport = createRelayTransport({ cfg });
-        const bridge = new RelayBridge(transport, handlers, { onOutputDropped: () => ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")) });
+        const bridge = new RelayBridge(transport, handlers, {
+          onOutputDropped: () =>
+            ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")),
+        });
         try {
           const code = await spawnVendorBridged(binPath, passthrough, { cwd, bridge, childRef, label: vendor, turns });
           process.exit(code); // own the child's exit code verbatim
@@ -1565,7 +2003,11 @@ async function main(): Promise<void> {
               const live = runningDaemon(paths);
               if (!live) throw new Error("The Braavolabs daemon is not running. Start it: braavo daemon start");
               // The header labels memory edits made through MCP (provenance, not access control).
-              const tagged: typeof fetch = (input, init) => fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), "X-Braavo-Client": "mcp" } });
+              const tagged: typeof fetch = (input, init) =>
+                fetch(input, {
+                  ...init,
+                  headers: { ...(init?.headers as Record<string, string> | undefined), "X-Braavo-Client": "mcp" },
+                });
               return new DaemonClient({ port: live.port, token: ensureToken(paths) }, tagged);
             },
           });
@@ -1621,7 +2063,9 @@ async function main(): Promise<void> {
           return;
         }
         default:
-          usage("usage: braavo mcp add <name> -- <command> [args...] | list | rm <name> | tools <name> | call <name> <tool> [--json '<args>']");
+          usage(
+            "usage: braavo mcp add <name> -- <command> [args...] | list | rm <name> | tools <name> | call <name> <tool> [--json '<args>']",
+          );
       }
       return;
     }
@@ -1642,18 +2086,26 @@ async function main(): Promise<void> {
         auth.login = await gh.whoAmI(auth.access, ghFetch);
         save(auth);
         if (!keys.secure) ui.warn(t("Stored in ~/.braavo/keys.json (chmod 600) — no OS keychain on this platform."));
-        emit(flags, { signedIn: true, login: auth.login ?? null }, () => t("Signed in to GitHub as {0}", auth.login ?? "?"));
+        emit(flags, { signedIn: true, login: auth.login ?? null }, () =>
+          t("Signed in to GitHub as {0}", auth.login ?? "?"),
+        );
         return;
       }
       if (sub === "logout") {
-        try { keys.remove(gh.GITHUB_TOKEN_KEY); } catch { /* already gone */ }
+        try {
+          keys.remove(gh.GITHUB_TOKEN_KEY);
+        } catch {
+          /* already gone */
+        }
         emit(flags, { signedIn: false }, () => t("Signed out of GitHub."));
         return;
       }
       if (sub === "status") {
         const token = await gh.currentToken(() => keys.get(gh.GITHUB_TOKEN_KEY), save, gh.githubClientId(), ghFetch);
         const login = token ? await gh.whoAmI(token, ghFetch) : undefined;
-        emit(flags, { signedIn: !!login, login: login ?? null }, () => (login ? t("Signed in to GitHub as {0}", login) : t("Not signed in to GitHub. Run: braavo github login")));
+        emit(flags, { signedIn: !!login, login: login ?? null }, () =>
+          login ? t("Signed in to GitHub as {0}", login) : t("Not signed in to GitHub. Run: braavo github login"),
+        );
         return;
       }
       usage("usage: braavo github login | logout | status");
@@ -1666,25 +2118,41 @@ async function main(): Promise<void> {
       const slFetch = fetch as unknown as import("./daemon/github").FetchLike;
       const sub = positionals[0] ?? "status";
       if (sub === "connect") {
-        const bot = (process.env.BRAAVO_SLACK_BOT_TOKEN ?? (await promptHidden(t("Slack bot token (xoxb-…): ")))).trim();
-        const app = (process.env.BRAAVO_SLACK_APP_TOKEN ?? (await promptHidden(t("Slack app token (xapp-…): ")))).trim();
-        if (!bot.startsWith("xoxb-") || !app.startsWith("xapp-")) usage("usage: braavo slack connect  (bot token xoxb-…, app-level token xapp-… with connections:write)");
+        const bot = (
+          process.env.BRAAVO_SLACK_BOT_TOKEN ?? (await promptHidden(t("Slack bot token (xoxb-…): ")))
+        ).trim();
+        const app = (
+          process.env.BRAAVO_SLACK_APP_TOKEN ?? (await promptHidden(t("Slack app token (xapp-…): ")))
+        ).trim();
+        if (!bot.startsWith("xoxb-") || !app.startsWith("xapp-"))
+          usage("usage: braavo slack connect  (bot token xoxb-…, app-level token xapp-… with connections:write)");
         const who = await sl.slackAuthTest(bot, slFetch).catch((error: Error) => die(error.message));
         keys.add(sl.SLACK_BOT_KEY, bot);
         keys.add(sl.SLACK_APP_KEY, app);
         if (!keys.secure) ui.warn(t("Stored in ~/.braavo/keys.json (chmod 600) — no OS keychain on this platform."));
-        emit(flags, { connected: true, team: who.team, bot: who.user }, () => t("Connected to Slack: {0}", `${who.team} · @${who.user}`));
+        emit(flags, { connected: true, team: who.team, bot: who.user }, () =>
+          t("Connected to Slack: {0}", `${who.team} · @${who.user}`),
+        );
         return;
       }
       if (sub === "disconnect") {
-        for (const k of [sl.SLACK_BOT_KEY, sl.SLACK_APP_KEY]) try { keys.remove(k); } catch { /* already gone */ }
+        for (const k of [sl.SLACK_BOT_KEY, sl.SLACK_APP_KEY])
+          try {
+            keys.remove(k);
+          } catch {
+            /* already gone */
+          }
         emit(flags, { connected: false }, () => t("Disconnected from Slack."));
         return;
       }
       if (sub === "status") {
         const bot = keys.get(sl.SLACK_BOT_KEY);
         const who = bot ? await sl.slackAuthTest(bot, slFetch).catch(() => undefined) : undefined;
-        emit(flags, { connected: !!who, team: who?.team ?? null, bot: who?.user ?? null }, () => (who ? t("Connected to Slack: {0}", `${who.team} · @${who.user}`) : t("Not connected to Slack. Run: braavo slack connect")));
+        emit(flags, { connected: !!who, team: who?.team ?? null, bot: who?.user ?? null }, () =>
+          who
+            ? t("Connected to Slack: {0}", `${who.team} · @${who.user}`)
+            : t("Not connected to Slack. Run: braavo slack connect"),
+        );
         return;
       }
       usage("usage: braavo slack connect | disconnect | status");
@@ -1698,12 +2166,19 @@ async function main(): Promise<void> {
         const tr = getLocale() === "tr";
         if (edit) requireConfirmation(flags, tr ? "sunucu yedek sırasını değiştir" : "change server backup rank");
         const providers = await preferences({ cfg }, edit);
-        emit(flags, { providers }, () => [
-          tr ? "Sunucu · Kota bittiğinde küçük sıra önce denenir. Ücret doğabilir." :
-            "Server · On exhaustion, lower ranks run first. Backups may incur charges.",
-          ...providers.map(r => r.provider + " · " +
-            (r.isDefault ? (tr ? "varsayılan" : "default") : r.fallbackOrder ?? (tr ? "kapalı" : "off"))),
-        ].join("\n"));
+        emit(flags, { providers }, () =>
+          [
+            tr
+              ? "Sunucu · Kota bittiğinde küçük sıra önce denenir. Ücret doğabilir."
+              : "Server · On exhaustion, lower ranks run first. Backups may incur charges.",
+            ...providers.map(
+              (r) =>
+                r.provider +
+                " · " +
+                (r.isDefault ? (tr ? "varsayılan" : "default") : (r.fallbackOrder ?? (tr ? "kapalı" : "off"))),
+            ),
+          ].join("\n"),
+        );
         return;
       }
       const sub = positionals[0];
@@ -1763,7 +2238,9 @@ async function main(): Promise<void> {
         return;
       }
       for (const r of runs) {
-        console.log(`${statusText(r.status).padEnd(10)}  ${r.id}  ${r.pipelineId ?? ""}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}`);
+        console.log(
+          `${statusText(r.status).padEnd(10)}  ${r.id}  ${r.pipelineId ?? ""}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}`,
+        );
       }
       return;
     }
@@ -1775,18 +2252,37 @@ async function main(): Promise<void> {
       requireConfirmation(flags, t("start run for pipeline {0}", id));
       // MAL-02 (flag OFF): show the cost offer and send the exact approval with the start.
       let costConsent: CostConsent | undefined;
+      if (!runCostConsentEnabled() && flags["approve-cost"] !== undefined) {
+        usage("--approve-cost needs BRAAVO_RUN_COST_CONSENT=1; nothing was started.");
+      }
       if (runCostConsentEnabled()) {
         costConsent = await obtainCostConsent({
           pipelineId: id,
           approveFlag: flags["approve-cost"],
-          fetchQuote: () => apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: {}, cfg }),
-          print: line => (flags.json ? console.error(line) : console.log(line)),
-          ask: process.stdin.isTTY && process.stderr.isTTY ? q => prompt(q) : undefined,
+          fetchQuote: () =>
+            apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: {}, cfg }),
+          print: (line) => (flags.json ? console.error(line) : console.log(line)),
+          ask:
+            process.stdin.isTTY && process.stderr.isTTY
+              ? (q) =>
+                  new Promise<string>((resolve) => {
+                    const rl = createInterface({ input: process.stdin, output: process.stderr });
+                    rl.once("close", () => resolve(""));
+                    rl.question(q, (ans) => {
+                      resolve(ans.trim());
+                      rl.close();
+                    });
+                  })
+              : undefined,
         });
       }
       const d = await apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
-        method: "POST", body: costConsent ? { input: {}, costConsent } : { input: {} }, cfg,
-      }).catch(err => { throw costConsent ? explainStartRefusal(err) : err; });
+        method: "POST",
+        body: costConsent ? { input: {}, costConsent } : { input: {} },
+        cfg,
+      }).catch((err) => {
+        throw costConsent ? explainStartRefusal(err) : err;
+      });
       if (typeof d?.id !== "string" || !d.id.trim()) {
         throw new ApiError(502, t("Invalid run response; inspect recent runs before retrying."));
       }
@@ -1797,7 +2293,8 @@ async function main(): Promise<void> {
 
     case "run-chat": {
       requireAuth(cfg);
-      if (positionals.length !== 1 || flags.json || !/^[A-Za-z0-9_-]+$/.test(positionals[0])) usage("usage: braavo run-chat <runId>");
+      if (positionals.length !== 1 || flags.json || !/^[A-Za-z0-9_-]+$/.test(positionals[0]))
+        usage("usage: braavo run-chat <runId>");
       const { runChatCommand } = await import("./forge/run-chat-command");
       await runChatCommand(cfg, positionals[0]);
       return;
@@ -1844,7 +2341,9 @@ async function main(): Promise<void> {
       const d = await apiFetch(`/runs/${id}/handoff`, { method: "POST", body, cfg });
       ui.ok(`${t("Handoff opened")}: ${d.handoffId}  (${statusText(d.status)})`);
       if (d.checkpointPending) {
-        console.log(`  ${t("Checkpoint is freezing at the next turn boundary — then run: {0}", `braavo continue ${id} --provider <P>`)}`);
+        console.log(
+          `  ${t("Checkpoint is freezing at the next turn boundary — then run: {0}", `braavo continue ${id} --provider <P>`)}`,
+        );
       } else {
         console.log(`  ${t("Ready to claim. Run: {0}", `braavo continue ${id} --provider <P>`)}`);
       }
@@ -1870,20 +2369,29 @@ async function main(): Promise<void> {
       for (let attempt = 1; ; attempt++) {
         const r = await apiFetch(`/runs/${id}/continue`, { method: "POST", body, cfg, raw: true });
         if (r.status >= 200 && r.status < 300) {
-          if (r.body?.success !== true || ["handoffId", "toProvider", "toModel", "status"].some(key =>
-            typeof r.body?.[key] !== "string" || !r.body[key].trim())) {
+          if (
+            r.body?.success !== true ||
+            ["handoffId", "toProvider", "toModel", "status"].some(
+              (key) => typeof r.body?.[key] !== "string" || !r.body[key].trim(),
+            )
+          ) {
             throw new ApiError(502, t("Invalid handoff response; inspect the run before retrying."));
           }
-          ui.ok(`${t("Handoff claimed")}: ${r.body.handoffId}  →  ${r.body.toProvider}/${r.body.toModel}  (${statusText(r.body.status)})`);
+          ui.ok(
+            `${t("Handoff claimed")}: ${r.body.handoffId}  →  ${r.body.toProvider}/${r.body.toModel}  (${statusText(r.body.status)})`,
+          );
           return;
         }
         const errMsg = r.body?.error ?? r.body?.message ?? r.statusText;
         // Current servers expose this legacy message without a machine code.
         // Other conflicts must not trigger repeated mutations or report freezing.
-        const pending = r.body?.code === "CHECKPOINT_PENDING" || r.body?.error ===
-          "Checkpoint not frozen yet — the live loop hasn't reached a turn boundary. Retry shortly.";
+        const pending =
+          r.body?.code === "CHECKPOINT_PENDING" ||
+          r.body?.error === "Checkpoint not frozen yet — the live loop hasn't reached a turn boundary. Retry shortly.";
         if (r.status === 409 && pending && attempt < MAX_ATTEMPTS) {
-          console.log(`  ${t("Checkpoint still freezing (attempt {0}/{1}) — retrying in 2s…", numberText(attempt), numberText(MAX_ATTEMPTS))}`);
+          console.log(
+            `  ${t("Checkpoint still freezing (attempt {0}/{1}) — retrying in 2s…", numberText(attempt), numberText(MAX_ATTEMPTS))}`,
+          );
           await sleep(2000);
           continue;
         }
@@ -1900,7 +2408,9 @@ async function main(): Promise<void> {
         return;
       }
       for (const c of list) {
-        console.log(`${statusText(c.status).padEnd(8)}  ${String(c.platform ?? "").padEnd(7)}  ${c.label}  ${c.baseUrl}`);
+        console.log(
+          `${statusText(c.status).padEnd(8)}  ${String(c.platform ?? "").padEnd(7)}  ${c.label}  ${c.baseUrl}`,
+        );
       }
       return;
     }
@@ -1917,7 +2427,10 @@ async function main(): Promise<void> {
       const failed = checks.filter((c) => c.status === "fail");
       emit(flags, { checks, ok: failed.length === 0 }, () =>
         checks
-          .map((c) => { const human = humanDoctorCheck(c); return `${c.status === "ok" ? "✓" : c.status === "warn" ? "!" : "✗"} ${human.name.padEnd(22)} ${human.detail}`; })
+          .map((c) => {
+            const human = humanDoctorCheck(c);
+            return `${c.status === "ok" ? "✓" : c.status === "warn" ? "!" : "✗"} ${human.name.padEnd(22)} ${human.detail}`;
+          })
           .join("\n"),
       );
       if (failed.length) process.exitCode = EXIT.GENERAL;
@@ -1940,13 +2453,21 @@ async function main(): Promise<void> {
       if (!id) usage("usage: braavo watch <runId> [--json]");
       const terminal = new Set(["COMPLETED", "FAILED", "STOPPED", "CANCELLED"]);
       const result = await interruptible(
-        () => t("Stopped watching {0}. The run may still be running; stop explicitly: {1}", id, `braavo stop ${id} --yes`),
-        signal => pollRun(cfg, id, {
-          signal,
-          onTick: status => { if (!flags.json && !terminal.has(status)) console.log(`${statusText(status)}  ${id}`); },
-        }),
+        () =>
+          t("Stopped watching {0}. The run may still be running; stop explicitly: {1}", id, `braavo stop ${id} --yes`),
+        (signal) =>
+          pollRun(cfg, id, {
+            signal,
+            onTick: (status) => {
+              if (!flags.json && !terminal.has(status)) console.log(`${statusText(status)}  ${id}`);
+            },
+          }),
       );
-      emit(flags, { id, status: result.status, terminal: true }, () => `${statusText(result.status)}  ${id}` + observationText(result, id));
+      emit(
+        flags,
+        { id, status: result.status, terminal: true },
+        () => `${statusText(result.status)}  ${id}` + observationText(result, id),
+      );
       if (result.status !== "COMPLETED") process.exitCode = EXIT.GENERAL;
       return;
     }
@@ -1956,42 +2477,74 @@ async function main(): Promise<void> {
       // no account, no server round-trip; --summarize asks a local Ollama model.
       const store = makeMonitorStore();
       const sub = positionals[0];
-      const outcomeText = (kind: string) => kind === "first" ? t("first snapshot saved") : kind === "changed" ? t("changed") : kind === "no-change" ? t("no change") : kind === "failed" ? t("check failed") : kind;
+      const outcomeText = (kind: string) =>
+        kind === "first"
+          ? t("first snapshot saved")
+          : kind === "changed"
+            ? t("changed")
+            : kind === "no-change"
+              ? t("no change")
+              : kind === "failed"
+                ? t("check failed")
+                : kind;
       switch (sub) {
         case "add": {
           const raw = positionals[1];
-          if (!raw) usage("usage: braavo monitor add <url> [--every 6h] [--notify price,plans,promo,release,text] [--label <text>]");
+          if (!raw)
+            usage(
+              "usage: braavo monitor add <url> [--every 6h] [--notify price,plans,promo,release,text] [--label <text>]",
+            );
           let url: string;
-          try { url = assertMonitorUrl(raw); } catch (e) { usage((e as Error).message); }
+          try {
+            url = assertMonitorUrl(raw);
+          } catch (e) {
+            usage((e as Error).message);
+          }
           const everyMinutes = parseEvery(flag(flags, "every"));
           if (everyMinutes === undefined) usage(t("--every must look like 30m, 6h or 1d (minimum 15m)."));
           // --price is kept as a shorthand for --notify price.
-          const notify = parseNotify(flags.price === true && flag(flags, "notify") === undefined ? "price" : flag(flags, "notify"));
+          const notify = parseNotify(
+            flags.price === true && flag(flags, "notify") === undefined ? "price" : flag(flags, "notify"),
+          );
           if (!notify) usage(t("--notify takes a comma list of: price, plans, promo, release, text."));
           const defs = store.list();
-          const def: MonitorDef = { id: newMonitorId(url, defs), url, label: flag(flags, "label"), notify, everyMinutes, createdAt: new Date().toISOString() };
+          const def: MonitorDef = {
+            id: newMonitorId(url, defs),
+            url,
+            label: flag(flags, "label"),
+            notify,
+            everyMinutes,
+            createdAt: new Date().toISOString(),
+          };
           store.save([...defs, def]);
           if (flags.json) emit(flags, def, () => "");
-          else ui.ok(`${t("Added monitor {0} · every {1}", def.id, everyText(def.everyMinutes))} · ${notify.join(",")}`);
+          else
+            ui.ok(`${t("Added monitor {0} · every {1}", def.id, everyText(def.everyMinutes))} · ${notify.join(",")}`);
           return;
         }
         case "list": {
           const defs = store.list();
-          emit(flags, defs.map(def => ({ ...def, lastCheck: store.readState(def.id).state ?? null })), () => {
-            if (!defs.length) return t("No monitors. Add one: braavo monitor add <url>");
-            return defs.map(def => {
-              const state = store.readState(def.id).state;
-              return `${ui.bold(def.id)}  ${notifyOf(def).join(",")}  ${everyText(def.everyMinutes)}  ${def.url}${state ? ui.dim(`  ${dateText(state.checkedAt)}`) : ""}`;
-            }).join("\n");
-          });
+          emit(
+            flags,
+            defs.map((def) => ({ ...def, lastCheck: store.readState(def.id).state ?? null })),
+            () => {
+              if (!defs.length) return t("No monitors. Add one: braavo monitor add <url>");
+              return defs
+                .map((def) => {
+                  const state = store.readState(def.id).state;
+                  return `${ui.bold(def.id)}  ${notifyOf(def).join(",")}  ${everyText(def.everyMinutes)}  ${def.url}${state ? ui.dim(`  ${dateText(state.checkedAt)}`) : ""}`;
+                })
+                .join("\n");
+            },
+          );
           return;
         }
         case "rm": {
           const id = positionals[1];
           if (!id) usage("usage: braavo monitor rm <id>");
           const defs = store.list();
-          if (!defs.some(def => def.id === id)) die(t("No such monitor: {0}", id));
-          store.save(defs.filter(def => def.id !== id));
+          if (!defs.some((def) => def.id === id)) die(t("No such monitor: {0}", id));
+          store.save(defs.filter((def) => def.id !== id));
           store.remove(id);
           ui.ok(t("Removed monitor {0}.", id));
           return;
@@ -1999,23 +2552,40 @@ async function main(): Promise<void> {
         case "log": {
           const id = positionals[1];
           if (!id) usage("usage: braavo monitor log <id>");
-          if (!store.list().some(def => def.id === id)) die(t("No such monitor: {0}", id));
+          if (!store.list().some((def) => def.id === id)) die(t("No such monitor: {0}", id));
           const entries = store.readLedger(id).slice(-50);
-          emit(flags, entries, () => entries.map(entry => `${dateText(entry.at)}  ${outcomeText(entry.outcome)}${entry.note ? `  ${entry.note}` : ""}`).join("\n"));
+          emit(flags, entries, () =>
+            entries
+              .map(
+                (entry) => `${dateText(entry.at)}  ${outcomeText(entry.outcome)}${entry.note ? `  ${entry.note}` : ""}`,
+              )
+              .join("\n"),
+          );
           return;
         }
         case "check": {
           const id = positionals[1];
           const all = store.list();
-          const selected = id ? all.filter(def => def.id === id) : all;
+          const selected = id ? all.filter((def) => def.id === id) : all;
           if (id && !selected.length) die(t("No such monitor: {0}", id));
-          if (!selected.length) { emit(flags, [], () => t("No monitors. Add one: braavo monitor add <url>")); return; }
+          if (!selected.length) {
+            emit(flags, [], () => t("No monitors. Add one: braavo monitor add <url>"));
+            return;
+          }
           const now = new Date();
           const results: Array<CheckOutcome | { id: string; kind: "not-due" | "failed"; error?: string }> = [];
           for (const def of selected) {
-            if (flags.due === true && !isDue(def, store.readState(def.id).state, now)) { results.push({ id: def.id, kind: "not-due" }); continue; }
+            if (flags.due === true && !isDue(def, store.readState(def.id).state, now)) {
+              results.push({ id: def.id, kind: "not-due" });
+              continue;
+            }
             try {
-              results.push(await interruptible(() => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."), signal => checkMonitor(def, { store, signal, now })));
+              results.push(
+                await interruptible(
+                  () => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."),
+                  (signal) => checkMonitor(def, { store, signal, now }),
+                ),
+              );
             } catch (e) {
               results.push({ id: def.id, kind: "failed", error: (e as Error).message });
               process.exitCode = EXIT.GENERAL;
@@ -2029,9 +2599,12 @@ async function main(): Promise<void> {
               try {
                 const model = await resolveOllamaModel(host, flag(flags, "model"));
                 for (const outcome of changed) {
-                  const def = selected.find(d => d.id === outcome.id)!;
+                  const def = selected.find((d) => d.id === outcome.id)!;
                   const spin = flags.json ? undefined : ui.spinner(t("summarizing with {0}…", model));
-                  const res = await interruptible(() => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."), signal => ollamaChat(host, model, summaryPrompt(def, outcome), { signal }));
+                  const res = await interruptible(
+                    () => t("Local waiting has a deadline. Remote work may continue after cancellation or timeout."),
+                    (signal) => ollamaChat(host, model, summaryPrompt(def, outcome), { signal }),
+                  );
                   spin?.stop();
                   summaries[outcome.id] = res.content;
                 }
@@ -2041,26 +2614,45 @@ async function main(): Promise<void> {
               }
             }
           }
-          emit(flags, results.map(r => ({ ...r, summary: summaries[r.id] })), () => results.map(r => {
-            const head = `${ui.bold(r.id)}  ${r.kind === "not-due" ? t("not due") : outcomeText(r.kind)}`;
-            if (r.kind === "failed") return `${head}  ${"error" in r ? r.error : ""}`;
-            if (r.kind !== "changed" || !("added" in r)) return head;
-            const lines = [head];
-            for (const change of r.changes) {
-              if (change.kind === "price") lines.push(`  ${t("prices: {0} → {1}", r.previousPrices.join(", ") || "—", r.prices.join(", ") || "—")}`);
-              else if (change.kind === "plans") lines.push(`  ${t("plans: +{0} −{1}", change.added.join(", ") || "—", change.removed.join(", ") || "—")}`);
-              else if (change.kind === "promo") lines.push(`  ${t("promotion: {0}", [...change.added.map(v => `+${v}`), ...change.removed.map(v => `−${v}`)].join(" · "))}`);
-              else if (change.kind === "release") lines.push(`  ${t("new release: {0}", change.added.join(", "))}`);
-            }
-            for (const line of r.added.slice(0, 5)) lines.push(ui.dim(`  + ${line.slice(0, 160)}`));
-            for (const line of r.removed.slice(0, 5)) lines.push(ui.dim(`  - ${line.slice(0, 160)}`));
-            if (summaries[r.id]) lines.push("", summaries[r.id]);
-            return lines.join("\n");
-          }).join("\n"));
+          emit(
+            flags,
+            results.map((r) => ({ ...r, summary: summaries[r.id] })),
+            () =>
+              results
+                .map((r) => {
+                  const head = `${ui.bold(r.id)}  ${r.kind === "not-due" ? t("not due") : outcomeText(r.kind)}`;
+                  if (r.kind === "failed") return `${head}  ${"error" in r ? r.error : ""}`;
+                  if (r.kind !== "changed" || !("added" in r)) return head;
+                  const lines = [head];
+                  for (const change of r.changes) {
+                    if (change.kind === "price")
+                      lines.push(
+                        `  ${t("prices: {0} → {1}", r.previousPrices.join(", ") || "—", r.prices.join(", ") || "—")}`,
+                      );
+                    else if (change.kind === "plans")
+                      lines.push(
+                        `  ${t("plans: +{0} −{1}", change.added.join(", ") || "—", change.removed.join(", ") || "—")}`,
+                      );
+                    else if (change.kind === "promo")
+                      lines.push(
+                        `  ${t("promotion: {0}", [...change.added.map((v) => `+${v}`), ...change.removed.map((v) => `−${v}`)].join(" · "))}`,
+                      );
+                    else if (change.kind === "release")
+                      lines.push(`  ${t("new release: {0}", change.added.join(", "))}`);
+                  }
+                  for (const line of r.added.slice(0, 5)) lines.push(ui.dim(`  + ${line.slice(0, 160)}`));
+                  for (const line of r.removed.slice(0, 5)) lines.push(ui.dim(`  - ${line.slice(0, 160)}`));
+                  if (summaries[r.id]) lines.push("", summaries[r.id]);
+                  return lines.join("\n");
+                })
+                .join("\n"),
+          );
           return;
         }
         default:
-          usage("usage: braavo monitor add <url> [--every 6h] [--notify price,plans,promo,release,text] [--label <text>] | list | rm <id> | check [<id>] [--due] [--summarize [--model <name>] [--host <url>]] | log <id>");
+          usage(
+            "usage: braavo monitor add <url> [--every 6h] [--notify price,plans,promo,release,text] [--label <text>] | list | rm <id> | check [<id>] [--due] [--summarize [--model <name>] [--host <url>]] | log <id>",
+          );
       }
       return;
     }
@@ -2071,77 +2663,144 @@ async function main(): Promise<void> {
       const { join, resolve } = await import("node:path");
       const { loadHooks, mayAutoApply, runCoder, undoSession } = await import("./daemon/coder");
       const checkpointDir = join(CONFIG_DIR, "checkpoints");
-      const codeUsage = "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC [--track-draft <name>]]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--budget <usd>] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id> [--dir <path>]]";
+      const codeUsage =
+        "usage: braavo code <task> [--start-code <id> | --resume-code <id>] [--evidence] [--dir <path>] [--model PROVIDER/model | --preset <id>] [--effort low|medium|high] [--review-turns] [--plan [--review-draft PLAN|SPEC [--track-draft <name>]]] [--yes] [--allow-web <domain,...>] [--review-model PROVIDER/model] [--budget <usd>] [--project-hooks] [--event-hooks [--project-events]] [--shell] [--max-turns <n>] | undo [--session <id> [--dir <path>]]";
       const resume = flags["resume-code"] !== undefined;
       const localId = flag(flags, resume ? "resume-code" : "start-code");
-      if (Object.keys(flags).some(k => /^(start|resume)-code=/.test(k)) ||
-          ((resume || flags["start-code"] !== undefined) &&
-            (!localId || !/^[A-Za-z0-9_-]{1,64}$/.test(localId) || positionals[0] === "undo" ||
-              !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") || /cloud/i.test(flag(flags, "model") ?? "") ||
-              Object.keys(flags).some(k => !["dir", "model", resume ? "resume-code" : "start-code"].includes(k) ||
-                language.argv.filter(a => a === "--" + k).length !== 1)))) usage(codeUsage);
+      if (
+        Object.keys(flags).some((k) => /^(start|resume)-code=/.test(k)) ||
+        ((resume || flags["start-code"] !== undefined) &&
+          (!localId ||
+            !/^[A-Za-z0-9_-]{1,64}$/.test(localId) ||
+            positionals[0] === "undo" ||
+            !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") ||
+            /cloud/i.test(flag(flags, "model") ?? "") ||
+            Object.keys(flags).some(
+              (k) =>
+                !["dir", "model", resume ? "resume-code" : "start-code"].includes(k) ||
+                language.argv.filter((a) => a === "--" + k).length !== 1,
+            )))
+      )
+        usage(codeUsage);
       const kind = flag(flags, "review-draft");
-      if (Object.keys(flags).some(k => k.startsWith("review-draft=")) ||
-          (flags["review-draft"] !== undefined && ((kind !== "PLAN" && kind !== "SPEC") ||
-            flags.plan !== true || language.argv.filter(a => a === "--review-draft").length !== 1 ||
-            language.argv.filter(a => a === "--plan").length !== 1 ||
-            ["yes", "shell", "json", "evidence", "project-hooks"].some(k => flags[k] !== undefined)))) usage(codeUsage);
+      if (
+        Object.keys(flags).some((k) => k.startsWith("review-draft=")) ||
+        (flags["review-draft"] !== undefined &&
+          ((kind !== "PLAN" && kind !== "SPEC") ||
+            flags.plan !== true ||
+            language.argv.filter((a) => a === "--review-draft").length !== 1 ||
+            language.argv.filter((a) => a === "--plan").length !== 1 ||
+            ["yes", "shell", "json", "evidence", "project-hooks"].some((k) => flags[k] !== undefined)))
+      )
+        usage(codeUsage);
       const track = flag(flags, "track-draft");
-      if (Object.keys(flags).some(k => k.startsWith("track-draft=")) ||
-          (flags["track-draft"] !== undefined && (!kind || !track || !/^[A-Za-z0-9_-]{1,64}$/.test(track) ||
-            !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") || /cloud/i.test(flag(flags, "model") ?? "") ||
-            Object.keys(flags).some(k => !["dir", "model", "plan", "review-draft", "track-draft"].includes(k) ||
-              language.argv.filter(a => a === "--" + k).length !== 1)))) usage(codeUsage);
+      if (
+        Object.keys(flags).some((k) => k.startsWith("track-draft=")) ||
+        (flags["track-draft"] !== undefined &&
+          (!kind ||
+            !track ||
+            !/^[A-Za-z0-9_-]{1,64}$/.test(track) ||
+            !/^(OLLAMA|LMSTUDIO)\/[^\s]+$/i.test(flag(flags, "model") ?? "") ||
+            /cloud/i.test(flag(flags, "model") ?? "") ||
+            Object.keys(flags).some(
+              (k) =>
+                !["dir", "model", "plan", "review-draft", "track-draft"].includes(k) ||
+                language.argv.filter((a) => a === "--" + k).length !== 1,
+            )))
+      )
+        usage(codeUsage);
       const evidence = flags.evidence === true;
-      if (Object.keys(flags).some(k => k.startsWith("evidence=")) ||
-          (flags.evidence !== undefined && (!evidence || positionals[0] === "undo" ||
-            language.argv.filter(a => a === "--evidence").length !== 1))) usage(codeUsage);
-      if ((flags.session !== undefined && !/^[A-Za-z0-9_-]{1,80}$/.test(flag(flags, "session") ?? "")) ||
-          Object.keys(flags).some(k => /^(session|dir)=/.test(k)) ||
-          ["session", "dir"].some(k => flags[k] !== undefined && (!flag(flags, k)?.trim() ||
-            language.argv.filter(a => a === "--" + k).length !== 1)) ||
-          (positionals[0] === "undo" ? positionals.length !== 1 ||
-            (flags.json !== undefined && (flags.json !== true || language.argv.filter(a => a === "--json").length !== 1)) ||
-            language.argv.some(k => k.startsWith("--") && k !== "--session" && k !== "--json" &&
-              !(k === "--dir" && flags.session)) : flags.session !== undefined)) usage(codeUsage);
-      if (Object.keys(flags).some(k => k.startsWith("preset=")) ||
-          (flags.preset !== undefined && (positionals[0] === "undo" || !flag(flags, "preset") ||
-            language.argv.filter(arg => arg === "--preset").length !== 1 ||
-            Object.keys(flags).some(k => /^(model|effort)(=|$)/.test(k))))) usage(codeUsage);
+      if (
+        Object.keys(flags).some((k) => k.startsWith("evidence=")) ||
+        (flags.evidence !== undefined &&
+          (!evidence || positionals[0] === "undo" || language.argv.filter((a) => a === "--evidence").length !== 1))
+      )
+        usage(codeUsage);
+      if (
+        (flags.session !== undefined && !/^[A-Za-z0-9_-]{1,80}$/.test(flag(flags, "session") ?? "")) ||
+        Object.keys(flags).some((k) => /^(session|dir)=/.test(k)) ||
+        ["session", "dir"].some(
+          (k) =>
+            flags[k] !== undefined &&
+            (!flag(flags, k)?.trim() || language.argv.filter((a) => a === "--" + k).length !== 1),
+        ) ||
+        (positionals[0] === "undo"
+          ? positionals.length !== 1 ||
+            (flags.json !== undefined &&
+              (flags.json !== true || language.argv.filter((a) => a === "--json").length !== 1)) ||
+            language.argv.some(
+              (k) => k.startsWith("--") && k !== "--session" && k !== "--json" && !(k === "--dir" && flags.session),
+            )
+          : flags.session !== undefined)
+      )
+        usage(codeUsage);
+      if (
+        Object.keys(flags).some((k) => k.startsWith("preset=")) ||
+        (flags.preset !== undefined &&
+          (positionals[0] === "undo" ||
+            !flag(flags, "preset") ||
+            language.argv.filter((arg) => arg === "--preset").length !== 1 ||
+            Object.keys(flags).some((k) => /^(model|effort)(=|$)/.test(k))))
+      )
+        usage(codeUsage);
       const events = flags["event-hooks"] === true;
-      if (["--event-hooks", "--project-events"].some(opt => language.argv.filter(a => a === opt).length > 1) ||
-          Object.keys(flags).some(k => /^(event-hooks|project-events)=/.test(k)) ||
-          (flags["event-hooks"] !== undefined && !events) ||
-          (flags["project-events"] !== undefined && (!events || flags["project-events"] !== true)) ||
-          (events && (positionals[0] === "undo" || flags.plan !== undefined || flags["review-turns"] !== undefined))) usage(codeUsage);
+      if (
+        ["--event-hooks", "--project-events"].some((opt) => language.argv.filter((a) => a === opt).length > 1) ||
+        Object.keys(flags).some((k) => /^(event-hooks|project-events)=/.test(k)) ||
+        (flags["event-hooks"] !== undefined && !events) ||
+        (flags["project-events"] !== undefined && (!events || flags["project-events"] !== true)) ||
+        (events && (positionals[0] === "undo" || flags.plan !== undefined || flags["review-turns"] !== undefined))
+      )
+        usage(codeUsage);
       const reviewId = flag(flags, "save-review") ?? flag(flags, "reopen-review");
       const reviewTurns = !!reviewId || flags["review-turns"] === true;
-      if (Object.keys(flags).some(k => k.startsWith("review-turns=")) ||
-          (flags["review-turns"] !== undefined && (!reviewTurns || positionals[0] === "undo" ||
-            ["shell", "plan", "project-hooks", "yes"].some(k => flags[k] !== undefined)))) usage(codeUsage);
-      if (reviewTurns && !(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY))) die(t("Turn review requires an interactive terminal."));
+      if (
+        Object.keys(flags).some((k) => k.startsWith("review-turns=")) ||
+        (flags["review-turns"] !== undefined &&
+          (!reviewTurns ||
+            positionals[0] === "undo" ||
+            ["shell", "plan", "project-hooks", "yes"].some((k) => flags[k] !== undefined)))
+      )
+        usage(codeUsage);
+      if (reviewTurns && !(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY)))
+        die(t("Turn review requires an interactive terminal."));
       if (positionals[0] === "undo") {
-        const restored = await reviewedRestore(reply => undoSession(checkpointDir, flag(flags, "session"), flag(flags, "dir") ?? process.cwd(), reply));
-        emit(flags, { restored }, () => t("File undo does not restore dialogue or reverse shell and hook effects.") + "\n" + (restored.length ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", ")) : t("Nothing to undo.")));
+        const restored = await reviewedRestore((reply) =>
+          undoSession(checkpointDir, flag(flags, "session"), flag(flags, "dir") ?? process.cwd(), reply),
+        );
+        emit(
+          flags,
+          { restored },
+          () =>
+            t("File undo does not restore dialogue or reverse shell and hook effects.") +
+            "\n" +
+            (restored.length
+              ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", "))
+              : t("Nothing to undo.")),
+        );
         return;
       }
       const task = positionals.join(" ").trim();
       if (!task) usage(codeUsage);
       const root = resolve(flag(flags, "dir") ?? process.cwd());
-      const eventHooks = events ? (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true) : undefined;
+      const eventHooks = events
+        ? (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true)
+        : undefined;
       const { parseModelFlag } = await import("./forge/daemon-client");
       const { detectUserModels } = await import("./daemon/chat");
       const { suggestModel } = await import("./core/templates");
       const { prepareCall, goalProvider } = await import("./daemon/provider");
-      const preset = flags.preset === undefined ? undefined :
-        (await import("./daemon/settings-import")).loadPreset(CONFIG_DIR, flag(flags, "preset")!);
+      const preset =
+        flags.preset === undefined
+          ? undefined
+          : (await import("./daemon/settings-import")).loadPreset(CONFIG_DIR, flag(flags, "preset")!);
       if (flags.preset !== undefined && !preset) die(t("Unknown or invalid local preset."));
       const keys = makeKeyStore();
       const modelFlag = preset?.model ?? flag(flags, "model");
       let target = modelFlag ? parseModelFlag(modelFlag) : undefined;
       if (modelFlag && !target) usage(codeUsage);
       if (!target) {
-        const s = suggestModel("strong", await detectUserModels(keys.list().map(e => e.provider)));
+        const s = suggestModel("strong", await detectUserModels(keys.list().map((e) => e.provider)));
         if (s.status !== "ok") die(t("No usable model. Add a key (braavo keys add <provider>) or pull a local model."));
         target = { provider: s.provider, model: s.model };
       }
@@ -2150,54 +2809,101 @@ async function main(): Promise<void> {
       const budgetFlag = flag(flags, "budget");
       const budgetUsd = budgetFlag === undefined ? null : Number(budgetFlag);
       // A bare `--budget`, `--budget=5` or a repeated flag must not read as "no budget".
-      if ((flags.budget !== undefined && budgetFlag === undefined) || Object.keys(flags).some(k => k.startsWith("budget=")) || process.argv.filter(a => a === "--budget").length > 1) usage(codeUsage);
+      if (
+        (flags.budget !== undefined && budgetFlag === undefined) ||
+        Object.keys(flags).some((k) => k.startsWith("budget=")) ||
+        process.argv.filter((a) => a === "--budget").length > 1
+      )
+        usage(codeUsage);
       if (budgetUsd !== null && (!budgetFlag?.trim() || !Number.isFinite(budgetUsd) || budgetUsd < 0)) usage(codeUsage);
       const { SessionSpend } = await import("./daemon/review-spend");
-      const spend = new SessionSpend(budgetUsd, (await import("./daemon/pricing")).loadPriceOverrides(join(CONFIG_DIR, "prices.json")));
-      const CODE_MAX_TOKENS = 16_000, REVIEW_MAX_TOKENS = 400;
+      const spend = new SessionSpend(
+        budgetUsd,
+        (await import("./daemon/pricing")).loadPriceOverrides(join(CONFIG_DIR, "prices.json")),
+      );
+      const CODE_MAX_TOKENS = 16_000,
+        REVIEW_MAX_TOKENS = 400;
       const deps = { keys, credentials, maxTokens: CODE_MAX_TOKENS };
-      const rawCall = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
-        localId || track || reviewId ? { ...goalProvider(deps), requireFinish: true } : deps);
+      const rawCall = prepareCall(
+        { ...target!, effort: preset?.effort ?? flag(flags, "effort") },
+        localId || track || reviewId ? { ...goalProvider(deps), requireFinish: true } : deps,
+      );
       if (!rawCall.ok) die(rawCall.message);
       const call = spend.meter(rawCall, "coder", target!, CODE_MAX_TOKENS);
       // FK-9: optional second model that reviews every diff before it is applied.
       const reviewFlag = flag(flags, "review-model");
       const reviewTarget = reviewFlag ? parseModelFlag(reviewFlag) : undefined;
       if (reviewFlag && !reviewTarget) usage(codeUsage);
-      const rawReviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS }) : undefined;
+      const rawReviewer = reviewTarget
+        ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS })
+        : undefined;
       if (rawReviewer && !rawReviewer.ok) die(rawReviewer.message);
-      const reviewer = rawReviewer?.ok ? spend.meter(rawReviewer, "reviewer", reviewTarget!, REVIEW_MAX_TOKENS) : undefined;
+      const reviewer = rawReviewer?.ok
+        ? spend.meter(rawReviewer, "reviewer", reviewTarget!, REVIEW_MAX_TOKENS)
+        : undefined;
       const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY));
       const promptOutput = evidence ? process.stderr : process.stdout;
       const controller = new AbortController();
       process.once("SIGINT", () => controller.abort());
-      const askApproval = (question: string, review = false) => new Promise<string>((resolve, reject) => {
-        controller.signal.throwIfAborted();
-        const rl = createInterface({ input: process.stdin, output: promptOutput });
-        let answered = false;
-        const close = () => rl.close();
-        controller.signal.addEventListener("abort", close, { once: true });
-        rl.once("SIGINT", () => controller.abort());
-        rl.once("close", () => {
-          controller.signal.removeEventListener("abort", close);
-          if (answered) return;
-          if (review) reject(new CommandInterruptedError(t("Review interrupted. The edit remains on disk.")));
-          else { controller.abort(); resolve("no"); }
+      const askApproval = (question: string, review = false) =>
+        new Promise<string>((resolve, reject) => {
+          controller.signal.throwIfAborted();
+          const rl = createInterface({ input: process.stdin, output: promptOutput });
+          let answered = false;
+          const close = () => rl.close();
+          controller.signal.addEventListener("abort", close, { once: true });
+          rl.once("SIGINT", () => controller.abort());
+          rl.once("close", () => {
+            controller.signal.removeEventListener("abort", close);
+            if (answered) return;
+            if (review) reject(new CommandInterruptedError(t("Review interrupted. The edit remains on disk.")));
+            else {
+              controller.abort();
+              resolve("no");
+            }
+          });
+          rl.question(question, (answer) => {
+            answered = true;
+            resolve(review ? answer : answer.trim());
+            rl.close();
+          });
         });
-        rl.question(question, answer => { answered = true; resolve(review ? answer : answer.trim()); rl.close(); });
-      });
       const preview = (line: string) => {
         if (!evidence) console.log(line);
         else if (interactive) console.error(line);
       };
       // Ilık Grafit ANSI 256 (dark/light): diff add 153/25, remove 217/131, hunk + secondary 247/242, review ok 247/242, risky 179/136.
       const codeTheme = detectTheme(process.env, process.stdout);
-      const color = (dark: number, light: number, text: string) => (codeTheme.color ? `\x1b[38;5;${codeTheme.light ? light : dark}m${text}\x1b[0m` : text);
-      const paint = (diff: string) => diff.split("\n").map(l => (l.startsWith("+") && !l.startsWith("+++") ? color(153, 25, l) : l.startsWith("-") && !l.startsWith("---") ? color(217, 131, l) : l.startsWith("@@") ? color(247, 242, l) : l)).join("\n");
-      let applyAll = has(flags, "yes"); let warned = false;
-      const approve = async (change: { path: string; diff: string; protected?: boolean; review?: { verdict: string; reason: string } }): Promise<boolean> => {
+      const color = (dark: number, light: number, text: string) =>
+        codeTheme.color ? `\x1b[38;5;${codeTheme.light ? light : dark}m${text}\x1b[0m` : text;
+      const paint = (diff: string) =>
+        diff
+          .split("\n")
+          .map((l) =>
+            l.startsWith("+") && !l.startsWith("+++")
+              ? color(153, 25, l)
+              : l.startsWith("-") && !l.startsWith("---")
+                ? color(217, 131, l)
+                : l.startsWith("@@")
+                  ? color(247, 242, l)
+                  : l,
+          )
+          .join("\n");
+      let applyAll = has(flags, "yes");
+      let warned = false;
+      const approve = async (change: {
+        path: string;
+        diff: string;
+        protected?: boolean;
+        review?: { verdict: string; reason: string };
+      }): Promise<boolean> => {
         preview(`\n${paint(change.diff)}`);
-        if (change.review) preview(change.review.verdict === "ok" ? color(247, 242, `review: ${change.review.verdict} · ${change.review.reason}`) : color(179, 130, `review: ${change.review.verdict} · ${change.review.reason}`));
+        if (change.review)
+          preview(
+            change.review.verdict === "ok"
+              ? color(247, 242, `review: ${change.review.verdict} · ${change.review.reason}`)
+              : color(179, 130, `review: ${change.review.verdict} · ${change.review.reason}`),
+          );
         // A risky review always asks a human, even with --yes; without a terminal it is refused.
         const risky = change.review?.verdict === "risky";
         if (localId && !interactive) {
@@ -2207,89 +2913,184 @@ async function main(): Promise<void> {
         }
         if (applyAll && mayAutoApply(change)) return true;
         if (!interactive) {
-          if (!warned) { warned = true; console.error(applyAll ? t("A protected path or risky change needs a human in a terminal; --yes does not cover it.") : t("Writes need confirmation: run in a terminal or pass --yes.")); }
+          if (!warned) {
+            warned = true;
+            console.error(
+              applyAll
+                ? t("A protected path or risky change needs a human in a terminal; --yes does not cover it.")
+                : t("Writes need confirmation: run in a terminal or pass --yes."),
+            );
+          }
           return false;
         }
         if (localId || reviewId) return /^(y|yes)$/i.test(await askApproval(t("Apply this change? [y/N] ")));
         const answer = await askApproval(`${t("Apply this change? [y]es / [n]o / [a]ll")} `);
-        if (/^a/i.test(answer.trim())) { applyAll = mayAutoApply(change) || applyAll; return true; }
+        if (/^a/i.test(answer.trim())) {
+          applyAll = mayAutoApply(change) || applyAll;
+          return true;
+        }
         return /^y/i.test(answer.trim());
       };
       // FK-15: sandboxed commands; each one is asked in the terminal, --yes never covers them.
       let warnedShell = false;
       const approveCommand = async (command: string): Promise<boolean> => {
-        if (!interactive) { if (!warnedShell) { warnedShell = true; console.error(t("Commands need confirmation in a terminal.")); } return false; }
-        const answer = await askApproval(`\n${t("File undo cannot reverse this command or its side effects.")}\n$ ${command}\n${t("Run this command in the sandbox? [y]es / [n]o")} `);
+        if (!interactive) {
+          if (!warnedShell) {
+            warnedShell = true;
+            console.error(t("Commands need confirmation in a terminal."));
+          }
+          return false;
+        }
+        const answer = await askApproval(
+          `\n${t("File undo cannot reverse this command or its side effects.")}\n$ ${command}\n${t("Run this command in the sandbox? [y]es / [n]o")} `,
+        );
         return /^y/i.test(answer.trim());
       };
       const sessionId = (await import("node:crypto")).randomUUID();
-      const session = localId ? await import("./daemon/code-session").then(({ codeSession, SessionLocked }) => {
-        try { return codeSession(checkpointDir, root, localId, task, modelFlag!, resume); }
-        catch (error) {
-          if (error instanceof SessionLocked) {
-            if (error.status === "present") die(t("The local writer may still be active. Wait for it to exit. Keep the lock."));
-            if (error.status === "missing") die(t("The recorded writer process was not found. Edits or turns may be unrecorded. Keep the lock and inspect the project changes before starting a separate session."));
-            die(t("Cannot verify the local writer. Keep the lock. Check the original session before continuing."));
-          }
-          die(t("Cannot open session. Check the ID, task, model, directory and remaining turns."));
-        }
-      }) : undefined;
-      if (!evidence) console.error(`${target!.provider}/${credentials.mask(target!.model)} · ${credentials.mask(root)}${has(flags, "plan") ? " · plan" : ""}`);
-      if (reviewTurns && !reviewId) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
+      const session = localId
+        ? await import("./daemon/code-session").then(({ codeSession, SessionLocked }) => {
+            try {
+              return codeSession(checkpointDir, root, localId, task, modelFlag!, resume);
+            } catch (error) {
+              if (error instanceof SessionLocked) {
+                if (error.status === "present")
+                  die(t("The local writer may still be active. Wait for it to exit. Keep the lock."));
+                if (error.status === "missing")
+                  die(
+                    t(
+                      "The recorded writer process was not found. Edits or turns may be unrecorded. Keep the lock and inspect the project changes before starting a separate session.",
+                    ),
+                  );
+                die(t("Cannot verify the local writer. Keep the lock. Check the original session before continuing."));
+              }
+              die(t("Cannot open session. Check the ID, task, model, directory and remaining turns."));
+            }
+          })
+        : undefined;
+      if (!evidence)
+        console.error(
+          `${target!.provider}/${credentials.mask(target!.model)} · ${credentials.mask(root)}${has(flags, "plan") ? " · plan" : ""}`,
+        );
+      if (reviewTurns && !reviewId)
+        console.error(
+          t(
+            "Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone.",
+          ),
+        );
       const store = track ? (await import("./daemon/draft-state")).draftState(CONFIG_DIR, root, track) : undefined;
       let reserved: string | undefined;
-      const draft = kind === "PLAN" || kind === "SPEC"
-        ? {
-          kind,
-          slot: new (await import("./daemon/review-draft")).DraftSlot(store ? k => reserved = store.begin(k) : undefined),
-          checkPending: store ? () => {
-            const live = store.read();
-            if (live.phase !== "pending" || live.kind !== kind || live.revision !== reserved) throw new Error("Draft superseded");
-          } : undefined,
-        } as const : undefined;
+      const draft =
+        kind === "PLAN" || kind === "SPEC"
+          ? ({
+              kind,
+              slot: new (await import("./daemon/review-draft")).DraftSlot(
+                store ? (k) => (reserved = store.begin(k)) : undefined,
+              ),
+              checkPending: store
+                ? () => {
+                    const live = store.read();
+                    if (live.phase !== "pending" || live.kind !== kind || live.revision !== reserved)
+                      throw new Error("Draft superseded");
+                  }
+                : undefined,
+            } as const)
+          : undefined;
       let completed = false;
-      if (reviewId) console.error(t("Saving local dialogue and file checkpoints. Shell and hook effects cannot be undone."));
-      const saved = reviewId ? await import("./daemon/saved-review")
-        .then(({ savedReview }) => savedReview(CONFIG_DIR, root, reviewId, flags["save-review"] !== undefined, modelFlag))
-        .catch(() => die(t("Review unavailable. Check files, history and revision before retrying."))) : undefined;
+      if (reviewId)
+        console.error(t("Saving local dialogue and file checkpoints. Shell and hook effects cannot be undone."));
+      const saved = reviewId
+        ? await import("./daemon/saved-review")
+            .then(({ savedReview }) =>
+              savedReview(CONFIG_DIR, root, reviewId, flags["save-review"] !== undefined, modelFlag),
+            )
+            .catch(() => die(t("Review unavailable. Check files, history and revision before retrying.")))
+        : undefined;
       let edited = false;
       const result = await runCoder({
         savedReview: saved,
         localSession: session,
-        onEvidence: evidence ? report => {
-          console.log(JSON.stringify(report));
-          if (report.run !== "completed") process.exitCode = EXIT.GENERAL;
-        } : session || store ? report => { completed = report.run === "completed"; } : undefined,
+        onEvidence: evidence
+          ? (report) => {
+              console.log(JSON.stringify(report));
+              if (report.run !== "completed") process.exitCode = EXIT.GENERAL;
+            }
+          : session || store
+            ? (report) => {
+                completed = report.run === "completed";
+              }
+            : undefined,
         eventHooks,
-        reviewTurn: reviewTurns ? async () => {
-          const { readTurnDecision } = await import("./daemon/turn-rewind");
-          const decision = await readTurnDecision(() =>
-            askApproval(t("Rewind this edit and its dialogue? Type rewind, or press Enter to keep it. "), true));
-          if (decision === "rewind") applyAll = false;
-          return decision;
-        } : undefined,
-        web: { allow: (flag(flags, "allow-web") ?? "").split(",").map(d => d.trim().toLowerCase().replace(/^\*\./, "")).filter(d => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) },
-        reviewer,
-        onReview: review => spend.record(review),
-        shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
-        hooks: saved || session || store ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
-        root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task : task,
-        call, draft, plan: has(flags, "plan"), maxTurns: session?.remaining ?? Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
-        onEvent: evidence ? undefined : ev => {
-          if (ev.type === "change" && ev.applied) edited = true;
-          if (ev.type === "text") { if (!draft) process.stdout.write(ev.text); }
-          else if (ev.type === "tool") console.error(color(243, 243, credentials.mask(`· ${ev.name} ${ev.summary}`)));
+        reviewTurn: reviewTurns
+          ? async () => {
+              const { readTurnDecision } = await import("./daemon/turn-rewind");
+              const decision = await readTurnDecision(() =>
+                askApproval(t("Rewind this edit and its dialogue? Type rewind, or press Enter to keep it. "), true),
+              );
+              if (decision === "rewind") applyAll = false;
+              return decision;
+            }
+          : undefined,
+        web: {
+          allow: (flag(flags, "allow-web") ?? "")
+            .split(",")
+            .map((d) => d.trim().toLowerCase().replace(/^\*\./, ""))
+            .filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)),
         },
-      }).catch(error => {
-        if (saved && controller.signal.aborted) throw new CommandInterruptedError(t("Review interrupted. Check the saved session before continuing."));
-        if (!evidence && !session && !store) throw error;
-        process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
-        return undefined;
-      }).finally(() => {
-        saved?.close();
-        // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
-        if (reviewer || spend.budgetUsd !== null) { try { spend.write(checkpointDir, sessionId); } catch { /* best effort */ } }
-      });
+        reviewer,
+        onReview: (review) => spend.record(review),
+        shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
+        hooks:
+          saved || session || store
+            ? undefined
+            : loadHooks(
+                [
+                  join(CONFIG_DIR, "hooks.json"),
+                  ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : []),
+                ],
+                { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence },
+              ),
+        root,
+        task: resume
+          ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " +
+            task
+          : task,
+        call,
+        draft,
+        plan: has(flags, "plan"),
+        maxTurns: session?.remaining ?? Math.min(Number(flag(flags, "max-turns")) || 25, 100),
+        approve,
+        checkpointDir,
+        sessionId,
+        signal: controller.signal,
+        onEvent: evidence
+          ? undefined
+          : (ev) => {
+              if (ev.type === "change" && ev.applied) edited = true;
+              if (ev.type === "text") {
+                if (!draft) process.stdout.write(ev.text);
+              } else if (ev.type === "tool")
+                console.error(color(243, 243, credentials.mask(`· ${ev.name} ${ev.summary}`)));
+            },
+      })
+        .catch((error) => {
+          if (saved && controller.signal.aborted)
+            throw new CommandInterruptedError(t("Review interrupted. Check the saved session before continuing."));
+          if (!evidence && !session && !store) throw error;
+          process.exitCode =
+            controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
+          return undefined;
+        })
+        .finally(() => {
+          saved?.close();
+          // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
+          if (reviewer || spend.budgetUsd !== null) {
+            try {
+              spend.write(checkpointDir, sessionId);
+            } catch {
+              /* best effort */
+            }
+          }
+        });
       if (store && draft) {
         let published = false;
         try {
@@ -2298,11 +3099,17 @@ async function main(): Promise<void> {
             published = store.finish(item.kind, item.revision, result.text);
           }
         } finally {
-          try { if (!published && reserved) store.cancel(draft.kind, reserved); }
-          finally { store.close(); }
+          try {
+            if (!published && reserved) store.cancel(draft.kind, reserved);
+          } finally {
+            store.close();
+          }
         }
-        if (!published) die(t("Local draft unavailable or changed. Nothing sent or approved."),
-          controller.signal.aborted ? EXIT.INTERRUPTED : EXIT.GENERAL);
+        if (!published)
+          die(
+            t("Local draft unavailable or changed. Nothing sent or approved."),
+            controller.signal.aborted ? EXIT.INTERRUPTED : EXIT.GENERAL,
+          );
       }
       if (session) {
         completed = Boolean(result && completed && !controller.signal.aborted);
@@ -2310,7 +3117,11 @@ async function main(): Promise<void> {
         if (completed) console.error("\n" + t("Local session finished. Work unverified. No remote notice sent."));
         else {
           process.exitCode ||= EXIT.GENERAL;
-          console.error(t("Session incomplete. Resume with the same task, model and directory if turns remain.") + " --resume-code " + localId);
+          console.error(
+            t("Session incomplete. Resume with the same task, model and directory if turns remain.") +
+              " --resume-code " +
+              localId,
+          );
         }
         if (edited) console.error("braavo code undo --session " + sessionId);
       }
@@ -2325,12 +3136,23 @@ async function main(): Promise<void> {
         const item = draft.slot.current();
         if (!item) die(t("No complete review draft. Nothing sent."));
         process.stdout.write(result.text);
-        console.error("\n" + t("Local {0} draft · revision {1} · SHA-256 {2} · not sent or approved.", item.kind, item.revision, item.digest));
+        console.error(
+          "\n" +
+            t(
+              "Local {0} draft · revision {1} · SHA-256 {2} · not sent or approved.",
+              item.kind,
+              item.revision,
+              item.digest,
+            ),
+        );
         return;
       }
       process.stdout.write("\n");
       if (!has(flags, "plan") && !result.changes.length) console.error(t("No edits retained in this session."));
-      else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length) + " --session " + sessionId);
+      else if (!has(flags, "plan"))
+        console.error(
+          t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length) + " --session " + sessionId,
+        );
       return;
     }
 
@@ -2342,19 +3164,27 @@ async function main(): Promise<void> {
       if (!live) die(t("The daemon is not running. Start it: braavo daemon start"));
       const { DaemonClient, DaemonRequestError, parseModelFlag } = await import("./forge/daemon-client");
       const client = new DaemonClient({ port: live!.port, token: ensureToken(paths) });
-      const call = async <T,>(method: string, path: string, body?: unknown): Promise<T> => {
-        try { return await client.json<T>(method, path, body); }
-        catch (error) { if (error instanceof DaemonRequestError) die(error.message); throw error; }
+      const call = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+        try {
+          return await client.json<T>(method, path, body);
+        } catch (error) {
+          if (error instanceof DaemonRequestError) die(error.message);
+          throw error;
+        }
       };
       const sub = positionals[0] ?? "show";
-      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
+      const companyUsage =
+        "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
       /** Comma list or @file (every http(s) URL in it, e.g. a KAYNAKLAR.md), deduplicated, at most 20. */
       const urlList = async (value: string | undefined): Promise<string[]> => {
         if (!value) return [];
         let text = value;
-        if (value.startsWith("@")) { const { readFileSync } = await import("node:fs"); text = readFileSync(value.slice(1), "utf8"); }
+        if (value.startsWith("@")) {
+          const { readFileSync } = await import("node:fs");
+          text = readFileSync(value.slice(1), "utf8");
+        }
         const found = text.match(/https?:\/\/[^\s<>()"'`\]|,]+/g) ?? [];
-        return [...new Set(found.map(u => u.replace(/[.;:]+$/, "")))].slice(0, 20);
+        return [...new Set(found.map((u) => u.replace(/[.;:]+$/, "")))].slice(0, 20);
       };
       const tz = flag(flags, "timezone");
       const lang = getLocale() === "tr" ? "tr" : "en";
@@ -2362,9 +3192,15 @@ async function main(): Promise<void> {
         const explicit = flag(flags, "company");
         if (explicit) return explicit;
         const response = riskView
-          ? await client.json<{ companies: Array<{ id: string }> }>("GET", "/companies").catch(() => die(t("Risk unknown")))
+          ? await client
+              .json<{ companies: Array<{ id: string }> }>("GET", "/companies")
+              .catch(() => die(t("Risk unknown")))
           : await call<{ companies: Array<{ id: string }> }>("GET", "/companies");
-        if (riskView && (!Array.isArray(response?.companies) || response.companies.some(c => typeof c?.id !== "string"))) die(t("Risk unknown"));
+        if (
+          riskView &&
+          (!Array.isArray(response?.companies) || response.companies.some((c) => typeof c?.id !== "string"))
+        )
+          die(t("Risk unknown"));
         const { companies } = response;
         if (!companies.length) die(t("No company yet. Create one: braavo company init <name>"));
         if (companies.length > 1) die(t("Several companies; pass --company <id>."));
@@ -2373,25 +3209,54 @@ async function main(): Promise<void> {
       const hireBody = async () => {
         const templates = flag(flags, "templates");
         const urls: Record<string, string[]> = {};
-        const watch = await urlList(flag(flags, "watch")); if (watch.length) urls["market-analyst/watch-competitors"] = watch;
-        const release = await urlList(flag(flags, "release-watch")); if (release.length) urls["release-tracker/watch-releases"] = release;
-        return { templates: !templates || templates === "all" ? "all" : templates.split(",").map(x => x.trim()), urls, ...(tz ? { timezone: tz } : {}), locale: lang };
+        const watch = await urlList(flag(flags, "watch"));
+        if (watch.length) urls["market-analyst/watch-competitors"] = watch;
+        const release = await urlList(flag(flags, "release-watch"));
+        if (release.length) urls["release-tracker/watch-releases"] = release;
+        return {
+          templates: !templates || templates === "all" ? "all" : templates.split(",").map((x) => x.trim()),
+          urls,
+          ...(tz ? { timezone: tz } : {}),
+          locale: lang,
+        };
       };
-      const reportHire = (r: { agents: Array<{ id: string; name: string }>; skipped: string[]; needsSetup: Array<{ agentId: string; reason: string; provider?: string }>; needsUrls: string[] }) => {
+      const reportHire = (r: {
+        agents: Array<{ id: string; name: string }>;
+        skipped: string[];
+        needsSetup: Array<{ agentId: string; reason: string; provider?: string }>;
+        needsUrls: string[];
+      }) => {
         const lines = [t("Hired {0} agents", r.agents.length)];
-        const nameOf = (id: string) => r.agents.find(a => a.id === id)?.name ?? id;
-        if (r.needsSetup.length) lines.push(t("Needs setup: {0}", r.needsSetup.map(n => `${nameOf(n.agentId)} (${n.reason}${n.provider ? ` ${n.provider}` : ""})`).join(", ")));
-        if (r.needsUrls.length) lines.push(t("Needs URLs for: {0} (pass --watch or --release-watch)", r.needsUrls.join(", ")));
+        const nameOf = (id: string) => r.agents.find((a) => a.id === id)?.name ?? id;
+        if (r.needsSetup.length)
+          lines.push(
+            t(
+              "Needs setup: {0}",
+              r.needsSetup
+                .map((n) => `${nameOf(n.agentId)} (${n.reason}${n.provider ? ` ${n.provider}` : ""})`)
+                .join(", "),
+            ),
+          );
+        if (r.needsUrls.length)
+          lines.push(t("Needs URLs for: {0} (pass --watch or --release-watch)", r.needsUrls.join(", ")));
         return lines.join("\n");
       };
-      const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString(getLocale(), { dateStyle: "short", timeStyle: "short" }) : "—");
+      const when = (iso: string | null | undefined) =>
+        iso ? new Date(iso).toLocaleString(getLocale(), { dateStyle: "short", timeStyle: "short" }) : "—";
 
       if (sub === "init") {
         const name = positionals.slice(1).join(" ").trim();
         if (!name) usage(companyUsage);
-        const { company } = await call<{ company: { id: string; name: string } }>("POST", "/companies", { name, mission: flag(flags, "mission") });
+        const { company } = await call<{ company: { id: string; name: string } }>("POST", "/companies", {
+          name,
+          mission: flag(flags, "mission"),
+        });
         const result = await call<any>("POST", `/companies/${company.id}/hire`, await hireBody());
-        emit(flags, { company, ...result }, () => `${t("Company created: {0}", `${company.name} (${company.id})`)}\n${reportHire(result)}`);
+        emit(
+          flags,
+          { company, ...result },
+          () => `${t("Company created: {0}", `${company.name} (${company.id})`)}\n${reportHire(result)}`,
+        );
         return;
       }
       // BRA-231: hard Stop. `stop` closes the gate, ends every running task and rejects every waiting approval; only `resume` opens it again.
@@ -2401,10 +3266,20 @@ async function main(): Promise<void> {
         // Any form counts, also a bare `--company` with no value (which `flag()` reads as undefined).
         if (flags.company !== undefined) die(t("Stop and resume apply to every company; remove --company."));
         // A gate that could not be saved comes back as an error (HTTP 503) whose message says new work is NOT blocked.
-        const r = await call<{ stopped: boolean; runs?: number; approvals?: number }>("POST", sub === "stop" ? "/stop" : "/resume", {});
-        emit(flags, r, () => (sub === "stop"
-          ? t("Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume", r.runs ?? 0, r.approvals ?? 0)
-          : t("Resumed: work may start again.")));
+        const r = await call<{ stopped: boolean; runs?: number; approvals?: number }>(
+          "POST",
+          sub === "stop" ? "/stop" : "/resume",
+          {},
+        );
+        emit(flags, r, () =>
+          sub === "stop"
+            ? t(
+                "Stopped: {0} running, {1} approvals cancelled. Nothing starts until: braavo company resume",
+                r.runs ?? 0,
+                r.approvals ?? 0,
+              )
+            : t("Resumed: work may start again."),
+        );
         return;
       }
       const companyId = await pickCompany();
@@ -2414,15 +3289,19 @@ async function main(): Promise<void> {
         const { runCompanyTui } = await import("./forge/company-tui");
         const money = (v: number | null) => (v === null ? "—" : `$${v.toFixed(2)}/month`);
         await runCompanyTui({
-          input: process.stdin, output: process.stdout,
+          input: process.stdin,
+          output: process.stdout,
           load: async () => ({
             panel: await client.json<any>("GET", `/companies/${companyId}/panel`),
             tasks: (await client.json<{ tasks: any[] }>("GET", `/companies/${companyId}/tasks`)).tasks,
           }),
           act: async (action) => {
             switch (action.type) {
-              case "pause": case "resume": {
-                const { agent } = await client.json<{ agent: { name: string } }>("PATCH", `/agents/${action.agentId}`, { status: action.type === "pause" ? "paused" : "idle" });
+              case "pause":
+              case "resume": {
+                const { agent } = await client.json<{ agent: { name: string } }>("PATCH", `/agents/${action.agentId}`, {
+                  status: action.type === "pause" ? "paused" : "idle",
+                });
                 return t("Agent updated: {0}", agent.name);
               }
               case "agent-budget":
@@ -2432,18 +3311,31 @@ async function main(): Promise<void> {
                 await client.json("PATCH", `/companies/${companyId}`, { monthlyBudgetUsd: action.usd });
                 return t("Budget set: {0}", money(action.usd));
               case "task-add": {
-                const { task } = await client.json<{ task: { title: string } }>("POST", `/companies/${companyId}/tasks`, { title: action.title, assignee: action.agentId });
+                const { task } = await client.json<{ task: { title: string } }>(
+                  "POST",
+                  `/companies/${companyId}/tasks`,
+                  { title: action.title, assignee: action.agentId },
+                );
                 return t("Task added: {0}", task.title);
               }
               case "task-run": {
-                const { task } = await client.json<{ task: { title: string; status: string; note: string | null } }>("POST", `/tasks/${action.taskId}/run`);
+                const { task } = await client.json<{ task: { title: string; status: string; note: string | null } }>(
+                  "POST",
+                  `/tasks/${action.taskId}/run`,
+                );
                 return `${task.title}: ${statusText(task.status)}${task.note ? ` · ${task.note}` : ""}`;
               }
-              case "task-cancel": case "task-reopen": {
-                const { task } = await client.json<{ task: { title: string; status: string } }>("PATCH", `/tasks/${action.taskId}`, { status: action.type === "task-cancel" ? "CANCELLED" : "OPEN" });
+              case "task-cancel":
+              case "task-reopen": {
+                const { task } = await client.json<{ task: { title: string; status: string } }>(
+                  "PATCH",
+                  `/tasks/${action.taskId}`,
+                  { status: action.type === "task-cancel" ? "CANCELLED" : "OPEN" },
+                );
                 return `${task.title}: ${statusText(task.status)}`;
               }
-              default: return "";
+              default:
+                return "";
             }
           },
         });
@@ -2456,12 +3348,22 @@ async function main(): Promise<void> {
         if (!engine || !workdir) usage(companyUsage);
         const { resolve } = await import("node:path");
         const manager = flag(flags, "reports-to");
-        const managerId = manager ? (await call<any>("GET", `/companies/${companyId}/panel`)).agents.find((a: any) => a.id === manager || a.name.toLowerCase() === manager.toLowerCase() || a.role === manager)?.id : undefined;
+        const managerId = manager
+          ? (await call<any>("GET", `/companies/${companyId}/panel`)).agents.find(
+              (a: any) => a.id === manager || a.name.toLowerCase() === manager.toLowerCase() || a.role === manager,
+            )?.id
+          : undefined;
         const { agent } = await call<{ agent: any }>("POST", `/companies/${companyId}/workers`, {
-          engine, workdir: resolve(workdir!), name: flag(flags, "name"), role: flag(flags, "role"), approvalPolicy: flag(flags, "approvals") ?? "ask",
+          engine,
+          workdir: resolve(workdir!),
+          name: flag(flags, "name"),
+          role: flag(flags, "role"),
+          approvalPolicy: flag(flags, "approvals") ?? "ask",
           ...(managerId ? { reportsToAgentId: managerId } : {}),
         });
-        emit(flags, agent, () => t("CLI employee hired: {0}", `${agent.name} · ${agent.engine} · ${agent.workdir} · ${agent.approval_policy}`));
+        emit(flags, agent, () =>
+          t("CLI employee hired: {0}", `${agent.name} · ${agent.engine} · ${agent.workdir} · ${agent.approval_policy}`),
+        );
         return;
       }
       if (sub === "goal") {
@@ -2470,21 +3372,39 @@ async function main(): Promise<void> {
         const findGoal = async (ref: string | undefined) => {
           if (!ref) usage(companyUsage);
           const { goals } = await call<{ goals: any[] }>("GET", `/companies/${companyId}/goals`);
-          const g = goals.find(x => x.id === ref || x.id.startsWith(ref!));
+          const g = goals.find((x) => x.id === ref || x.id.startsWith(ref!));
           if (!g) die(t("Agent or routine not found: {0}", ref!));
           return g;
         };
         if (action === "add") {
           const title = positionals.slice(2).join(" ").trim();
           if (!title) usage(companyUsage);
-          const { goal } = await call<{ goal: any }>("POST", `/companies/${companyId}/goals`, { title, body: flag(flags, "body"), manager: flag(flags, "manager") });
+          const { goal } = await call<{ goal: any }>("POST", `/companies/${companyId}/goals`, {
+            title,
+            body: flag(flags, "body"),
+            manager: flag(flags, "manager"),
+          });
           if (has(flags, "run")) await call("POST", `/goals/${goal.id}/run`);
-          emit(flags, goal, () => `${t("Goal added: {0}", goal.title)}  ${goal.id}${has(flags, "run") ? `\n${t("Goal started: {0}", goal.id)}` : ""}`);
+          emit(
+            flags,
+            goal,
+            () =>
+              `${t("Goal added: {0}", goal.title)}  ${goal.id}${has(flags, "run") ? `\n${t("Goal started: {0}", goal.id)}` : ""}`,
+          );
           return;
         }
         if (action === "list") {
           const { goals } = await call<{ goals: any[] }>("GET", `/companies/${companyId}/goals`);
-          emit(flags, goals, () => goals.length ? goals.map(g => `${g.id.slice(0, 11)}  ${String(g.status).padEnd(8)} ${String(g.title).slice(0, 70)}${g.ledger ? ` · ${g.ledger.progress.length}/${g.ledger.plan.length}` : ""}${g.note ? ` · ${String(g.note).slice(0, 80)}` : ""}`).join("\n") : t("No goals yet."));
+          emit(flags, goals, () =>
+            goals.length
+              ? goals
+                  .map(
+                    (g) =>
+                      `${g.id.slice(0, 11)}  ${String(g.status).padEnd(8)} ${String(g.title).slice(0, 70)}${g.ledger ? ` · ${g.ledger.progress.length}/${g.ledger.plan.length}` : ""}${g.note ? ` · ${String(g.note).slice(0, 80)}` : ""}`,
+                  )
+                  .join("\n")
+              : t("No goals yet."),
+          );
           return;
         }
         if (action === "revision" || action === "verify") {
@@ -2494,9 +3414,8 @@ async function main(): Promise<void> {
           const { checkGoal, goalRevision } = await import("./daemon/goal-verification");
           const binding = { tenantId: tenantId!, companyId, goalId };
           const snapshot = () => call<Parameters<typeof goalRevision>[1]>("GET", `/goals/${goalId}`);
-          const result = action === "revision"
-            ? goalRevision(binding, await snapshot())
-            : await checkGoal(cfg, binding, snapshot);
+          const result =
+            action === "revision" ? goalRevision(binding, await snapshot()) : await checkGoal(cfg, binding, snapshot);
           if (!result) die("UNVERIFIED");
           emit(flags, result, () => JSON.stringify(result, null, 2));
           return;
@@ -2505,7 +3424,13 @@ async function main(): Promise<void> {
           const g = await findGoal(positionals[2]);
           const { goal } = await call<{ goal: any }>("GET", `/goals/${g.id}`);
           const { ledgerMarkdown, emptyLedger } = await import("./daemon/ledger");
-          emit(flags, goal, () => ledgerMarkdown(goal, goal.ledger ?? emptyLedger(), goal.result).trimEnd() + (goal.note ? `\n\n${goal.note}` : ""));
+          emit(
+            flags,
+            goal,
+            () =>
+              ledgerMarkdown(goal, goal.ledger ?? emptyLedger(), goal.result).trimEnd() +
+              (goal.note ? `\n\n${goal.note}` : ""),
+          );
           return;
         }
         if (action === "run") {
@@ -2520,38 +3445,90 @@ async function main(): Promise<void> {
         // Plan 5.4: rss <url> | web <url> | files <folder> | github <owner/repo> | slack → a task for --agent when something new happens.
         const action = positionals[1] ?? "list";
         if (action === "add") {
-          const kind = positionals[2]; const target = positionals[3];
+          const kind = positionals[2];
+          const target = positionals[3];
           if (!kind || (!target && kind !== "slack") || !flag(flags, "agent")) usage(companyUsage);
           const { resolve } = await import("node:path");
           const every = flag(flags, "every");
-          const minutes = every ? (/^(\d+)h$/.exec(every) ? Number(/^(\d+)h$/.exec(every)![1]) * 60 : Number(every.replace(/m$/, ""))) : undefined;
-          const { trigger, webhook } = await call<{ trigger: any; webhook?: { path: string; secret: string } }>("POST", `/companies/${companyId}/triggers`, {
-            kind, agent: flag(flags, "agent"), name: flag(flags, "name"), title: flag(flags, "title"), body: flag(flags, "body"),
-            ...(kind === "files" ? { path: resolve(target!), pattern: flag(flags, "pattern") }
-              : kind === "slack" ? { ...(flag(flags, "events") ? { events: flag(flags, "events") } : {}), ...(flag(flags, "channels") ? { channels: flag(flags, "channels") } : {}) }
-              : kind === "github" ? { repo: target, ...(flag(flags, "events") ? { events: flag(flags, "events") } : {}), mode: has(flags, "webhook") ? "webhook" : "poll", ...(minutes ? { everyMinutes: minutes } : {}) }
-              : { url: target, ...(minutes ? { everyMinutes: minutes } : {}) }),
-          });
+          const minutes = every
+            ? /^(\d+)h$/.exec(every)
+              ? Number(/^(\d+)h$/.exec(every)![1]) * 60
+              : Number(every.replace(/m$/, ""))
+            : undefined;
+          const { trigger, webhook } = await call<{ trigger: any; webhook?: { path: string; secret: string } }>(
+            "POST",
+            `/companies/${companyId}/triggers`,
+            {
+              kind,
+              agent: flag(flags, "agent"),
+              name: flag(flags, "name"),
+              title: flag(flags, "title"),
+              body: flag(flags, "body"),
+              ...(kind === "files"
+                ? { path: resolve(target!), pattern: flag(flags, "pattern") }
+                : kind === "slack"
+                  ? {
+                      ...(flag(flags, "events") ? { events: flag(flags, "events") } : {}),
+                      ...(flag(flags, "channels") ? { channels: flag(flags, "channels") } : {}),
+                    }
+                  : kind === "github"
+                    ? {
+                        repo: target,
+                        ...(flag(flags, "events") ? { events: flag(flags, "events") } : {}),
+                        mode: has(flags, "webhook") ? "webhook" : "poll",
+                        ...(minutes ? { everyMinutes: minutes } : {}),
+                      }
+                    : { url: target, ...(minutes ? { everyMinutes: minutes } : {}) }),
+            },
+          );
           const port = runningDaemon(daemonPaths())?.port;
-          emit(flags, webhook ? { ...trigger, webhook } : trigger, () => [
-            t("Trigger added: {0}", `${trigger.name}  ${trigger.id}`),
-            ...(webhook ? [t("Webhook address on this computer: {0}", `http://127.0.0.1:${port ?? "<port>"}${webhook.path}`), t("Webhook secret (shown once): {0}", webhook.secret)] : []),
-          ].join("\n"));
+          emit(flags, webhook ? { ...trigger, webhook } : trigger, () =>
+            [
+              t("Trigger added: {0}", `${trigger.name}  ${trigger.id}`),
+              ...(webhook
+                ? [
+                    t("Webhook address on this computer: {0}", `http://127.0.0.1:${port ?? "<port>"}${webhook.path}`),
+                    t("Webhook secret (shown once): {0}", webhook.secret),
+                  ]
+                : []),
+            ].join("\n"),
+          );
           return;
         }
         if (action === "list") {
           const { triggers } = await call<{ triggers: any[] }>("GET", `/companies/${companyId}/triggers`);
-          emit(flags, triggers, () => triggers.length ? triggers.map(x => `${x.id.slice(0, 11)}  ${x.kind.padEnd(5)} ${x.enabled ? "on " : "off"} ${String(x.name).slice(0, 70)}${x.last_fired_at ? ` · ${when(x.last_fired_at)}` : ""}${x.note ? ` · ${String(x.note).slice(0, 80)}` : ""}`).join("\n") : t("No triggers yet."));
+          emit(flags, triggers, () =>
+            triggers.length
+              ? triggers
+                  .map(
+                    (x) =>
+                      `${x.id.slice(0, 11)}  ${x.kind.padEnd(5)} ${x.enabled ? "on " : "off"} ${String(x.name).slice(0, 70)}${x.last_fired_at ? ` · ${when(x.last_fired_at)}` : ""}${x.note ? ` · ${String(x.note).slice(0, 80)}` : ""}`,
+                  )
+                  .join("\n")
+              : t("No triggers yet."),
+          );
           return;
         }
         const ref = positionals[2];
         if (!ref) usage(companyUsage);
         const { triggers } = await call<{ triggers: any[] }>("GET", `/companies/${companyId}/triggers`);
-        const tr = triggers.find(x => x.id === ref || x.id.startsWith(ref!));
+        const tr = triggers.find((x) => x.id === ref || x.id.startsWith(ref!));
         if (!tr) die(t("Agent or routine not found: {0}", ref!));
-        if (action === "check") { const r = await call<{ fired: number; note?: string }>("POST", `/triggers/${tr.id}/check`); emit(flags, r, () => `${tr.name}: ${r.fired}${r.note ? ` · ${r.note}` : ""}`); return; }
-        if (action === "on" || action === "off") { await call("PATCH", `/triggers/${tr.id}`, { enabled: action === "on" }); emit(flags, { id: tr.id, enabled: action === "on" }, () => `${tr.name}: ${action}`); return; }
-        if (action === "rm") { await call("DELETE", `/triggers/${tr.id}`); emit(flags, { id: tr.id, removed: true }, () => `${tr.name}: ✗`); return; }
+        if (action === "check") {
+          const r = await call<{ fired: number; note?: string }>("POST", `/triggers/${tr.id}/check`);
+          emit(flags, r, () => `${tr.name}: ${r.fired}${r.note ? ` · ${r.note}` : ""}`);
+          return;
+        }
+        if (action === "on" || action === "off") {
+          await call("PATCH", `/triggers/${tr.id}`, { enabled: action === "on" });
+          emit(flags, { id: tr.id, enabled: action === "on" }, () => `${tr.name}: ${action}`);
+          return;
+        }
+        if (action === "rm") {
+          await call("DELETE", `/triggers/${tr.id}`);
+          emit(flags, { id: tr.id, removed: true }, () => `${tr.name}: ✗`);
+          return;
+        }
         usage(companyUsage);
       }
       if (sub === "approvals" && riskView) {
@@ -2563,49 +3540,84 @@ async function main(): Promise<void> {
           try {
             const detail = await client.json<{ id: string; command: unknown }>("GET", path + "/" + ref);
             // The daemon resolves unique short references. A list row must match exactly.
-            const resolved = positionals.length === 3 && /^ap_[0-9a-f]{8}[0-9a-f-]*$/.test(ref) &&
-              typeof detail.id === "string" && detail.id.startsWith(ref) ? detail.id : ref;
+            const resolved =
+              positionals.length === 3 &&
+              /^ap_[0-9a-f]{8}[0-9a-f-]*$/.test(ref) &&
+              typeof detail.id === "string" &&
+              detail.id.startsWith(ref)
+                ? detail.id
+                : ref;
             return riskCard(resolved, detail);
-          } catch { return riskCard(ref, undefined); }
+          } catch {
+            return riskCard(ref, undefined);
+          }
         };
         const cards: ReturnType<typeof riskCard>[] = [];
         if (positionals.length === 1) {
-          const result = await client.json<{ approvals: Array<{ id: string; tool: string }> }>("GET", path + "?status=pending")
+          const result = await client
+            .json<{ approvals: Array<{ id: string; tool: string }> }>("GET", path + "?status=pending")
             .catch(() => die(t("Risk unknown")));
           if (!Array.isArray(result?.approvals) || result.approvals.length > 100) die(t("Risk unknown"));
-          for (const row of result.approvals) cards.push(row?.tool === "execute" ? await read(row.id) : riskCard(row?.id, undefined));
+          for (const row of result.approvals)
+            cards.push(row?.tool === "execute" ? await read(row.id) : riskCard(row?.id, undefined));
         } else {
-          if (positionals.length !== 3 || positionals[1] !== "show" || !/^ap_[0-9a-f-]{1,80}$/.test(positionals[2])) usage(companyUsage);
+          if (positionals.length !== 3 || positionals[1] !== "show" || !/^ap_[0-9a-f-]{1,80}$/.test(positionals[2]))
+            usage(companyUsage);
           cards.push(await read(positionals[2]));
         }
-        emit(flags, cards, () => cards.length ? [
-          t("Review only. Check the exact command before deciding."),
-          ...cards.map(card => `${card.id ?? "?"}  ${riskLabels(card.risks)}`),
-        ].join("\n") : t("No approvals waiting."));
+        emit(flags, cards, () =>
+          cards.length
+            ? [
+                t("Review only. Check the exact command before deciding."),
+                ...cards.map((card) => `${card.id ?? "?"}  ${riskLabels(card.risks)}`),
+              ].join("\n")
+            : t("No approvals waiting."),
+        );
         return;
       }
       if (sub === "approvals") {
         const { inspectHint, preview, renderInspection } = await import("./forge/approval-inspect");
         if (positionals.length > 1) {
           const ref = positionals[2];
-          if (positionals[1] !== "show" || !ref || positionals.length !== 3 || !/^ap_[0-9a-f-]+$/.test(ref)) usage(companyUsage);
+          if (positionals[1] !== "show" || !ref || positionals.length !== 3 || !/^ap_[0-9a-f-]+$/.test(ref))
+            usage(companyUsage);
           const detail = await call<import("./forge/approval-inspect").ApprovalInspection>(
-            "GET", `/companies/${encodeURIComponent(companyId)}/approvals/${encodeURIComponent(ref!)}`,
+            "GET",
+            `/companies/${encodeURIComponent(companyId)}/approvals/${encodeURIComponent(ref!)}`,
           );
           console.log(renderInspection(detail, !!flags.json));
           return;
         }
-        const { approvals } = await call<{ approvals: Array<{ id: string; title: string; tool: string; paths: string[]; status: string; created_at: string }> }>("GET", `/companies/${companyId}/approvals?status=pending`);
-        emit(flags, approvals, () => approvals.length ? approvals.map(a => {
-          const row = `${a.id}  ${preview(a.tool).padEnd(8)} ${preview(a.title)}${a.paths.length ? " · " + preview(a.paths.join(", ")) : ""}  ${when(a.created_at)}`;
-          return a.tool === "execute" ? row + "\n  " + inspectHint(a.id, companyId) : row;
-        }).join("\n") : t("No approvals waiting."));
+        const { approvals } = await call<{
+          approvals: Array<{
+            id: string;
+            title: string;
+            tool: string;
+            paths: string[];
+            status: string;
+            created_at: string;
+          }>;
+        }>("GET", `/companies/${companyId}/approvals?status=pending`);
+        emit(flags, approvals, () =>
+          approvals.length
+            ? approvals
+                .map((a) => {
+                  const row = `${a.id}  ${preview(a.tool).padEnd(8)} ${preview(a.title)}${a.paths.length ? " · " + preview(a.paths.join(", ")) : ""}  ${when(a.created_at)}`;
+                  return a.tool === "execute" ? row + "\n  " + inspectHint(a.id, companyId) : row;
+                })
+                .join("\n")
+            : t("No approvals waiting."),
+        );
         return;
       }
       if (sub === "approve") {
         const ref = positionals[1];
         if (!ref) usage(companyUsage);
-        const { approval } = await call<{ approval: { id: string; status: string; title: string } }>("POST", `/approvals/${encodeURIComponent(ref!)}`, { decision: has(flags, "deny") ? "reject" : "allow" });
+        const { approval } = await call<{ approval: { id: string; status: string; title: string } }>(
+          "POST",
+          `/approvals/${encodeURIComponent(ref!)}`,
+          { decision: has(flags, "deny") ? "reject" : "allow" },
+        );
         emit(flags, approval, () => t("Approval {0}: {1}", approval.title, statusText(approval.status)));
         return;
       }
@@ -2615,31 +3627,57 @@ async function main(): Promise<void> {
         return;
       }
       const p = await call<any>("GET", `/companies/${companyId}/panel`);
-      const findAgent = (key: string) => p.agents.find((a: any) => a.id === key || a.role === key || a.name.toLowerCase() === key.toLowerCase());
-      const findRoutine = (key: string) => p.routines.find((r: any) => r.id === key || r.name.toLowerCase() === key.toLowerCase());
+      const findAgent = (key: string) =>
+        p.agents.find((a: any) => a.id === key || a.role === key || a.name.toLowerCase() === key.toLowerCase());
+      const findRoutine = (key: string) =>
+        p.routines.find((r: any) => r.id === key || r.name.toLowerCase() === key.toLowerCase());
       if (sub === "show") {
         emit(flags, p, () => {
           const byId = new Map(p.agents.map((a: any) => [a.id, a]));
           const pct = (r: number | null) => (r === null || r === undefined ? "" : ` (${Math.round(r * 100)}%)`);
-          const budget = p.company.monthlyBudgetUsd !== null ? ` / $${p.company.monthlyBudgetUsd.toFixed(2)}${pct(p.month.budgetRatio)}` : "";
-          const out = [`${p.company.name} · ${t("{0} agents", p.agents.length)} · $${p.month.usd.toFixed(2)}${budget} · ${tokens(p.month.inputTokens)}/${tokens(p.month.outputTokens)} tokens`];
-          if (p.month.unpricedCalls) out.push(t("{0} calls on unpriced models (set prices in ~/.braavo/prices.json)", p.month.unpricedCalls));
-          const walk = (nodes: any[], prefix: string) => nodes.forEach((n, i) => {
-            const a: any = byId.get(n.id); const lastNode = i === nodes.length - 1;
-            // An agent in error has no usable model yet (K3: nothing is defaulted); its stored model is only a placeholder.
-            const model = a.status === "error" ? "— (braavo setup)" : `${a.provider}/${a.model}`;
-            const spend = a.budgetUsdMonthly !== null ? ` · $${a.month.usd.toFixed(2)}/$${a.budgetUsdMonthly.toFixed(2)}${pct(a.budgetRatio)}` : a.month.usd ? ` · $${a.month.usd.toFixed(2)}` : "";
-            out.push(`${prefix}${lastNode ? "└─" : "├─"} ${a.name}  ${model} · ${a.effort ?? "default"} · ${a.status}${a.month.runs ? ` · ${a.month.runs}×` : ""}${spend}`);
-            walk(n.children, `${prefix}${lastNode ? "   " : "│  "}`);
-          });
+          const budget =
+            p.company.monthlyBudgetUsd !== null
+              ? ` / $${p.company.monthlyBudgetUsd.toFixed(2)}${pct(p.month.budgetRatio)}`
+              : "";
+          const out = [
+            `${p.company.name} · ${t("{0} agents", p.agents.length)} · $${p.month.usd.toFixed(2)}${budget} · ${tokens(p.month.inputTokens)}/${tokens(p.month.outputTokens)} tokens`,
+          ];
+          if (p.month.unpricedCalls)
+            out.push(t("{0} calls on unpriced models (set prices in ~/.braavo/prices.json)", p.month.unpricedCalls));
+          const walk = (nodes: any[], prefix: string) =>
+            nodes.forEach((n, i) => {
+              const a: any = byId.get(n.id);
+              const lastNode = i === nodes.length - 1;
+              // An agent in error has no usable model yet (K3: nothing is defaulted); its stored model is only a placeholder.
+              const model = a.status === "error" ? "— (braavo setup)" : `${a.provider}/${a.model}`;
+              const spend =
+                a.budgetUsdMonthly !== null
+                  ? ` · $${a.month.usd.toFixed(2)}/$${a.budgetUsdMonthly.toFixed(2)}${pct(a.budgetRatio)}`
+                  : a.month.usd
+                    ? ` · $${a.month.usd.toFixed(2)}`
+                    : "";
+              out.push(
+                `${prefix}${lastNode ? "└─" : "├─"} ${a.name}  ${model} · ${a.effort ?? "default"} · ${a.status}${a.month.runs ? ` · ${a.month.runs}×` : ""}${spend}`,
+              );
+              walk(n.children, `${prefix}${lastNode ? "   " : "│  "}`);
+            });
           walk(p.tree, "");
           if (p.routines.length) {
             out.push("", t("Routines"));
-            for (const r of p.routines) out.push(`  ${r.name} · ${(byId.get(r.agentId) as any)?.name ?? "?"} · ${t("next")} ${when(r.nextFireAt)}${r.last ? ` · ${t("last")} ${r.last.outcome}${r.last.note ? ` (${String(r.last.note).slice(0, 80)})` : ""}` : ""}`);
+            for (const r of p.routines)
+              out.push(
+                `  ${r.name} · ${(byId.get(r.agentId) as any)?.name ?? "?"} · ${t("next")} ${when(r.nextFireAt)}${r.last ? ` · ${t("last")} ${r.last.outcome}${r.last.note ? ` (${String(r.last.note).slice(0, 80)})` : ""}` : ""}`,
+              );
           }
           if (p.tasks && p.tasks.open + p.tasks.running + p.tasks.done + p.tasks.failed > 0) {
-            out.push("", `${t("Tasks")} · ${p.tasks.open} open · ${p.tasks.running} running · ${p.tasks.done} done · ${p.tasks.failed} failed`);
-            for (const tk of p.tasks.recent.slice(0, 5)) out.push(`  ${tk.id.slice(0, 11)}  ${tk.status.padEnd(9)} ${String(tk.title).slice(0, 60)}${tk.note ? ` · ${String(tk.note).slice(0, 60)}` : ""}`);
+            out.push(
+              "",
+              `${t("Tasks")} · ${p.tasks.open} open · ${p.tasks.running} running · ${p.tasks.done} done · ${p.tasks.failed} failed`,
+            );
+            for (const tk of p.tasks.recent.slice(0, 5))
+              out.push(
+                `  ${tk.id.slice(0, 11)}  ${tk.status.padEnd(9)} ${String(tk.title).slice(0, 60)}${tk.note ? ` · ${String(tk.note).slice(0, 60)}` : ""}`,
+              );
           }
           if (p.activity.length) {
             out.push("", t("Recent activity"));
@@ -2654,7 +3692,11 @@ async function main(): Promise<void> {
         if (!agent) die(t("Agent or routine not found: {0}", positionals[1] ?? ""));
         const body: Record<string, unknown> = {};
         const m = flag(flags, "model");
-        if (m) { const parsed = parseModelFlag(m); if (!parsed) usage(companyUsage); Object.assign(body, parsed); }
+        if (m) {
+          const parsed = parseModelFlag(m);
+          if (!parsed) usage(companyUsage);
+          Object.assign(body, parsed);
+        }
         const effort = flag(flags, "effort");
         if (effort) body.effort = effort === "default" ? null : effort;
         if (has(flags, "pause")) body.status = "paused";
@@ -2662,15 +3704,26 @@ async function main(): Promise<void> {
         const skillList = flag(flags, "skills");
         if (skillList !== undefined) {
           // Plan 5.3: replace the agent's skills (comma list, or none).
-          const names = skillList === "none" ? [] : skillList.split(",").map(x => x.trim()).filter(Boolean);
+          const names =
+            skillList === "none"
+              ? []
+              : skillList
+                  .split(",")
+                  .map((x) => x.trim())
+                  .filter(Boolean);
           const { skills } = await call<{ skills: string[] }>("PUT", `/agents/${agent.id}/skills`, { skills: names });
           if (!Object.keys(body).length && flag(flags, "budget") === undefined) {
-            emit(flags, { agent: agent.id, skills }, () => t("Agent updated: {0}", `${agent.name} · skills: ${skills.join(", ") || "—"}`));
+            emit(flags, { agent: agent.id, skills }, () =>
+              t("Agent updated: {0}", `${agent.name} · skills: ${skills.join(", ") || "—"}`),
+            );
             return;
           }
         }
         const workdirFlag = flag(flags, "workdir");
-        if (workdirFlag !== undefined) { const { resolve } = await import("node:path"); body.workdir = resolve(workdirFlag); }
+        if (workdirFlag !== undefined) {
+          const { resolve } = await import("node:path");
+          body.workdir = resolve(workdirFlag);
+        }
         const approvalsFlag = flag(flags, "approvals");
         if (approvalsFlag !== undefined) body.approvalPolicy = approvalsFlag;
         const agentBudget = flag(flags, "budget");
@@ -2680,7 +3733,12 @@ async function main(): Promise<void> {
           body.budgetUsdMonthly = v;
         }
         const { agent: updated } = await call<{ agent: any }>("PATCH", `/agents/${agent.id}`, body);
-        emit(flags, updated, () => t("Agent updated: {0}", `${updated.name} · ${updated.provider}/${updated.model} · ${updated.effort ?? "default"} · ${updated.status}`));
+        emit(flags, updated, () =>
+          t(
+            "Agent updated: {0}",
+            `${updated.name} · ${updated.provider}/${updated.model} · ${updated.effort ?? "default"} · ${updated.status}`,
+          ),
+        );
         return;
       }
       if (sub === "watch") {
@@ -2693,9 +3751,13 @@ async function main(): Promise<void> {
         const hours = /^(\d{1,3})h$/.exec(every)?.[1];
         if (!hours) usage(companyUsage);
         const { routine } = await call<{ routine: any }>("POST", `/companies/${companyId}/routines`, {
-          agentId: analyst.id, name, prompt: "Summarise what changed on the watched pages and record new prices and plans.",
-          rrule: `FREQ=HOURLY;INTERVAL=${hours}`, timezone: tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-          preflight: { type: "web", urls, notify: ["price", "plans", "promo", "release"] }, delivery: "silent-unless-change",
+          agentId: analyst.id,
+          name,
+          prompt: "Summarise what changed on the watched pages and record new prices and plans.",
+          rrule: `FREQ=HOURLY;INTERVAL=${hours}`,
+          timezone: tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+          preflight: { type: "web", urls, notify: ["price", "plans", "promo", "release"] },
+          delivery: "silent-unless-change",
         });
         emit(flags, routine, () => `${routine.name} · ${urls.length} URL · ${t("next")} ${when(routine.next_fire_at)}`);
         return;
@@ -2720,11 +3782,12 @@ async function main(): Promise<void> {
       if (sub === "task") {
         // Plan 2.3: one-off work for one agent; the daemon runs open tasks one at a time.
         const action = positionals[1] ?? "list";
-        const taskLine = (tk: any) => `${tk.id.slice(0, 11)}  ${String(tk.status).padEnd(9)} ${String(tk.title).slice(0, 70)}${tk.assignee_agent_id ? ` · ${(p.agents.find((a: any) => a.id === tk.assignee_agent_id) as any)?.name ?? "?"}` : ""}${tk.note ? ` · ${String(tk.note).slice(0, 80)}` : ""}`;
+        const taskLine = (tk: any) =>
+          `${tk.id.slice(0, 11)}  ${String(tk.status).padEnd(9)} ${String(tk.title).slice(0, 70)}${tk.assignee_agent_id ? ` · ${(p.agents.find((a: any) => a.id === tk.assignee_agent_id) as any)?.name ?? "?"}` : ""}${tk.note ? ` · ${String(tk.note).slice(0, 80)}` : ""}`;
         const findTask = async (ref: string | undefined) => {
           if (!ref) usage(companyUsage);
           const { tasks } = await call<{ tasks: any[] }>("GET", `/companies/${companyId}/tasks`);
-          const hit = tasks.find(tk => tk.id === ref || tk.id.startsWith(ref!));
+          const hit = tasks.find((tk) => tk.id === ref || tk.id.startsWith(ref!));
           if (!hit) die(t("Agent or routine not found: {0}", ref!));
           return hit;
         };
@@ -2733,33 +3796,62 @@ async function main(): Promise<void> {
           if (!title) usage(companyUsage);
           const priority = flag(flags, "priority");
           const { task } = await call<{ task: any }>("POST", `/companies/${companyId}/tasks`, {
-            title, body: flag(flags, "body"), assignee: flag(flags, "agent") ?? null, ...(priority !== undefined ? { priority: Number(priority) } : {}),
+            title,
+            body: flag(flags, "body"),
+            assignee: flag(flags, "agent") ?? null,
+            ...(priority !== undefined ? { priority: Number(priority) } : {}),
           });
           emit(flags, task, () => t("Task added: {0}", taskLine(task)));
           return;
         }
         if (action === "list") {
           const status = flag(flags, "status");
-          const { tasks } = await call<{ tasks: any[] }>("GET", `/companies/${companyId}/tasks${status ? `?status=${encodeURIComponent(status.toUpperCase())}` : ""}`);
+          const { tasks } = await call<{ tasks: any[] }>(
+            "GET",
+            `/companies/${companyId}/tasks${status ? `?status=${encodeURIComponent(status.toUpperCase())}` : ""}`,
+          );
           emit(flags, { tasks }, () => (tasks.length ? tasks.map(taskLine).join("\n") : t("No tasks yet.")));
           return;
         }
         if (action === "show") {
           const tk = await findTask(positionals[2]);
           // Plan 3.1: a CLI employee's run leaves structured events (tool calls, diffs, approvals, plan).
-          const { events } = await call<{ events: Array<{ kind: string; data: any }> }>("GET", `/tasks/${tk.id}/events`);
+          const { events } = await call<{ events: Array<{ kind: string; data: any }> }>(
+            "GET",
+            `/tasks/${tk.id}/events`,
+          );
           const eventLine = (e: { kind: string; data: any }) => {
             const d = e.data ?? {};
             switch (e.kind) {
-              case "tool_call": return `  ▸ ${d.tool} · ${d.title}${d.paths?.length ? ` · ${d.paths.join(", ")}` : ""}`;
-              case "tool_update": return d.status === "completed" || d.status === "failed" ? `    ${d.status}${d.text ? ` · ${String(d.text).split("\n")[0].slice(0, 100)}` : ""}` : "";
-              case "diff": return `  ± ${d.path} (${d.oldText === null ? "new" : `${String(d.oldText).split("\n").length}→${String(d.newText).split("\n").length} lines`})`;
-              case "permission": return `  ${d.decision === "allow" ? "✓" : "✗"} ${d.tool} · ${d.title} (${d.source ?? d.by})`;
-              case "plan": return `  plan: ${(d.entries ?? []).map((x: any) => `${x.status === "completed" ? "✓" : "·"} ${x.content}`).join(" | ").slice(0, 300)}`;
-              default: return "";
+              case "tool_call":
+                return `  ▸ ${d.tool} · ${d.title}${d.paths?.length ? ` · ${d.paths.join(", ")}` : ""}`;
+              case "tool_update":
+                return d.status === "completed" || d.status === "failed"
+                  ? `    ${d.status}${d.text ? ` · ${String(d.text).split("\n")[0].slice(0, 100)}` : ""}`
+                  : "";
+              case "diff":
+                return `  ± ${d.path} (${d.oldText === null ? "new" : `${String(d.oldText).split("\n").length}→${String(d.newText).split("\n").length} lines`})`;
+              case "permission":
+                return `  ${d.decision === "allow" ? "✓" : "✗"} ${d.tool} · ${d.title} (${d.source ?? d.by})`;
+              case "plan":
+                return `  plan: ${(d.entries ?? [])
+                  .map((x: any) => `${x.status === "completed" ? "✓" : "·"} ${x.content}`)
+                  .join(" | ")
+                  .slice(0, 300)}`;
+              default:
+                return "";
             }
           };
-          emit(flags, { ...tk, events }, () => [taskLine(tk), tk.body ? `\n${tk.body}` : "", ...(events.length ? ["", ...events.map(eventLine).filter(Boolean)] : []), tk.result ? `\n${tk.result}` : ""].filter(Boolean).join("\n"));
+          emit(flags, { ...tk, events }, () =>
+            [
+              taskLine(tk),
+              tk.body ? `\n${tk.body}` : "",
+              ...(events.length ? ["", ...events.map(eventLine).filter(Boolean)] : []),
+              tk.result ? `\n${tk.result}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          );
           return;
         }
         if (action === "run") {
@@ -2770,7 +3862,9 @@ async function main(): Promise<void> {
         }
         if (action === "cancel" || action === "reopen") {
           const tk = await findTask(positionals[2]);
-          const { task } = await call<{ task: any }>("PATCH", `/tasks/${tk.id}`, { status: action === "cancel" ? "CANCELLED" : "OPEN" });
+          const { task } = await call<{ task: any }>("PATCH", `/tasks/${tk.id}`, {
+            status: action === "cancel" ? "CANCELLED" : "OPEN",
+          });
           emit(flags, task, () => taskLine(task));
           return;
         }
@@ -2779,11 +3873,23 @@ async function main(): Promise<void> {
       }
       if (sub === "prices") {
         // FK-13: competitor price history recorded by the watch routines.
-        const { prices } = await call<{ prices: Array<{ subject: string; value: string; valid_from: string; valid_to: string | null }> }>("GET", `/companies/${companyId}/prices${flag(flags, "url") ? `?url=${encodeURIComponent(flag(flags, "url")!)}` : ""}`);
+        const { prices } = await call<{
+          prices: Array<{ subject: string; value: string; valid_from: string; valid_to: string | null }>;
+        }>(
+          "GET",
+          `/companies/${companyId}/prices${flag(flags, "url") ? `?url=${encodeURIComponent(flag(flags, "url")!)}` : ""}`,
+        );
         emit(flags, { prices }, () => {
           if (!prices.length) return t("No findings yet.");
-          const out: string[] = []; let last = "";
-          for (const f of prices) { if (f.subject !== last) { out.push(f.subject); last = f.subject; } out.push(`  ${when(f.valid_from)} → ${f.valid_to ? when(f.valid_to) : "…"}  ${f.value}`); }
+          const out: string[] = [];
+          let last = "";
+          for (const f of prices) {
+            if (f.subject !== last) {
+              out.push(f.subject);
+              last = f.subject;
+            }
+            out.push(`  ${when(f.valid_from)} → ${f.valid_to ? when(f.valid_to) : "…"}  ${f.value}`);
+          }
           return out.join("\n");
         });
         return;
@@ -2794,7 +3900,9 @@ async function main(): Promise<void> {
         const role = flag(flags, "role") ?? "market-analyst";
         const file = join(CONFIG_DIR, "memory", companyId, "findings", `${role}.md`);
         const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-        emit(flags, { file, text }, () => (text.trim() ? text.trim().split("\n").slice(-60).join("\n") : t("No findings yet.")));
+        emit(flags, { file, text }, () =>
+          text.trim() ? text.trim().split("\n").slice(-60).join("\n") : t("No findings yet."),
+        );
         return;
       }
       if (sub === "memory") {
@@ -2802,10 +3910,18 @@ async function main(): Promise<void> {
         const action = positionals[1] ?? "list";
         const base = `/companies/${companyId}/memory`;
         if (action === "list") {
-          const r = await call<{ docs: Array<{ path: string; scope: string; bytes: number; updatedAt: string }>; agents: Array<{ name: string; core: string }> }>("GET", base);
-          emit(flags, r, () => r.docs.length
-            ? [t("Memory: {0}", `${CONFIG_DIR}/memory/${companyId}`), ...r.docs.map(d => `${d.path.padEnd(40)} ${d.scope.padEnd(24)} ${when(d.updatedAt)}`)].join("\n")
-            : t("No notes yet. Start with: braavo company memory edit company.md --text <text>|@file"));
+          const r = await call<{
+            docs: Array<{ path: string; scope: string; bytes: number; updatedAt: string }>;
+            agents: Array<{ name: string; core: string }>;
+          }>("GET", base);
+          emit(flags, r, () =>
+            r.docs.length
+              ? [
+                  t("Memory: {0}", `${CONFIG_DIR}/memory/${companyId}`),
+                  ...r.docs.map((d) => `${d.path.padEnd(40)} ${d.scope.padEnd(24)} ${when(d.updatedAt)}`),
+                ].join("\n")
+              : t("No notes yet. Start with: braavo company memory edit company.md --text <text>|@file"),
+          );
           return;
         }
         if (action === "embed") {
@@ -2816,15 +3932,32 @@ async function main(): Promise<void> {
           const file = `${CONFIG_DIR}/memory-settings.json`;
           const settings = { ...loadVectorSettings(file), embedModel: model === "off" ? null : model! };
           saveVectorSettings(file, settings);
-          emit(flags, settings, () => settings.embedModel ? t("Meaning search with {0}; keyword search is used while it is unavailable.", settings.embedModel) : t("Meaning search is off; memory search uses keywords."));
+          emit(flags, settings, () =>
+            settings.embedModel
+              ? t("Meaning search with {0}; keyword search is used while it is unavailable.", settings.embedModel)
+              : t("Meaning search is off; memory search uses keywords."),
+          );
           return;
         }
         if (action === "search") {
           const q = positionals.slice(2).join(" ");
           if (!q) usage(companyUsage);
           const scope = flag(flags, "scope");
-          const r = await call<{ hits: Array<{ path: string; heading: string; snippet: string }>; mode: string; note?: string }>("GET", `${base}?${new URLSearchParams({ q, ...(scope ? { scope } : {}) })}`);
-          emit(flags, r, () => [...(r.hits.length ? r.hits.map(h => `${h.path}${h.heading ? ` · ${h.heading}` : ""}\n  ${h.snippet.replace(/\s+/g, " ")}`) : [t("No matches.")]), ...(r.note ? [r.note] : [])].join("\n"));
+          const r = await call<{
+            hits: Array<{ path: string; heading: string; snippet: string }>;
+            mode: string;
+            note?: string;
+          }>("GET", `${base}?${new URLSearchParams({ q, ...(scope ? { scope } : {}) })}`);
+          emit(flags, r, () =>
+            [
+              ...(r.hits.length
+                ? r.hits.map(
+                    (h) => `${h.path}${h.heading ? ` · ${h.heading}` : ""}\n  ${h.snippet.replace(/\s+/g, " ")}`,
+                  )
+                : [t("No matches.")]),
+              ...(r.note ? [r.note] : []),
+            ].join("\n"),
+          );
           return;
         }
         if (action === "cat") {
@@ -2840,14 +3973,20 @@ async function main(): Promise<void> {
           if (!path) usage(companyUsage);
           if (action === "core") {
             const r = await call<{ agents: Array<{ id: string; name: string; core: string }> }>("GET", base);
-            const agent = r.agents.find(a => a.id === path || a.name.toLowerCase() === path!.toLowerCase() || a.core === `agents/${path}/core.md`);
+            const agent = r.agents.find(
+              (a) =>
+                a.id === path || a.name.toLowerCase() === path!.toLowerCase() || a.core === `agents/${path}/core.md`,
+            );
             if (!agent) die(t("Agent or routine not found: {0}", path));
             path = agent!.core;
           }
           const raw = flag(flags, "text");
           if (raw === undefined) usage(companyUsage);
           let content = raw!;
-          if (content.startsWith("@")) { const { readFileSync } = await import("node:fs"); content = readFileSync(content.slice(1), "utf8"); }
+          if (content.startsWith("@")) {
+            const { readFileSync } = await import("node:fs");
+            content = readFileSync(content.slice(1), "utf8");
+          }
           const r = await call<{ doc: { path: string; bytes: number } }>("PUT", base, { path, content });
           emit(flags, r, () => t("Saved {0} ({1} bytes)", r.doc.path, r.doc.bytes));
           return;
@@ -2870,61 +4009,100 @@ async function main(): Promise<void> {
       const when = (iso: string) => iso.slice(0, 16).replace("T", " ");
       if (sub === "list") {
         const { conversations } = await client.json<{ conversations: any[] }>("GET", "/conversations?limit=50");
-        emit(flags, { conversations }, () => conversations.length
-          ? conversations.map(c => `${c.id}  ${when(c.updatedAt)}  ${c.provider ?? "-"}/${c.model ?? "-"}  ${c.title || "—"}`).join("\n")
-          : t("No conversations yet."));
+        emit(flags, { conversations }, () =>
+          conversations.length
+            ? conversations
+                .map((c) => `${c.id}  ${when(c.updatedAt)}  ${c.provider ?? "-"}/${c.model ?? "-"}  ${c.title || "—"}`)
+                .join("\n")
+            : t("No conversations yet."),
+        );
         return;
       }
       if (sub === "show") {
         const id = positionals[1];
         if (!id) usage("usage: braavo chat show <conversationId> [--json]");
-        const data = await client.json<{ conversation: any; messages: any[] }>("GET", `/conversations/${encodeURIComponent(id)}`);
-        emit(flags, data, () => [`${data.conversation.title || data.conversation.id} · ${data.conversation.provider}/${data.conversation.model}`,
-          ...data.messages.map(m => `\n${m.role === "user" ? "›" : "‹"} ${m.content}`)].join("\n"));
+        const data = await client.json<{ conversation: any; messages: any[] }>(
+          "GET",
+          `/conversations/${encodeURIComponent(id)}`,
+        );
+        emit(flags, data, () =>
+          [
+            `${data.conversation.title || data.conversation.id} · ${data.conversation.provider}/${data.conversation.model}`,
+            ...data.messages.map((m) => `\n${m.role === "user" ? "›" : "‹"} ${m.content}`),
+          ].join("\n"),
+        );
         return;
       }
       if (sub === "export") {
         const id = positionals[1];
         const format = flag(flags, "format") ?? "md";
-        if (!id || (format !== "md" && format !== "json")) usage("usage: braavo chat export <conversationId> [--format md|json] [--out <file>]");
+        if (!id || (format !== "md" && format !== "json"))
+          usage("usage: braavo chat export <conversationId> [--format md|json] [--out <file>]");
         const body = await client.text(`/conversations/${encodeURIComponent(id)}/export?format=${format}`);
         const out = flag(flags, "out");
-        if (out) { const { writeFileSync } = await import("node:fs"); writeFileSync(out, body, { mode: 0o600 }); console.error(out); }
-        else process.stdout.write(body);
+        if (out) {
+          const { writeFileSync } = await import("node:fs");
+          writeFileSync(out, body, { mode: 0o600 });
+          console.error(out);
+        } else process.stdout.write(body);
         return;
       }
       if (sub === "search") {
         const q = positionals.slice(1).join(" ");
         if (!q) usage("usage: braavo chat search <text> [--json]");
         const { results } = await client.json<{ results: any[] }>("GET", `/search?q=${encodeURIComponent(q)}`);
-        emit(flags, { results }, () => results.length ? results.map(r => `${r.conversationId}  ${when(r.at)}  ${r.role}: ${r.snippet}`).join("\n") : t("No matches."));
+        emit(flags, { results }, () =>
+          results.length
+            ? results.map((r) => `${r.conversationId}  ${when(r.at)}  ${r.role}: ${r.snippet}`).join("\n")
+            : t("No matches."),
+        );
         return;
       }
 
       const modelFlag = flag(flags, "model");
       let chosen = modelFlag ? parseModelFlag(modelFlag) : undefined;
-      if (modelFlag && !chosen) usage("usage: braavo chat [<message>] [--model PROVIDER/model] [--effort low|medium|high] [--continue <conversationId>|last]");
+      if (modelFlag && !chosen)
+        usage(
+          "usage: braavo chat [<message>] [--model PROVIDER/model] [--effort low|medium|high] [--continue <conversationId>|last]",
+        );
       const effort = flag(flags, "effort");
       let conversationId = flag(flags, "continue");
-      if (conversationId === "last") conversationId = (await client.json<{ conversations: any[] }>("GET", "/conversations?limit=1")).conversations[0]?.id;
+      if (conversationId === "last")
+        conversationId = (await client.json<{ conversations: any[] }>("GET", "/conversations?limit=1")).conversations[0]
+          ?.id;
       const newConversation = async (): Promise<string> => {
         let model = chosen;
         if (!model) {
-          const { suggestions } = await client.json<{ suggestions: Record<string, { status: string; provider?: string; model?: string }> }>("GET", "/models");
+          const { suggestions } = await client.json<{
+            suggestions: Record<string, { status: string; provider?: string; model?: string }>;
+          }>("GET", "/models");
           const mid = suggestions.mid;
-          if (mid?.status !== "ok") die(t("No usable model. Add a key (braavo keys add <provider>) or pull a local model."));
+          if (mid?.status !== "ok")
+            die(t("No usable model. Add a key (braavo keys add <provider>) or pull a local model."));
           model = { provider: mid.provider!, model: mid.model! };
         }
-        return (await client.json<{ conversation: { id: string } }>("POST", "/conversations", { ...model, ...(effort ? { effort } : {}) })).conversation.id;
+        return (
+          await client.json<{ conversation: { id: string } }>("POST", "/conversations", {
+            ...model,
+            ...(effort ? { effort } : {}),
+          })
+        ).conversation.id;
       };
-      if (conversationId && (chosen || effort)) await client.json("PATCH", `/conversations/${encodeURIComponent(conversationId)}`, { ...(chosen ?? {}), ...(effort ? { effort } : {}) });
+      if (conversationId && (chosen || effort))
+        await client.json("PATCH", `/conversations/${encodeURIComponent(conversationId)}`, {
+          ...(chosen ?? {}),
+          ...(effort ? { effort } : {}),
+        });
 
       // Plan 5.9: --speak (or /speak in the prompt) reads each answer aloud with the system voice.
       const { speak, speechCommand } = await import("./forge/speak");
       let speaking = has(flags, "speak");
       const voiceCommand = () => {
         const c = speechCommand();
-        if (!c) { console.error(t("Speech is not available on this system (needs say, spd-say, espeak or PowerShell).")); speaking = false; }
+        if (!c) {
+          console.error(t("Speech is not available on this system (needs say, spd-say, espeak or PowerShell)."));
+          speaking = false;
+        }
         return c;
       };
       if (speaking) voiceCommand();
@@ -2937,17 +4115,31 @@ async function main(): Promise<void> {
         let replyUsage: { inputTokens: number; outputTokens: number } | undefined;
         let answer = "";
         try {
-          await client.turn(conversationId, content, ev => {
-            if (ended) return;
-            if (ev.type === "usage") replyUsage = ev;
-            else if (ev.type === "delta") { answer += ev.text; process.stdout.write(ev.text); }
-            else if (ev.type === "error") process.stderr.write(`\n${ev.error}\n`);
-            else if (ev.type === "done") { ended = true; process.stdout.write(ev.stopReason === "aborted" ? ` ${t("(stopped)")}\n` : "\n"); }
-          }, controller.signal);
+          await client.turn(
+            conversationId,
+            content,
+            (ev) => {
+              if (ended) return;
+              if (ev.type === "usage") replyUsage = ev;
+              else if (ev.type === "delta") {
+                answer += ev.text;
+                process.stdout.write(ev.text);
+              } else if (ev.type === "error") process.stderr.write(`\n${ev.error}\n`);
+              else if (ev.type === "done") {
+                ended = true;
+                process.stdout.write(ev.stopReason === "aborted" ? ` ${t("(stopped)")}\n` : "\n");
+              }
+            },
+            controller.signal,
+          );
           if (!has(flags, "quiet")) console.error(chatUsage(getLocale(), ended ? replyUsage : undefined));
-          if (speaking && answer.trim() && !controller.signal.aborted) await speak(answer, { command: speechCommand(), signal: controller.signal });
+          if (speaking && answer.trim() && !controller.signal.aborted)
+            await speak(answer, { command: speechCommand(), signal: controller.signal });
         } catch (error) {
-          if (controller.signal.aborted) { if (!ended) process.stdout.write(` ${t("(stopped)")}\n`); return; }
+          if (controller.signal.aborted) {
+            if (!ended) process.stdout.write(` ${t("(stopped)")}\n`);
+            return;
+          }
           if (error instanceof DaemonRequestError) die(error.message);
           throw error;
         } finally {
@@ -2956,11 +4148,18 @@ async function main(): Promise<void> {
       };
 
       const message = positionals.join(" ");
-      if (message) { await send(message); if (!has(flags, "quiet")) console.error(`[${conversationId}]`); return; }
+      if (message) {
+        await send(message);
+        if (!has(flags, "quiet")) console.error(`[${conversationId}]`);
+        return;
+      }
       if (!process.stdin.isTTY) {
         let piped = "";
         for await (const chunk of process.stdin) piped += chunk;
-        if (!piped.trim()) usage("usage: braavo chat [<message>] [--model PROVIDER/model] [--effort low|medium|high] [--continue <conversationId>|last]");
+        if (!piped.trim())
+          usage(
+            "usage: braavo chat [<message>] [--model PROVIDER/model] [--effort low|medium|high] [--continue <conversationId>|last]",
+          );
         await send(piped);
         return;
       }
@@ -2971,26 +4170,51 @@ async function main(): Promise<void> {
       for await (const line of rl) {
         const text = line.trim();
         if (text === "/exit") break;
-        if (text === "/new") { conversationId = undefined; rl.prompt(); continue; }
+        if (text === "/new") {
+          conversationId = undefined;
+          rl.prompt();
+          continue;
+        }
         if (text === "/speak" || text === "/speak on" || text === "/speak off") {
           speaking = text !== "/speak off" && (text === "/speak on" || !speaking) && Boolean(voiceCommand());
           console.error(speaking ? "/speak on" : "/speak off");
-          rl.prompt(); continue;
+          rl.prompt();
+          continue;
         }
         // FK-4: the same slash commands the phone and desktop chat understand.
         const slashModel = /^\/model\s+(\S+)$/.exec(text);
         if (slashModel) {
           const m = parseModelFlag(slashModel[1]);
           if (!m) console.error("/model PROVIDER/model");
-          else if (conversationId) { try { await client.json("PATCH", `/conversations/${encodeURIComponent(conversationId)}`, m); console.error(`${m.provider}/${m.model}`); } catch (e) { console.error((e as Error).message); } }
-          else { chosen = m; console.error(`${m.provider}/${m.model}`); }
-          rl.prompt(); continue;
+          else if (conversationId) {
+            try {
+              await client.json("PATCH", `/conversations/${encodeURIComponent(conversationId)}`, m);
+              console.error(`${m.provider}/${m.model}`);
+            } catch (e) {
+              console.error((e as Error).message);
+            }
+          } else {
+            chosen = m;
+            console.error(`${m.provider}/${m.model}`);
+          }
+          rl.prompt();
+          continue;
         }
         if (text === "/export" || text.startsWith("/export ")) {
-          if (conversationId) process.stdout.write(await client.text(`/conversations/${encodeURIComponent(conversationId)}/export?format=${text.endsWith("json") ? "json" : "md"}`));
-          rl.prompt(); continue;
+          if (conversationId)
+            process.stdout.write(
+              await client.text(
+                `/conversations/${encodeURIComponent(conversationId)}/export?format=${text.endsWith("json") ? "json" : "md"}`,
+              ),
+            );
+          rl.prompt();
+          continue;
         }
-        if (text) { rl.pause(); await send(text); rl.resume(); }
+        if (text) {
+          rl.pause();
+          await send(text);
+          rl.resume();
+        }
         rl.prompt();
       }
       rl.close();
@@ -3004,7 +4228,8 @@ async function main(): Promise<void> {
       const sub = positionals[0];
       const version = (require("../package.json") as { version: string }).version;
       if (sub === "run") {
-        if (runningDaemon(paths)) die(t("Daemon running · pid {0} · port {1}", runningDaemon(paths)!.pid, runningDaemon(paths)!.port));
+        if (runningDaemon(paths))
+          die(t("Daemon running · pid {0} · port {1}", runningDaemon(paths)!.pid, runningDaemon(paths)!.port));
         const { DaemonStore } = await import("./daemon/store");
         const { Daemon } = await import("./daemon/server");
         const { runRoutine } = await import("./daemon/runner");
@@ -3037,14 +4262,19 @@ async function main(): Promise<void> {
         // BRA-231: hard Stop. Runs register here; the persistent gate (store.stoppedAt) is checked at the same moment they register.
         const { RunRegistry, stopAuditText } = await import("./daemon/runs");
         const runs = new RunRegistry(() => store.stoppedAt() !== null);
-        const chat = new ChatService(store, { runs, keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
-          conversationId => daemon?.emit({ type: "conversation.changed", conversationId }));
+        const chat = new ChatService(
+          store,
+          { runs, keys, keyProviders: () => keys.list().map((e) => e.provider), memory, skills },
+          (conversationId) => daemon?.emit({ type: "conversation.changed", conversationId }),
+        );
         // Findings reach the user as a macOS notification (osascript, argv only — no shell) and over the relay.
         let relayAudit: ((text: string) => void) | undefined;
         const notifyLocal = (title: string, body: string) => {
           if (process.platform === "darwin") {
-            const q = (v: string) => `"${v.slice(0, 240).replace(/[\\"]/g, m => `\\${m}`)}"`;
-            void import("node:child_process").then(cp => cp.execFile("osascript", ["-e", `display notification ${q(body)} with title ${q(title)}`], () => {}));
+            const q = (v: string) => `"${v.slice(0, 240).replace(/[\\"]/g, (m) => `\\${m}`)}"`;
+            void import("node:child_process").then((cp) =>
+              cp.execFile("osascript", ["-e", `display notification ${q(body)} with title ${q(title)}`], () => {}),
+            );
           }
         };
         const notify = (title: string, body: string) => {
@@ -3054,31 +4284,56 @@ async function main(): Promise<void> {
         const { runTask } = await import("./daemon/tasks");
         const { loadPriceOverrides } = await import("./daemon/pricing");
         store.priceOverrides = loadPriceOverrides(`${CONFIG_DIR}/prices.json`);
-                // Plan 3.1: CLI employees (the user's own Claude Code / Codex / Gemini CLI over ACP) and their approval queue.
+        // Plan 3.1: CLI employees (the user's own Claude Code / Codex / Gemini CLI over ACP) and their approval queue.
         const { ApprovalCenter } = await import("./daemon/workers");
         const { loadAdapters } = await import("./daemon/acp");
         // RelayApprovals owns the phone notice. Mirroring the local notification
         // here would send the raw title before the approval privacy checks.
-        const approvals = new ApprovalCenter(store, { notify: notifyLocal, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
+        const approvals = new ApprovalCenter(store, {
+          notify: notifyLocal,
+          onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }),
+        });
         const worker = {
-          keys, notify, memory, approvals, runs, adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
-          context: (agent: { id: string }) => [memory.snapshot(agent.id), skills.promptFor(store.agentSkills(agent.id))].filter(Boolean).join("\n\n"),
+          keys,
+          notify,
+          memory,
+          approvals,
+          runs,
+          adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
+          context: (agent: { id: string }) =>
+            [memory.snapshot(agent.id), skills.promptFor(store.agentSkills(agent.id))].filter(Boolean).join("\n\n"),
           onEvent: (taskId: string, e: { kind: string }) => daemon?.emit({ type: "task.event", taskId, kind: e.kind }),
         };
         // Plan 4.5: goals run through the manager's ledger; steps go through the same task runner.
         const { runGoal } = await import("./daemon/ledger");
-        const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs, checkGoal });
-        const goals = (goalId: string) => runGoal(store, goalId, {
-          keys, memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
-          onChange: id => { const g = store.getGoal(id); if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id }); },
-        });
+        const runTaskNow = (taskId: string, checkGoal: () => void) =>
+          runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs, checkGoal });
+        const goals = (goalId: string) =>
+          runGoal(store, goalId, {
+            keys,
+            memory,
+            notify,
+            runTask: runTaskNow,
+            runs,
+            skills: (id) => store.agentSkills(id),
+            onChange: (id) => {
+              const g = store.getGoal(id);
+              if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id });
+            },
+          });
         // Plan 5.4: rss / web-change / folder triggers open tasks (staggered polls, folder watches).
         const { TriggerEngine } = await import("./daemon/triggers");
         // GitHub triggers: the user's token and each webhook secret live in the keychain (`braavo github login`).
         const gh = await import("./daemon/github");
         const ghFetch = fetch as unknown as import("./daemon/github").FetchLike;
         const github = {
-          token: () => gh.currentToken(() => keys.get(gh.GITHUB_TOKEN_KEY), auth => keys.add(gh.GITHUB_TOKEN_KEY, JSON.stringify(auth)), gh.githubClientId(), ghFetch),
+          token: () =>
+            gh.currentToken(
+              () => keys.get(gh.GITHUB_TOKEN_KEY),
+              (auth) => keys.add(gh.GITHUB_TOKEN_KEY, JSON.stringify(auth)),
+              gh.githubClientId(),
+              ghFetch,
+            ),
           secret: (id: string) => keys.get(gh.webhookSecretKey(id)),
           saveSecret: (id: string, secret: string) => keys.add(gh.webhookSecretKey(id), secret),
           removeSecret: (id: string) => keys.remove(gh.webhookSecretKey(id)),
@@ -3089,25 +4344,56 @@ async function main(): Promise<void> {
         let slackSocket: import("./daemon/slack").SlackSocket | undefined;
         const slack = {
           start: () => {
-            slackSocket ??= new sl.SlackSocket({ appToken: () => keys.get(sl.SLACK_APP_KEY), fetch: ghFetch, log: line => console.error(line) }, m => { triggers.onSlack(m); });
+            slackSocket ??= new sl.SlackSocket(
+              { appToken: () => keys.get(sl.SLACK_APP_KEY), fetch: ghFetch, log: (line) => console.error(line) },
+              (m) => {
+                triggers.onSlack(m);
+              },
+            );
             slackSocket.start();
           },
-          stop: () => { slackSocket?.stop(); slackSocket = undefined; },
-          status: () => (slackSocket ? `${slackSocket.status}${slackSocket.note ? ` (${slackSocket.note})` : ""}` : "off"),
+          stop: () => {
+            slackSocket?.stop();
+            slackSocket = undefined;
+          },
+          status: () =>
+            slackSocket ? `${slackSocket.status}${slackSocket.note ? ` (${slackSocket.note})` : ""}` : "off",
         };
-        const triggers = new TriggerEngine(store, { policy: browser.policy, isStopped: () => store.stoppedAt() !== null, notify, github, slack, onTask: (taskId, companyId) => daemon?.emit({ type: "task.changed", taskId, companyId }) });
-        // A Slack-triggered task's answer goes back to its thread only after the user approves it.
-        const replyToSlack = (taskId: string) => sl.replyAfterTask(taskId, {
-          store, replyFor: id => triggers.slackReplyFor(id), ask: (agent, id, req) => approvals.ask(agent, id, req),
-          botToken: () => keys.get(sl.SLACK_BOT_KEY), fetch: ghFetch, notify,
+        const triggers = new TriggerEngine(store, {
+          policy: browser.policy,
+          isStopped: () => store.stoppedAt() !== null,
+          notify,
+          github,
+          slack,
+          onTask: (taskId, companyId) => daemon?.emit({ type: "task.changed", taskId, companyId }),
         });
+        // A Slack-triggered task's answer goes back to its thread only after the user approves it.
+        const replyToSlack = (taskId: string) =>
+          sl.replyAfterTask(taskId, {
+            store,
+            replyFor: (id) => triggers.slackReplyFor(id),
+            ask: (agent, id, req) => approvals.ask(agent, id, req),
+            botToken: () => keys.get(sl.SLACK_BOT_KEY),
+            fetch: ghFetch,
+            notify,
+          });
         daemon = new Daemon({
           interactiveGithub: { keys, config: cfg },
-          store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
+          store,
+          token,
+          version,
+          chat,
+          memory,
+          skills,
+          browser,
+          approvals,
+          runs,
+          triggers,
+          runGoal: goals,
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
-          onStop: r => relayAudit?.(stopAuditText(r)),
-          runRoutine: routineId => runRoutine(store, routineId, { keys, notify, memory, skills, runs }),
-          runTask: async taskId => {
+          onStop: (r) => relayAudit?.(stopAuditText(r)),
+          runRoutine: (routineId) => runRoutine(store, routineId, { keys, notify, memory, skills, runs }),
+          runTask: async (taskId) => {
             const result = await runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });
             void replyToSlack(taskId).catch(() => undefined);
             return result;
@@ -3121,10 +4407,15 @@ async function main(): Promise<void> {
         triggers.start();
         // Community skills: check the registry's signed revocation list a minute after start, then daily.
         const skillMarket = await import("./daemon/skill-market");
-        const checkSkillRevocations = () => void skillMarket.refreshRevocations({
-          skillsDir: `${CONFIG_DIR}/skills`, store, notify,
-          fetchList: () => apiFetch("/skills/revocations", { cfg, auth: false }),
-        }).catch(() => undefined);
+        const checkSkillRevocations = () =>
+          void skillMarket
+            .refreshRevocations({
+              skillsDir: `${CONFIG_DIR}/skills`,
+              store,
+              notify,
+              fetchList: () => apiFetch("/skills/revocations", { cfg, auth: false }),
+            })
+            .catch(() => undefined);
         setTimeout(checkSkillRevocations, 60_000).unref();
         setInterval(checkSkillRevocations, skillMarket.REVOCATIONS_MAX_AGE_MS).unref();
         daemon.startTicking();
@@ -3141,9 +4432,12 @@ async function main(): Promise<void> {
               const mid = (await chat.models()).suggestions.mid;
               return mid.status === "ok" ? { provider: mid.provider, model: mid.model } : undefined;
             },
-            company: (command, arg) => companyCommand(store, command, arg, {
-              run: routineId => daemon!.runNow(routineId), canUse: p => chat.canUse(p), memoryRoot: `${CONFIG_DIR}/memory`,
-            }),
+            company: (command, arg) =>
+              companyCommand(store, command, arg, {
+                run: (routineId) => daemon!.runNow(routineId),
+                canUse: (p) => chat.canUse(p),
+                memoryRoot: `${CONFIG_DIR}/memory`,
+              }),
           });
           const { createRelayTransport } = await import("./forge/relay-transport");
           const { RelayBridge } = await import("./forge/relay-bridge");
@@ -3154,7 +4448,11 @@ async function main(): Promise<void> {
             const { Writable } = await import("node:stream");
             const { createInterface } = await import("node:readline/promises");
             signal.throwIfAborted();
-            const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
+            const silent = new Writable({
+              write(_chunk, _encoding, done) {
+                done();
+              },
+            });
             const rl = createInterface({ input: process.stdin, output: silent, terminal: true });
             const cancel = new AbortController();
             rl.once("close", () => cancel.abort());
@@ -3173,7 +4471,10 @@ async function main(): Promise<void> {
           const transport = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined });
           const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
-            onSessionId: id => { if (id) sessionStore.save(id, 0, cfg.apiUrl); else sessionStore.clear(); },
+            onSessionId: (id) => {
+              if (id) sessionStore.save(id, 0, cfg.apiUrl);
+              else sessionStore.clear();
+            },
             onCommandSeq: (id, seq) => sessionStore.save(id, seq, cfg.apiUrl),
             onRegistered: () => pushSnapshot(),
           });
@@ -3181,7 +4482,9 @@ async function main(): Promise<void> {
           // BRA-228: CLI employees' approvals go to the phone, and its approve/reject settles only those (session-bound, once).
           const { RelayApprovals } = await import("./daemon/relay-approval");
           relayChat.attachApprovals(new RelayApprovals(approvals, bridge, !!pairOwner));
-          relayAudit = text => { void bridge.emitAudit(text.slice(0, 4000)); };
+          relayAudit = (text) => {
+            void bridge.emitAudit(text.slice(0, 4000));
+          };
           // Opt-in panel snapshot for the phone: on start and after company changes, at most every 10 s.
           const { panel, panelSnapshot } = await import("./daemon/company");
           let snapshotTimer: NodeJS.Timeout | undefined;
@@ -3194,81 +4497,138 @@ async function main(): Promise<void> {
             }, 10_000);
             snapshotTimer.unref?.();
           };
-          daemon.onEvent(ev => { if (ev.type === "company.changed" || ev.type === "agent.status" || ev.type === "routine.executed") pushSnapshot(); });
+          daemon.onEvent((ev) => {
+            if (ev.type === "company.changed" || ev.type === "agent.status" || ev.type === "routine.executed")
+              pushSnapshot();
+          });
           pushSnapshot();
-          const label = `Braavo chat · ${hostname().replace(/\.local$/, "").slice(0, 60)}`;
-          let stopped = false; let retry: NodeJS.Timeout | undefined;
+          const label = `Braavo chat · ${hostname()
+            .replace(/\.local$/, "")
+            .slice(0, 60)}`;
+          let stopped = false;
+          let retry: NodeJS.Timeout | undefined;
           const connect = async (delayS: number): Promise<void> => {
             const stored = sessionStore.load(cfg.apiUrl);
-            try { await bridge.start({ surface: "cli", label }, { resumeSessionId: stored?.sessionId ?? null, resumeAfterSeq: stored?.commandSeq ?? 0 }); console.log(t("Relay chat on · {0}", label)); }
-            catch {
+            try {
+              await bridge.start(
+                { surface: "cli", label },
+                { resumeSessionId: stored?.sessionId ?? null, resumeAfterSeq: stored?.commandSeq ?? 0 },
+              );
+              console.log(t("Relay chat on · {0}", label));
+            } catch {
               if (stopped) return;
               console.error(t("Relay unavailable; retrying in {0}s", delayS));
-              retry = setTimeout(() => { void connect(Math.min(delayS * 2, 300)); }, delayS * 1000);
+              retry = setTimeout(() => {
+                void connect(Math.min(delayS * 2, 300));
+              }, delayS * 1000);
             }
           };
           void connect(30).then(async () => {
             if (!pairOwner || stopped || !bridge.getSessionId()) return;
-            const finished = await transport.openOwner((signal, origin) => readOwner(signal, origin + " · " + t("Password: ")));
-            if (!stopped) console.log(finished ? t("Owner session ended.") : t("Owner session unavailable. No automatic retry."));
+            const finished = await transport.openOwner((signal, origin) =>
+              readOwner(signal, origin + " · " + t("Password: ")),
+            );
+            if (!stopped)
+              console.log(finished ? t("Owner session ended.") : t("Owner session unavailable. No automatic retry."));
           });
-          relayStop = async () => { stopped = true; if (retry) clearTimeout(retry); await bridge.stop(); };
+          relayStop = async () => {
+            stopped = true;
+            if (retry) clearTimeout(retry);
+            await bridge.stop();
+          };
         }
-        await new Promise<void>(resolve => {
+        await new Promise<void>((resolve) => {
           const stop = () => resolve();
-          process.once("SIGTERM", stop); process.once("SIGINT", stop);
+          process.once("SIGTERM", stop);
+          process.once("SIGINT", stop);
         });
         await relayStop?.();
-        await daemon.close(); store.close(); clearState(paths);
+        await daemon.close();
+        store.close();
+        clearState(paths);
         return;
       }
       if (sub === "start") {
         const live = runningDaemon(paths);
-        if (live) { emit(flags, live, () => t("Daemon running · pid {0} · port {1}", live.pid, live.port)); return; }
+        if (live) {
+          emit(flags, live, () => t("Daemon running · pid {0} · port {1}", live.pid, live.port));
+          return;
+        }
         const { openSync, mkdirSync } = await import("node:fs");
         const { spawn } = await import("node:child_process");
         mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
         const log = openSync(paths.log, "a", 0o600);
-        const child = spawn(process.execPath, [process.argv[1], "daemon", "run", ...(has(flags, "relay") ? ["--relay"] : [])], { detached: true, stdio: ["ignore", log, log] });
+        const child = spawn(
+          process.execPath,
+          [process.argv[1], "daemon", "run", ...(has(flags, "relay") ? ["--relay"] : [])],
+          { detached: true, stdio: ["ignore", log, log] },
+        );
         child.unref();
         // Up to 15 s: a loaded machine can take several seconds to boot node and open SQLite.
         for (let i = 0; i < 150; i++) {
           const state = runningDaemon(paths);
-          if (state) { emit(flags, state, () => t("Daemon running · pid {0} · port {1}", state.pid, state.port)); return; }
-          await new Promise(r => setTimeout(r, 100));
+          if (state) {
+            emit(flags, state, () => t("Daemon running · pid {0} · port {1}", state.pid, state.port));
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 100));
         }
         die(t("Daemon did not start; see {0}", paths.log));
       }
       if (sub === "stop") {
         const live = runningDaemon(paths);
-        if (!live) { emit(flags, { running: false }, () => t("Daemon is not running.")); return; }
+        if (!live) {
+          emit(flags, { running: false }, () => t("Daemon is not running."));
+          return;
+        }
         process.kill(live.pid, "SIGTERM");
-        for (let i = 0; i < 50 && runningDaemon(paths); i++) await new Promise(r => setTimeout(r, 100));
+        for (let i = 0; i < 50 && runningDaemon(paths); i++) await new Promise((r) => setTimeout(r, 100));
         emit(flags, { running: false, pid: live.pid }, () => t("Daemon stopped."));
         return;
       }
       if (sub === "status") {
         const live = runningDaemon(paths);
-        if (!live) { emit(flags, { running: false }, () => t("Daemon is not running.")); process.exitCode = EXIT.GENERAL; return; }
+        if (!live) {
+          emit(flags, { running: false }, () => t("Daemon is not running."));
+          process.exitCode = EXIT.GENERAL;
+          return;
+        }
         let health: unknown = null;
         try {
-          const res = await fetch(`http://127.0.0.1:${live.port}/v1/health`, { headers: { Authorization: `Bearer ${ensureToken(paths)}` }, signal: AbortSignal.timeout(3000) });
+          const res = await fetch(`http://127.0.0.1:${live.port}/v1/health`, {
+            headers: { Authorization: `Bearer ${ensureToken(paths)}` },
+            signal: AbortSignal.timeout(3000),
+          });
           health = await res.json();
-        } catch { /* reported as unhealthy below */ }
-        emit(flags, { running: true, ...live, health }, () => `${t("Daemon running · pid {0} · port {1}", live.pid, live.port)}${health ? "" : " · !"}`);
+        } catch {
+          /* reported as unhealthy below */
+        }
+        emit(
+          flags,
+          { running: true, ...live, health },
+          () => `${t("Daemon running · pid {0} · port {1}", live.pid, live.port)}${health ? "" : " · !"}`,
+        );
         return;
       }
       if (sub === "install" || sub === "uninstall") {
         // macOS LaunchAgent: start at login, restart after a crash. Other platforms run `daemon run` under their own service manager.
-        if (process.platform !== "darwin") die(t("Daemon install is macOS-only for now; run `braavo daemon run` under your service manager."));
+        if (process.platform !== "darwin")
+          die(t("Daemon install is macOS-only for now; run `braavo daemon run` under your service manager."));
         const launchd = await import("./daemon/launchd");
         if (sub === "uninstall") {
           const removed = launchd.uninstall();
-          emit(flags, { removed }, () => (removed ? t("Daemon LaunchAgent removed.") : t("Daemon LaunchAgent is not installed.")));
+          emit(flags, { removed }, () =>
+            removed ? t("Daemon LaunchAgent removed.") : t("Daemon LaunchAgent is not installed."),
+          );
           return;
         }
         const { realpathSync } = await import("node:fs");
-        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay") };
+        const target = {
+          node: launchd.stableNodePath(process.execPath),
+          script: realpathSync(process.argv[1]),
+          log: paths.log,
+          relay: has(flags, "relay"),
+        };
         if (has(flags, "dry-run")) {
           const plan = launchd.planInstall(target);
           emit(flags, plan, () => `${plan.path}\n\n${plan.plist}`);
@@ -3280,7 +4640,9 @@ async function main(): Promise<void> {
         emit(flags, plan, () => t("Daemon LaunchAgent installed: {0}", plan.path));
         return;
       }
-      usage("usage: braavo daemon run [--relay] | start [--relay] | stop | status | install [--relay] [--dry-run] | uninstall [--json]");
+      usage(
+        "usage: braavo daemon run [--relay] | start [--relay] | stop | status | install [--relay] [--dry-run] | uninstall [--json]",
+      );
       return;
     }
 
@@ -3289,19 +4651,29 @@ async function main(): Promise<void> {
       const id = positionals[0];
       if (!id) usage("usage: braavo approve <approvalId> [--deny] [--yes]");
       const decision = has(flags, "deny") ? "REJECTED" : "APPROVED";
-      requireConfirmation(flags, getLocale() === "en" ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}` : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id));
+      requireConfirmation(
+        flags,
+        getLocale() === "en"
+          ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}`
+          : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id),
+      );
       let d;
       try {
         const response = await apiFetch(`/approvals/${id}/decide`, {
           method: "POST",
           body: { decision, reason: flag(flags, "reason") ?? "via braavo cli" },
-          cfg, raw: true,
+          cfg,
+          raw: true,
         });
         if (response.status === 409) {
           const conflict = approvalConflict(response.body);
-          console.error(flags.json
-            ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: false, next: "refresh" })
-            : errorUi.fail(`API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`));
+          console.error(
+            flags.json
+              ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: false, next: "refresh" })
+              : errorUi.fail(
+                  `API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`,
+                ),
+          );
           process.exitCode = EXIT.API;
           return;
         }
@@ -3312,15 +4684,25 @@ async function main(): Promise<void> {
       } catch (error) {
         // BRA-228: a CLI employee's approval ("ap_<uuid>") lives in the local daemon, not on the platform.
         // (the full id or the short reference the phone shows)
-        if (error instanceof ApiError && error.status === 404 && (await import("./daemon/relay-approval")).looksLikeWorkerApproval(id)) throw new ApiError(404, t("This looks like a worker approval. Use: braavo company approve {0}", id));
+        if (
+          error instanceof ApiError &&
+          error.status === 404 &&
+          (await import("./daemon/relay-approval")).looksLikeWorkerApproval(id)
+        )
+          throw new ApiError(404, t("This looks like a worker approval. Use: braavo company approve {0}", id));
         throw error;
       }
       let outcome;
-      try { outcome = parseApprovalDecision(d, decision); }
-      catch (error) { throw new ApiError(502, (error as Error).message); }
-      emit(flags, { id, decision, result: d }, () => outcome.claimFailed
-        ? `${statusText("APPROVED")}  ${id} — ${t("approval recorded; handoff incomplete")}: ${outcome.error ?? "?"}. ${t("Check the run.")}`
-        : `${statusText(decision)}  ${id}`);
+      try {
+        outcome = parseApprovalDecision(d, decision);
+      } catch (error) {
+        throw new ApiError(502, (error as Error).message);
+      }
+      emit(flags, { id, decision, result: d }, () =>
+        outcome.claimFailed
+          ? `${statusText("APPROVED")}  ${id} — ${t("approval recorded; handoff incomplete")}: ${outcome.error ?? "?"}. ${t("Check the run.")}`
+          : `${statusText(decision)}  ${id}`,
+      );
       if (outcome.claimFailed) process.exitCode = EXIT.API;
       return;
     }
@@ -3378,8 +4760,10 @@ async function main(): Promise<void> {
         apiFetch("/governance/config", { cfg }),
         apiFetch("/governance/risks", { cfg, raw: true }),
       ]);
-      emit(flags, { config, risks: risks?.body ?? null }, () =>
-        `${t("Governance config:")}\n${JSON.stringify(config, null, 2)}`,
+      emit(
+        flags,
+        { config, risks: risks?.body ?? null },
+        () => `${t("Governance config:")}\n${JSON.stringify(config, null, 2)}`,
       );
       return;
     }
@@ -3390,8 +4774,9 @@ async function main(): Promise<void> {
       if (sub === "evidence") {
         const runId = flag(flags, "run");
         if (!runId) usage("usage: braavo audit evidence --run <runId> [--json]");
-        const report = await readEvidence(runId, part =>
-          apiFetch(`/runs/${encodeURIComponent(runId)}/${part}`, { cfg }));
+        const report = await readEvidence(runId, (part) =>
+          apiFetch(`/runs/${encodeURIComponent(runId)}/${part}`, { cfg }),
+        );
         emit(flags, report, () => evidenceText(report));
         if (report.status === "UNAVAILABLE") process.exitCode = 1;
         return;
@@ -3411,11 +4796,14 @@ async function main(): Promise<void> {
       if (parsedCount !== undefined && (!Number.isSafeInteger(parsedCount) || parsedCount < 1)) {
         usage(t("--anchor-count must be a positive integer"));
       }
-      const anchor = parsedCount === undefined ? undefined : {
-        count: parsedCount,
-        genesisHash: anchorGenesis!,
-        headHash: anchorHead!,
-      };
+      const anchor =
+        parsedCount === undefined
+          ? undefined
+          : {
+              count: parsedCount,
+              genesisHash: anchorGenesis!,
+              headHash: anchorHead!,
+            };
       const result = verifyEvidenceChain(d, anchor);
       emit(flags, result, () =>
         result.ok
@@ -3436,7 +4824,12 @@ async function main(): Promise<void> {
       const list: any[] = Array.isArray(d) ? d : [];
       emit(flags, { connections: list }, () =>
         list.length
-          ? list.map((c) => `${statusText(c.status).padEnd(8)}  ${String(c.platform ?? "").padEnd(7)}  ${c.label}  ${c.baseUrl}`).join("\n")
+          ? list
+              .map(
+                (c) =>
+                  `${statusText(c.status).padEnd(8)}  ${String(c.platform ?? "").padEnd(7)}  ${c.label}  ${c.baseUrl}`,
+              )
+              .join("\n")
           : t("No connections."),
       );
       return;
@@ -3462,7 +4855,9 @@ async function main(): Promise<void> {
       const list: any[] = Array.isArray(d) ? d : (d?.sessions ?? []);
       emit(flags, { sessions: list }, () =>
         list.length
-          ? list.map((x: any) => `${statusText(x.state ?? x.status).padEnd(10)}  ${x.id}  ${x.deviceId ?? ""}`).join("\n")
+          ? list
+              .map((x: any) => `${statusText(x.state ?? x.status).padEnd(10)}  ${x.id}  ${x.deviceId ?? ""}`)
+              .join("\n")
           : t("No active sessions."),
       );
       return;
@@ -3479,13 +4874,16 @@ async function main(): Promise<void> {
 if (require.main === module) {
   main().catch((e) => {
     const ui = makeUi();
-    console.error(ui.fail(e instanceof ApiError ? `API ${e.status}: ${e.message}` : e instanceof Error ? e.message : String(e)));
+    console.error(
+      ui.fail(e instanceof ApiError ? `API ${e.status}: ${e.message}` : e instanceof Error ? e.message : String(e)),
+    );
     // Documented exit codes (forge/exit-codes.ts) — a non-interactive caller
     // branches on these, so "1 for everything" is not a contract.
     if (e instanceof CommandInterruptedError) process.exit(EXIT.INTERRUPTED);
     if (e instanceof ConfirmationRequiredError) process.exit(e.exitCode);
     if (e instanceof UntrustedHostError) process.exit(EXIT.UNTRUSTED_HOST);
-    if (e instanceof ApiError) process.exit(e.status === 401 ? EXIT.AUTH : e.status === 404 ? EXIT.NOT_FOUND : EXIT.API);
+    if (e instanceof ApiError)
+      process.exit(e.status === 401 ? EXIT.AUTH : e.status === 404 ? EXIT.NOT_FOUND : EXIT.API);
     process.exit(EXIT.GENERAL);
   });
 }

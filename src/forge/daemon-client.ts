@@ -14,23 +14,43 @@ export type ChatStreamEvent =
   | { type: "error"; error: string; code?: string };
 
 export class DaemonRequestError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
 }
 
-export interface DaemonEndpoint { port: number; token: string }
+export interface DaemonEndpoint {
+  port: number;
+  token: string;
+}
 
 export class DaemonClient {
-  constructor(private readonly endpoint: DaemonEndpoint, private readonly fetchImpl: typeof fetch = fetch) {}
+  constructor(
+    private readonly endpoint: DaemonEndpoint,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
 
   private async raw(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
     const res = await this.fetchImpl(`http://127.0.0.1:${this.endpoint.port}/v1${path}`, {
-      method, signal,
-      headers: { Authorization: `Bearer ${this.endpoint.token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      method,
+      signal,
+      headers: {
+        Authorization: `Bearer ${this.endpoint.token}`,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) {
       let parsed: { error?: string; code?: string } = {};
-      try { parsed = await res.json() as typeof parsed; } catch { /* non-JSON error body */ }
+      try {
+        parsed = (await res.json()) as typeof parsed;
+      } catch {
+        /* non-JSON error body */
+      }
       throw new DaemonRequestError(res.status, parsed.error ?? `daemon answered ${res.status}`, parsed.code);
     }
     return res;
@@ -46,8 +66,18 @@ export class DaemonClient {
   }
 
   /** One streamed turn; resolves after `done` (or the stream ends). Abort via `signal`. */
-  async turn(conversationId: string, content: string, onEvent: (ev: ChatStreamEvent) => void, signal?: AbortSignal): Promise<void> {
-    const res = await this.raw("POST", `/conversations/${encodeURIComponent(conversationId)}/messages`, { content }, signal);
+  async turn(
+    conversationId: string,
+    content: string,
+    onEvent: (ev: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const res = await this.raw(
+      "POST",
+      `/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { content },
+      signal,
+    );
     if (!res.body) return;
     const decoder = new TextDecoder();
     let buffer = "";
@@ -64,13 +94,18 @@ export class DaemonClient {
 }
 
 export function parseFrame(block: string): ChatStreamEvent | null {
-  let type = ""; let data = "";
+  let type = "";
+  let data = "";
   for (const line of block.split("\n")) {
     if (line.startsWith("event: ")) type = line.slice(7).trim();
     else if (line.startsWith("data: ")) data += line.slice(6);
   }
   if (!type || !data) return null;
-  try { return { type, ...JSON.parse(data) } as ChatStreamEvent; } catch { return null; }
+  try {
+    return { type, ...JSON.parse(data) } as ChatStreamEvent;
+  } catch {
+    return null;
+  }
 }
 
 /** `PROVIDER/model` → parts; the model may itself contain slashes (openai/gpt-oss-20b). */

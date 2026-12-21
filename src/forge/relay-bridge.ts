@@ -34,12 +34,12 @@
  * local for them to resolve.
  */
 import {
-  ControlCommandSchema,
   ApprovalRequestEventSchema,
-  redactSessionEventInput,
   type ControlCommand,
-  type SessionEventInput,
+  ControlCommandSchema,
   type PanelSnapshotEvent,
+  redactSessionEventInput,
+  type SessionEventInput,
   type SessionEventState,
   type SessionRegistration,
 } from "./relay-protocol";
@@ -154,7 +154,11 @@ export class RelayBridge {
   /** Backoff for sessions the server keeps ending right after they were registered (a `done` storm). */
   private rapidGoneS = 0;
 
-  constructor(transport: RelayTransport, handlers: BridgeHandlers, private options: RelayBridgeOptions = {}) {
+  constructor(
+    transport: RelayTransport,
+    handlers: BridgeHandlers,
+    private options: RelayBridgeOptions = {},
+  ) {
     this.transport = transport;
     this.handlers = handlers;
   }
@@ -169,7 +173,10 @@ export class RelayBridge {
    * daemon persisted) no new session is registered: the stored one is subscribed again after
    * `resumeAfterSeq`, and if the server no longer knows it the `recover` path registers a fresh one (BRA-095).
    */
-  async start(reg: SessionRegistration, startOptions: { resumeSessionId?: string | null; resumeAfterSeq?: number } = {}): Promise<{ sessionId: string; resumed: boolean }> {
+  async start(
+    reg: SessionRegistration,
+    startOptions: { resumeSessionId?: string | null; resumeAfterSeq?: number } = {},
+  ): Promise<{ sessionId: string; resumed: boolean }> {
     const generation = ++this.generation;
     this.unsubscribe?.();
     this.unsubscribe = null;
@@ -194,7 +201,13 @@ export class RelayBridge {
     if (generation !== this.generation) {
       // The child may exit while registration is in flight. Mirror its end
       // without reopening command delivery or replacing a newer session.
-      if (!resumed) { try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort */ } }
+      if (!resumed) {
+        try {
+          await this.transport.postEvent(sessionId, { type: "status", state: "ended" });
+        } catch {
+          /* best effort */
+        }
+      }
       return { sessionId, resumed };
     }
     this.sessionId = sessionId;
@@ -214,7 +227,11 @@ export class RelayBridge {
     this.unsubscribe = null;
     this.options.onSessionId?.(null); // a cleanly ended session must never be resumed
     if (!sessionId) return;
-    try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort mirror */ }
+    try {
+      await this.transport.postEvent(sessionId, { type: "status", state: "ended" });
+    } catch {
+      /* best effort mirror */
+    }
   }
 
   private attach(sessionId: string, generation: number): void {
@@ -222,14 +239,20 @@ export class RelayBridge {
     this.attachedAt = Date.now();
     this.unsubscribe = this.transport.subscribeCommands(
       sessionId,
-      (raw) => { if (current()) this.dispatch(raw); },
+      (raw) => {
+        if (current()) this.dispatch(raw);
+      },
       {
         afterSeq: this.commandSeq,
         onSeq: (seq) => {
           if (!current()) return;
           this.commandSeq = seq;
           this.authDelayS = 0; // the stream works again
-          try { this.options.onCommandSeq?.(sessionId, seq); } catch { /* persistence must never break delivery */ }
+          try {
+            this.options.onCommandSeq?.(sessionId, seq);
+          } catch {
+            /* persistence must never break delivery */
+          }
         },
         onGone: (why) => this.handleGone(sessionId, generation, why),
       },
@@ -237,7 +260,11 @@ export class RelayBridge {
   }
 
   private notifyRegistered(): void {
-    try { this.options.onRegistered?.(); } catch { /* a hook must never break the bridge */ }
+    try {
+      this.options.onRegistered?.();
+    } catch {
+      /* a hook must never break the bridge */
+    }
   }
 
   private clearTimer(): void {
@@ -247,7 +274,10 @@ export class RelayBridge {
 
   private schedule(delayMs: number, run: () => void): void {
     this.clearTimer();
-    this.timer = setTimeout(() => { this.timer = null; run(); }, delayMs);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      run();
+    }, delayMs);
     this.timer.unref?.();
   }
 
@@ -259,12 +289,16 @@ export class RelayBridge {
     if (action === "register") {
       // A session that was ended within 2 minutes of its registration counts as a storm: back off 30 → 60 → … → 300 s.
       const lived = Date.now() - this.lastRegisteredAt;
-      this.rapidGoneS = lived < 120_000 ? Math.min(Math.max(RECOVER_BACKOFF_FIRST_S, this.rapidGoneS * 2), RECOVER_BACKOFF_MAX_S) : 0;
+      this.rapidGoneS =
+        lived < 120_000 ? Math.min(Math.max(RECOVER_BACKOFF_FIRST_S, this.rapidGoneS * 2), RECOVER_BACKOFF_MAX_S) : 0;
       void this.recover(generation, 0);
     } else if (action === "retry" && !this.timer) {
       // Keep the session, ask again later (never register for an auth problem or a transient refusal).
       if (Date.now() - this.attachedAt > 300_000) this.authDelayS = 0; // the stream was healthy for a while
-      this.authDelayS = Math.min(this.authDelayS > 0 ? this.authDelayS * 2 : RECOVER_BACKOFF_FIRST_S, RECOVER_BACKOFF_MAX_S);
+      this.authDelayS = Math.min(
+        this.authDelayS > 0 ? this.authDelayS * 2 : RECOVER_BACKOFF_FIRST_S,
+        RECOVER_BACKOFF_MAX_S,
+      );
       this.schedule(this.authDelayS * 1000, () => {
         if (generation === this.generation && this.sessionId === sessionId) this.attach(sessionId, generation);
       });
@@ -279,12 +313,19 @@ export class RelayBridge {
     this.unsubscribe = null;
     this.sessionId = null; // events posted meanwhile are dropped (best-effort mirror), not sent to a dead session
     const gapMs = Math.max(MIN_REGISTER_GAP_MS, this.rapidGoneS * 1000) - (Date.now() - this.lastRegisteredAt);
-    if (gapMs > 0) { this.scheduleRecover(generation, gapMs, previousDelayS); return; }
+    if (gapMs > 0) {
+      this.scheduleRecover(generation, gapMs, previousDelayS);
+      return;
+    }
     try {
       const { sessionId } = await this.transport.register(this.lastReg);
       if (generation !== this.generation) {
         // Stale recovery (the bridge was stopped or restarted meanwhile): end what it created, touch nothing else.
-        try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort */ }
+        try {
+          await this.transport.postEvent(sessionId, { type: "status", state: "ended" });
+        } catch {
+          /* best effort */
+        }
         return;
       }
       this.lastRegisteredAt = Date.now();
@@ -303,7 +344,10 @@ export class RelayBridge {
   }
 
   private scheduleRecover(generation: number, delayMs: number, delayS: number): void {
-    this.schedule(delayMs, () => { this.recovering = false; void this.recover(generation, delayS); });
+    this.schedule(delayMs, () => {
+      this.recovering = false;
+      void this.recover(generation, delayS);
+    });
   }
 
   // ── inbound: companion → local ─────────────────────────────────────────
@@ -375,8 +419,11 @@ export class RelayBridge {
 
   async emitCommandReview(ref: string, risks: import("./command-risk").Risk[]): Promise<void> {
     const event = ApprovalRequestEventSchema.parse({
-      type: "approval-request", actionId: "review_" + ref, kind: "command-review.v1",
-      dialogText: "Review on computer only: " + ref, commandRisks: risks,
+      type: "approval-request",
+      actionId: "review_" + ref,
+      kind: "command-review.v1",
+      dialogText: "Review on computer only: " + ref,
+      commandRisks: risks,
     });
     await this.post(event);
   }
@@ -395,16 +442,24 @@ export class RelayBridge {
       this.droppedOutput++;
       if (!this.outputLossNotified) {
         this.outputLossNotified = true;
-        try { this.options.onOutputDropped?.(); } catch { /* notification must not interrupt local output */ }
+        try {
+          this.options.onOutputDropped?.();
+        } catch {
+          /* notification must not interrupt local output */
+        }
       }
       return Promise.resolve();
     }
     this.outputInFlight++;
-    return this.post({ type: "output", textB64: toBase64(text) }).finally(() => { this.outputInFlight--; });
+    return this.post({ type: "output", textB64: toBase64(text) }).finally(() => {
+      this.outputInFlight--;
+    });
   }
 
   /** A mirror is not a durable transcript; local stdout/stderr remain complete. */
-  getDroppedOutputCount(): number { return this.droppedOutput; }
+  getDroppedOutputCount(): number {
+    return this.droppedOutput;
+  }
 
   /** Company panel snapshot for the phone (opt-in on the relay; an older relay refuses it, which is harmless). */
   emitPanelSnapshot(snapshot: Omit<PanelSnapshotEvent, "type">): Promise<void> {

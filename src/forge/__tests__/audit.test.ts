@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { verifyEvidenceChain, computeRecordHash } from "../audit";
+import { describe, expect, it } from "vitest";
+import { computeRecordHash, verifyEvidenceChain } from "../audit";
 
 /**
  * BR-P1-002 — `braavo audit verify` (roadmap §5.2: "audit verify evidence hash
@@ -48,7 +48,9 @@ describe("verifyEvidenceChain", () => {
 
   it("detects TAMPERED CONTENT — the case the chain exists for", () => {
     // Someone edits an audit record after the fact but leaves the hashes alone.
-    const recs = chain(4, (r) => { r[2].action = "quietly-changed"; });
+    const recs = chain(4, (r) => {
+      r[2].action = "quietly-changed";
+    });
     const res = verifyEvidenceChain({ events: recs });
     expect(res.ok).toBe(false);
     expect(res.brokenAt).toBe("r2");
@@ -110,9 +112,16 @@ describe("verifyEvidenceChain", () => {
 
   it("rejects a malformed trusted anchor", () => {
     const recs = chain(2);
-    expect(verifyEvidenceChain({ events: recs }, {
-      count: 2, genesisHash: "not-a-hash", headHash: recs.at(-1).currentHash,
-    }).reason).toMatch(/malformed/);
+    expect(
+      verifyEvidenceChain(
+        { events: recs },
+        {
+          count: 2,
+          genesisHash: "not-a-hash",
+          headHash: recs.at(-1).currentHash,
+        },
+      ).reason,
+    ).toMatch(/malformed/);
   });
 
   it("hashing ignores currentHash itself (or no chain could ever verify)", () => {

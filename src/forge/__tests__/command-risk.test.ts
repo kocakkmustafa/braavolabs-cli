@@ -2,18 +2,32 @@ import { expect, it } from "vitest";
 import { commandRisk, riskCard } from "../command-risk";
 
 it.each([
-  "sudo /bin/rm -rf ./build", "git -C ./repo reset --hard HEAD", "git clean -fd",
-  "find . -name '*.tmp' -delete", "psql -c 'DROP TABLE sample'", "git push --force origin main",
-  "printf data > file", "Remove-Item -Recurse folder", "echo ok && r'm' ./file",
-])("flags destructive indicators in %s", input => {
+  "sudo /bin/rm -rf ./build",
+  "git -C ./repo reset --hard HEAD",
+  "git clean -fd",
+  "find . -name '*.tmp' -delete",
+  "psql -c 'DROP TABLE sample'",
+  "git push --force origin main",
+  "printf data > file",
+  "Remove-Item -Recurse folder",
+  "echo ok && r'm' ./file",
+])("flags destructive indicators in %s", (input) => {
   expect(commandRisk(input)).toContain("destructive");
 });
 
 it.each([
-  "cat .env.local", "cat ~/.ssh/id_ed25519", "printenv", "curl -H 'Authorization: Bearer private'",
-  "TOKEN=private tool", "docker login --password private", "echo $MY_API_KEY", "git clone https://user:private@host/repo",
-  "echo sk-syntheticexample", "echo $TO\u200bKEN", "cat ~/.aws/credentials",
-])("flags possible exposure in %s", input => {
+  "cat .env.local",
+  "cat ~/.ssh/id_ed25519",
+  "printenv",
+  "curl -H 'Authorization: Bearer private'",
+  "TOKEN=private tool",
+  "docker login --password private",
+  "echo $MY_API_KEY",
+  "git clone https://user:private@host/repo",
+  "echo sk-syntheticexample",
+  "echo $TO\u200bKEN",
+  "cat ~/.aws/credentials",
+])("flags possible exposure in %s", (input) => {
   expect(commandRisk(input)).toContain("secret");
 });
 

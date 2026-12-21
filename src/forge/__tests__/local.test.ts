@@ -1,11 +1,11 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  resolveOllamaHost,
-  listOllamaModels,
-  ollamaChat,
-  resolveOllamaModel,
-  OllamaUnreachableError,
   DEFAULT_OLLAMA_HOST,
+  listOllamaModels,
+  OllamaUnreachableError,
+  ollamaChat,
+  resolveOllamaHost,
+  resolveOllamaModel,
 } from "../local";
 
 /** Minimal fetch Response stand-in. */
@@ -50,10 +50,13 @@ describe("listOllamaModels", () => {
     const fetchImpl = vi.fn(async () => resp(200, { models: [{ name: "llama3.1" }, { name: "mistral" }] }));
     const models = await listOllamaModels("http://localhost:11434", { fetchImpl });
     expect(models).toEqual(["llama3.1", "mistral"]);
-    expect(fetchImpl).toHaveBeenCalledWith("http://localhost:11434/api/tags", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "http://localhost:11434/api/tags",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
-  it.each([401, 404, 429, 503])("distinguishes HTTP %i from an unreachable model server", async status => {
+  it.each([401, 404, 429, 503])("distinguishes HTTP %i from an unreachable model server", async (status) => {
     const cancel = vi.fn(async () => {});
     const json = vi.fn(async () => ({ error: "private" }));
     const fetchImpl = async () => ({ ...resp(status, null), body: { cancel }, json });
@@ -102,48 +105,75 @@ describe("ollamaChat", () => {
   });
 
   it.each([
-    null, {}, { message: null }, { message: {} },
-    ...[null, "", " \n\t", false, 42, ["private"], { private: true }].map(content => ({ message: { content } })),
+    null,
+    {},
+    { message: null },
+    { message: {} },
+    ...[null, "", " \n\t", false, 42, ["private"], { private: true }].map((content) => ({ message: { content } })),
     { error: "private", message: { content: "partial" } },
-    ...["user", "system", null].map(role => ({ message: { role, content: "private" } })),
+    ...["user", "system", null].map((role) => ({ message: { role, content: "private" } })),
     { done: false, message: { content: "partial" } },
     { done: "false", message: { content: "partial" } },
-  ])("rejects incomplete or malformed 2xx bodies (#%#) without echoing them", async body => {
+  ])("rejects incomplete or malformed 2xx bodies (#%#) without echoing them", async (body) => {
     const fetchImpl = vi.fn(async () => resp(200, body));
-    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "model", "hello", { fetchImpl })).rejects.toThrow(/^Invalid response$/);
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "model", "hello", { fetchImpl })).rejects.toThrow(
+      /^Invalid response$/,
+    );
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
   it("does not expose the body through JSON parser errors", async () => {
-    const fetchImpl = vi.fn(async () => ({ ...resp(200, null), json: async () => { throw new SyntaxError("private"); } }));
-    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "model", "hello", { fetchImpl })).rejects.toThrow(/^Invalid response$/);
+    const fetchImpl = vi.fn(async () => ({
+      ...resp(200, null),
+      json: async () => {
+        throw new SyntaxError("private");
+      },
+    }));
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "model", "hello", { fetchImpl })).rejects.toThrow(
+      /^Invalid response$/,
+    );
   });
 
   it("preserves text exactly and ignores malformed model metadata", async () => {
     const content = "  hello ☕\n";
-    const fetchImpl = vi.fn(async () => resp(200, { done: true, error: null, model: {}, message: { role: "assistant", content } }));
-    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "chosen", "hello", { fetchImpl })).resolves.toEqual({ content, model: "chosen" });
+    const fetchImpl = vi.fn(async () =>
+      resp(200, { done: true, error: null, model: {}, message: { role: "assistant", content } }),
+    );
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "chosen", "hello", { fetchImpl })).resolves.toEqual({
+      content,
+      model: "chosen",
+    });
   });
 
   it("surfaces OllamaUnreachableError when the daemon is down mid-chat", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error("fetch failed");
     });
-    await expect(
-      ollamaChat("http://localhost:11434", "llama3.1", "hi", { fetchImpl }),
-    ).rejects.toBeInstanceOf(OllamaUnreachableError);
+    await expect(ollamaChat("http://localhost:11434", "llama3.1", "hi", { fetchImpl })).rejects.toBeInstanceOf(
+      OllamaUnreachableError,
+    );
   });
 
   it.each([{ error: {} }, { error: "  " }, { error: ["private"] }, { error: "bad\u001b[2J" }])(
-    "uses the HTTP status for malformed chat errors (#%#)", async body => {
+    "uses the HTTP status for malformed chat errors (#%#)",
+    async (body) => {
       const fetchImpl = async () => resp(502, body);
-      await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "m", "hi", { fetchImpl })).rejects.toThrow("Ollama request failed (502)");
+      await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "m", "hi", { fetchImpl })).rejects.toThrow(
+        "Ollama request failed (502)",
+      );
     },
   );
 
   it("keeps the status when the server closes during failure body parsing", async () => {
-    const fetchImpl = async () => ({ ...resp(503, null), json: async () => { throw new TypeError("private"); } });
-    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "m", "hi", { fetchImpl })).rejects.toThrow("Ollama request failed (503)");
+    const fetchImpl = async () => ({
+      ...resp(503, null),
+      json: async () => {
+        throw new TypeError("private");
+      },
+    });
+    await expect(ollamaChat(DEFAULT_OLLAMA_HOST, "m", "hi", { fetchImpl })).rejects.toThrow(
+      "Ollama request failed (503)",
+    );
   });
 
   it("throws a descriptive error on a non-2xx response", async () => {
@@ -163,16 +193,29 @@ describe("resolveOllamaModel", () => {
   });
 
   it.each([
-    {}, { models: null }, { models: [null] }, { models: [{ name: 42 }] },
-    { models: [{ name: "  " }] }, { models: [{ name: "local" }], error: "private" },
-  ])("rejects malformed discovery data before choosing a model (%#)", async body => {
+    {},
+    { models: null },
+    { models: [null] },
+    { models: [{ name: 42 }] },
+    { models: [{ name: "  " }] },
+    { models: [{ name: "local" }], error: "private" },
+  ])("rejects malformed discovery data before choosing a model (%#)", async (body) => {
     const fetchImpl = async () => resp(200, body);
-    await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow(/^Invalid response$/);
+    await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow(
+      /^Invalid response$/,
+    );
   });
 
   it("does not expose a model list parser excerpt", async () => {
-    const fetchImpl = async () => ({ ...resp(200, null), json: async () => { throw new SyntaxError("private"); } });
-    await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow(/^Invalid response$/);
+    const fetchImpl = async () => ({
+      ...resp(200, null),
+      json: async () => {
+        throw new SyntaxError("private");
+      },
+    });
+    await expect(resolveOllamaModel(DEFAULT_OLLAMA_HOST, undefined, { fetchImpl })).rejects.toThrow(
+      /^Invalid response$/,
+    );
   });
 
   it("falls back to the first installed model when none is specified", async () => {

@@ -1,4 +1,3 @@
-import { t } from "./locale";
 /**
  * braavo --repo — structured git context, prepended to a prompt.
  *
@@ -17,6 +16,7 @@ import { t } from "./locale";
  * `git` is injectable so tests never shell out to a real repository.
  */
 import { execFileSync } from "node:child_process";
+import { t } from "./locale";
 
 /** Hard ceiling for the assembled context block (bytes ≈ chars). */
 export const REPO_CONTEXT_MAX = 4096;
@@ -32,9 +32,7 @@ export interface RepoDeps {
   git?: GitRunner;
 }
 
-export type RepoContext =
-  | { ok: true; text: string; truncated: boolean }
-  | { ok: false; error: string };
+export type RepoContext = { ok: true; text: string; truncated: boolean } | { ok: false; error: string };
 
 function defaultGit(cwd: string): GitRunner {
   return (args) => execFileSync("git", args, { cwd, encoding: "utf8" });

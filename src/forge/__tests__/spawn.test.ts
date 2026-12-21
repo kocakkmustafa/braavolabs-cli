@@ -1,16 +1,16 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderSpawnList, spawnFallbackLines, spawnRiskLine } from "../../braavo";
 import {
-  SPAWN_VENDORS,
-  VENDOR_SPECS,
+  type ChildLike,
+  findBinary,
   isSpawnVendor,
   knownPaths,
-  findBinary,
-  spawnVendor,
   probeVendor,
-  type ChildLike,
+  SPAWN_VENDORS,
+  spawnVendor,
+  VENDOR_SPECS,
 } from "../spawn";
 import { makeUi } from "../ui";
-import { renderSpawnList, spawnRiskLine, spawnFallbackLines } from "../../braavo";
 
 let colorUi: ReturnType<typeof makeUi>;
 // Renderer palette assertions must not inherit a CI/terminal NO_COLOR setting.
@@ -177,7 +177,12 @@ describe("probeVendor — installed-or-not only (rules d, 2)", () => {
       return "claude 1.2.3";
     });
     const status = probeVendor("claude", { which, existsSync, home: "/home/u", runVersion });
-    expect(status).toMatchObject({ vendor: "claude", installed: true, path: "/opt/homebrew/bin/claude", version: "claude 1.2.3" });
+    expect(status).toMatchObject({
+      vendor: "claude",
+      installed: true,
+      path: "/opt/homebrew/bin/claude",
+      version: "claude 1.2.3",
+    });
     // version is read from the BINARY, never from a token/login file (rule d).
     expect(versionCalls).toEqual([{ path: "/opt/homebrew/bin/claude", args: ["--version"] }]);
     assertNoTokenAccess(versionCalls.map((c) => c.path));
@@ -195,7 +200,12 @@ describe("probeVendor — installed-or-not only (rules d, 2)", () => {
 
   it("reports not-installed without ever running a version probe", () => {
     const runVersion = vi.fn();
-    const status = probeVendor("claude", { which: () => undefined, existsSync: () => false, home: "/home/u", runVersion });
+    const status = probeVendor("claude", {
+      which: () => undefined,
+      existsSync: () => false,
+      home: "/home/u",
+      runVersion,
+    });
     expect(status.installed).toBe(false);
     expect(status.path).toBeUndefined();
     expect(runVersion).not.toHaveBeenCalled();

@@ -1,8 +1,8 @@
-import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { requireConfirmation, ConfirmationRequiredError, emit } from "../output";
+import { describe, expect, it, vi } from "vitest";
 import { EXIT } from "../exit-codes";
+import { ConfirmationRequiredError, emit, requireConfirmation } from "../output";
 
 /**
  * BR-P1-002 — mutating commands require exact local confirmation. Approval
@@ -70,9 +70,7 @@ describe("requireConfirmation", () => {
   it("does NOT accept a --yes that was given a string value by accident", () => {
     // `--yes something` parses as {yes: "something"}. Treating that as consent
     // would let `braavo stop --yes <runId>` swallow the id and confirm itself.
-    expect(() => requireConfirmation({ yes: "run-123" }, "stop run r1")).toThrow(
-      ConfirmationRequiredError,
-    );
+    expect(() => requireConfirmation({ yes: "run-123" }, "stop run r1")).toThrow(ConfirmationRequiredError);
   });
 
   it("does not accept an empty approval token as consent", () => {

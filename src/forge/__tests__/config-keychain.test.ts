@@ -3,13 +3,19 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "../../test-support/no-real-keychain";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
-import { clearConfig, loadConfig, resetSessionKeychainState, saveConfig, SESSION_KEYCHAIN_SERVICE, type Config } from "../config";
-import { resolve } from "node:path";
+import {
+  type Config,
+  clearConfig,
+  loadConfig,
+  resetSessionKeychainState,
+  SESSION_KEYCHAIN_SERVICE,
+  saveConfig,
+} from "../config";
 import { setLocale } from "../locale";
-import { getSecretBackend } from "../secret-store";
-import { setSecretBackend, type SecretBackend } from "../secret-store";
+import { getSecretBackend, type SecretBackend, setSecretBackend } from "../secret-store";
 
 const TOKEN = "tok-SECRET-access-123456";
 const REFRESH = "tok-SECRET-refresh-654321";
@@ -28,7 +34,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const cfg = (): Config => ({ apiUrl: "https://braavolabs.com/api/v1", token: TOKEN, refreshToken: REFRESH, defaultCompany: "c1" });
+const cfg = (): Config => ({
+  apiUrl: "https://braavolabs.com/api/v1",
+  token: TOKEN,
+  refreshToken: REFRESH,
+  defaultCompany: "c1",
+});
 const onDisk = () => readFileSync(path, "utf8");
 
 describe("session tokens in the OS keychain", () => {
@@ -91,7 +102,13 @@ const acct = (p: string, f: string) => `${resolve(p)}:${f}`;
 /** Wrap a backend so the n-th set (1-based) throws. */
 function failingSecondSet(inner: SecretBackend, n = 2): SecretBackend {
   let sets = 0;
-  return { ...inner, set: (s, a, v) => { if (++sets === n) throw new Error("keychain write denied"); inner.set(s, a, v); } };
+  return {
+    ...inner,
+    set: (s, a, v) => {
+      if (++sets === n) throw new Error("keychain write denied");
+      inner.set(s, a, v);
+    },
+  };
 }
 
 describe("YENI-19 r2 review notes", () => {
@@ -119,7 +136,12 @@ describe("YENI-19 r2 review notes", () => {
   it("4. logout: a chain delete failure is reported on stderr (localised), not swallowed", () => {
     setLocale("tr");
     saveConfig(cfg(), path);
-    const denied: SecretBackend = { ...getSecretBackend(), delete: () => { throw new Error("keychain locked"); } };
+    const denied: SecretBackend = {
+      ...getSecretBackend(),
+      delete: () => {
+        throw new Error("keychain locked");
+      },
+    };
     setSecretBackend(denied);
     const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     clearConfig(path);

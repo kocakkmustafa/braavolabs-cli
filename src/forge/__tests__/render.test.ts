@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { extractSaved, renderCascadeLines, renderCompareLines, renderSavingsTable } from "../../braavo";
 import { makeUi } from "../ui";
-import { renderCompareLines, renderCascadeLines, renderSavingsTable, extractSaved } from "../../braavo";
 
 let colorUi: ReturnType<typeof makeUi>;
 // Renderer palette assertions must not inherit a CI/terminal NO_COLOR setting.
@@ -61,7 +61,8 @@ function assertNoGreen(text: string) {
 describe("renderCompareLines", () => {
   it("keeps an absent token-saving measurement unknown even when USD savings are known", () => {
     const joined = renderCompareLines(makeUi({ tty: false }), { findings: { multiModel: { savedUsd: 1 } } }).join("\n");
-    expect(joined).toContain("tokens: unknown"); expect(joined).not.toContain("tokens: 0");
+    expect(joined).toContain("tokens: unknown");
+    expect(joined).not.toContain("tokens: 0");
   });
   it("emits an arc-blue block header per model plus a synthesis block", () => {
     const lines = renderCompareLines(colorUi, compareSession);
@@ -102,7 +103,9 @@ describe("renderCascadeLines", () => {
 describe("renderSavingsTable", () => {
   it("does not invent zero savings or a zero-day period when data is absent", () => {
     const joined = renderSavingsTable(makeUi({ tty: false }), {}).join("\n");
-    expect(joined).toContain("unknown"); expect(joined).not.toContain("$0.00"); expect(joined).not.toContain("0 days");
+    expect(joined).toContain("unknown");
+    expect(joined).not.toContain("$0.00");
+    expect(joined).not.toContain("0 days");
   });
   it("renders an aligned table with saved + breakdown rows", () => {
     const lines = renderSavingsTable(colorUi, savingsData);

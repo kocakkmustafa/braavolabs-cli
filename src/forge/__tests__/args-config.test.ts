@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, it, expect } from "vitest";
-import { dirname, join } from "node:path";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseArgs } from "../../braavo";
-import { loadConfig, saveConfig, DEFAULT_API, type Config } from "../config";
+import { type Config, DEFAULT_API, loadConfig, saveConfig } from "../config";
 
 describe("parseArgs", () => {
   it("splits subcommand, positionals and --flag value pairs", () => {
@@ -46,7 +46,9 @@ describe("config round-trip", () => {
     root = mkdtempSync(join(dirname(process.cwd()), "mobile-cli-roundtrip-fixture-"));
     path = join(root, "config.json");
   });
-  afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
 
   it("saves and reloads the same config (with apiUrl default merged in)", () => {
     const cfg: Config = { apiUrl: "https://host/api/v1", token: "t", refreshToken: "r", defaultCompany: "co" };

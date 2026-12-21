@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createRelayTransport } from "../relay-transport";
 import { invalidateSession } from "../client";
+import { createRelayTransport } from "../relay-transport";
 
 const base = "https://braavolabs.com/api/v1";
 const handle = "19".repeat(32);
@@ -19,30 +19,38 @@ function fixture(input = answers) {
   const expiresAtMs = now + 120_000;
   const row = { ...device, fingerprint, intentId, expiresAtMs };
   const replies: Record<string, unknown> = {
-    "pairing-session": { handle }, issue: { qrText, link, expiresAtMs }, review: row,
-    decide: { decision: "APPROVE", validUntil: now + 60_000 }, status: { ...row, expiresAtMs: now + 250_000 },
-    list: { devices: [device] }, revoke: device,
+    "pairing-session": { handle },
+    issue: { qrText, link, expiresAtMs },
+    review: row,
+    decide: { decision: "APPROVE", validUntil: now + 60_000 },
+    status: { ...row, expiresAtMs: now + 250_000 },
+    list: { devices: [device] },
+    revoke: device,
   };
   const calls: Array<{ url: string; op: string; body: any; init: RequestInit }> = [];
   const screens: string[] = [];
-  const prompts = vi.fn(async () => prompts.mock.calls.length === 1 ? "initial" : "fresh");
+  const prompts = vi.fn(async () => (prompts.mock.calls.length === 1 ? "initial" : "fresh"));
   const responses = [...input];
   let ready!: () => void;
-  const active = new Promise<void>(resolve => { ready = resolve; });
+  const active = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
   let answer: (value: string) => void;
   let hook = (_: string) => {};
   const transport = createRelayTransport({
     cfg,
-    owner: { input: async (signal, screen) => {
-      screens.push(screen);
-      hook("prompt" + screens.length);
-      if (responses.length) return responses.shift()!;
-      ready();
-      return new Promise<string>((resolve, reject) => {
-        answer = resolve;
-        signal.addEventListener("abort", () => reject(new Error()), { once: true });
-      });
-    } },
+    owner: {
+      input: async (signal, screen) => {
+        screens.push(screen);
+        hook("prompt" + screens.length);
+        if (responses.length) return responses.shift()!;
+        ready();
+        return new Promise<string>((resolve, reject) => {
+          answer = resolve;
+          signal.addEventListener("abort", () => reject(new Error()), { once: true });
+        });
+      },
+    },
     fetchImpl: async (url, init) => {
       const op = url.split("/").pop()!;
       if (op === "commands") return new Response(new ReadableStream());
@@ -56,9 +64,20 @@ function fixture(input = answers) {
   });
   const detach = transport.subscribeCommands("relay", () => {});
   return {
-    open: () => transport.openOwner(prompts), send: (actionId = "local") => transport.postEvent("relay", { ...event, actionId }),
-    detach, cfg, screens, replies, calls, prompts, active, answer: (value: string) => answer(value),
-    hook: (fn: typeof hook) => { hook = fn; }, ops: () => calls.map(c => c.op),
+    open: () => transport.openOwner(prompts),
+    send: (actionId = "local") => transport.postEvent("relay", { ...event, actionId }),
+    detach,
+    cfg,
+    screens,
+    replies,
+    calls,
+    prompts,
+    active,
+    answer: (value: string) => answer(value),
+    hook: (fn: typeof hook) => {
+      hook = fn;
+    },
+    ops: () => calls.map((c) => c.op),
   };
 }
 afterEach(() => vi.useRealTimers());
@@ -76,14 +95,32 @@ it("uses the v1 digest, fresh decision, original status and another live proof o
   expect(f.calls[4].body).toEqual({ challengeHash, intentId });
   await f.send();
   await f.send("next");
-  expect(f.ops()).toEqual(["pairing-session", "issue", "review", "decide", "status", "status", "events", "status", "events"]);
+  expect(f.ops()).toEqual([
+    "pairing-session",
+    "issue",
+    "review",
+    "decide",
+    "status",
+    "status",
+    "events",
+    "status",
+    "events",
+  ]);
   expect(f.calls[6].body).toEqual(event);
   for (const { op, url, body, init } of f.calls.slice(1)) {
-    expect(init.headers).toEqual({ Authorization: "Bearer test", "Content-Type": "application/json", "X-Braavo-Pairing-Handle": handle });
+    expect(init.headers).toEqual({
+      Authorization: "Bearer test",
+      "Content-Type": "application/json",
+      "X-Braavo-Pairing-Handle": handle,
+    });
     expect(init.redirect).toBe("error");
     expect(init.method).toBe("POST");
-    expect(url).toBe(base + (op === "events" ? "/relay/sessions/relay/events" :
-      "/device-pairing/v1/" + (op === "issue" ? op : "delegation/" + op)));
+    expect(url).toBe(
+      base +
+        (op === "events"
+          ? "/relay/sessions/relay/events"
+          : "/device-pairing/v1/" + (op === "issue" ? op : "delegation/" + op)),
+    );
     expect(JSON.stringify(body)).not.toContain(handle);
   }
   f.answer("STOP");
@@ -102,14 +139,31 @@ it("allows explicit denial with its own password and no grant", async () => {
   expect(f.ops()).not.toContain("status");
   f.detach();
 });
-it.each(["wrong", "CANCEL", "", fingerprint.toUpperCase()])("refuses an unverified phone fingerprint %s", async bad => {
-  const f = fixture(["PAIR", "REVIEW", bad, "APPROVE"]);
-  expect(await f.open()).toBe(false);
-  expect(f.ops()).toEqual(["pairing-session", "issue", "review"]);
-  expect(f.prompts).toHaveBeenCalledTimes(1);
-  f.detach();
-});
-it.each(["link", "review", "expiry", "intent", "fingerprint", "deviceId", "keyId", "grant", "status", "extra", "duplicate", "switch", "cancel"])("fails closed on %s", async reason => {
+it.each(["wrong", "CANCEL", "", fingerprint.toUpperCase()])(
+  "refuses an unverified phone fingerprint %s",
+  async (bad) => {
+    const f = fixture(["PAIR", "REVIEW", bad, "APPROVE"]);
+    expect(await f.open()).toBe(false);
+    expect(f.ops()).toEqual(["pairing-session", "issue", "review"]);
+    expect(f.prompts).toHaveBeenCalledTimes(1);
+    f.detach();
+  },
+);
+it.each([
+  "link",
+  "review",
+  "expiry",
+  "intent",
+  "fingerprint",
+  "deviceId",
+  "keyId",
+  "grant",
+  "status",
+  "extra",
+  "duplicate",
+  "switch",
+  "cancel",
+])("fails closed on %s", async (reason) => {
   const f = fixture();
   const live = f.replies.status as Record<string, unknown>;
   if (reason === "link") f.replies.issue = { ...(f.replies.issue as object), link: link + "x" };
@@ -118,18 +172,27 @@ it.each(["link", "review", "expiry", "intent", "fingerprint", "deviceId", "keyId
   if (reason === "intent") live.intentId = "cd".repeat(32);
   if (["deviceId", "keyId", "fingerprint"].includes(reason)) live[reason] = "cd".repeat(32);
   if (reason === "extra") live.extra = "bad";
-  if (reason === "duplicate") f.replies.status = new Response('{"keyId":"other",' + JSON.stringify(live).slice(1), { headers: { "Content-Type": "application/json" } });
+  if (reason === "duplicate")
+    f.replies.status = new Response('{"keyId":"other",' + JSON.stringify(live).slice(1), {
+      headers: { "Content-Type": "application/json" },
+    });
   if (reason === "status") f.replies.status = new Response("", { status: 403 });
   if (reason === "grant") f.replies.decide = { decision: "APPROVE", validUntil: Date.now() - 1 };
-  if (reason === "switch") f.hook(op => { if (op === "prompt4") invalidateSession(f.cfg); });
-  if (reason === "cancel") f.hook(op => { if (op === "review") f.detach(); });
+  if (reason === "switch")
+    f.hook((op) => {
+      if (op === "prompt4") invalidateSession(f.cfg);
+    });
+  if (reason === "cancel")
+    f.hook((op) => {
+      if (op === "review") f.detach();
+    });
   expect(await f.open()).toBe(false);
   expect(await f.open()).toBe(false);
   expect(f.ops()).not.toContain("events");
   if (["switch", "cancel"].includes(reason)) expect(f.ops()).not.toContain("decide");
   f.detach();
 });
-it.each(["expiry", "logout", "revocation", "changed", "end"])("does not mirror after %s", async change => {
+it.each(["expiry", "logout", "revocation", "changed", "end"])("does not mirror after %s", async (change) => {
   const f = fixture();
   const done = f.open();
   await f.active;
@@ -137,13 +200,16 @@ it.each(["expiry", "logout", "revocation", "changed", "end"])("does not mirror a
   if (change === "logout") invalidateSession(f.cfg);
   if (change === "revocation") f.replies.status = new Response(null, { status: 403 });
   if (change === "changed") (f.replies.status as any).expiresAtMs += 1;
-  if (change === "end") f.hook(op => { if (op === "status") f.detach(); });
+  if (change === "end")
+    f.hook((op) => {
+      if (op === "status") f.detach();
+    });
   await expect(f.send()).rejects.toThrow("Owner mirror unavailable");
   expect(await done).toBe(false);
   expect(f.ops()).not.toContain("events");
   f.detach();
 });
-it.each(["REVOKE", "CANCEL"])("requires exact revoke confirmation %s", async confirmation => {
+it.each(["REVOKE", "CANCEL"])("requires exact revoke confirmation %s", async (confirmation) => {
   const f = fixture(["LIST", "REVOKE 1", confirmation]);
   expect(await f.open()).toBe(confirmation === "REVOKE");
   if (confirmation === "REVOKE") expect(f.calls.at(-1)?.body).toEqual({ ...device, confirmed: true });
@@ -164,7 +230,9 @@ it("a stale status read cannot cancel confirmed revocation or authorize a late m
   await f.active;
   const live = f.replies.status;
   let release!: () => void;
-  f.replies.status = new Promise(resolve => { release = () => resolve(live); });
+  f.replies.status = new Promise((resolve) => {
+    release = () => resolve(live);
+  });
   const sending = expect(f.send()).rejects.toThrow("Owner mirror unavailable");
   expect(f.ops().at(-1)).toBe("status");
   f.answer("REVOKE");
@@ -173,7 +241,7 @@ it("a stale status read cannot cancel confirmed revocation or authorize a late m
   await sending;
   f.answer("REVOKE");
   expect(await done).toBe(true);
-  expect(f.ops().filter(op => op === "revoke")).toHaveLength(1);
+  expect(f.ops().filter((op) => op === "revoke")).toHaveLength(1);
   expect(f.ops()).not.toContain("events");
   f.detach();
 });
@@ -182,7 +250,9 @@ it("cancels an in-flight mirror independently from the revoke request", async ()
   const done = f.open();
   await f.active;
   let release!: () => void;
-  f.replies.events = new Promise(resolve => { release = () => resolve(Response.json({}, { status: 202 })); });
+  f.replies.events = new Promise((resolve) => {
+    release = () => resolve(Response.json({}, { status: 202 }));
+  });
   const sending = expect(f.send()).rejects.toThrow("Owner mirror unavailable");
   await vi.waitFor(() => expect(f.ops().at(-1)).toBe("events"));
   const request = f.calls.at(-1)!;
@@ -197,7 +267,9 @@ it("cancels an in-flight mirror independently from the revoke request", async ()
 });
 it("uses live session status after a completed enrollment grant window", async () => {
   const f = fixture();
-  f.hook(step => { if (step === "prompt5") vi.setSystemTime(Date.now() + 130_000); });
+  f.hook((step) => {
+    if (step === "prompt5") vi.setSystemTime(Date.now() + 130_000);
+  });
   const done = f.open();
   await f.active;
   await f.send();
@@ -206,12 +278,12 @@ it("uses live session status after a completed enrollment grant window", async (
   expect(await done).toBe(true);
   f.detach();
 });
-it.each(["issue", "review", "decide", "status", "revoke"])("no retry after refused %s", async step => {
+it.each(["issue", "review", "decide", "status", "revoke"])("no retry after refused %s", async (step) => {
   const f = fixture([...answers, "REVOKE", "REVOKE"]);
   f.replies[step] = new Response(null, { status: 403 });
   expect(await f.open()).toBe(false);
   expect(await f.open()).toBe(false);
-  expect(f.ops().filter(op => op === step)).toHaveLength(1);
+  expect(f.ops().filter((op) => op === step)).toHaveLength(1);
   expect(f.ops().at(-1)).toBe(step);
   f.detach();
 });
@@ -222,7 +294,7 @@ it("presents LINK only on request and keeps the original proof and fresh confirm
   await f.active;
   expect(f.screens[0]).toContain("LINK");
   expect(f.screens[1].split("\n").at(-1)).toBe(link);
-  expect(f.screens.filter(s => s.includes(link))).toHaveLength(1);
+  expect(f.screens.filter((s) => s.includes(link))).toHaveLength(1);
   expect(f.screens.join("")).not.toContain(qrText);
   expect(f.screens[2]).not.toContain(fingerprint);
   expect(f.calls[2].body).toEqual({ challengeHash });
@@ -234,13 +306,20 @@ it("presents LINK only on request and keeps the original proof and fresh confirm
   f.detach();
 });
 
-it.each(["wrong", "expired", "switch", "cancel", "detach"])("retires LINK on %s", async reason => {
+it.each(["wrong", "expired", "switch", "cancel", "detach"])("retires LINK on %s", async (reason) => {
   const f = fixture(reason === "detach" ? ["LINK"] : ["LINK", "CANCEL"]);
-  if (reason === "wrong") f.replies.issue = { qrText, link: link.replace("ab".repeat(32), "cd".repeat(32)), expiresAtMs: Date.now() + 60000 };
+  if (reason === "wrong")
+    f.replies.issue = { qrText, link: link.replace("ab".repeat(32), "cd".repeat(32)), expiresAtMs: Date.now() + 60000 };
   if (reason === "expired") f.replies.issue = { qrText, link, expiresAtMs: Date.now() - 1 };
-  if (reason === "switch") f.hook(op => { if (op === "issue") invalidateSession(f.cfg); });
+  if (reason === "switch")
+    f.hook((op) => {
+      if (op === "issue") invalidateSession(f.cfg);
+    });
   const done = f.open();
-  if (reason === "detach") { await f.active; f.detach(); }
+  if (reason === "detach") {
+    await f.active;
+    f.detach();
+  }
   expect(await done).toBe(false);
   expect(f.screens.join("").includes(link)).toBe(["cancel", "detach"].includes(reason));
   if (reason === "wrong") expect(f.screens).toHaveLength(1);
@@ -248,28 +327,54 @@ it.each(["wrong", "expired", "switch", "cancel", "detach"])("retires LINK on %s"
   f.detach();
 });
 
-const receipt = { reviewOnly: true, approvalId: "p16_90f52c75-9136-4df9-b238-0cb28c5aa888",
-  runId: "pr16_87a8bb97-9d40-4d92-9615-b97ff68f731e" };
+const receipt = {
+  reviewOnly: true,
+  approvalId: "p16_90f52c75-9136-4df9-b238-0cb28c5aa888",
+  runId: "pr16_87a8bb97-9d40-4d92-9615-b97ff68f731e",
+};
 it("requests one non-executable snapshot for the original enrollment after confirmation", async () => {
   const f = fixture([...answers, "REVIEW p1", "SEND", "REVIEW p1"]);
   f.replies["paired-review"] = Response.json(receipt, { status: 201 });
   expect(await f.open()).toBe(true);
   expect(f.ops().slice(-3)).toEqual(["status", "paired-review", "status"]);
-  const [call] = f.calls.filter(c => c.op === "paired-review");
+  const [call] = f.calls.filter((c) => c.op === "paired-review");
   expect(call.url).toBe(base + "/pipelines/p1/paired-review");
   expect(call.init.headers).toMatchObject({ "X-Braavo-Pairing-Handle": handle });
-  expect(call.body).toEqual({ pairedStep: { ...device, challengeHash, surface: "cli",
-    relaySessionId: "relay", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) } });
+  expect(call.body).toEqual({
+    pairedStep: {
+      ...device,
+      challengeHash,
+      surface: "cli",
+      relaySessionId: "relay",
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    },
+  });
   expect(f.screens.at(-1)).toContain(receipt.runId);
   f.detach();
 });
-it.each(["changed", "cancel", "path", "lost", "execution", "malformed"])("never retries or starts a run on %s", async fault => {
-  const f = fixture([...answers, fault === "path" ? "REVIEW ../run" : "REVIEW p1", fault === "cancel" ? "CANCEL" : "SEND", "STOP"]);
-  if (fault === "changed") f.hook(op => { if (op === "prompt7") f.replies.status = {}; });
-  f.replies["paired-review"] = Response.json(fault === "malformed" ? { ...receipt, approvalId: "p16_" + "-".repeat(36) } : { ...receipt, reviewOnly: false }, { status: fault === "lost" ? 503 : 201 });
-  await f.open();
-  expect(f.ops().filter(op => op === "paired-review")).toHaveLength(["lost", "execution", "malformed"].includes(fault) ? 1 : 0);
-  expect(f.ops()).not.toContain("run");
-  expect(f.screens.join("")).not.toContain(receipt.runId);
-  f.detach();
-});
+it.each(["changed", "cancel", "path", "lost", "execution", "malformed"])(
+  "never retries or starts a run on %s",
+  async (fault) => {
+    const f = fixture([
+      ...answers,
+      fault === "path" ? "REVIEW ../run" : "REVIEW p1",
+      fault === "cancel" ? "CANCEL" : "SEND",
+      "STOP",
+    ]);
+    if (fault === "changed")
+      f.hook((op) => {
+        if (op === "prompt7") f.replies.status = {};
+      });
+    f.replies["paired-review"] = Response.json(
+      fault === "malformed" ? { ...receipt, approvalId: "p16_" + "-".repeat(36) } : { ...receipt, reviewOnly: false },
+      { status: fault === "lost" ? 503 : 201 },
+    );
+    await f.open();
+    expect(f.ops().filter((op) => op === "paired-review")).toHaveLength(
+      ["lost", "execution", "malformed"].includes(fault) ? 1 : 0,
+    );
+    expect(f.ops()).not.toContain("run");
+    expect(f.screens.join("")).not.toContain(receipt.runId);
+    f.detach();
+  },
+);

@@ -1,7 +1,7 @@
 /** YENI-19 r2: the suite-wide setup (not any one file) keeps the real OS keyring out of every run. */
 import { describe, expect, it } from "vitest";
-import { getSecretBackend, setSecretBackend } from "../secret-store";
 import { memorySecrets } from "../../test-support/memory-secrets";
+import { getSecretBackend, setSecretBackend } from "../secret-store";
 
 describe("test isolation", () => {
   it("the opt-out is set for the whole run, so the real @napi-rs/keyring can never be loaded", () => {

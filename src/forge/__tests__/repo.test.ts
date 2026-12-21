@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import { collectRepoContext, prependRepoContext, REPO_CONTEXT_MAX, type GitRunner } from "../repo";
+import { describe, expect, it, vi } from "vitest";
+import { collectRepoContext, type GitRunner, prependRepoContext, REPO_CONTEXT_MAX } from "../repo";
 
 /** A fake `git` that answers from a fixture keyed by the joined argv. */
 function fakeGit(map: Record<string, string>, calls?: string[][]): GitRunner {

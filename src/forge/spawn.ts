@@ -29,14 +29,14 @@
  * exec / spawn / fs / paths are injectable so tests never touch a real binary,
  * a real keychain, or the real filesystem.
  */
-import { spawn as nodeSpawn, execFileSync } from "node:child_process";
+import { execFileSync, spawn as nodeSpawn } from "node:child_process";
 import { existsSync as fsExistsSync } from "node:fs";
 import { homedir } from "node:os";
-import { SpawnOutput } from "./spawn-output";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "./locale";
-import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
-import { controlAddress, serveRunControl, RunTurns } from "./spawn-turns";
+import type { BridgeHandlers, RelayBridge } from "./relay-bridge";
+import { SpawnOutput } from "./spawn-output";
+import { controlAddress, type RunTurns, serveRunControl } from "./spawn-turns";
 
 export const SPAWN_VENDORS = ["claude", "codex"] as const;
 export type SpawnVendor = (typeof SPAWN_VENDORS)[number];
@@ -136,11 +136,7 @@ export interface ChildLike {
   on(event: "exit", cb: (code: number | null, signal: NodeJS.Signals | null) => void): void;
 }
 
-export type SpawnImpl = (
-  cmd: string,
-  args: string[],
-  opts: { stdio: "inherit"; cwd: string },
-) => ChildLike;
+export type SpawnImpl = (cmd: string, args: string[], opts: { stdio: "inherit"; cwd: string }) => ChildLike;
 
 /**
  * Spawn the resolved binary in interactive passthrough mode.
@@ -252,7 +248,9 @@ export interface KillOptions {
 const DEFAULT_KILL_GRACE_MS = 2_500;
 /** A second Ctrl-C / signal within this window escalates to SIGKILL; later ones start over as a plain signal. */
 const DOUBLE_PRESS_WINDOW_MS = 5_000;
-const defaultKill = (pid: number, signal: NodeJS.Signals) => { process.kill(pid, signal); };
+const defaultKill = (pid: number, signal: NodeJS.Signals) => {
+  process.kill(pid, signal);
+};
 
 /** Process groups exist on POSIX only; on Windows a negative pid is an error, so the child is signalled alone (same rule as `daemon/acp.ts`). */
 const hasProcessGroups = () => process.platform !== "win32";
@@ -261,13 +259,21 @@ const hasProcessGroups = () => process.platform !== "win32";
  * Send `signal` to the child's process group when it has a pid (it leads its own group), else to the child alone.
  * A group signal that fails (Windows, or a refusal) falls back to the child itself; a group that is already gone is not an error.
  */
-function signalChild(child: BridgedChildLike, signal: NodeJS.Signals, killImpl: NonNullable<KillOptions["killImpl"]>): void {
+function signalChild(
+  child: BridgedChildLike,
+  signal: NodeJS.Signals,
+  killImpl: NonNullable<KillOptions["killImpl"]>,
+): void {
   try {
     if (hasProcessGroups() && typeof child.pid === "number" && child.pid > 0) killImpl(-child.pid, signal);
     else child.kill(signal);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return; // the group is gone: nothing left to signal
-    try { child.kill(signal); } catch { /* already gone */ }
+    try {
+      child.kill(signal);
+    } catch {
+      /* already gone */
+    }
   }
 }
 
@@ -324,81 +330,139 @@ export function makeSpawnBridgeHandlers(
   const killImpl = kill.killImpl ?? defaultKill;
   const ignored = (kind: "approve" | "reject", actionId: string) => {
     onIgnored(kind, actionId);
-    try { tellPhone?.(t("Companion command {0} ignored: braavo spawn has no local approval gate (actionId {1}).", kind, actionId)); } catch { /* best effort */ }
+    try {
+      tellPhone?.(
+        t("Companion command {0} ignored: braavo spawn has no local approval gate (actionId {1}).", kind, actionId),
+      );
+    } catch {
+      /* best effort */
+    }
   };
   const deliver = (message: string): Promise<"written" | "failed" | "refused"> => {
-      // The relay replaces sensitive spans with «redacted». Never execute that
-      // substitute, flatten controls into spaces, or let UTF-8 encoding replace
-      // a lone surrogate. The audit must not include any part of the message.
-      if (message.includes("«redacted»") || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(message)) {
-        try { tellPhone?.(t("Steer refused. Send one line without redactions or control characters.")); } catch { /* best effort */ }
-        return Promise.resolve("refused");
-      }
-      if (!message.trim()) return Promise.resolve("refused");
-      const session = feedbackSession?.();
-      let finish: (r: "written" | "failed") => void = () => undefined;
-      const outcome = new Promise<"written" | "failed">((resolve) => { finish = resolve; });
-      const report = () => {
-        finish("failed");
-        if (feedbackSession && (!session || session !== feedbackSession())) return;
-        try { tellPhone?.(t("Steer delivery could not be confirmed. Check the session.")); } catch { /* best effort */ }
-      };
-      const input = ref.current?.stdin;
-      if (!input) { report(); return outcome; }
-      const state = watchInput(input);
-      if (state.closed || input.writable === false || input.destroyed || input.closed || input.writableEnded || input.errored) {
-        state.close();
-        report();
-        return outcome;
-      }
-      // Keep both the stdin buffer and the callback set bounded. Backpressure
-      // refuses this line only. A fresh command may try again after drain.
-      if (input.writableNeedDrain || state.pending.size >= MAX_PENDING_STEERS) { report(); return outcome; }
-      state.pending.add(report);
+    // The relay replaces sensitive spans with «redacted». Never execute that
+    // substitute, flatten controls into spaces, or let UTF-8 encoding replace
+    // a lone surrogate. The audit must not include any part of the message.
+    if (message.includes("«redacted»") || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(message)) {
       try {
-        // A false return means backpressure. Only the callback confirms a
-        // write, and a partially written line must never be retried.
-        input.write(`${message}\n`, error => {
-          if (error) state.close();
-          const confirmed = !error && state.pending.delete(report);
-          if (confirmed) finish("written");
-          if (confirmed && session && session === feedbackSession?.()) {
-            try { tellPhone?.(t("Queued on session input. Execution is not confirmed.")); } catch { /* best effort */ }
-          }
-        });
-      } catch { state.close(); }
+        tellPhone?.(t("Steer refused. Send one line without redactions or control characters."));
+      } catch {
+        /* best effort */
+      }
+      return Promise.resolve("refused");
+    }
+    if (!message.trim()) return Promise.resolve("refused");
+    const session = feedbackSession?.();
+    let finish: (r: "written" | "failed") => void = () => undefined;
+    const outcome = new Promise<"written" | "failed">((resolve) => {
+      finish = resolve;
+    });
+    const report = () => {
+      finish("failed");
+      if (feedbackSession && (!session || session !== feedbackSession())) return;
+      try {
+        tellPhone?.(t("Steer delivery could not be confirmed. Check the session."));
+      } catch {
+        /* best effort */
+      }
+    };
+    const input = ref.current?.stdin;
+    if (!input) {
+      report();
       return outcome;
+    }
+    const state = watchInput(input);
+    if (
+      state.closed ||
+      input.writable === false ||
+      input.destroyed ||
+      input.closed ||
+      input.writableEnded ||
+      input.errored
+    ) {
+      state.close();
+      report();
+      return outcome;
+    }
+    // Keep both the stdin buffer and the callback set bounded. Backpressure
+    // refuses this line only. A fresh command may try again after drain.
+    if (input.writableNeedDrain || state.pending.size >= MAX_PENDING_STEERS) {
+      report();
+      return outcome;
+    }
+    state.pending.add(report);
+    try {
+      // A false return means backpressure. Only the callback confirms a
+      // write, and a partially written line must never be retried.
+      input.write(`${message}\n`, (error) => {
+        if (error) state.close();
+        const confirmed = !error && state.pending.delete(report);
+        if (confirmed) finish("written");
+        if (confirmed && session && session === feedbackSession?.()) {
+          try {
+            tellPhone?.(t("Queued on session input. Execution is not confirmed."));
+          } catch {
+            /* best effort */
+          }
+        }
+      });
+    } catch {
+      state.close();
+    }
+    return outcome;
   };
   const stopChild = (): "signalled" | "no_child" => {
-      // BRA-231 hard Stop: SIGTERM to the whole group now, SIGKILL of the group after the grace. A leader that left on
-      // SIGTERM may have left a grandchild behind, so the group is swept even then; the phone is told "forced" only
-      // when the session itself was still alive.
-      const child = ref.current;
-      if (!child) return "no_child";
-      // Refuse new instructions during the grace period, but keep the
-      // child reference so an unresponsive group can still be stopped.
-      if (child.stdin) watchInput(child.stdin).close();
-      signalChild(child, "SIGTERM", killImpl);
-      try { tellPhone?.(t("Stopped from the phone: the session is being ended.")); } catch { /* best effort */ }
-      const timer = setTimeout(() => {
-        // A leader that already left had its group swept at exit (spawnVendorBridged): signalling the pid again could hit a reused one.
-        if (ref.current !== child) return;
-        signalChild(child, "SIGKILL", killImpl);
-        try { tellPhone?.(t("The session did not end on its own and was ended by force.")); } catch { /* best effort */ }
-      }, kill.killGraceMs ?? DEFAULT_KILL_GRACE_MS);
-      timer.unref?.();
-      return "signalled";
+    // BRA-231 hard Stop: SIGTERM to the whole group now, SIGKILL of the group after the grace. A leader that left on
+    // SIGTERM may have left a grandchild behind, so the group is swept even then; the phone is told "forced" only
+    // when the session itself was still alive.
+    const child = ref.current;
+    if (!child) return "no_child";
+    // Refuse new instructions during the grace period, but keep the
+    // child reference so an unresponsive group can still be stopped.
+    if (child.stdin) watchInput(child.stdin).close();
+    signalChild(child, "SIGTERM", killImpl);
+    try {
+      tellPhone?.(t("Stopped from the phone: the session is being ended."));
+    } catch {
+      /* best effort */
+    }
+    const timer = setTimeout(() => {
+      // A leader that already left had its group swept at exit (spawnVendorBridged): signalling the pid again could hit a reused one.
+      if (ref.current !== child) return;
+      signalChild(child, "SIGKILL", killImpl);
+      try {
+        tellPhone?.(t("The session did not end on its own and was ended by force."));
+      } catch {
+        /* best effort */
+      }
+    }, kill.killGraceMs ?? DEFAULT_KILL_GRACE_MS);
+    timer.unref?.();
+    return "signalled";
   };
   turns?.bind({ deliver, stop: stopChild });
   return {
     onSteer(message: string) {
-      if (!turns) { void deliver(message); return; }
-      void turns.steer(message).then((r) => {
-        // A line the record refuses (run stopping or ended, queue busy, stale) is told to the phone like an unconfirmed write.
-        if (r.outcome === "refused_not_running" || r.outcome === "refused_busy" || r.outcome === "refused_stale_turn" || r.outcome === "refused_expired") {
-          try { tellPhone?.(t("Steer delivery could not be confirmed. Check the session.")); } catch { /* best effort */ }
-        }
-      }, () => undefined);
+      if (!turns) {
+        void deliver(message);
+        return;
+      }
+      void turns.steer(message).then(
+        (r) => {
+          // A line the record refuses (run stopping or ended, queue busy, stale) is told to the phone like an unconfirmed write.
+          if (
+            r.outcome === "refused_not_running" ||
+            r.outcome === "refused_busy" ||
+            r.outcome === "refused_stale_turn" ||
+            r.outcome === "refused_expired"
+          ) {
+            try {
+              tellPhone?.(t("Steer delivery could not be confirmed. Check the session."));
+            } catch {
+              /* best effort */
+            }
+          }
+        },
+        () => undefined,
+      );
     },
     async onApprove(actionId: string) {
       ignored("approve", actionId);
@@ -453,11 +517,7 @@ export interface SpawnVendorBridgedOptions {
  * bridge invalidates a pending registration if the child exits first. A late
  * registration mirrors "ended" without opening a command subscription.
  */
-export function spawnVendorBridged(
-  binPath: string,
-  args: string[],
-  o: SpawnVendorBridgedOptions,
-): Promise<number> {
+export function spawnVendorBridged(binPath: string, args: string[], o: SpawnVendorBridgedOptions): Promise<number> {
   const spawnImpl = o.spawnImpl ?? (nodeSpawn as unknown as SpawnImplBridged);
   const cwd = o.cwd ?? process.cwd();
   const { bridge, childRef } = o;
@@ -469,26 +529,45 @@ export function spawnVendorBridged(
     const turns = o.turns;
     const runsDir = o.runsDir ?? turns?.stateDir ?? null;
     // The child learns its run id and control address, so an official hook (or the program itself) can report its own ids.
-    const env = turns && runsDir ? { ...process.env, BRAAVO_RUN_ID: turns.runId, BRAAVO_RUN_CONTROL: controlAddress(runsDir, turns.runId) } : undefined;
-    const child = spawnImpl(binPath, args, { stdio: "pipe", cwd, detached: hasProcessGroups(), ...(env ? { env } : {}) });
+    const env =
+      turns && runsDir
+        ? { ...process.env, BRAAVO_RUN_ID: turns.runId, BRAAVO_RUN_CONTROL: controlAddress(runsDir, turns.runId) }
+        : undefined;
+    const child = spawnImpl(binPath, args, {
+      stdio: "pipe",
+      cwd,
+      detached: hasProcessGroups(),
+      ...(env ? { env } : {}),
+    });
     let control: { close(): void } | undefined;
     if (turns) {
       turns.setPid(child.pid);
       turns.launch();
       // The record and the control channel are best effort: they never block or end the user's session.
-      if (runsDir) void serveRunControl(turns, runsDir).then((c) => { if (turns.state === "ended") c.close(); else control = c; }, () => undefined);
+      if (runsDir)
+        void serveRunControl(turns, runsDir).then(
+          (c) => {
+            if (turns.state === "ended") c.close();
+            else control = c;
+          },
+          () => undefined,
+        );
     }
     const input = child.stdin && watchInput(child.stdin);
     childRef.current = child;
     const killImpl = o.killImpl ?? defaultKill;
     const forwarded: Array<[NodeJS.Signals, () => void]> = [];
-    const signals: NodeJS.Signals[] = hasProcessGroups() ? ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+    const signals: NodeJS.Signals[] = hasProcessGroups()
+      ? ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]
+      : ["SIGINT", "SIGTERM", "SIGHUP"];
     for (const sig of signals) {
-      let seen = 0; let last = 0;
+      let seen = 0;
+      let last = 0;
       const forward = () => {
         // A second press within a few seconds ends it for good; one an hour later is a plain signal again.
         const at = Date.now();
-        seen = at - last > DOUBLE_PRESS_WINDOW_MS ? 1 : seen + 1; last = at;
+        seen = at - last > DOUBLE_PRESS_WINDOW_MS ? 1 : seen + 1;
+        last = at;
         signalChild(child, seen > 1 ? "SIGKILL" : sig, killImpl);
       };
       process.on(sig, forward);
@@ -497,12 +576,15 @@ export function spawnVendorBridged(
     // braavo leaving by any other road (process.exit, an uncaught error) must not orphan the vendor CLI: the group is swept
     // synchronously. SIGKILL of braavo itself cannot be caught — the vendor CLI may then outlive it (documented limit).
     let childGone = false;
-    const sweepOnExit = () => { if (!childGone) signalChild(child, "SIGKILL", killImpl); };
+    const sweepOnExit = () => {
+      if (!childGone) signalChild(child, "SIGKILL", killImpl);
+    };
     process.on("exit", sweepOnExit);
     const unforward = () => {
       for (const [sig, fn] of forwarded) process.off(sig, fn);
       forwarded.length = 0;
-      childGone = true; process.off("exit", sweepOnExit);
+      childGone = true;
+      process.off("exit", sweepOnExit);
     };
 
     // Each stream gets its OWN StringDecoder so a multibyte UTF-8 char split
@@ -558,7 +640,8 @@ export function spawnVendorBridged(
     child.on("error", (err) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
       input?.close();
-      turns?.exit(null); control?.close();
+      turns?.exit(null);
+      control?.close();
       unforward();
       void bridge.stop().catch(() => {});
       reject(err);
@@ -570,7 +653,8 @@ export function spawnVendorBridged(
     child.on("exit", (code) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
       input?.close();
-      turns?.exit(code); control?.close();
+      turns?.exit(code);
+      control?.close();
       // The leader is gone, but something it started may not be (it ignored SIGTERM): sweep the group NOW. braavo exits as soon as
       // the promise resolves, so a timer would never fire. A group with no members left answers ESRCH, which is swallowed.
       if (hasProcessGroups()) signalChild(child, "SIGKILL", killImpl);

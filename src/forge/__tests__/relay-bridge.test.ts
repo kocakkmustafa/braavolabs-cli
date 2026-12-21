@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { RelayBridge, type BridgeHandlers, type RelayTransport } from "../relay-bridge";
+import { describe, expect, it } from "vitest";
+import { type BridgeHandlers, RelayBridge, type RelayTransport } from "../relay-bridge";
 import type { SessionEventInput, SessionRegistration } from "../relay-protocol";
 
 const SECRET_KEY = "sk-ant-SUPERSECRET0123456789abcdef0123456789";
@@ -59,9 +59,21 @@ export function fakeHandlers(overrides: Partial<BridgeHandlers> = {}): BridgeHan
       return killed;
     },
     onSteer: overrides.onSteer ?? ((msg) => steered.push(msg)),
-    onApprove: overrides.onApprove ?? (async (id) => { approved.push(id); }),
-    onReject: overrides.onReject ?? (async (id) => { rejected.push(id); }),
-    onKill: overrides.onKill ?? (async () => { killed += 1; }),
+    onApprove:
+      overrides.onApprove ??
+      (async (id) => {
+        approved.push(id);
+      }),
+    onReject:
+      overrides.onReject ??
+      (async (id) => {
+        rejected.push(id);
+      }),
+    onKill:
+      overrides.onKill ??
+      (async () => {
+        killed += 1;
+      }),
   } as any;
 }
 
@@ -244,19 +256,40 @@ describe("RelayBridge — inbound command dispatch", () => {
 
 describe("bounded best-effort terminal mirror", () => {
   it("caps output requests, warns once and leaves the local producer unblocked", async () => {
-    const releases: Array<() => void> = []; let calls = 0; let warnings = 0;
+    const releases: Array<() => void> = [];
+    let calls = 0;
+    let warnings = 0;
     const transport: RelayTransport = {
-      async register() { return { sessionId: "owned" }; },
-      postEvent(_id, event) { if (event.type !== "output") return Promise.resolve(); calls++; return new Promise(resolve => releases.push(resolve)); },
-      subscribeCommands() { return () => {}; },
+      async register() {
+        return { sessionId: "owned" };
+      },
+      postEvent(_id, event) {
+        if (event.type !== "output") return Promise.resolve();
+        calls++;
+        return new Promise((resolve) => releases.push(resolve));
+      },
+      subscribeCommands() {
+        return () => {};
+      },
     };
-    const bridge = new RelayBridge(transport, fakeHandlers(), { onOutputDropped: () => { warnings++; } });
+    const bridge = new RelayBridge(transport, fakeHandlers(), {
+      onOutputDropped: () => {
+        warnings++;
+      },
+    });
     await bridge.start({ surface: "cli" });
     const admitted = Array.from({ length: 8 }, () => bridge.emitOutput("ordinary output"));
-    await bridge.emitOutput("ninth chunk"); await bridge.emitOutput("tenth chunk");
-    expect(calls).toBe(8); expect(bridge.getDroppedOutputCount()).toBe(2); expect(warnings).toBe(1);
-    releases.splice(0).forEach(resolve => resolve()); await Promise.all(admitted);
-    const next = bridge.emitOutput("after recovery"); expect(calls).toBe(9); releases.shift()!(); await next;
+    await bridge.emitOutput("ninth chunk");
+    await bridge.emitOutput("tenth chunk");
+    expect(calls).toBe(8);
+    expect(bridge.getDroppedOutputCount()).toBe(2);
+    expect(warnings).toBe(1);
+    releases.splice(0).forEach((resolve) => resolve());
+    await Promise.all(admitted);
+    const next = bridge.emitOutput("after recovery");
+    expect(calls).toBe(9);
+    releases.shift()!();
+    await next;
     await bridge.stop();
   });
 });

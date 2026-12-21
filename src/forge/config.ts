@@ -5,11 +5,12 @@
  * refresh-retry loop everywhere, plus a `defaultCompany` set by `braavo use`.
  * Paths are injectable so tests round-trip against a tmp file, never real $HOME.
  */
-import { chmodSync, closeSync, openSync, readFileSync, renameSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+
 import { randomUUID } from "node:crypto";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, dirname, resolve } from "node:path";
-import { t, getLocale } from "./locale";
+import { dirname, join, resolve } from "node:path";
+import { getLocale, t } from "./locale";
 import { getSecretBackend, KeychainDisabledError } from "./secret-store";
 
 export interface Config {
@@ -29,8 +30,7 @@ export interface Config {
 
 export const CONFIG_DIR = join(homedir(), ".braavo");
 export const CONFIG_PATH = join(CONFIG_DIR, "config.json");
-export const DEFAULT_API =
-  process.env.BRAAVO_API_URL ?? "https://braavolabs.com/api/v1";
+export const DEFAULT_API = process.env.BRAAVO_API_URL ?? "https://braavolabs.com/api/v1";
 
 /**
  * ── Custom-host credential safety (BR-P0-004) ────────────────────────────────
@@ -49,11 +49,7 @@ export const DEFAULT_API =
 
 /** Hosts shipped as trusted. Compared by exact equality — never by suffix,
  * which `braavolabs.com.evil.test` would satisfy. */
-export const OFFICIAL_API_HOSTS = [
-  "braavolabs.com",
-  "www.braavolabs.com",
-  "api.braavolabs.com",
-] as const;
+export const OFFICIAL_API_HOSTS = ["braavolabs.com", "www.braavolabs.com", "api.braavolabs.com"] as const;
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
@@ -106,10 +102,7 @@ export function classifyApiHost(apiUrl: string): HostClassification {
  *   deployment. It permits an UNKNOWN host — it does NOT permit plaintext
  *   HTTP, which would still put credentials on the wire in the clear.
  */
-export function assertHostSafeForCredentials(
-  apiUrl: string,
-  opts: { allowCustomHost?: boolean } = {},
-): void {
+export function assertHostSafeForCredentials(apiUrl: string, opts: { allowCustomHost?: boolean } = {}): void {
   const c = classifyApiHost(apiUrl);
 
   if (c.kind === "invalid") {
@@ -120,7 +113,13 @@ export function assertHostSafeForCredentials(
   if (c.kind === "official" || c.kind === "loopback") return;
 
   if (!opts.allowCustomHost) {
-    if (getLocale() !== "en") throw new UntrustedHostError(t("Untrusted API host {0}. Credentials will not be sent. For your own HTTPS server, explicitly use --allow-custom-host.", c.origin));
+    if (getLocale() !== "en")
+      throw new UntrustedHostError(
+        t(
+          "Untrusted API host {0}. Credentials will not be sent. For your own HTTPS server, explicitly use --allow-custom-host.",
+          c.origin,
+        ),
+      );
     throw new UntrustedHostError(
       `Refusing to send credentials to an unrecognised host.\n` +
         `  Destination: ${c.origin}\n` +
@@ -131,7 +130,10 @@ export function assertHostSafeForCredentials(
   }
   if (!c.https) {
     throw new UntrustedHostError(
-      t("Refusing to send credentials over plaintext HTTP to {0}. Use https:// — --allow-custom-host permits an unknown host, not an unencrypted one.", c.origin),
+      t(
+        "Refusing to send credentials over plaintext HTTP to {0}. Use https:// — --allow-custom-host permits an unknown host, not an unencrypted one.",
+        c.origin,
+      ),
     );
   }
 }
@@ -140,7 +142,6 @@ export function assertHostSafeForCredentials(
 export function apiHostReasonText(reason: string): string {
   return reason.startsWith("unsupported scheme ") ? t("unsupported scheme {0}", reason.slice(19)) : t(reason);
 }
-
 
 /**
  * ── Session tokens live in the OS credential store ───────────────────────────
@@ -174,7 +175,9 @@ function warnFallback(error: unknown): void {
   if (warnedFallback || error instanceof KeychainDisabledError) return;
   warnedFallback = true;
   const why = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`${t("Warning: OS keychain unavailable ({0}); session tokens are stored in the 0600 config file instead.", why)}\n`);
+  process.stderr.write(
+    `${t("Warning: OS keychain unavailable ({0}); session tokens are stored in the 0600 config file instead.", why)}\n`,
+  );
 }
 
 /** Pre-r2 builds kept the default path's items under the literal account `default:<field>`; move them once. */
@@ -190,7 +193,9 @@ function adoptLegacyDefaultAccount(path: string): void {
       if (!kc.get(SESSION_KEYCHAIN_SERVICE, account)) kc.set(SESSION_KEYCHAIN_SERVICE, account, old);
       kc.delete(SESSION_KEYCHAIN_SERVICE, legacy);
     }
-  } catch { /* keychain unusable: nothing to move */ }
+  } catch {
+    /* keychain unusable: nothing to move */
+  }
 }
 
 /**
@@ -212,7 +217,11 @@ function storeSecrets(values: Partial<Record<(typeof SECRET_FIELDS)[number], unk
     }
   } catch (error) {
     for (const account of written) {
-      try { kc.delete(SESSION_KEYCHAIN_SERVICE, account); } catch { /* best effort */ }
+      try {
+        kc.delete(SESSION_KEYCHAIN_SERVICE, account);
+      } catch {
+        /* best effort */
+      }
     }
     throw error;
   }
@@ -226,7 +235,9 @@ function overlaySecrets(config: Config, path: string): Config {
     try {
       const v = getSecretBackend().get(SESSION_KEYCHAIN_SERVICE, sessionAccount(path, field));
       if (v) config[field] = v;
-    } catch { /* keychain unusable: behave as logged out for that field */ }
+    } catch {
+      /* keychain unusable: behave as logged out for that field */
+    }
   }
   return config;
 }
@@ -259,7 +270,9 @@ function clearSecrets(path: string): void {
   }
   if (failure !== undefined) {
     const why = failure instanceof Error ? failure.message : String(failure);
-    process.stderr.write(`${t("Warning: could not remove the session from the OS keychain ({0}); the item may still be stored there.", why)}\n`);
+    process.stderr.write(
+      `${t("Warning: could not remove the session from the OS keychain ({0}); the item may still be stored there.", why)}\n`,
+    );
   }
 }
 
@@ -268,7 +281,9 @@ function migrateLegacyTokens(path: string): void {
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
-  } catch { return; }
+  } catch {
+    return;
+  }
   if (!raw || typeof raw !== "object" || !SECRET_FIELDS.some((f) => typeof raw[f] === "string")) return;
   try {
     storeSecrets(raw, path);
@@ -334,7 +349,11 @@ function withConfigLock<T>(path: string, write: () => T): T {
   try {
     return write();
   } finally {
-    try { closeSync(lock); } finally { rmSync(lockPath, { force: true }); }
+    try {
+      closeSync(lock);
+    } finally {
+      rmSync(lockPath, { force: true });
+    }
   }
 }
 
@@ -371,17 +390,31 @@ function writeNonce(path: string, nonce = randomUUID()): string {
 }
 
 function ownerSnapshot(path: string, nonce: string, disk: DiskConfig): ConfigOwner {
-  return Object.freeze({ path: resolve(path), nonce, present: disk.present,
-    apiUrl: disk.config.apiUrl, token: disk.config.token, refreshToken: disk.config.refreshToken });
+  return Object.freeze({
+    path: resolve(path),
+    nonce,
+    present: disk.present,
+    apiUrl: disk.config.apiUrl,
+    token: disk.config.token,
+    refreshToken: disk.config.refreshToken,
+  });
 }
 
-function samePair(a: Pick<Config, "apiUrl" | "token" | "refreshToken">, b: Pick<Config, "apiUrl" | "token" | "refreshToken">): boolean {
+function samePair(
+  a: Pick<Config, "apiUrl" | "token" | "refreshToken">,
+  b: Pick<Config, "apiUrl" | "token" | "refreshToken">,
+): boolean {
   return a.apiUrl === b.apiUrl && a.token === b.token && a.refreshToken === b.refreshToken;
 }
 
 function matchesOwner(path: string, owner: ConfigOwner, nonce: string | undefined, disk: DiskConfig): boolean {
-  return disk.valid && owner.path === resolve(path) && owner.nonce === nonce &&
-    owner.present === disk.present && samePair(disk.config, owner);
+  return (
+    disk.valid &&
+    owner.path === resolve(path) &&
+    owner.nonce === nonce &&
+    owner.present === disk.present &&
+    samePair(disk.config, owner)
+  );
 }
 
 function applyCommittedConfig(cfg: Config, committed: Config): void {
@@ -411,8 +444,9 @@ export function isConfigOwnerCurrent(cfg: Config): boolean {
   try {
     const nonce = readNonce(owner.path);
     const disk = readConfig(owner.path);
-    return nonce === readNonce(owner.path) && matchesOwner(owner.path, owner, nonce, disk) &&
-      samePair(disk.config, cfg);
+    return (
+      nonce === readNonce(owner.path) && matchesOwner(owner.path, owner, nonce, disk) && samePair(disk.config, cfg)
+    );
   } catch {
     return false;
   }
@@ -454,8 +488,17 @@ export function saveConfigIfCurrent(
     const disk = readConfig(path);
     const nonce = readNonce(path);
     const known = configOwners.get(next) ?? configOwners.get(owner);
-    if (!known || !disk.present || !matchesOwner(path, { ...known,
-      apiUrl: owner.apiUrl, token: owner.token, refreshToken: owner.refreshToken }, nonce, disk) || next.apiUrl !== owner.apiUrl) {
+    if (
+      !known ||
+      !disk.present ||
+      !matchesOwner(
+        path,
+        { ...known, apiUrl: owner.apiUrl, token: owner.token, refreshToken: owner.refreshToken },
+        nonce,
+        disk,
+      ) ||
+      next.apiUrl !== owner.apiUrl
+    ) {
       return false;
     }
     const committed = { ...disk.config, token: next.token, refreshToken: next.refreshToken };
@@ -476,8 +519,11 @@ export function commitLoginIfCurrent(
   return withConfigLock(path, () => {
     const disk = readConfig(path);
     if (!matchesOwner(path, owner, readNonce(path), disk) || !samePair(cfg, owner)) return false;
-    if (typeof pair.token !== "string" || !pair.token.trim() ||
-        (pair.refreshToken !== undefined && (typeof pair.refreshToken !== "string" || !pair.refreshToken.trim()))) {
+    if (
+      typeof pair.token !== "string" ||
+      !pair.token.trim() ||
+      (pair.refreshToken !== undefined && (typeof pair.refreshToken !== "string" || !pair.refreshToken.trim()))
+    ) {
       throw new Error(t("Invalid authentication response"));
     }
     const committed = { ...disk.config, token: pair.token, refreshToken: pair.refreshToken };

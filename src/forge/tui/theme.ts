@@ -14,12 +14,26 @@ export type Style = "plain" | "bold" | "t1" | "t2" | "t3" | "t4" | Kind | "listb
 export type Span = readonly [text: string, style?: Style];
 export type Line = Span[];
 
-export interface Theme { color: boolean; light: boolean }
+export interface Theme {
+  color: boolean;
+  light: boolean;
+}
 
 export const SYMBOL: Record<Kind, string> = { working: "●", approval: "◆", error: "■", done: "✓", queued: "○" };
 /** Dark / light terminal: working 179/130 · approval 146/61 · error 174/131 · done 247/242 · queued 243/243 (light tones >= 4.5:1 on white). */
-const KIND_CODE: Record<Kind, [number, number]> = { working: [179, 130], approval: [146, 61], error: [174, 131], done: [247, 242], queued: [243, 243] };
-const TEXT_CODE: Record<"t1" | "t2" | "t3" | "t4", [number, number]> = { t1: [252, 235], t2: [250, 239], t3: [247, 242], t4: [244, 243] };
+const KIND_CODE: Record<Kind, [number, number]> = {
+  working: [179, 130],
+  approval: [146, 61],
+  error: [174, 131],
+  done: [247, 242],
+  queued: [243, 243],
+};
+const TEXT_CODE: Record<"t1" | "t2" | "t3" | "t4", [number, number]> = {
+  t1: [252, 235],
+  t2: [250, 239],
+  t3: [247, 242],
+  t4: [244, 243],
+};
 /** List tone #171615 → 233 and selected #24221F → 235 (dark); #EFECE7 → 255 and #E2DED8 → 254 (light). */
 const LIST_BG: [number, number] = [233, 255];
 const SEL_BG: [number, number] = [235, 254];
@@ -27,11 +41,20 @@ const CARD_BG: [number, number] = [234, 254];
 const KEY_BG: [number, number] = [236, 253];
 
 export const kindWord = (kind: Kind): string =>
-  kind === "working" ? t("working") : kind === "approval" ? t("needs approval") : kind === "error" ? t("failed") : kind === "done" ? t("done") : t("queued");
+  kind === "working"
+    ? t("working")
+    : kind === "approval"
+      ? t("needs approval")
+      : kind === "error"
+        ? t("failed")
+        : kind === "done"
+          ? t("done")
+          : t("queued");
 
 /** Colour is off for NO_COLOR / BRAAVO_NO_COLOR / TERM=dumb / non-TTY; the terminal is light only on a clear hint. */
 export function detectTheme(env: NodeJS.ProcessEnv, stream: { isTTY?: boolean }): Theme {
-  const color = Boolean(stream.isTTY) && env.NO_COLOR === undefined && env.BRAAVO_NO_COLOR === undefined && env.TERM !== "dumb";
+  const color =
+    Boolean(stream.isTTY) && env.NO_COLOR === undefined && env.BRAAVO_NO_COLOR === undefined && env.TERM !== "dumb";
   const wanted = env.BRAAVO_THEME?.trim().toLowerCase();
   if (wanted === "light" || wanted === "dark") return { color, light: wanted === "light" };
   // COLORFGBG ("fg;bg") is an optional hint; an unreadable value means dark.
@@ -49,19 +72,39 @@ function codesFor(style: Style | undefined, theme: Theme): string {
   if (!style || style === "plain") return "";
   const i = theme.light ? 1 : 0;
   switch (style) {
-    case "bold": return "1";
-    case "t1": case "t2": case "t3": case "t4": return `38;5;${TEXT_CODE[style][i]}`;
-    case "working": case "approval": case "error": case "done": case "queued": return `38;5;${KIND_CODE[style][i]}`;
-    case "listbg": return `48;5;${LIST_BG[i]}`;
-    case "selbg": return `48;5;${SEL_BG[i]}`;
-    case "card": return `48;5;${CARD_BG[i]}`;
-    case "key": return `48;5;${KEY_BG[i]};38;5;${TEXT_CODE.t1[i]}`;
-    case "key1": return `1;48;5;${TEXT_CODE.t1[i]};38;5;${theme.light ? 255 : 233}`;
+    case "bold":
+      return "1";
+    case "t1":
+    case "t2":
+    case "t3":
+    case "t4":
+      return `38;5;${TEXT_CODE[style][i]}`;
+    case "working":
+    case "approval":
+    case "error":
+    case "done":
+    case "queued":
+      return `38;5;${KIND_CODE[style][i]}`;
+    case "listbg":
+      return `48;5;${LIST_BG[i]}`;
+    case "selbg":
+      return `48;5;${SEL_BG[i]}`;
+    case "card":
+      return `48;5;${CARD_BG[i]}`;
+    case "key":
+      return `48;5;${KEY_BG[i]};38;5;${TEXT_CODE.t1[i]}`;
+    case "key1":
+      return `1;48;5;${TEXT_CODE.t1[i]};38;5;${theme.light ? 255 : 233}`;
   }
   return "";
 }
 /** One span → text with its escape codes; `tone` puts a background behind it without being reset by the text style. */
-export function paintSpan(text: string, style: Style | undefined, theme: Theme, tone?: "listbg" | "selbg" | "card"): string {
+export function paintSpan(
+  text: string,
+  style: Style | undefined,
+  theme: Theme,
+  tone?: "listbg" | "selbg" | "card",
+): string {
   if (!theme.color || !text) return text;
   const codes = [tone ? codesFor(tone, theme) : "", codesFor(style, theme)].filter(Boolean).join(";");
   return codes ? sgr(codes, text) : text;
@@ -80,13 +123,19 @@ export const lineWidth = (line: Line): number => line.reduce((n, [text]) => n + 
  * so a title cannot be reordered or hidden on screen.
  */
 export const sanitize = (text: unknown): string =>
-  String(text ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/[\p{Cf}\u180e\u2028\u2029]/gu, "");
+  String(text ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(/[\p{Cf}\u180e\u2028\u2029]/gu, "");
 /**
  * Like `sanitize` but for multi-line text (chat, task results): line breaks and tabs stay (tab = two spaces),
  * ESC/CSI/OSC introducers, \r, other controls and format characters are removed.
  */
 export const sanitizeText = (text: unknown): string =>
-  String(text ?? "").replace(/\r\n?/g, "\n").replace(/\t/g, "  ").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "").replace(/[\p{Cf}\u180e\u2028\u2029]/gu, "");
+  String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\t/g, "  ")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "")
+    .replace(/[\p{Cf}\u180e\u2028\u2029]/gu, "");
 /** Hard-wrap multi-line text to `width` cells, keeping blank lines and indentation (code blocks stay readable). */
 export function wrapPlain(text: string, width: number): string[] {
   const w = Math.max(width, 4);
@@ -94,7 +143,10 @@ export function wrapPlain(text: string, width: number): string[] {
   for (const raw of sanitizeText(text).split("\n")) {
     let line = "";
     for (const { segment } of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(raw)) {
-      if (line && terminalWidth(line + segment) > w) { out.push(line); line = ""; }
+      if (line && terminalWidth(line + segment) > w) {
+        out.push(line);
+        line = "";
+      }
       line += segment;
     }
     out.push(line);
@@ -115,15 +167,21 @@ export function fitLine(line: Line, width: number, pad = true, padStyle?: Style)
   let out: Line;
   if (total <= width) out = clean;
   else {
-    out = []; let used = 0;
+    out = [];
+    let used = 0;
     for (const [text, style] of clean) {
       const room = width - used;
       if (room <= 0) break;
       const w = terminalWidth(text);
-      if (w <= room) { out.push([text, style]); used += w; continue; }
+      if (w <= room) {
+        out.push([text, style]);
+        used += w;
+        continue;
+      }
       // The last piece that does not fit is cut with an ellipsis (cells to spare: 1 for the ellipsis).
       const cut = fitTerminalLine(text, room);
-      out.push([cut, style]); used += terminalWidth(cut);
+      out.push([cut, style]);
+      used += terminalWidth(cut);
       break;
     }
   }
@@ -132,14 +190,28 @@ export function fitLine(line: Line, width: number, pad = true, padStyle?: Style)
 }
 
 export function statusSpans(kind: Kind, word: string): Line {
-  return [[`${SYMBOL[kind]} `, kind], [word, kind]];
+  return [
+    [`${SYMBOL[kind]} `, kind],
+    [word, kind],
+  ];
 }
 
 // S2: half-block helmet (▀▄█), one colour. Each cell of the grid is a "pixel"; two rows share one character row.
 const GRID = [
-  ".....#####.....", "...#########...", "..###########..", ".#############.", ".#############.", ".#...........#.",
-  ".#############.", ".##.###.###.##.", ".##.###.###.##.", ".##.###.###.##.", ".#############.", "...............",
-  "..ccccccccccc..", "...............",
+  ".....#####.....",
+  "...#########...",
+  "..###########..",
+  ".#############.",
+  ".#############.",
+  ".#...........#.",
+  ".#############.",
+  ".##.###.###.##.",
+  ".##.###.###.##.",
+  ".##.###.###.##.",
+  ".#############.",
+  "...............",
+  "..ccccccccccc..",
+  "...............",
 ];
 
 /** The helmet as lines: full body in t1, the collar (soft) in t4. Plain characters only when colour is off. */
@@ -148,7 +220,8 @@ export function logoLines(): Line[] {
   for (let r = 0; r < GRID.length; r += 2) {
     const line: Span[] = [];
     for (let x = 0; x < GRID[0].length; x++) {
-      const top = GRID[r][x], bottom = GRID[r + 1][x];
+      const top = GRID[r][x],
+        bottom = GRID[r + 1][x];
       const ch = top !== "." && bottom !== "." ? "█" : top !== "." ? "▀" : bottom !== "." ? "▄" : " ";
       line.push([ch, ch === " " ? "plain" : top === "c" || bottom === "c" ? "t4" : "t1"]);
     }

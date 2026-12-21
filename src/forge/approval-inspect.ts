@@ -1,7 +1,10 @@
-import { showText } from "../daemon/approval-summary";
 import type { PendingCommand } from "../daemon/acp";
+import { showText } from "../daemon/approval-summary";
 
-export interface ApprovalInspection { id: string; command: PendingCommand }
+export interface ApprovalInspection {
+  id: string;
+  command: PendingCommand;
+}
 
 /** Keep argument boundaries and literal backslashes visible, even for empty
  * arguments and text that contains line breaks or terminal control codes. */
@@ -9,12 +12,16 @@ export function renderInspection({ id, command }: ApprovalInspection, json: bool
   if (json) {
     // Escape non-ASCII UTF-16 units, including bidi controls. JSON.parse
     // restores the exact string or array without interpreting terminal text.
-    return JSON.stringify({ id, command }, null, 2).replace(/[^\x20-\x7e\n]/g,
-      unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"));
+    return JSON.stringify({ id, command }, null, 2).replace(
+      /[^\x20-\x7e\n]/g,
+      (unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"),
+    );
   }
   const quote = (part: string) => '"' + showText(part).replace(/"/g, '\\"') + '"';
-  const detail = typeof command === "string" ? "command = " + quote(command)
-    : command.map((part, i) => "argv[" + i + "] = " + quote(part)).join("\n");
+  const detail =
+    typeof command === "string"
+      ? "command = " + quote(command)
+      : command.map((part, i) => "argv[" + i + "] = " + quote(part)).join("\n");
   return showText(id) + "\n" + detail;
 }
 

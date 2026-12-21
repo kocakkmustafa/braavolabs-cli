@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
-import { loadConfig, resetSessionKeychainState, saveConfig, SESSION_KEYCHAIN_SERVICE } from "../config";
+import { loadConfig, resetSessionKeychainState, SESSION_KEYCHAIN_SERVICE, saveConfig } from "../config";
 import { KEYCHAIN_SERVICE } from "../keys";
 import { getSecretBackend, KeychainDisabledError, setSecretBackend } from "../secret-store";
 

@@ -1,4 +1,3 @@
-import { t } from "./locale";
 /**
  * Real relay transport — the runtime implementation of RelayBridge's
  * injected `RelayTransport` (relay-bridge.ts). A near-verbatim port of the
@@ -26,13 +25,21 @@ import { t } from "./locale";
  * ignores replayed commands. A server done marker ends it permanently. This
  * does not guarantee phone delivery beyond the server's bounded replay buffer.
  */
-import { apiFetch, ApiError, AuthenticationProtocolError, AuthenticationPersistenceError, SessionChangedError, captureSession, isCurrentSession } from "./client";
-import { isConfigOwnerCurrent, UntrustedHostError, type Config } from "./config";
-import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
-import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
-
+import {
+  ApiError,
+  AuthenticationPersistenceError,
+  AuthenticationProtocolError,
+  apiFetch,
+  captureSession,
+  isCurrentSession,
+  SessionChangedError,
+} from "./client";
+import { type Config, isConfigOwnerCurrent, UntrustedHostError } from "./config";
+import { t } from "./locale";
 import type { PairingInput } from "./owner-enrollment";
+import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
 import { createOwnerSession, type EnrolledPair, type OwnerPrompt } from "./relay-owner";
+import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -56,8 +63,11 @@ const RECONNECT_MAX_MS = 10_000;
 
 /** Backoff must be cancellable so a stopped bridge leaves no retry timer. */
 function waitForReconnect(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise(resolve => {
-    if (signal.aborted) { resolve(); return; }
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
     const finish = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", finish);
@@ -69,8 +79,13 @@ function waitForReconnect(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 function retryable(error: unknown): boolean {
-  if (error instanceof SessionChangedError || error instanceof UntrustedHostError ||
-      error instanceof AuthenticationProtocolError || error instanceof AuthenticationPersistenceError) return false;
+  if (
+    error instanceof SessionChangedError ||
+    error instanceof UntrustedHostError ||
+    error instanceof AuthenticationProtocolError ||
+    error instanceof AuthenticationPersistenceError
+  )
+    return false;
   if (error instanceof ApiError) {
     return error.status === 408 || error.status === 429 || (error.status >= 500 && error.status < 600);
   }
@@ -82,8 +97,14 @@ function parseCommandFrame(block: string, sessionId: string) {
   const payload = parseSseEvent(block);
   if (!payload || typeof payload !== "object") return null;
   const envelope = payload as { sessionId?: unknown; seq?: unknown; ts?: unknown };
-  if (envelope.sessionId !== sessionId || typeof envelope.seq !== "number"
-      || !Number.isSafeInteger(envelope.seq) || envelope.seq <= 0 || typeof envelope.ts !== "string") return null;
+  if (
+    envelope.sessionId !== sessionId ||
+    typeof envelope.seq !== "number" ||
+    !Number.isSafeInteger(envelope.seq) ||
+    envelope.seq <= 0 ||
+    typeof envelope.ts !== "string"
+  )
+    return null;
   let id = "";
   for (const line of block.split("\n")) {
     if (line.startsWith("id:")) id = line.slice(3).trim();
@@ -145,22 +166,33 @@ export function parseSseEvent(block: string): unknown | null {
 
 // ── the real transport ────────────────────────────────────────────────
 
-export function createRelayTransport(opts: RelayTransportOptions): RelayTransport & { openOwner(prompt: OwnerPrompt): Promise<boolean> } {
+export function createRelayTransport(
+  opts: RelayTransportOptions,
+): RelayTransport & { openOwner(prompt: OwnerPrompt): Promise<boolean> } {
   const { cfg } = opts;
-  const pairing = opts.owner && createOwnerSession(cfg, opts.fetchImpl as typeof fetch ?? globalThis.fetch, opts.owner.enrolled, opts.owner.input);
+  const pairing =
+    opts.owner &&
+    createOwnerSession(
+      cfg,
+      (opts.fetchImpl as typeof fetch) ?? globalThis.fetch,
+      opts.owner.enrolled,
+      opts.owner.input,
+    );
 
   return {
-    async openOwner(prompt) { return pairing ? pairing.open(prompt) : false; },
+    async openOwner(prompt) {
+      return pairing ? pairing.open(prompt) : false;
+    },
 
     async register(reg: SessionRegistration) {
       const res = await apiFetch("/relay/sessions", {
-          method: "POST",
-          body: reg,
-          cfg,
-          fetchImpl: opts.fetchImpl,
-          save: opts.save,
-          timeoutMs: RELAY_REQUEST_TIMEOUT_MS,
-        });
+        method: "POST",
+        body: reg,
+        cfg,
+        fetchImpl: opts.fetchImpl,
+        save: opts.save,
+        timeoutMs: RELAY_REQUEST_TIMEOUT_MS,
+      });
       if (typeof res?.sessionId !== "string" || !res.sessionId.trim()) {
         throw new ApiError(502, t("Invalid relay registration response"));
       }
@@ -178,13 +210,13 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
         if (pairing.attempted(ev.actionId)) throw new Error("Owner mirror unavailable");
       }
       await apiFetch(`/relay/sessions/${encodeURIComponent(sessionId)}/events`, {
-          method: "POST",
-          body: ev,
-          cfg,
-          fetchImpl: opts.fetchImpl,
-          save: opts.save,
-          timeoutMs: RELAY_REQUEST_TIMEOUT_MS,
-        });
+        method: "POST",
+        body: ev,
+        cfg,
+        fetchImpl: opts.fetchImpl,
+        save: opts.save,
+        timeoutMs: RELAY_REQUEST_TIMEOUT_MS,
+      });
     },
 
     subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, subscribeOptions: SubscribeOptions = {}) {
@@ -199,7 +231,10 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
       const active = () => !stopped && isCurrentSession(cfg, owner) && isConfigOwnerCurrent(cfg);
 
       void (async () => {
-        let lastSeq = Number.isSafeInteger(subscribeOptions.afterSeq) && (subscribeOptions.afterSeq as number) > 0 ? (subscribeOptions.afterSeq as number) : 0;
+        let lastSeq =
+          Number.isSafeInteger(subscribeOptions.afterSeq) && (subscribeOptions.afterSeq as number) > 0
+            ? (subscribeOptions.afterSeq as number)
+            : 0;
         let retryDelay = RECONNECT_INITIAL_MS;
         while (active()) {
           const connection = new AbortController();
@@ -209,12 +244,19 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
           try {
             const cursor = lastSeq > 0 ? `?lastEventId=${lastSeq}` : "";
             const res = await apiFetch(`/relay/sessions/${encodeURIComponent(sessionId)}/commands${cursor}`, {
-              cfg, fetchImpl: opts.fetchImpl, save: opts.save,
-              stream: true, signal: connection.signal,
+              cfg,
+              fetchImpl: opts.fetchImpl,
+              save: opts.save,
+              stream: true,
+              signal: connection.signal,
             });
             if (!active()) break;
             const body = res?.body;
-            if (!body || typeof body.getReader !== "function") { stopped = true; gone = "transient"; break; }
+            if (!body || typeof body.getReader !== "function") {
+              stopped = true;
+              gone = "transient";
+              break;
+            }
             reader = body.getReader();
             const decoder = new TextDecoder();
             let buffer = "";
@@ -227,7 +269,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
               for (const block of events) {
                 if (!active()) break;
                 if (block.length > MAX_SSE_BUFFER) continue;
-                if (block.split("\n").some(line => line.startsWith("event:") && line.slice(6).trim() === "done")) {
+                if (block.split("\n").some((line) => line.startsWith("event:") && line.slice(6).trim() === "done")) {
                   stopped = true;
                   gone = "done";
                   break;
@@ -237,9 +279,17 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
                 // Record delivery before the callback: it may throw after
                 // taking effect, which must not cause that command to replay.
                 lastSeq = frame.seq;
-                try { onSeq?.(frame.seq); } catch { /* persistence must never break delivery */ }
+                try {
+                  onSeq?.(frame.seq);
+                } catch {
+                  /* persistence must never break delivery */
+                }
                 retryDelay = RECONNECT_INITIAL_MS;
-                try { onCmd(frame.command); } catch { /* isolate local callbacks */ }
+                try {
+                  onCmd(frame.command);
+                } catch {
+                  /* isolate local callbacks */
+                }
               }
             }
           } catch (error) {
@@ -248,17 +298,30 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
               // Tell the bridge WHY the server side ended for good, so a daemon never goes silently deaf:
               // 404 = session gone; auth problems and other refusals keep the session and re-subscribe later.
               // A changed local session/host (logout, account switch, untrusted host) stays a deliberate stop.
-              if (error instanceof SessionChangedError || error instanceof UntrustedHostError) { /* deliberate stop */ }
-              else if (error instanceof ApiError && error.status === 404) gone = "404";
-              else if (error instanceof AuthenticationProtocolError || error instanceof AuthenticationPersistenceError
-                || (error instanceof ApiError && (error.status === 401 || error.status === 403))) gone = "auth";
+              if (error instanceof SessionChangedError || error instanceof UntrustedHostError) {
+                /* deliberate stop */
+              } else if (error instanceof ApiError && error.status === 404) gone = "404";
+              else if (
+                error instanceof AuthenticationProtocolError ||
+                error instanceof AuthenticationPersistenceError ||
+                (error instanceof ApiError && (error.status === 401 || error.status === 403))
+              )
+                gone = "auth";
               else gone = "transient"; // 400/409/410… and anything else non-retryable
             }
           } finally {
             controller.signal.removeEventListener("abort", abortConnection);
             connection.abort();
-            try { await reader?.cancel?.(); } catch { /* already aborted/closed */ }
-            try { reader?.releaseLock?.(); } catch { /* already released */ }
+            try {
+              await reader?.cancel?.();
+            } catch {
+              /* already aborted/closed */
+            }
+            try {
+              reader?.releaseLock?.();
+            } catch {
+              /* already released */
+            }
           }
           if (!active()) break;
           await waitForReconnect(retryDelay, controller.signal);
@@ -266,7 +329,11 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
         }
         detach?.();
         if (gone && !controller.signal.aborted) {
-          try { onGone?.(gone); } catch { /* a recovery hook must never break the transport */ }
+          try {
+            onGone?.(gone);
+          } catch {
+            /* a recovery hook must never break the transport */
+          }
         }
       })();
 

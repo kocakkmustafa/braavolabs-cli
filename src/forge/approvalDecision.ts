@@ -14,9 +14,12 @@ export function parseApprovalDecision(value: unknown, expected: ApprovalDecision
     throw new Error(t("Invalid approval decision response."));
   }
   const result = value as Record<string, unknown>;
-  if (result.success !== true || result.decision !== expected ||
-      (result.claimFailed !== undefined && typeof result.claimFailed !== "boolean") ||
-      (result.claimFailed === true && expected !== "APPROVED")) {
+  if (
+    result.success !== true ||
+    result.decision !== expected ||
+    (result.claimFailed !== undefined && typeof result.claimFailed !== "boolean") ||
+    (result.claimFailed === true && expected !== "APPROVED")
+  ) {
     throw new Error(t("Invalid approval decision response."));
   }
   return {
@@ -30,7 +33,7 @@ export function parseApprovalDecision(value: unknown, expected: ApprovalDecision
 /** The platform uses 409 for several different races. A conflict never
  * establishes the winning decision, even when a response also says success. */
 export function approvalConflict(body: unknown) {
-  const data = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
+  const data = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
   switch (data.error ?? data.message) {
     case "Approval expired":
       return { reason: "expired", message: t("Approval expired.") };

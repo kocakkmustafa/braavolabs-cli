@@ -46,30 +46,68 @@ export interface Term {
   readonly closed: boolean;
 }
 
-export function openTerminal(io: { input: TermInput; output: TermOutput; proc?: TermProcess; stderr?: (text: string) => void }): Term {
+export function openTerminal(io: {
+  input: TermInput;
+  output: TermOutput;
+  proc?: TermProcess;
+  stderr?: (text: string) => void;
+}): Term {
   const { input, output } = io;
   const proc = io.proc ?? (process as unknown as TermProcess);
-  const stderr = io.stderr ?? ((text: string) => { process.stderr.write(text); });
+  const stderr =
+    io.stderr ??
+    ((text: string) => {
+      process.stderr.write(text);
+    });
   let closed = false;
   let suspended = false;
   let keyCb: ((key: string) => void) | undefined;
   let resizeCb: (() => void) | undefined;
   let closeCb: (() => void) | undefined;
 
-  const enter = () => { output.write(ENTER_SCREEN); input.setRawMode?.(true); input.resume(); };
+  const enter = () => {
+    output.write(ENTER_SCREEN);
+    input.setRawMode?.(true);
+    input.resume();
+  };
   const leave = () => {
-    try { input.setRawMode?.(false); } catch { /* stream already gone */ }
+    try {
+      input.setRawMode?.(false);
+    } catch {
+      /* stream already gone */
+    }
     input.pause();
-    try { output.write(LEAVE_SCREEN); } catch { /* broken pipe: nothing left to restore on */ }
+    try {
+      output.write(LEAVE_SCREEN);
+    } catch {
+      /* broken pipe: nothing left to restore on */
+    }
   };
   const detach = () => {
-    input.off("data", onData); input.off("end", onGone); input.off("close", onGone);
-    output.off("resize", onResize); output.off("error", onGone);
-    proc.off("exit", onExit); proc.off("SIGTERM", onTerm); proc.off("SIGHUP", onHup); proc.off("SIGINT", onInt);
-    proc.off("SIGTSTP", onStop); proc.off("SIGCONT", onCont); proc.off("uncaughtException", onCrash);
+    input.off("data", onData);
+    input.off("end", onGone);
+    input.off("close", onGone);
+    output.off("resize", onResize);
+    output.off("error", onGone);
+    proc.off("exit", onExit);
+    proc.off("SIGTERM", onTerm);
+    proc.off("SIGHUP", onHup);
+    proc.off("SIGINT", onInt);
+    proc.off("SIGTSTP", onStop);
+    proc.off("SIGCONT", onCont);
+    proc.off("uncaughtException", onCrash);
   };
-  const restore = () => { if (closed) return; closed = true; detach(); leave(); };
-  const gone = () => { if (closed) return; restore(); closeCb?.(); };
+  const restore = () => {
+    if (closed) return;
+    closed = true;
+    detach();
+    leave();
+  };
+  const gone = () => {
+    if (closed) return;
+    restore();
+    closeCb?.();
+  };
   const suspend = () => {
     if (closed || suspended) return;
     suspended = true;
@@ -81,14 +119,28 @@ export function openTerminal(io: { input: TermInput; output: TermOutput; proc?: 
   const onData = (chunk: Buffer) => {
     if (closed || suspended) return;
     const key = chunk.toString("utf8");
-    if (key === "\u001a") { suspend(); return; } // Ctrl-Z arrives as a byte in raw mode
+    if (key === "\u001a") {
+      suspend();
+      return;
+    } // Ctrl-Z arrives as a byte in raw mode
     keyCb?.(key);
   };
-  const onResize = () => { if (!closed && !suspended) resizeCb?.(); };
+  const onResize = () => {
+    if (!closed && !suspended) resizeCb?.();
+  };
   const onExit = () => restore();
-  const onTerm = () => { gone(); proc.exit(143); };
-  const onHup = () => { gone(); proc.exit(129); };
-  const onInt = () => { gone(); proc.exit(130); };
+  const onTerm = () => {
+    gone();
+    proc.exit(143);
+  };
+  const onHup = () => {
+    gone();
+    proc.exit(129);
+  };
+  const onInt = () => {
+    gone();
+    proc.exit(130);
+  };
   const onStop = () => suspend();
   const onCont = () => {
     if (closed || !suspended) return;
@@ -123,12 +175,29 @@ export function openTerminal(io: { input: TermInput; output: TermOutput; proc?: 
     draw(lines) {
       if (closed || suspended) return;
       const rows = output.rows || 24;
-      try { output.write(`\u001b[H${lines.slice(0, rows).map(l => `${l}\u001b[K`).join("\r\n")}\u001b[J`); } catch { gone(); }
+      try {
+        output.write(
+          `\u001b[H${lines
+            .slice(0, rows)
+            .map((l) => `${l}\u001b[K`)
+            .join("\r\n")}\u001b[J`,
+        );
+      } catch {
+        gone();
+      }
     },
-    onKey: cb => { keyCb = cb; },
-    onResize: cb => { resizeCb = cb; },
-    onClose: cb => { closeCb = cb; },
+    onKey: (cb) => {
+      keyCb = cb;
+    },
+    onResize: (cb) => {
+      resizeCb = cb;
+    },
+    onClose: (cb) => {
+      closeCb = cb;
+    },
     close: restore,
-    get closed() { return closed; },
+    get closed() {
+      return closed;
+    },
   };
 }

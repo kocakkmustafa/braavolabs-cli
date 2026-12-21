@@ -11,9 +11,28 @@ import { controlRequest, listRuns, RunTurns, runSpawnRunsCommand } from "../spaw
 // `runSpawnRunsCommand`. Two runs live at once to prove a command only ever reaches the run it names.
 
 const cleanups: Array<() => void> = [];
-afterEach(() => { while (cleanups.length) { try { cleanups.pop()!(); } catch { /* already gone */ } } });
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-async function until(cond: () => boolean, ms = 8_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 25)); return cond(); }
+afterEach(() => {
+  while (cleanups.length) {
+    try {
+      cleanups.pop()!();
+    } catch {
+      /* already gone */
+    }
+  }
+});
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+async function until(cond: () => boolean, ms = 8_000) {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+  return cond();
+}
 
 // The fake program: echoes each stdin line, and (like an official hook would) reports its own session id through the
 // control address braavo gave it in the environment. It never prints or needs any provider key.
@@ -40,13 +59,35 @@ function startRun(root: string, name: string) {
   const pidFile = join(root, `${name}.pid`);
   const dir = join(root, "runs");
   const turns = new RunTurns({ program: "claude", dir });
-  const t: RelayTransport = { async register() { return { sessionId: `sess_${name}` }; }, async postEvent() {}, subscribeCommands() { return () => {}; } };
+  const t: RelayTransport = {
+    async register() {
+      return { sessionId: `sess_${name}` };
+    },
+    async postEvent() {},
+    subscribeCommands() {
+      return () => {};
+    },
+  };
   const childRef = makeChildRef();
   const handlers = makeSpawnBridgeHandlers(childRef, undefined, undefined, { killGraceMs: 300 }, undefined, turns);
   const bridge = new RelayBridge(t, handlers);
-  const done = spawnVendorBridged(process.execPath, [script, pidFile, `session-${name}`], { cwd: root, bridge, childRef, turns, runsDir: dir });
+  const done = spawnVendorBridged(process.execPath, [script, pidFile, `session-${name}`], {
+    cwd: root,
+    bridge,
+    childRef,
+    turns,
+    runsDir: dir,
+  });
   const pid = () => Number(readFileSync(pidFile, "utf8"));
-  cleanups.push(() => { if (existsSync(pidFile)) { try { process.kill(-pid(), "SIGKILL"); } catch { /* gone */ } } });
+  cleanups.push(() => {
+    if (existsSync(pidFile)) {
+      try {
+        process.kill(-pid(), "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    }
+  });
   return { turns, done, pid, pidFile, dir };
 }
 
@@ -66,16 +107,31 @@ describe("MOB-07 end to end with a fake external program", () => {
     const turn1 = A.turns.currentTurnId!;
 
     // steer A by run id and expected turn: written, a new wrapper turn
-    const steer = await controlRequest(addrA, { op: "steer", runId: A.turns.runId, expectedTurnId: turn1, message: "go left" });
+    const steer = await controlRequest(addrA, {
+      op: "steer",
+      runId: A.turns.runId,
+      expectedTurnId: turn1,
+      message: "go left",
+    });
     expect(steer).toMatchObject({ ok: true, outcome: "written", runId: A.turns.runId });
     const turn2 = A.turns.currentTurnId!;
-    expect(await until(() => existsSync(A.pidFile + ".in") && readFileSync(A.pidFile + ".in", "utf8") === "go left\n")).toBe(true); // the line really reached the program, once
+    expect(
+      await until(() => existsSync(A.pidFile + ".in") && readFileSync(A.pidFile + ".in", "utf8") === "go left\n"),
+    ).toBe(true); // the line really reached the program, once
     expect(turn2).not.toBe(turn1);
 
     // the same steer with the old turn is stale; a request carrying B's run id sent to A's socket is refused, A untouched
-    expect(await controlRequest(addrA, { op: "steer", runId: A.turns.runId, expectedTurnId: turn1, message: "late" })).toMatchObject({ ok: false, outcome: "refused_stale_turn" });
-    expect(await controlRequest(addrA, { op: "stop", runId: B.turns.runId })).toMatchObject({ ok: false, outcome: "refused_stale_run" });
-    expect(await controlRequest(addrA, { op: "stop", runId: A.turns.runId, turnId: turn1 })).toMatchObject({ ok: false, outcome: "refused_stale_turn" });
+    expect(
+      await controlRequest(addrA, { op: "steer", runId: A.turns.runId, expectedTurnId: turn1, message: "late" }),
+    ).toMatchObject({ ok: false, outcome: "refused_stale_turn" });
+    expect(await controlRequest(addrA, { op: "stop", runId: B.turns.runId })).toMatchObject({
+      ok: false,
+      outcome: "refused_stale_run",
+    });
+    expect(await controlRequest(addrA, { op: "stop", runId: A.turns.runId, turnId: turn1 })).toMatchObject({
+      ok: false,
+      outcome: "refused_stale_turn",
+    });
     expect(alive(A.pid())).toBe(true);
     expect(alive(B.pid())).toBe(true);
 
@@ -91,18 +147,32 @@ describe("MOB-07 end to end with a fake external program", () => {
 
     // B kept running: Stop of A never touched it, and B can still be steered
     expect(alive(B.pid())).toBe(true);
-    expect(await controlRequest(B.turns.snapshot().control!, { op: "steer", runId: B.turns.runId, message: "still here" })).toMatchObject({ ok: true, outcome: "written" });
+    expect(
+      await controlRequest(B.turns.snapshot().control!, { op: "steer", runId: B.turns.runId, message: "still here" }),
+    ).toMatchObject({ ok: true, outcome: "written" });
 
     // after the run ended, a late stop is refused by the CLI (the run has ended) and nothing new is recorded as accepted
     expect(A.turns.state).toBe("ended");
     expect(await runSpawnRunsCommand(["stop", A.turns.runId], io)).toBe(1);
-    const log = readFileSync(join(A.dir, `${A.turns.runId}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const log = readFileSync(join(A.dir, `${A.turns.runId}.jsonl`), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     expect(log.map((o) => `${o.kind}:${o.outcome}`)).toEqual([
-      "launch:accepted", "report:accepted", "steer:written",
-      "steer:refused_stale_turn", "stop:refused_stale_run", "stop:refused_stale_turn", "stop:accepted", "exit:accepted",
+      "launch:accepted",
+      "report:accepted",
+      "steer:written",
+      "steer:refused_stale_turn",
+      "stop:refused_stale_run",
+      "stop:refused_stale_turn",
+      "stop:accepted",
+      "exit:accepted",
     ]);
     expect(JSON.stringify(log)).not.toContain("go left");
-    expect(listRuns(A.dir).find((r) => r.runId === A.turns.runId)).toMatchObject({ state: "ended", turns: [{ state: "superseded" }, { state: "aborted" }] });
+    expect(listRuns(A.dir).find((r) => r.runId === A.turns.runId)).toMatchObject({
+      state: "ended",
+      turns: [{ state: "superseded" }, { state: "aborted" }],
+    });
 
     // stop B through the CLI too, then wait for it
     expect(await runSpawnRunsCommand(["stop", B.turns.runId], io)).toBe(0);

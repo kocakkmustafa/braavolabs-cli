@@ -1,6 +1,18 @@
-import { afterEach, describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
-import { initialTuiState, parseUsd, plain, reduceKey, renderTui, runCompanyTui, withData, type TuiAction, type TuiPanel, type TuiState, type TuiTask } from "../company-tui";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  initialTuiState,
+  parseUsd,
+  plain,
+  reduceKey,
+  renderTui,
+  runCompanyTui,
+  type TuiAction,
+  type TuiPanel,
+  type TuiState,
+  type TuiTask,
+  withData,
+} from "../company-tui";
 import { setLocale } from "../locale";
 
 afterEach(() => setLocale("en"));
@@ -8,9 +20,39 @@ afterEach(() => setLocale("en"));
 const PANEL: TuiPanel = {
   company: { id: "co_1", name: "Acme", monthlyBudgetUsd: 20 },
   agents: [
-    { id: "ag_1", name: "Writer", role: "content-social", status: "idle", provider: "ANTHROPIC", model: "claude-sonnet-5-5", budgetUsdMonthly: 5, budgetRatio: 0.9, month: { usd: 4.5, runs: 3 } },
-    { id: "ag_2", name: "Analyst", role: "market-analyst", status: "paused", provider: "OLLAMA", model: "qwen3:8b", budgetUsdMonthly: null, budgetRatio: null, month: { usd: 0, runs: 0 } },
-    { id: "ag_3", name: "Broken", role: "ceo", status: "error", provider: "GROQ", model: "placeholder", budgetUsdMonthly: null, budgetRatio: null, month: { usd: 0, runs: 0 } },
+    {
+      id: "ag_1",
+      name: "Writer",
+      role: "content-social",
+      status: "idle",
+      provider: "ANTHROPIC",
+      model: "claude-sonnet-5-5",
+      budgetUsdMonthly: 5,
+      budgetRatio: 0.9,
+      month: { usd: 4.5, runs: 3 },
+    },
+    {
+      id: "ag_2",
+      name: "Analyst",
+      role: "market-analyst",
+      status: "paused",
+      provider: "OLLAMA",
+      model: "qwen3:8b",
+      budgetUsdMonthly: null,
+      budgetRatio: null,
+      month: { usd: 0, runs: 0 },
+    },
+    {
+      id: "ag_3",
+      name: "Broken",
+      role: "ceo",
+      status: "error",
+      provider: "GROQ",
+      model: "placeholder",
+      budgetUsdMonthly: null,
+      budgetRatio: null,
+      month: { usd: 0, runs: 0 },
+    },
   ],
   month: { usd: 4.5, unpricedCalls: 2, budgetRatio: 0.225 },
 };
@@ -20,8 +62,15 @@ const TASKS: TuiTask[] = [
 ];
 const ready = (): TuiState => withData(initialTuiState(), PANEL, TASKS);
 const press = (state: TuiState, ...keys: string[]) => {
-  let s = state; let action: TuiAction | undefined; let quit = false;
-  for (const k of keys) { const r = reduceKey(s, k); s = r.state; action = r.action ?? action; quit ||= Boolean(r.quit); }
+  let s = state;
+  let action: TuiAction | undefined;
+  let quit = false;
+  for (const k of keys) {
+    const r = reduceKey(s, k);
+    s = r.state;
+    action = r.action ?? action;
+    quit ||= Boolean(r.quit);
+  }
   return { state: s, action, quit };
 };
 
@@ -38,12 +87,20 @@ describe("company tui keys", () => {
   });
 
   it("collects a task title and budgets through prompts", () => {
-    expect(press(ready(), "t", "S", "h", "i", "p", "\u007f", "p", "\r").action).toEqual({ type: "task-add", agentId: "ag_1", title: "Ship" });
+    expect(press(ready(), "t", "S", "h", "i", "p", "\u007f", "p", "\r").action).toEqual({
+      type: "task-add",
+      agentId: "ag_1",
+      title: "Ship",
+    });
     expect(press(ready(), "t", "\u001b").state.prompt).toBeNull();
     expect(press(ready(), "t", "\r").action).toBeUndefined();
     const budget = press(ready(), "b");
     expect(budget.state.prompt).toEqual({ kind: "agent-budget", text: "5" });
-    expect(press(budget.state, "\u007f", "1", "2", ".", "5", "\r").action).toEqual({ type: "agent-budget", agentId: "ag_1", usd: 12.5 });
+    expect(press(budget.state, "\u007f", "1", "2", ".", "5", "\r").action).toEqual({
+      type: "agent-budget",
+      agentId: "ag_1",
+      usd: 12.5,
+    });
     expect(press(budget.state, "\u007f", "\r").action).toEqual({ type: "agent-budget", agentId: "ag_1", usd: null });
     const bad = press(budget.state, "x", "\r");
     expect(bad.action).toBeUndefined();
@@ -113,34 +170,57 @@ describe("company tui screen", () => {
 
 class FakeIn extends EventEmitter {
   raw: boolean[] = [];
-  setRawMode(on: boolean) { this.raw.push(on); return this; }
-  resume() { return this; }
-  pause() { return this; }
+  setRawMode(on: boolean) {
+    this.raw.push(on);
+    return this;
+  }
+  resume() {
+    return this;
+  }
+  pause() {
+    return this;
+  }
 }
 class FakeOut extends EventEmitter {
-  columns = 120; rows = 30; written = "";
-  write(s: string) { this.written += s; return true; }
+  columns = 120;
+  rows = 30;
+  written = "";
+  write(s: string) {
+    this.written += s;
+    return true;
+  }
 }
 
 describe("company tui driver", () => {
   it("loads, acts, reloads and restores the terminal on quit", async () => {
-    const input = new FakeIn(); const output = new FakeOut();
-    const actions: TuiAction[] = []; let loads = 0;
+    const input = new FakeIn();
+    const output = new FakeOut();
+    const actions: TuiAction[] = [];
+    let loads = 0;
     const run = runCompanyTui({
-      input: input as never, output: output as never, pollMs: 60_000,
-      load: async () => { loads += 1; return { panel: PANEL, tasks: TASKS }; },
-      act: async (a) => { actions.push(a); if (a.type === "resume") throw new Error("daemon said no\u001b[2J"); return "Agent updated: Writer"; },
+      input: input as never,
+      output: output as never,
+      pollMs: 60_000,
+      load: async () => {
+        loads += 1;
+        return { panel: PANEL, tasks: TASKS };
+      },
+      act: async (a) => {
+        actions.push(a);
+        if (a.type === "resume") throw new Error("daemon said no\u001b[2J");
+        return "Agent updated: Writer";
+      },
     });
-    await new Promise(r => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 5));
     expect(output.written).toContain("\u001b[?1049h");
     expect(output.written).toContain("Writer");
     input.emit("data", Buffer.from("p"));
-    await new Promise(r => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 5));
     expect(actions).toEqual([{ type: "pause", agentId: "ag_1" }]);
     expect(output.written).toContain("Agent updated: Writer");
     input.emit("data", Buffer.from("j"));
     input.emit("data", Buffer.from("p"));
-    await new Promise(r => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 5));
     expect(output.written).toContain("daemon said no");
     expect(loads).toBe(3);
     input.emit("data", Buffer.from("q"));

@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { EXIT, EXIT_MEANING } from "../exit-codes";
+import { describe, expect, it } from "vitest";
 import { CONTRACT_COMMANDS, helpCoversContract } from "../contract";
+import { EXIT, EXIT_MEANING } from "../exit-codes";
 
 /**
  * BR-P1-002 — the CLI's top-level command contract.
@@ -18,8 +18,20 @@ import { CONTRACT_COMMANDS, helpCoversContract } from "../contract";
 describe("command contract (roadmap §5.2)", () => {
   it("names every command the contract requires", () => {
     expect(CONTRACT_COMMANDS).toEqual([
-      "doctor", "init", "run", "watch", "approve", "steer", "pause", "stop",
-      "policy", "audit", "cost", "connect", "agent", "session",
+      "doctor",
+      "init",
+      "run",
+      "watch",
+      "approve",
+      "steer",
+      "pause",
+      "stop",
+      "policy",
+      "audit",
+      "cost",
+      "connect",
+      "agent",
+      "session",
     ]);
   });
 

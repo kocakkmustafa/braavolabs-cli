@@ -7,14 +7,23 @@ import { controlRequest, listRuns, RunTurns, serveRunControl } from "../spawn-tu
 
 // MOB-07 review fixes: unconfirmed writes, queue bound, control channel hardening, record shape checks.
 const dirs: string[] = [];
-afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
-const tmp = () => { const d = mkdtempSync(join(tmpdir(), "br-")); dirs.push(d); return d; };
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+const tmp = () => {
+  const d = mkdtempSync(join(tmpdir(), "br-"));
+  dirs.push(d);
+  return d;
+};
 
 describe("RunTurns robustness", () => {
   it("records an unconfirmed write as write_failed without opening a turn, and keeps later steers moving", async () => {
     const t = new RunTurns({ program: "claude", dir: null, writeTimeoutMs: 30 });
     let hang = true;
-    t.bind({ deliver: () => (hang ? new Promise(() => undefined) : Promise.resolve("written")), stop: () => "signalled" });
+    t.bind({
+      deliver: () => (hang ? new Promise(() => undefined) : Promise.resolve("written")),
+      stop: () => "signalled",
+    });
     t.launch();
     const r = await t.steer("stuck");
     expect(r.outcome).toBe("write_failed");
@@ -49,7 +58,13 @@ describe("control channel", () => {
     const dir = tmp();
     const t = new RunTurns({ program: "claude", dir });
     const writes: string[] = [];
-    t.bind({ deliver: async (m) => { writes.push(m); return "written"; }, stop: () => "signalled" });
+    t.bind({
+      deliver: async (m) => {
+        writes.push(m);
+        return "written";
+      },
+      stop: () => "signalled",
+    });
     t.launch();
     const c = await serveRunControl(t, dir);
     return { t, writes, c, dir };
@@ -59,7 +74,9 @@ describe("control channel", () => {
       const s = createConnection(address);
       let out = "";
       s.on("connect", () => s.write(line));
-      s.on("data", (d) => { out += d; });
+      s.on("data", (d) => {
+        out += d;
+      });
       s.on("close", () => resolve(out));
       s.on("error", () => resolve(out));
     });
@@ -69,8 +86,13 @@ describe("control channel", () => {
     expect(statSync(dir).mode & 0o777).toBe(0o700);
     expect(statSync(c.address).mode & 0o777).toBe(0o600);
     expect(statSync(join(dir, `${t.runId}.jsonl`)).mode & 0o777).toBe(0o600);
-    expect(await controlRequest(c.address, { op: "status", runId: t.runId })).toMatchObject({ ok: true, run: { runId: t.runId } });
-    expect(await controlRequest(c.address, { op: "status", runId: "run_0000000000000000" })).toMatchObject({ ok: false });
+    expect(await controlRequest(c.address, { op: "status", runId: t.runId })).toMatchObject({
+      ok: true,
+      run: { runId: t.runId },
+    });
+    expect(await controlRequest(c.address, { op: "status", runId: "run_0000000000000000" })).toMatchObject({
+      ok: false,
+    });
     c.close();
   });
 

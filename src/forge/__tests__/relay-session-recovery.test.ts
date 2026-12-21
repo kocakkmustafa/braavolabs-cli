@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RelayBridge, type RelayTransport, type SessionGone, type SubscribeOptions } from "../relay-bridge";
 import { ApiError } from "../client";
-import { classifyRelayError } from "../relay-session";
+import { RelayBridge, type RelayTransport, type SessionGone, type SubscribeOptions } from "../relay-bridge";
 import type { SessionEventInput, SessionRegistration } from "../relay-protocol";
+import { classifyRelayError } from "../relay-session";
 
-beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); });
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const REG: SessionRegistration = { surface: "cli", label: "Braavo chat · test" };
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
@@ -32,14 +36,23 @@ function fakeRelay() {
     subscribeCommands(id, onCmd, opts = {}) {
       const sub = { id, onCmd, opts, closed: false };
       subs.push(sub);
-      return () => { sub.closed = true; };
+      return () => {
+        sub.closed = true;
+      };
     },
   };
   return {
-    transport, registers, posts, subs,
+    transport,
+    registers,
+    posts,
+    subs,
     gone: (why: SessionGone, i = subs.length - 1) => subs[i].opts.onGone?.(why),
-    failPostsWith: (e: unknown) => { postError = e; },
-    onRegister: (hook: (() => Promise<void>) | null) => { registerHook = hook; },
+    failPostsWith: (e: unknown) => {
+      postError = e;
+    },
+    onRegister: (hook: (() => Promise<void>) | null) => {
+      registerHook = hook;
+    },
   };
 }
 
@@ -63,16 +76,19 @@ describe("RelayBridge: session reuse (BRA-095)", () => {
     const r = fakeRelay();
     const registered = vi.fn();
     const bridge = daemon(r, { onRegistered: registered });
-    expect(await bridge.start(REG, { resumeSessionId: "sess_old", resumeAfterSeq: 12 })).toEqual({ sessionId: "sess_old", resumed: true });
+    expect(await bridge.start(REG, { resumeSessionId: "sess_old", resumeAfterSeq: 12 })).toEqual({
+      sessionId: "sess_old",
+      resumed: true,
+    });
     expect(r.registers).toHaveLength(0);
-    expect(r.subs.map(s => [s.id, s.opts.afterSeq])).toEqual([["sess_old", 12]]);
+    expect(r.subs.map((s) => [s.id, s.opts.afterSeq])).toEqual([["sess_old", 12]]);
     expect(registered).toHaveBeenCalledTimes(1);
   });
 
   it("registers and reports the id for persistence when nothing is stored", async () => {
     const r = fakeRelay();
     const ids: Array<string | null> = [];
-    const bridge = daemon(r, { onSessionId: id => ids.push(id) });
+    const bridge = daemon(r, { onSessionId: (id) => ids.push(id) });
     expect(await bridge.start(REG, { resumeSessionId: null })).toEqual({ sessionId: "sess_1", resumed: false });
     expect(ids).toEqual(["sess_1"]);
     expect(r.subs[0].opts.afterSeq).toBe(0);
@@ -85,13 +101,16 @@ describe("RelayBridge: session reuse (BRA-095)", () => {
     await bridge.start(REG, { resumeSessionId: "sess_old", resumeAfterSeq: 4 });
     r.subs[0].opts.onSeq?.(5);
     r.subs[0].opts.onSeq?.(6);
-    expect(seen).toEqual([["sess_old", 5], ["sess_old", 6]]);
+    expect(seen).toEqual([
+      ["sess_old", 5],
+      ["sess_old", 6],
+    ]);
   });
 
   it("stop() posts ended, clears the persisted id and never resumes a cleanly ended session", async () => {
     const r = fakeRelay();
     const ids: Array<string | null> = [];
-    const bridge = daemon(r, { onSessionId: id => ids.push(id) });
+    const bridge = daemon(r, { onSessionId: (id) => ids.push(id) });
     await bridge.start(REG);
     await bridge.stop();
     expect(ids).toEqual(["sess_1", null]);
@@ -105,14 +124,17 @@ describe("RelayBridge: re-registration when the server forgets the session (BRA-
     const r = fakeRelay();
     const ids: Array<string | null> = [];
     const registered = vi.fn();
-    const bridge = daemon(r, { onSessionId: id => ids.push(id), onRegistered: registered });
+    const bridge = daemon(r, { onSessionId: (id) => ids.push(id), onRegistered: registered });
     await bridge.start(REG, { resumeSessionId: "sess_old", resumeAfterSeq: 9 });
     r.gone("404");
     await tick();
     expect(r.registers).toHaveLength(1);
     expect(bridge.getSessionId()).toBe("sess_1");
     expect(ids).toEqual(["sess_1"]);
-    expect(r.subs.map(s => [s.id, s.opts.afterSeq])).toEqual([["sess_old", 9], ["sess_1", 0]]);
+    expect(r.subs.map((s) => [s.id, s.opts.afterSeq])).toEqual([
+      ["sess_old", 9],
+      ["sess_1", 0],
+    ]);
     expect(r.subs[0].closed).toBe(true);
     expect(registered).toHaveBeenCalledTimes(2);
   });
@@ -129,7 +151,12 @@ describe("RelayBridge: re-registration when the server forgets the session (BRA-
   it("a second gone signal while a registration is in flight registers only once", async () => {
     const r = fakeRelay();
     let release!: () => void;
-    r.onRegister(() => new Promise<void>(res => { release = res; }));
+    r.onRegister(
+      () =>
+        new Promise<void>((res) => {
+          release = res;
+        }),
+    );
     const bridge = daemon(r);
     await bridge.start(REG, { resumeSessionId: "sess_old" }).catch(() => {});
     r.gone("404");
@@ -153,7 +180,7 @@ describe("RelayBridge: re-registration when the server forgets the session (BRA-
     await tick();
     expect(bridge.getSessionId()).toBe("sess_1");
     await bridge.emitAgentTurn("kept");
-    expect(r.posts.map(p => [p.id, p.ev.type])).toEqual([["sess_1", "agent-turn"]]);
+    expect(r.posts.map((p) => [p.id, p.ev.type])).toEqual([["sess_1", "agent-turn"]]);
   });
 
   it("transient post failures and auth failures never register a new session", async () => {
@@ -211,7 +238,11 @@ describe("RelayBridge: bounded, non-stormy recovery", () => {
     const r = fakeRelay();
     const bridge = daemon(r);
     await bridge.start(REG); // t=0 register #1
-    for (const [i, wait] of [[2, 30], [3, 60], [4, 120]] as const) {
+    for (const [i, wait] of [
+      [2, 30],
+      [3, 60],
+      [4, 120],
+    ] as const) {
       r.gone("done");
       await tick(wait * 1000 - 1);
       expect(r.registers).toHaveLength(i - 1);
@@ -252,8 +283,8 @@ describe("RelayBridge: bounded, non-stormy recovery", () => {
     expect(bridge.getSessionId()).toBe("sess_1");
     r.gone("auth"); // the NEW session hits an auth problem: its retry must be scheduled, not skipped
     await tick(30_000);
-    expect(r.subs.filter(s => s.id === "sess_1")).toHaveLength(2);
-    expect(r.subs.filter(s => s.id === "sess_old")).toHaveLength(1); // the obsolete timer never re-subscribed the old session
+    expect(r.subs.filter((s) => s.id === "sess_1")).toHaveLength(2);
+    expect(r.subs.filter((s) => s.id === "sess_old")).toHaveLength(1); // the obsolete timer never re-subscribed the old session
   });
 
   it("the auth backoff starts over after the stream stayed healthy for 5 minutes", async () => {
@@ -277,7 +308,9 @@ describe("RelayBridge: bounded, non-stormy recovery", () => {
     const r = fakeRelay();
     const bridge = daemon(r);
     await bridge.start(REG, { resumeSessionId: "sess_old" });
-    r.onRegister(async () => { throw new ApiError(503, "down"); });
+    r.onRegister(async () => {
+      throw new ApiError(503, "down");
+    });
     r.gone("404");
     await tick(); // attempt 1 at t=0
     for (const wait of [30, 60, 120, 240, 300, 300]) {
@@ -293,7 +326,9 @@ describe("RelayBridge: bounded, non-stormy recovery", () => {
     const r = fakeRelay();
     const bridge = daemon(r);
     await bridge.start(REG, { resumeSessionId: "sess_old" });
-    r.onRegister(async () => { throw new ApiError(503, "down"); });
+    r.onRegister(async () => {
+      throw new ApiError(503, "down");
+    });
     r.gone("404");
     await tick(); // recovery 1 failed, retry timer armed
     r.onRegister(null);
@@ -307,9 +342,14 @@ describe("RelayBridge: bounded, non-stormy recovery", () => {
     const r = fakeRelay();
     let release!: () => void;
     const ids: Array<string | null> = [];
-    const bridge = daemon(r, { onSessionId: id => ids.push(id) });
+    const bridge = daemon(r, { onSessionId: (id) => ids.push(id) });
     await bridge.start(REG, { resumeSessionId: "sess_old" });
-    r.onRegister(() => new Promise<void>(res => { release = res; }));
+    r.onRegister(
+      () =>
+        new Promise<void>((res) => {
+          release = res;
+        }),
+    );
     r.gone("404");
     await tick();
     await bridge.stop();
@@ -324,7 +364,9 @@ describe("RelayBridge: bounded, non-stormy recovery", () => {
     const r = fakeRelay();
     const bridge = daemon(r);
     await bridge.start(REG, { resumeSessionId: "sess_old" });
-    r.onRegister(async () => { throw new ApiError(503, "down"); });
+    r.onRegister(async () => {
+      throw new ApiError(503, "down");
+    });
     r.gone("404");
     await tick();
     const before = r.registers.length;

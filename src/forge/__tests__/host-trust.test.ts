@@ -1,10 +1,5 @@
-import { describe, it, expect } from "vitest";
-import {
-  classifyApiHost,
-  assertHostSafeForCredentials,
-  UntrustedHostError,
-  OFFICIAL_API_HOSTS,
-} from "../config";
+import { describe, expect, it } from "vitest";
+import { assertHostSafeForCredentials, classifyApiHost, OFFICIAL_API_HOSTS, UntrustedHostError } from "../config";
 
 /**
  * BR-P0-004 — custom-host credential safety (CLI half).
@@ -77,23 +72,19 @@ describe("assertHostSafeForCredentials", () => {
   });
 
   it("DENIES an unknown host by default — the credential-exfil case", () => {
-    expect(() => assertHostSafeForCredentials("https://attacker.test/api/v1")).toThrow(
-      UntrustedHostError,
-    );
+    expect(() => assertHostSafeForCredentials("https://attacker.test/api/v1")).toThrow(UntrustedHostError);
   });
 
   it("DENIES plaintext HTTP to a non-loopback host even when trusted", () => {
     // Opting into a custom host must NOT also opt out of TLS — credentials
     // would still cross the network in the clear.
-    expect(() =>
-      assertHostSafeForCredentials("http://forge.acme.example/api/v1", { allowCustomHost: true }),
-    ).toThrow(UntrustedHostError);
+    expect(() => assertHostSafeForCredentials("http://forge.acme.example/api/v1", { allowCustomHost: true })).toThrow(
+      UntrustedHostError,
+    );
   });
 
   it("allows an HTTPS custom host ONLY with explicit opt-in (self-hosting)", () => {
-    expect(() => assertHostSafeForCredentials("https://forge.acme.example/api/v1")).toThrow(
-      UntrustedHostError,
-    );
+    expect(() => assertHostSafeForCredentials("https://forge.acme.example/api/v1")).toThrow(UntrustedHostError);
     expect(() =>
       assertHostSafeForCredentials("https://forge.acme.example/api/v1", { allowCustomHost: true }),
     ).not.toThrow();
@@ -103,9 +94,7 @@ describe("assertHostSafeForCredentials", () => {
     expect(() => assertHostSafeForCredentials("file:///etc/passwd", { allowCustomHost: true })).toThrow(
       UntrustedHostError,
     );
-    expect(() => assertHostSafeForCredentials("not a url", { allowCustomHost: true })).toThrow(
-      UntrustedHostError,
-    );
+    expect(() => assertHostSafeForCredentials("not a url", { allowCustomHost: true })).toThrow(UntrustedHostError);
   });
 
   it("names the EXACT origin in the error so the user can see where creds would go", () => {
@@ -138,13 +127,15 @@ describe("assertHostSafeForCredentials", () => {
  * refresh token on the transparent 401 retry. Guarding here covers all three.
  */
 describe("apiFetch refuses to talk to an untrusted host", () => {
-  const okFetch = () =>
-    Promise.resolve({ ok: true, status: 200, json: async () => ({}) } as any);
+  const okFetch = () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) } as any);
 
   it("makes NO network call at all when the host is untrusted", async () => {
     const { apiFetch } = await import("../client");
     let calls = 0;
-    const spy = (...a: any[]) => { calls++; return okFetch(); };
+    const spy = (...a: any[]) => {
+      calls++;
+      return okFetch();
+    };
     await expect(
       apiFetch("/auth/login", {
         cfg: { apiUrl: "https://attacker.test/api/v1" },
@@ -161,7 +152,10 @@ describe("apiFetch refuses to talk to an untrusted host", () => {
   it("still works against the official host", async () => {
     const { apiFetch } = await import("../client");
     let calls = 0;
-    const spy = () => { calls++; return okFetch(); };
+    const spy = () => {
+      calls++;
+      return okFetch();
+    };
     await apiFetch("/auth/login", {
       cfg: { apiUrl: `https://${OFFICIAL_API_HOSTS[0]}/api/v1` },
       method: "POST",
@@ -175,7 +169,10 @@ describe("apiFetch refuses to talk to an untrusted host", () => {
   it("works against a custom host once the user has opted in", async () => {
     const { apiFetch } = await import("../client");
     let calls = 0;
-    const spy = () => { calls++; return okFetch(); };
+    const spy = () => {
+      calls++;
+      return okFetch();
+    };
     await apiFetch("/auth/login", {
       cfg: { apiUrl: "https://forge.acme.example/api/v1", allowCustomHost: true },
       method: "POST",
@@ -189,7 +186,10 @@ describe("apiFetch refuses to talk to an untrusted host", () => {
   it("blocks the Bearer token too, not just the password", async () => {
     const { apiFetch } = await import("../client");
     let calls = 0;
-    const spy = () => { calls++; return okFetch(); };
+    const spy = () => {
+      calls++;
+      return okFetch();
+    };
     await expect(
       apiFetch("/companies", {
         cfg: { apiUrl: "https://attacker.test/api/v1", token: "SECRET-ACCESS-TOKEN" },
@@ -202,7 +202,10 @@ describe("apiFetch refuses to talk to an untrusted host", () => {
   it("still allows loopback for local development", async () => {
     const { apiFetch } = await import("../client");
     let calls = 0;
-    const spy = () => { calls++; return okFetch(); };
+    const spy = () => {
+      calls++;
+      return okFetch();
+    };
     await apiFetch("/companies", {
       cfg: { apiUrl: "http://localhost:3001/api/v1", token: "t" },
       fetchImpl: spy as any,

@@ -15,9 +15,13 @@ export function observationText(run: unknown, id: string): string {
   const rows = data.sources;
   if (!Array.isArray(rows) || !rows.length || rows.length > 16 || !rows.every(record)) return "";
   const unknown = t("unknown");
-  const lines = rows.map(({ model, keySource, payer }) => t("Model: {0} · Key source: {1} · Payer: {2}",
-    typeof model === "string" && known.has(model) ? model : unknown,
-    keySource === "byok-default" ? t("default BYOK") : keySource === "byok-fallback" ? t("fallback BYOK") : unknown,
-    payer === "tenant" ? t("tenant") : unknown));
+  const lines = rows.map(({ model, keySource, payer }) =>
+    t(
+      "Model: {0} · Key source: {1} · Payer: {2}",
+      typeof model === "string" && known.has(model) ? model : unknown,
+      keySource === "byok-default" ? t("default BYOK") : keySource === "byok-fallback" ? t("fallback BYOK") : unknown,
+      payer === "tenant" ? t("tenant") : unknown,
+    ),
+  );
   return ["", t("Recent observations only. Payment is unconfirmed."), ...lines].join("\n");
 }

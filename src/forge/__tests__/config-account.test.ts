@@ -1,8 +1,8 @@
 /** YENI-19 r2: session account is always the resolved path (default path included). */
 import "../../test-support/no-real-keychain";
 import { mkdtempSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
 

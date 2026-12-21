@@ -86,13 +86,13 @@ describe("offer text and matching", () => {
     const v = parseCostQuote({ quote: verified }),
       u = parseCostQuote({ quote: unbounded });
     expect(offerValue(v)).toBe("1.500000");
-    expect(offerValue(u)).toBe("unknown");
+    expect(offerValue(u)).toBe("unknown-unbounded");
     expect(approvalMatches(v, "1.500000")).toBe(true);
     expect(approvalMatches(v, "$1.500000")).toBe(true);
     for (const w of ["1.5", "1.500001", "0.000000", "unknown", "", "y", "yes"])
       expect(approvalMatches(v, w)).toBe(false);
-    expect(approvalMatches(u, "unknown")).toBe(true);
-    for (const w of ["0", "0.000000", "1.500000", "yes", ""]) expect(approvalMatches(u, w)).toBe(false);
+    expect(approvalMatches(u, "unknown-unbounded")).toBe(true);
+    for (const w of ["unknown", "0", "0.000000", "1.500000", "yes", ""]) expect(approvalMatches(u, w)).toBe(false);
   });
 });
 
@@ -110,7 +110,7 @@ describe("obtainCostConsent", () => {
       quoteId: ID,
       upperBoundUsd: "1.500000",
     });
-    await expect(obtainCostConsent(io(unbounded, { ask: async () => "unknown" }))).resolves.toEqual({
+    await expect(obtainCostConsent(io(unbounded, { ask: async () => "unknown-unbounded" }))).resolves.toEqual({
       quoteId: ID,
       upperBoundUsd: null,
     });
@@ -118,7 +118,7 @@ describe("obtainCostConsent", () => {
   it("refuses on mismatch, bare flag, and no terminal", async () => {
     await expect(obtainCostConsent(io(verified, { ask: async () => "2.000000" }))).rejects.toThrow(/does not match/);
     await expect(obtainCostConsent(io(verified, { approveFlag: true }))).rejects.toThrow(/exact value/);
-    await expect(obtainCostConsent(io(unbounded, {}))).rejects.toThrow(/--approve-cost unknown/);
+    await expect(obtainCostConsent(io(unbounded, {}))).rejects.toThrow(/--approve-cost unknown-unbounded/);
     await expect(obtainCostConsent(io(unbounded, { approveFlag: "0.000000" }))).rejects.toThrow(/does not match/);
   });
   it("script flag carries the value", async () => {
@@ -275,8 +275,32 @@ describe("braavo run against the stub", () => {
     const f = fx();
     const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.500000"], verified, { ...ON, STALE: "1" });
     expect(r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
-    expect(r.stderr).toContain("changed or expired");
+    expect(r.stderr).toContain("changed");
     expect(r.stdout).not.toContain("Run started");
+  });
+  it("a budget-less offer is not approved by the plain word unknown", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes", "--approve-cost", "unknown"], unbounded, ON);
+    expect(r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(f.calls().map(last)).toEqual(["cost-quote"]);
+    const g = fx();
+    expect(g.run(["run", "p1", "--yes", "--approve-cost", "unknown-unbounded"], unbounded, ON).status).toBe(EXIT.OK);
+  });
+  it("flag OFF: --approve-cost is refused, not silently ignored", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.500000"], verified);
+    expect(r.status).toBe(EXIT.USAGE);
+    expect(f.calls()).toEqual([]);
+  });
+  it("bare --approve-cost and a malformed quote never reach /run", () => {
+    const f = fx();
+    expect(f.run(["run", "p1", "--yes", "--approve-cost"], verified, ON).status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(f.calls().map(last)).toEqual(["cost-quote"]);
+    const g = fx();
+    expect(
+      g.run(["run", "p1", "--yes", "--approve-cost", "0.000000"], { ...verified, upperBoundUsd: null }, ON).status,
+    ).toBe(EXIT.API);
+    expect(g.calls().map(last)).toEqual(["cost-quote"]);
   });
   it("--json keeps stdout clean JSON, offer goes to stderr", () => {
     const f = fx();

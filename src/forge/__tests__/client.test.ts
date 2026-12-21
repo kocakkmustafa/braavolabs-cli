@@ -1,13 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import {
-  apiFetch,
-  ApiError,
-  startCompare,
-  pollCompare,
-  cascade,
-  savings,
-  logout,
-} from "../client";
+import { describe, expect, it, vi } from "vitest";
+import { ApiError, apiFetch, cascade, logout, pollCompare, savings, startCompare } from "../client";
 import type { Config } from "../config";
 
 /** Minimal fetch Response stand-in. */
@@ -74,7 +66,9 @@ describe("apiFetch", () => {
   it("throws ApiError with body.error on other non-2xx", async () => {
     const fetchImpl = vi.fn(async () => resp(422, { error: "bad query" }));
     const cfg = { ...baseCfg(), token: "t" };
-    await expect(apiFetch("/research/compare", { method: "POST", body: {}, cfg, fetchImpl })).rejects.toThrow("bad query");
+    await expect(apiFetch("/research/compare", { method: "POST", body: {}, cfg, fetchImpl })).rejects.toThrow(
+      "bad query",
+    );
   });
 
   it("raw mode returns {status, body} instead of throwing", async () => {
@@ -90,9 +84,14 @@ describe("apiFetch", () => {
       return { ...resp(307, {}), headers: { get: () => "https://attacker.test/steal" } };
     });
     const cfg = { ...baseCfg(), token: "secret" };
-    await expect(apiFetch("/runs/r1/steer", {
-      method: "POST", body: { content: "secret body" }, cfg, fetchImpl,
-    })).rejects.toMatchObject({ name: "UntrustedHostError" });
+    await expect(
+      apiFetch("/runs/r1/steer", {
+        method: "POST",
+        body: { content: "secret body" },
+        cfg,
+        fetchImpl,
+      }),
+    ).rejects.toMatchObject({ name: "UntrustedHostError" });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -102,19 +101,22 @@ describe("apiFetch", () => {
       redirected: true,
       url: "https://attacker.test/steal",
     }));
-    await expect(apiFetch("/auth/login", {
-      method: "POST",
-      body: { email: "a@b.c", password: "synthetic-password" },
-      auth: false,
-      cfg: baseCfg(),
-      fetchImpl,
-    })).rejects.toMatchObject({ name: "UntrustedHostError" });
+    await expect(
+      apiFetch("/auth/login", {
+        method: "POST",
+        body: { email: "a@b.c", password: "synthetic-password" },
+        auth: false,
+        cfg: baseCfg(),
+        fetchImpl,
+      }),
+    ).rejects.toMatchObject({ name: "UntrustedHostError" });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a refresh redirect and never retries the original request", async () => {
     const fetchImpl = vi.fn(async (url: string) =>
-      url.endsWith("/auth/refresh") ? resp(308, {}) : resp(401, { error: "expired" }));
+      url.endsWith("/auth/refresh") ? resp(308, {}) : resp(401, { error: "expired" }),
+    );
     const cfg = { ...baseCfg(), token: "old", refreshToken: "refresh-secret" };
     await expect(apiFetch("/billing/savings", { cfg, fetchImpl })).rejects.toMatchObject({
       name: "UntrustedHostError",
@@ -126,13 +128,16 @@ describe("apiFetch", () => {
 
 describe("command wrappers", () => {
   it("preserves independently selected effort and order in the selected request", async () => {
-    const selections = [{provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: "high" as const}, {provider: "GROQ", model: "llama-3.3-70b-versatile"}];
-    const fetchImpl = vi.fn(async () => resp(201, {id: "s1", status: "PENDING"}));
-    await startCompare({...baseCfg(), token: "t"}, {companyId: "c1", query: "question", selections}, {fetchImpl});
+    const selections = [
+      { provider: "CEREBRAS", model: "gpt-oss-120b", reasoningEffort: "high" as const },
+      { provider: "GROQ", model: "llama-3.3-70b-versatile" },
+    ];
+    const fetchImpl = vi.fn(async () => resp(201, { id: "s1", status: "PENDING" }));
+    await startCompare({ ...baseCfg(), token: "t" }, { companyId: "c1", query: "question", selections }, { fetchImpl });
     expect(fetchImpl).toHaveBeenCalledOnce();
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, any];
     expect(url).toBe("https://braavolabs.com/api/v1/research/compare/selected");
-    expect(JSON.parse(init.body)).toEqual({companyId: "c1", query: "question", selections});
+    expect(JSON.parse(init.body)).toEqual({ companyId: "c1", query: "question", selections });
   });
   it("startCompare POSTs /research/compare with companyId + query + maxCandidates", async () => {
     let captured: any;
@@ -141,7 +146,11 @@ describe("command wrappers", () => {
       return resp(201, { id: "s1", status: "PENDING" });
     });
     const cfg = { ...baseCfg(), token: "t" };
-    const out = await startCompare(cfg, { companyId: "c1", query: "why is the sky blue", maxCandidates: 2 }, { fetchImpl });
+    const out = await startCompare(
+      cfg,
+      { companyId: "c1", query: "why is the sky blue", maxCandidates: 2 },
+      { fetchImpl },
+    );
     expect(out).toEqual({ id: "s1", status: "PENDING" });
     expect(captured.url).toBe("https://braavolabs.com/api/v1/research/compare");
     expect(captured.method).toBe("POST");
@@ -167,7 +176,15 @@ describe("command wrappers", () => {
     let captured: any;
     const fetchImpl = vi.fn(async (url: string, init: any) => {
       captured = { url, body: JSON.parse(init.body) };
-      return resp(200, { answer: "42", provider: "openai", model: "gpt", tier: "cheap", confidence: 0.9, escalated: false, totalCostUsd: 0.001 });
+      return resp(200, {
+        answer: "42",
+        provider: "openai",
+        model: "gpt",
+        tier: "cheap",
+        confidence: 0.9,
+        escalated: false,
+        totalCostUsd: 0.001,
+      });
     });
     const cfg = { ...baseCfg(), token: "t" };
     const out = await cascade(cfg, { prompt: "meaning of life?", confidenceThreshold: 0.8 }, { fetchImpl });

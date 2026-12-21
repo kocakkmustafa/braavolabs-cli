@@ -15,8 +15,13 @@ describe("local approval inspection", () => {
   });
 
   it("shows empty, quoted and space-containing args as separate values", () => {
-    expect(renderInspection({ id, command: ["", "a b", '"', "雪"] }, false).split("\n"))
-      .toEqual([id, 'argv[0] = ""', 'argv[1] = "a b"', 'argv[2] = "\\""', 'argv[3] = "雪"']);
+    expect(renderInspection({ id, command: ["", "a b", '"', "雪"] }, false).split("\n")).toEqual([
+      id,
+      'argv[0] = ""',
+      'argv[1] = "a b"',
+      'argv[2] = "\\""',
+      'argv[3] = "雪"',
+    ]);
   });
 
   it("retains the full command in machine output without printing terminal controls", () => {

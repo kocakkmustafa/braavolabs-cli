@@ -1,12 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { initialBoard, reduceBoard, renderBoard, withData, withOffline, type BoardData, type BoardState } from "../tui/board";
+import {
+  type BoardData,
+  type BoardState,
+  initialBoard,
+  reduceBoard,
+  renderBoard,
+  withData,
+  withOffline,
+} from "../tui/board";
 import { fitLine, plainText, sanitize, shorten } from "../tui/theme";
 
 const NONE = { color: false, light: false };
 const FORMAT = "‮‪⁦⁩​‏⁠﻿؜᠎";
-const agent = (name: string) => ({ id: "a1", name, role: "role", status: "idle", provider: "P", model: "m", budgetUsdMonthly: null, budgetRatio: null, month: { usd: 0, runs: 0 } });
-const approval = (title: string, tool = "Mailchimp", paths: string[] = ["a.ts"]) => ({ id: "ap1", title, tool, paths, created_at: "x" });
-const data = (approvals: BoardData["approvals"], agents = [agent("Valar")]): BoardData => ({ company: null, agents, tasks: [], approvals, conversations: [] });
+const agent = (name: string) => ({
+  id: "a1",
+  name,
+  role: "role",
+  status: "idle",
+  provider: "P",
+  model: "m",
+  budgetUsdMonthly: null,
+  budgetRatio: null,
+  month: { usd: 0, runs: 0 },
+});
+const approval = (title: string, tool = "Mailchimp", paths: string[] = ["a.ts"]) => ({
+  id: "ap1",
+  title,
+  tool,
+  paths,
+  created_at: "x",
+});
+const data = (approvals: BoardData["approvals"], agents = [agent("Valar")]): BoardData => ({
+  company: null,
+  agents,
+  tasks: [],
+  approvals,
+  conversations: [],
+});
 const ready = (d: BoardData): BoardState => reduceBoard(withData(initialBoard(false), d), "x").state;
 const press = (s: BoardState, ...keys: string[]) => keys.reduce((st, k) => reduceBoard(st, k).state, s);
 const screen = (s: BoardState, cols = 120) => renderBoard(s, { cols, rows: 30 }, NONE).join("\n");
@@ -18,7 +48,9 @@ describe("outside text is sanitized (approval integrity)", () => {
   });
 
   it("a bidi-override title, tool, path and agent name are drawn clean, also in the confirm line", () => {
-    let s = ready(data([approval(`Pay ${FORMAT}$5 only`, `Mail${FORMAT}chimp`, [`a${FORMAT}/b.ts`])], [agent(`Va${FORMAT}lar`)]));
+    let s = ready(
+      data([approval(`Pay ${FORMAT}$5 only`, `Mail${FORMAT}chimp`, [`a${FORMAT}/b.ts`])], [agent(`Va${FORMAT}lar`)]),
+    );
     const view = screen(s);
     expect(view).toContain("Pay $5 only");
     expect(view).toContain("Mailchimp");

@@ -1,5 +1,6 @@
 import { t } from "./locale";
-import { withRequestScope, waitWithAbort, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
+import { DEFAULT_INFERENCE_TIMEOUT_MS, waitWithAbort, withRequestScope } from "./request-scope";
+
 /**
  * braavo local — talk directly to a local Ollama server. No keys, no server
  * round-trip, works fully offline. Base URL defaults to
@@ -51,29 +52,33 @@ export async function listOllamaModels(
   o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<string[]> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
-  return withRequestScope(o, async scope => {
-  const res = await scope.wait(doFetch(fetchImpl, host, "/api/tags", { signal: scope.signal }));
-  if (!res.ok) {
-    // A responding server is reachable. Discard its diagnostic body without
-    // delaying the status report or printing a proxy's error page.
-    try { void res.body?.cancel?.().catch(() => {}); } catch { /* already closed */ }
-    throw new OllamaDiscoveryError(t("Ollama request failed ({0})", res.status));
-  }
-  const invalid = () => new OllamaDiscoveryError(t("Invalid response"));
-  let body: { models?: unknown; error?: unknown };
-  try {
-    body = await scope.wait(res.json());
-  } catch {
-    if (scope.signal.aborted) throw scope.signal.reason;
-    throw invalid();
-  }
-  // Only a valid empty list warrants suggesting a model download.
-  if (!Array.isArray(body?.models) || body.error != null) throw invalid();
-  return body.models.map((model: { name?: unknown } | null) => {
-    const name = model?.name;
-    if (typeof name !== "string" || !name.trim()) throw invalid();
-    return name;
-  });
+  return withRequestScope(o, async (scope) => {
+    const res = await scope.wait(doFetch(fetchImpl, host, "/api/tags", { signal: scope.signal }));
+    if (!res.ok) {
+      // A responding server is reachable. Discard its diagnostic body without
+      // delaying the status report or printing a proxy's error page.
+      try {
+        void res.body?.cancel?.().catch(() => {});
+      } catch {
+        /* already closed */
+      }
+      throw new OllamaDiscoveryError(t("Ollama request failed ({0})", res.status));
+    }
+    const invalid = () => new OllamaDiscoveryError(t("Invalid response"));
+    let body: { models?: unknown; error?: unknown };
+    try {
+      body = await scope.wait(res.json());
+    } catch {
+      if (scope.signal.aborted) throw scope.signal.reason;
+      throw invalid();
+    }
+    // Only a valid empty list warrants suggesting a model download.
+    if (!Array.isArray(body?.models) || body.error != null) throw invalid();
+    return body.models.map((model: { name?: unknown } | null) => {
+      const name = model?.name;
+      if (typeof name !== "string" || !name.trim()) throw invalid();
+      return name;
+    });
   });
 }
 
@@ -90,45 +95,52 @@ export async function ollamaChat(
   o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<OllamaChatResult> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
-  return withRequestScope({ ...o, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS }, async scope => {
-  const res = await scope.wait(doFetch(fetchImpl, host, "/api/chat", {
-    signal: scope.signal,
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      messages: [{ role: "user", content: question }],
-    }),
-  }));
-  if (!res.ok) {
-    let detail: unknown;
+  return withRequestScope({ ...o, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS }, async (scope) => {
+    const res = await scope.wait(
+      doFetch(fetchImpl, host, "/api/chat", {
+        signal: scope.signal,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          messages: [{ role: "user", content: question }],
+        }),
+      }),
+    );
+    if (!res.ok) {
+      let detail: unknown;
+      try {
+        const body = await scope.wait<{ error?: unknown }>(res.json());
+        detail = body?.error;
+      } catch {
+        if (scope.signal.aborted) throw scope.signal.reason;
+      }
+      if (typeof detail === "string" && detail.trim() && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(detail)) {
+        throw new Error(detail);
+      }
+      throw new Error(t("Ollama request failed ({0})", res.status));
+    }
+    // A 2xx response is not necessarily a completed, displayable chat turn.
+    // Do not include a parser excerpt or the returned data in the error.
+    const invalid = () => new Error(t("Invalid response"));
+    let body: { message?: { role?: unknown; content?: unknown }; model?: unknown; error?: unknown; done?: unknown };
     try {
-      const body = await scope.wait<{ error?: unknown }>(res.json());
-      detail = body?.error;
+      body = await scope.wait(res.json());
     } catch {
       if (scope.signal.aborted) throw scope.signal.reason;
+      throw invalid();
     }
-    if (typeof detail === "string" && detail.trim() && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(detail)) {
-      throw new Error(detail);
-    }
-    throw new Error(t("Ollama request failed ({0})", res.status));
-  }
-  // A 2xx response is not necessarily a completed, displayable chat turn.
-  // Do not include a parser excerpt or the returned data in the error.
-  const invalid = () => new Error(t("Invalid response"));
-  let body: { message?: { role?: unknown; content?: unknown }; model?: unknown; error?: unknown; done?: unknown };
-  try {
-    body = await scope.wait(res.json());
-  } catch {
-    if (scope.signal.aborted) throw scope.signal.reason;
-    throw invalid();
-  }
-  const content = body?.message?.content;
-  if (typeof content !== "string" || !content.trim() || body.error != null ||
+    const content = body?.message?.content;
+    if (
+      typeof content !== "string" ||
+      !content.trim() ||
+      body.error != null ||
       (body.message?.role !== undefined && body.message.role !== "assistant") ||
-      (body.done !== undefined && body.done !== true)) throw invalid();
-  return { content, model: typeof body.model === "string" && body.model.trim() ? body.model : model };
+      (body.done !== undefined && body.done !== true)
+    )
+      throw invalid();
+    return { content, model: typeof body.model === "string" && body.model.trim() ? body.model : model };
   });
 }
 

@@ -1,14 +1,14 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  redact,
-  redactStructuredId,
-  redactSessionEventInput,
-  redactControlCommand,
-  SessionRegistrationSchema,
-  SessionEventInputSchema,
   ControlCommandSchema,
   MAX_TEXT_LEN,
+  redact,
+  redactControlCommand,
+  redactSessionEventInput,
+  redactStructuredId,
   type SessionEventInput,
+  SessionEventInputSchema,
+  SessionRegistrationSchema,
 } from "../relay-protocol";
 
 const SECRET_KEY = "sk-ant-SUPERSECRET0123456789abcdef0123456789";
@@ -24,9 +24,7 @@ describe("redact — free-text backstop", () => {
   });
 
   it("leaves ordinary short text untouched", () => {
-    expect(redact("navigate to bank.example and click submit")).toBe(
-      "navigate to bank.example and click submit",
-    );
+    expect(redact("navigate to bank.example and click submit")).toBe("navigate to bank.example and click submit");
   });
 });
 
@@ -129,14 +127,19 @@ describe("SessionRegistrationSchema", () => {
   });
 
   it("accepts optional label/cwd within bounds, rejects over-bound", () => {
-    expect(SessionRegistrationSchema.safeParse({ surface: "cli", label: "braavo spawn claude", cwd: "/Users/x" }).success).toBe(true);
+    expect(
+      SessionRegistrationSchema.safeParse({ surface: "cli", label: "braavo spawn claude", cwd: "/Users/x" }).success,
+    ).toBe(true);
     expect(SessionRegistrationSchema.safeParse({ surface: "cli", label: "a".repeat(300) }).success).toBe(false);
   });
 });
 
 describe("SessionEventInputSchema", () => {
   it("parses each variant", () => {
-    expect(SessionEventInputSchema.safeParse({ type: "approval-request", actionId: "a", kind: "k", dialogText: "d" }).success).toBe(true);
+    expect(
+      SessionEventInputSchema.safeParse({ type: "approval-request", actionId: "a", kind: "k", dialogText: "d" })
+        .success,
+    ).toBe(true);
     expect(SessionEventInputSchema.safeParse({ type: "agent-turn", summary: "s" }).success).toBe(true);
     expect(SessionEventInputSchema.safeParse({ type: "output", textB64: "aGk=" }).success).toBe(true);
     expect(SessionEventInputSchema.safeParse({ type: "audit", summary: "s" }).success).toBe(true);
@@ -145,9 +148,9 @@ describe("SessionEventInputSchema", () => {
 
   it("rejects an unrecognized type and enforces the text-length bound", () => {
     expect(SessionEventInputSchema.safeParse({ type: "not-a-real-type" }).success).toBe(false);
-    expect(
-      SessionEventInputSchema.safeParse({ type: "audit", summary: "x".repeat(MAX_TEXT_LEN + 1) }).success,
-    ).toBe(false);
+    expect(SessionEventInputSchema.safeParse({ type: "audit", summary: "x".repeat(MAX_TEXT_LEN + 1) }).success).toBe(
+      false,
+    );
   });
 });
 

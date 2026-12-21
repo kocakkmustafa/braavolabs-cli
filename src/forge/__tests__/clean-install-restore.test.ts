@@ -1,8 +1,8 @@
-import { transferTeamFile } from "../../team-file";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { transferTeamFile } from "../../team-file";
 import { loadConfig, saveConfig } from "../config";
 import { setSecretBackend } from "../secret-store";
 
@@ -13,7 +13,9 @@ function freshProfile() {
   const secrets = new Map<string, string>();
   setSecretBackend({
     get: (_, key) => secrets.get(key) ?? null,
-    set: (_, key, value) => { secrets.set(key, value); },
+    set: (_, key, value) => {
+      secrets.set(key, value);
+    },
     delete: (_, key) => secrets.delete(key),
   });
   return { path, dispose: () => rmSync(dir, { recursive: true, force: true }) };
@@ -50,52 +52,52 @@ it("does not install into a replacement profile even when the tenant is unchange
 
 // Captured from the local /file/export route with a synthetic hierarchical team.
 const backup = JSON.stringify({
-  "format": "braavo.team.v1",
-  "snapshot": {
-    "schemaVersion": 1,
-    "name": "Editorial",
-    "description": null,
-    "primitives": [],
-    "agents": [
+  format: "braavo.team.v1",
+  snapshot: {
+    schemaVersion: 1,
+    name: "Editorial",
+    description: null,
+    primitives: [],
+    agents: [
       {
-        "handle": "agent-1",
-        "name": "Lead",
-        "role": "manager",
-        "systemPrompt": "[redacted]",
-        "model": "claude-sonnet-4-20250514",
-        "maxTokens": 4096,
-        "tools": []
+        handle: "agent-1",
+        name: "Lead",
+        role: "manager",
+        systemPrompt: "[redacted]",
+        model: "claude-sonnet-4-20250514",
+        maxTokens: 4096,
+        tools: [],
       },
       {
-        "handle": "agent-2",
-        "name": "Writer",
-        "role": "writer",
-        "systemPrompt": "[redacted]",
-        "model": "claude-sonnet-4-20250514",
-        "maxTokens": 4096,
-        "tools": []
-      }
+        handle: "agent-2",
+        name: "Writer",
+        role: "writer",
+        systemPrompt: "[redacted]",
+        model: "claude-sonnet-4-20250514",
+        maxTokens: 4096,
+        tools: [],
+      },
     ],
-    "pipelines": [
+    pipelines: [
       {
-        "name": "Weekly",
-        "trigger": "SCHEDULED",
-        "schedule": "0 9 * * 2",
-        "pipelineType": "HIERARCHICAL",
-        "managerAgentHandle": "agent-1",
-        "maxDelegationDepth": 3,
-        "steps": [
+        name: "Weekly",
+        trigger: "SCHEDULED",
+        schedule: "0 9 * * 2",
+        pipelineType: "HIERARCHICAL",
+        managerAgentHandle: "agent-1",
+        maxDelegationDepth: 3,
+        steps: [
           {
-            "name": "Draft",
-            "agentRole": "writer",
-            "order": 1
-          }
+            name: "Draft",
+            agentRole: "writer",
+            order: 1,
+          },
         ],
-        "config": {}
-      }
+        config: {},
+      },
     ],
-    "memorySeeds": []
-  }
+    memorySeeds: [],
+  },
 });
 
 it("restores a portable file without changing the destination profile or retrying failed writes", async () => {
@@ -112,12 +114,17 @@ it("restores a portable file without changing the destination profile or retryin
       if (url === apiUrl + "/users/me") return Response.json({ role: "OWNER", tenant: { id: "new" } });
       writes.push([url, init.method, JSON.parse(String(init.body))]);
       if (fail) return Response.json({}, { status: 500 });
-      return Response.json({ companyId: "draft", status: "DRAFT", slug: "team",
-        setupRequired: { prompts: true, reviewBindings: true } }, { status: 201 });
+      return Response.json(
+        { companyId: "draft", status: "DRAFT", slug: "team", setupRequired: { prompts: true, reviewBindings: true } },
+        { status: 201 },
+      );
     });
     vi.stubGlobal("fetch", send);
-    for (const invalid of [backup.slice(0, -1), backup.replace("team.v1", "team.v99"),
-      backup.replace('"schemaVersion":1', '"schemaVersion":99')]) {
+    for (const invalid of [
+      backup.slice(0, -1),
+      backup.replace("team.v1", "team.v99"),
+      backup.replace('"schemaVersion":1', '"schemaVersion":99'),
+    ]) {
       writeFileSync(file, invalid);
       await expect(transferTeamFile(loadConfig(path), args)).rejects.toThrow();
     }
@@ -129,7 +136,10 @@ it("restores a portable file without changing the destination profile or retryin
     expect(readFileSync(path, "utf8")).toBe(original);
     fail = false;
     expect(await transferTeamFile(loadConfig(path), args)).toEqual({
-      companyId: "draft", status: "DRAFT", prompts: true, reviewBindings: true,
+      companyId: "draft",
+      status: "DRAFT",
+      prompts: true,
+      reviewBindings: true,
     });
     expect(writes).toEqual([write, write]);
     expect(readFileSync(file, "utf8")).toBe(backup);

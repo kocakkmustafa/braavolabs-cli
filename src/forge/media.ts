@@ -1,4 +1,4 @@
-import { t, numberText, moneyText, imageCountText } from "./locale";
+import { imageCountText, moneyText, numberText, t } from "./locale";
 /**
  * `braavo image` / `braavo voice` — terminal front-end for the FAZ E media
  * orchestration backend (fal.ai FLUX image, Google/ElevenLabs TTS). BYOK-only:
@@ -34,7 +34,10 @@ export function parseSize(s: string | undefined): Size {
   if (!m) throw new Error(t('bad --size "{0}" — use e.g. 1024x768 or 1024', s));
   const width = Number(m[1]);
   const height = m[2] ? Number(m[2]) : width;
-  for (const [k, v] of [["width", width], ["height", height]] as const) {
+  for (const [k, v] of [
+    ["width", width],
+    ["height", height],
+  ] as const) {
     if (v < 256 || v > 1536) throw new Error(t("--size {0} {1} out of range (256..1536)", k, numberText(v)));
   }
   return { width, height };
@@ -76,7 +79,10 @@ export function renderMediaPreview(
 }
 
 /** Image result: the provider-CDN URLs (never stored on our server). */
-export function renderImageResult(ui: UiLike, result: { images?: Array<{ url?: string }>; urlNote?: string }): string[] {
+export function renderImageResult(
+  ui: UiLike,
+  result: { images?: Array<{ url?: string }>; urlNote?: string },
+): string[] {
   const urls = (result?.images ?? []).map((i) => i?.url).filter((u): u is string => !!u);
   if (urls.length === 0) return [ui.fail(t("no image URL in response"))];
   const out = [ui.primary(`── ${imageCountText(urls.length)} ──`)];
