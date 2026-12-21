@@ -12,3 +12,9 @@ function read(root: string, file: string) {
 export function previewBundle(root: string, reviewDir?: string) {
   return permissionReport(read(root, "manifest.json"), reviewDir === undefined ? undefined : read(reviewDir, "review.json"));
 }
+
+// EK3-02: one read of the manifest feeds both the local report and the shared-policy request.
+export function previewBundleWithText(root: string, reviewDir?: string) {
+  const text = read(root, "manifest.json");
+  return { text, report: permissionReport(text, reviewDir === undefined ? undefined : read(reviewDir, "review.json")) };
+}

@@ -607,6 +607,39 @@ describe("offline pre-import permissions", () => {
       expect(result.status).toBe(EXIT.USAGE);
       expect(result.calls).toEqual([]);
     });
+  // EK3-02: the shared policy is read per tool from the platform, only on the preview switch.
+  describe("shared policy before installation", () => {
+    const withTools = (home: string) => writeFileSync(join(home, "manifest.json"), JSON.stringify({
+      ...bundle, connectorRequests: [{ provider: "demo", scopes: ["read"] }] }));
+    const policy = ["--company", "c_demo", "--agent", "a_demo", "--installation", "i_demo"];
+    const answer = (effective: string) => ({ snapshot: true, body: { toolName: "mcp_demo_read", effective, previewOnly: true } });
+    it("is off without the preview switch and refuses partial targets before HTTP", () => {
+      const off = run([...args, ...policy], [answer("deny")], true, withTools);
+      expect(off.stderr).toContain("preview is disabled");
+      expect(off.status).not.toBe(0);
+      expect(off.calls).toEqual([]);
+      const partial = run([...args, "--company", "c_demo"], [], true, withTools, undefined, undefined, true);
+      expect(partial.status).toBe(EXIT.USAGE);
+      expect(partial.calls).toEqual([]);
+    });
+    it("shows the server restriction beside the request and never a grant", () => {
+      const result = run([...args, ...policy, "--json"], [answer("require-approval")], true, withTools, undefined, undefined, true);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).policy).toEqual({ source: "platform", status: "available", authorized: false, unchecked: 0,
+        tools: [{ toolName: "mcp_demo_read", provider: "demo", scope: "read", effective: "require-approval" }] });
+      expect(result.calls).toEqual([{ path: "/api/v1/export/c_demo/micro-app/policy", method: "POST", cache: "no-store",
+        authorization: "Bearer synthetic-access",
+        body: { manifest: expect.objectContaining({ schemaVersion: "2" }), agentId: "a_demo", installationId: "i_demo", toolName: "mcp_demo_read" } }]);
+      const human = run([...args, ...policy], [answer("deny")], true, withTools, undefined, undefined, true);
+      expect(human.stdout).toContain("demo · read · Blocked");
+      expect(human.stdout).toContain("Grants nothing");
+    });
+    it("fails closed when the platform cannot answer", () => {
+      const result = run([...args, ...policy], [{ status: 500, body: {} }], true, withTools, undefined, undefined, true);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("No tool access verified");
+    });
+  });
   it("withholds invalid display text and partial results", () => {
     const result = run([...args, "--json"], [], false, home => writeFileSync(join(home, "manifest.json"),
       JSON.stringify({ ...bundle, name: "token=private" })));
