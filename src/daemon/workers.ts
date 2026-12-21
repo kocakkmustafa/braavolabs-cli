@@ -64,6 +64,29 @@ export class ApprovalCenter {
   /** Stored status of an approval (`pending`, `allowed`, `rejected`, `expired`), if it exists. */
   status(id: string): string | undefined { return this.store.getApproval(id)?.status; }
 
+  /**
+   * DGR-04: is this request really the one this daemon stored for a live agent of the same company? The
+   * observer copy must equal the stored pending row (agent, company, tool, title, paths, action hash) and the
+   * agent must still exist in that company. Anything else (a forged, stale or mixed-up request) is not
+   * a source the phone may be asked about.
+   */
+  sourceVerified(info: ApprovalInfo): boolean {
+    try {
+      const row = this.store.getApproval(info.id);
+      const agent = this.store.getAgent(info.agentId);
+      if (!row || !agent || !this.pending.has(info.id) || row.status !== "pending") return false;
+      if (row.agent_id !== info.agentId || row.company_id !== info.companyId || agent.company_id !== info.companyId) return false;
+      // The store clips these on insert (title 300, tool 40, 20 paths): compare against the same clipped form.
+      // A clip can split a surrogate pair; the database stores it well-formed, so compare well-formed forms.
+      const wf = (s: string) => (s as string & { toWellFormed(): string }).toWellFormed();
+      if (row.tool !== wf(info.tool.slice(0, 40)) || row.title !== wf(info.title.slice(0, 300)) || row.paths !== JSON.stringify(info.paths.slice(0, 20))) return false;
+      // Display and classification inputs must also be the stored ones (folder from the agent row, summary from the row).
+      if (info.agentName !== agent.name || info.workdir !== agent.workdir) return false;
+      if ((info.summary ? JSON.stringify(info.summary) : null) !== row.summary) return false;
+      return !!row.action_hash && row.action_hash === info.actionHash;
+    } catch { return false; }
+  }
+
   /** Still waiting for an answer in this daemon run. */
   isPending(id: string): boolean { return this.pending.has(id); }
 

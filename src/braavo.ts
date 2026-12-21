@@ -3166,7 +3166,7 @@ async function main(): Promise<void> {
           relayChat.attach(bridge);
           // BRA-228: CLI employees' approvals go to the phone, and its approve/reject settles only those (session-bound, once).
           const { RelayApprovals } = await import("./daemon/relay-approval");
-          relayChat.attachApprovals(new RelayApprovals(approvals, bridge));
+          relayChat.attachApprovals(new RelayApprovals(approvals, bridge, !!pairOwner));
           relayAudit = text => { void bridge.emitAudit(text.slice(0, 4000)); };
           // Opt-in panel snapshot for the phone: on start and after company changes, at most every 10 s.
           const { panel, panelSnapshot } = await import("./daemon/company");

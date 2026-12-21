@@ -88,8 +88,10 @@ it("uses the v1 digest, fresh decision, original status and another live proof o
   }
   f.answer("STOP");
   expect(await done).toBe(true);
-  await f.send("ordinary");
-  expect(JSON.stringify(f.calls.at(-1)?.init.headers)).not.toContain(handle);
+  // DGR-04: once the owner session is over there is no mirror, and approval requests are refused rather than sent to the account relay.
+  const before = f.calls.length;
+  await expect(f.send("ordinary")).rejects.toThrow("Owner mirror unavailable");
+  expect(f.calls.length).toBe(before);
   f.detach();
 });
 it("allows explicit denial with its own password and no grant", async () => {

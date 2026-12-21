@@ -172,6 +172,9 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
       // Dedicated single attempt. Never refresh or fall back after sending a handle.
       if (ev.type === "approval-request" && pairing && ev.kind !== "command-review.v1") {
         if (pairing.mirror) return pairing.mirror(sessionId, ev);
+        // DGR-04: owner pairing was asked for, so the account-wide relay is never a fallback. With no live
+        // mirror (not opened yet, closed, revoked, expired) the request is refused, not sent to another phone.
+        if (opts.owner?.input || opts.owner?.enrolled) throw new Error("Owner mirror unavailable");
         if (pairing.attempted(ev.actionId)) throw new Error("Owner mirror unavailable");
       }
       await apiFetch(`/relay/sessions/${encodeURIComponent(sessionId)}/events`, {

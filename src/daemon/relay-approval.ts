@@ -17,6 +17,7 @@ import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
  *   or late command finds nothing pending and is refused;
  * - the DESTRUCTIVE class (see `remoteClass`) can never be approved from the phone until D3's signed,
  *   device-bound approval: the phone is told to approve it on the computer; a phone reject is allowed;
+ * - DGR-04: a request is mirrored only after `ApprovalCenter.sourceVerified` (it equals the stored pending row of a live agent);
  * - every refusal is told to the phone as an audit line, never silently swallowed;
  * - a lost mirror or a throwing bridge changes nothing: the request waits, then times out to a reject.
  */
@@ -72,7 +73,11 @@ export class RelayApprovals {
   /** approvalId → relay session it was shown on (and whether the phone may only reject it). */
   private mirrored = new Map<string, Mirrored>();
 
-  constructor(private readonly approvals: ApprovalCenter, private readonly bridge: ApprovalRelayBridge) {
+  /**
+   * DGR-04: `ownerRouted` is true when approval cards go only to the owner-paired phone. Audit lines travel on the
+   * account-wide relay, which other phones read, so they then carry only the short reference, never a title or path.
+   */
+  constructor(private readonly approvals: ApprovalCenter, private readonly bridge: ApprovalRelayBridge, private readonly ownerRouted = false) {
     approvals.observe({
       onRequest: info => this.onRequest(info),
       onSettled: (info, status, by) => this.onSettled(info, status, by),
@@ -84,9 +89,16 @@ export class RelayApprovals {
   private onRequest(info: ApprovalInfo): void {
     const sessionId = this.bridge.getSessionId();
     if (!sessionId) return; // not on the relay: nobody can answer from the phone, the request times out to a reject
+    // DGR-04: only a request this daemon itself stored for a live agent of that company may reach a phone.
+    // Anything else gets one fixed audit line, no card, and a phone approve stays refused (`local`).
+    const refuseSource = (): void => {
+      this.mirrored.set(info.id, { sessionId, info, local: true, private: true });
+      this.audit(t("Approval refused: the request source could not be verified."));
+    };
     // Never derive indicators from a title, transcript, path or clipped summary.
     // Withhold the title on settlement too. An old bridge gets its legacy audit.
     if (info.tool === "execute" && this.bridge.emitCommandReview) {
+      if (!this.approvals.sourceVerified(info)) return refuseSource();
       if (!this.approvals.isPending(info.id)) return;
       this.mirrored.set(info.id, { sessionId, info, local: true, private: true });
       const risks = commandRisk(this.approvals.pendingCommand(info.id));
@@ -105,9 +117,16 @@ export class RelayApprovals {
     } catch { /* unreadable: hidden, nothing to show */ }
     const local = !klass.remote || hid.hidden;
     this.mirrored.set(info.id, { sessionId, info, local, private: !!text?.private });
+    // An unreadable request (BRA-350) keeps its own fixed line below; a readable one must come from a verified source.
+    if (text && !this.approvals.sourceVerified(info)) return refuseSource();
     if (!text) {
       // BRA-350: nothing can be shown, but the phone must not stay silent: one fixed line, no card, the approve stays closed (`local` above).
       this.audit(t("Approve on your computer: the request could not be shown"));
+      return;
+    }
+    if (local && this.ownerRouted) {
+      this.mirrored.set(info.id, { sessionId, info, local, private: true });
+      this.audit(t("Approve on your computer: the request could not be shown") + " (" + approvalRef(info.id) + ")");
       return;
     }
     if (local) {
@@ -131,7 +150,7 @@ export class RelayApprovals {
     try { title = String(info.title ?? ""); } catch { /* unreadable: no title */ }
     // A local decision, phone rejection or timeout must not echo the hidden
     // request. The observed title can also have changed since registration.
-    const withheld = entry.private || privateApprovalText(title);
+    const withheld = this.ownerRouted || entry.private || privateApprovalText(title);
     if (withheld) title = approvalRef(info.id);
     const line = status === "expired" ? t("Expired and rejected automatically: {0}", title)
       : t(status === "allowed" ? "Approved ({0}): {1}" : "Rejected ({0}): {1}", from, title);
@@ -147,7 +166,7 @@ export class RelayApprovals {
       return "unknown";
     }
     // Destructive class: only a reject may come from the phone.
-    if (decision === "allow" && (entry.local || !remoteClass(entry.info).remote || hiddenOf(entry.info).hidden)) { // BRA-339: the hidden rule runs again, from the raw request
+    if (decision === "allow" && (entry.local || !this.approvals.sourceVerified(entry.info) || !remoteClass(entry.info).remote || hiddenOf(entry.info).hidden)) { // BRA-339: the hidden rule runs again, from the raw request
       this.audit(t("Approval refused: approve this on your computer (braavo company approve {0}).", approvalRef(actionId)));
       return "local-only";
     }
