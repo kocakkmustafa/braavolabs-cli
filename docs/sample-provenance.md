@@ -15,7 +15,7 @@ For a signed skill sample the chain is checked offline by `sampleProvenance()`
 | Bundle | `bundleSha256` | the signed manifest's `sha256`, every file's path, size, hash |
 | Manifest | `manifestSha256`, `publisher`, `trust` (OFFICIAL/VERIFIED), `approvedAt` | ed25519 signature checked against the caller-supplied key (callers must pass the pinned registry key; the report does not itself prove the key is the registry's) |
 | Signer | `signerKeySha256` (fingerprint, never the key) | the trusted key passed in by the caller |
-| Revocation | `revocationListSha256`, `revocationListIssuedAt` | the signed, fresh (at most 1 hour old) revocation list; a name that matches by version or by hash fails; `revocationListIssuedAt` is the signed date |
+| Revocation | `revocationListSha256`, `revocationListIssuedAt` | the signed, fresh (at most 1 hour old) revocation list; a revocation matches only when the name matches AND the version or the hash matches; `revocationListIssuedAt` is the signed date |
 
 Rules: at most 5 samples, no duplicates, the trusted key is an argument (never
 read from the environment), all-or-nothing, no network, no file write.
@@ -25,13 +25,13 @@ read from the environment), all-or-nothing, no network, no file write.
 1. **Weekly customer e-mail draft pilot** (platform `template-pilot`,
    `pilot-scenario.ts`, pinned by `pilot-scenario.test.ts`, platform commit
    `fdce586f`). Source link: deterministic builder plus fixed seed, synthetic data
-   only (no ids, credentials, URLs, e-mail). Signature link: **none exists**. The
+   only (no tenant or company ids, credentials, URLs, e-mail; records carry synthetic `syn-NNN` ids). Signature link: **none exists**. The
    micro-app package is unsigned. Status: source documented, signature NOT
    present. The platform commit and files were not re-verified from this repo.
 
 No signed skill sample exists yet: the registry key in
 `skill-registry-key.ts` is empty (key custody is a founder decision, deferred
-2026-12-20) and the registry has published nothing. The tests prove the chain with
+2026-12-20) and no signed sample is known to this repo. The tests prove the chain with
 an ephemeral key made inside the test only.
 
 ## What is not claimed

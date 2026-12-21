@@ -61,10 +61,10 @@ export function sampleProvenance(
   if (!trustedKey) return fail("no trusted key");
   if (selected.length === 0) return fail("no samples selected");
   if (selected.length > SAMPLE_PROVENANCE_MAX) return fail(`more than ${SAMPLE_PROVENANCE_MAX} samples`);
-  if (new Set(selected.map((s) => s.name)).size !== selected.length) return fail("duplicate sample");
-  const verified = previewCatalog(selected, packages, list, trustedKey);
-  if (verified.length !== selected.length) return fail("a selected sample does not verify");
   try {
+    if (new Set(selected.map((s) => s.name)).size !== selected.length) return fail("duplicate sample");
+    const verified = previewCatalog(selected, packages, list, trustedKey);
+    if (verified.length !== selected.length) return fail("a selected sample does not verify");
     verifyRevocations(list, trustedKey);
     // Only the signed copy of issuedAt is evidence; the outer field is unsigned.
     const issuedAt = (JSON.parse(list.signedList) as { issuedAt: string }).issuedAt;
@@ -90,6 +90,6 @@ export function sampleProvenance(
     });
     return { ok: true, scope, samples };
   } catch {
-    return fail("revocation list does not verify");
+    return fail("report could not be built (malformed input or revocation list)");
   }
 }

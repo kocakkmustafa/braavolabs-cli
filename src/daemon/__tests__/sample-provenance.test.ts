@@ -82,6 +82,12 @@ describe("sample provenance (selected samples only)", () => {
     expect(r.samples[0].revocationListIssuedAt).toBe(JSON.parse(l.signedList).issuedAt);
   });
 
+  it("accepts packages in any order and survives malformed input", () => {
+    const r = sampleProvenance([a.row, b.row], [b.item, a.item], list(), KEY);
+    expect(r.ok && r.samples.map((x) => x.name)).toEqual(["alpha-report", "beta-report"]);
+    expect(sampleProvenance([null as never], [a.item], list(), KEY).ok).toBe(false);
+  });
+
   it("does not open the catalog", () => {
     sampleProvenance([a.row], [a.item], list(), KEY);
     expect(localCatalog).toEqual([]);
