@@ -1237,7 +1237,9 @@ async function main(): Promise<void> {
           // Switch trust to the pinned standby key with a rotation signed by it (EK3-01 J); file path only, no network.
           if (!positionals[1]) die("usage: braavo skills rotate <rotation.json>");
           const { readFileSync } = await import("node:fs");
-          market.acceptKeyRotation(skillsDir, JSON.parse(readFileSync(positionals[1]!, "utf8")));
+          let parsed: unknown;
+          try { parsed = JSON.parse(readFileSync(positionals[1]!, "utf8")); } catch { die("cannot read a key rotation from that file"); }
+          market.acceptKeyRotation(skillsDir, parsed as import("./daemon/skill-registry-pins").KeyRotation);
           emit(flags, { rotated: true }, () => "Registry key rotated to the standby key.");
           return;
         }

@@ -25,22 +25,28 @@ import { isSkillName, parseSkillFile } from "./skills";
  */
 
 import { SKILL_REGISTRY_PUBLIC_KEY } from "./skill-registry-key";
-import { builtinPins, effectivePin, loadRotation, saveRotation, spkiKey, verifySignature, type KeyRotation } from "./skill-registry-pins";
+import { builtinPins, effectivePin, loadRotation, rotationFileInvalid, saveRotation, spkiKey, verifySignature, type KeyRotation } from "./skill-registry-pins";
 export { SKILL_REGISTRY_PUBLIC_KEY, verifySignature };
 
 // A verified standby rotation (EK3-01 J) loaded from the skills folder; null means the active pin is in force.
 let rotation: KeyRotation | null = null;
+// A rotation file that exists but does not verify closes the market: never fall back to the retired key.
+let rotationBroken = false;
 /** Load the stored key rotation for this skills folder (call before using the market). Invalid or absent: active pin. */
-export function loadKeyRotation(skillsDir: string): void { rotation = loadRotation(skillsDir, builtinPins()); }
+export function loadKeyRotation(skillsDir: string): void {
+  rotation = loadRotation(skillsDir, builtinPins());
+  rotationBroken = !rotation && rotationFileInvalid(skillsDir, builtinPins());
+}
 /** Verify and store a rotation, then use it. Throws MarketError when it does not verify. */
 export function acceptKeyRotation(skillsDir: string, next: KeyRotation): void {
   try { saveRotation(skillsDir, next, builtinPins()); } catch (e) { throw new MarketError((e as Error).message); }
   loadKeyRotation(skillsDir);
+  if (rotationBroken || builtinPin() !== builtinPins().standby) throw new MarketError("the key rotation was stored but is not in force; check the skills folder");
 }
 /** This build's trusted pin now: the standby after a verified rotation, else the active pin; "" while unpinned. */
-export const builtinPin = (): string => effectivePin(builtinPins(), rotation);
+export const builtinPin = (): string => rotationBroken ? "" : effectivePin(builtinPins(), rotation);
 // An explicit operator key is for unpinned builds only. Never learn trust from a response.
-export const registryKey = () => builtinPin() || (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim();
+export const registryKey = () => rotationBroken ? "" : builtinPin() || (builtinPins().active ? "" : (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim());
 
 const registryPublicKey = spkiKey;
 
@@ -429,6 +435,7 @@ export interface RevocationDeps {
  * them off every agent and tell the user. A list that does not verify changes nothing.
  */
 export async function refreshRevocations(d: RevocationDeps): Promise<string[]> {
+  loadKeyRotation(d.skillsDir); // a rotation applied while the daemon runs takes effect at once
   const key = d.key ?? registryKey();
   if (!marketAvailable(key)) return [];
   const list = await d.fetchList();

@@ -716,4 +716,23 @@ describe("standby key rotation (EK3-01 J)", () => {
     const list = signed({ version: 1, issuedAt: new Date().toISOString(), count: 0, entries: [] });
     expect(() => verifyRevocations({ issuedAt: "", entries: [], signedList: list.text, signature: list.signature }, builtinPin())).toThrow(MarketError);
   });
+
+  it("a malformed non-empty active pin keeps the market closed even with an operator key", () => {
+    pinKey = "malformed"; vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", KEY); loadKeyRotation(dir);
+    expect(registryKey()).toBe("");
+    vi.unstubAllEnvs();
+  });
+
+  it("a damaged rotation file closes the market instead of reviving the retired key", () => {
+    pinKey = KEY; standbyPin = STANDBY; loadKeyRotation(dir);
+    acceptKeyRotation(dir, rotation);
+    writeFileSync(join(dir, ".key-rotation.json"), "{broken");
+    loadKeyRotation(dir);
+    expect(builtinPin()).toBe("");
+    expect(registryKey()).toBe("");
+    expect(marketAvailable()).toBe(false);
+    rmSync(join(dir, ".key-rotation.json"));
+    loadKeyRotation(dir);
+    expect(builtinPin()).toBe(KEY);
+  });
 });

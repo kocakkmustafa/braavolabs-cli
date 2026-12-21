@@ -17,10 +17,12 @@ A rotation is a JSON statement signed by the **standby** private key:
 
 delivered as `{ "signedRotation": "<that text>", "signature": "<base64 ed25519>" }`. It is accepted only when `from` equals the pinned active key, `to` equals the pinned standby key, and the signature verifies with the standby key. So a stolen active key can neither forge nor stop it, and a lost active key can still be retired.
 
-After a verified rotation only the standby verifies manifests and revocation lists on that machine; the old active key is not trusted again. The rotation is stored in `~/.braavo/skills/.key-rotation.json` (re-verified at every start; an invalid file is ignored) and is applied with `braavo skills rotate <file>` (no network).
+After a verified rotation only the standby verifies manifests and revocation lists on that machine; the old active key is not trusted again while the rotation file is present. A rotation file that exists but is damaged, unreadable or does not verify closes the market (fail closed); it never revives the old key. Deleting the file on purpose returns to the active pin (a local, user-level action). The rotation is stored in `~/.braavo/skills/.key-rotation.json` (re-verified at every start) and is applied with `braavo skills rotate <file>` (no network). The daemon re-reads it at every daily revocation check.
 
 ## Not in this change (gaps)
 
+- Skills installed before a rotation carry signatures of the old key: updates keep a backup with the "local changes" notice, and `recover` of a pre-rotation interrupted install is refused, until they are reinstalled under the new key.
+- Custody and the checklist are in the vault note `reference/ek3-01-key-custody-options.md` (not in this repo).
 - Real pin values (founder).
 - A server or registry channel that publishes the rotation to users, and the server swapping its signing key: needs a platform contract that does not exist yet. Until then the rotation file is handed over by hand.
 - Revoking a stolen key for users who never receive the rotation still needs a CLI release with new pins.

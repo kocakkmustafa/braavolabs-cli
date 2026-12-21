@@ -70,6 +70,12 @@ export function loadRotation(skillsDir: string, pins: PinList = builtinPins()): 
   } catch { return null; }
 }
 
+/** True when a rotation file exists but does not verify (damaged, unreadable or foreign): callers must fail closed. */
+export function rotationFileInvalid(skillsDir: string, pins: PinList = builtinPins()): boolean {
+  try { readFileSync(join(skillsDir, ROTATION_FILE)); } catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT"; }
+  return loadRotation(skillsDir, pins) === null;
+}
+
 /** Verify and store a rotation (atomic replace). Throws on an invalid one; storing the same rotation again is fine. */
 export function saveRotation(skillsDir: string, rotation: KeyRotation, pins: PinList = builtinPins()): void {
   if (!verifyRotation(rotation, pins)) throw new Error("the key rotation does not verify against this build's pinned keys");
