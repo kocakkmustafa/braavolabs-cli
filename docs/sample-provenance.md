@@ -1,0 +1,47 @@
+# Source and signature chain of selected samples (EK3-03, BRA-480)
+
+Scope rule: this document and `src/daemon/sample-provenance.ts` cover only the
+samples named in a report. Nothing here is evidence for the rest of the catalog.
+`localCatalog` stays empty; no public listing, no install authority.
+
+## The chain, link by link
+
+For a signed skill sample the chain is checked offline by `sampleProvenance()`
+(it reuses `previewCatalog`, EK3-01) and returns, per sample:
+
+| Link | Evidence in the report | Checked against |
+| --- | --- | --- |
+| Source | `sourceRepo`, 40-hex `sourceRef` | the curator's record AND the `catalog.json` inside the signed bundle (exact match) |
+| Bundle | `bundleSha256` | the signed manifest's `sha256`, every file's path, size, hash |
+| Manifest | `manifestSha256`, `publisher`, `trust` (OFFICIAL/VERIFIED), `approvedAt` | ed25519 signature of the registry key |
+| Signer | `signerKeySha256` (fingerprint, never the key) | the trusted key passed in by the caller |
+| Revocation | `revocationListSha256`, `revocationListIssuedAt` | the signed, fresh (at most 1 hour old) revocation list; a revoked name/version/hash fails |
+
+Rules: at most 5 samples, no duplicates, the trusted key is an argument (never
+read from the environment), all-or-nothing, no network, no file write.
+
+## Selected samples today
+
+1. **Weekly customer e-mail draft pilot** (platform `template-pilot`,
+   `pilot-scenario.ts`, pinned by `pilot-scenario.test.ts`, platform commit
+   `fdce586f`). Source link: deterministic builder plus fixed seed, synthetic data
+   only (no ids, credentials, URLs, e-mail). Signature link: **none exists**. The
+   micro-app package is unsigned. Status: source documented, signature NOT
+   present.
+
+No signed skill sample exists yet: the registry key in
+`skill-registry-key.ts` is empty (key custody is a founder decision, deferred
+2026-12-20) and the registry has published nothing. The tests prove the chain with
+an ephemeral key made inside the test only.
+
+## What is not claimed
+
+- No claim for any package other than the named ones; no catalog statement.
+- No real signing, no real registry, no real key, no device or live run.
+- A passing report is not an installation grant (ENT-03, ENT-02 still own that).
+
+## To extend a report later
+
+Add a sample only after its bundle is signed with the independently authenticated
+registry key; keep each added sample as its own named entry with its own source
+commit.
