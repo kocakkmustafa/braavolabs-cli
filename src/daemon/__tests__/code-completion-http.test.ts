@@ -52,23 +52,22 @@ function stubPlatform(keys: Map<string, { keyId: string; publicKey: webcrypto.Cr
     const path = req.url?.replace("/api/v1/coding-completions/v1/", "");
     const b = await read(req);
     calls.push(path ?? "");
+    // As the platform: strict bodies, lowercase UUID computer, fresh statement (30 s back, 5 s ahead).
+    const fields: Record<string, string[]> = { attestations: ["key", "outcome", "workHash"], deliveries: ["key", "receipt"] };
+    const expected = [...(fields[path ?? ""] ?? []), "computerId", "keyId", "issuedAtMs", "signature"].sort();
     const id = identity(b.key, b.computerId);
-    if (!id) return send(409, { error: "refused" });
+    if (!id || JSON.stringify(Object.keys(b).sort()) !== JSON.stringify(expected) || !/^[0-9a-f-]{36}$/.test(b.computerId) ||
+      !(b.issuedAtMs > Date.now() - 30_000 && b.issuedAtMs < Date.now() + 5_000)) return send(409, { error: "refused" });
     if (path === "attestations") {
       if (!(await verify(b, ["attest", b.key, b.outcome, b.workHash, b.issuedAtMs]))) return send(409, { error: "refused" });
       const existing = rows.get(id);
-      if (existing && (existing.outcome !== b.outcome || existing.workHash !== b.workHash || existing.computerId !== b.computerId)) return send(409, { error: "refused" });
+      if (existing && (existing.outcome !== b.outcome || existing.workHash !== b.workHash || existing.computerId !== b.computerId ||
+        existing.keyId !== b.keyId)) return send(409, { error: "refused" });
       const row = existing ?? { computerId: b.computerId, keyId: b.keyId, outcome: b.outcome, workHash: b.workHash,
         receipt: randomBytes(24).toString("base64url"), delivered: false };
       rows.set(id, row);
       const open = row.outcome === "completed" && !row.delivered;
       return send(201, { outcome: row.outcome, receipt: open ? { kind: "coding.completed.v1", key: b.key, receipt: row.receipt } : null });
-    }
-    if (path === "lookup") {
-      if (!(await verify(b, ["lookup", b.key, b.issuedAtMs]))) return send(204);
-      const row = rows.get(id);
-      return row && row.outcome === "completed" && !row.delivered && row.computerId === b.computerId
-        ? send(200, { kind: "coding.completed.v1", key: b.key, receipt: row.receipt }) : send(204);
     }
     if (path === "deliveries") {
       if (!(await verify(b, ["deliver", b.key, b.receipt, b.issuedAtMs]))) return send(409, { error: "refused" });
@@ -157,5 +156,23 @@ it("a signature from a key the platform does not hold is refused", async () => {
   const stranger = await keyPair(pc1.signer.computerId, "k1");
   expect(await session(client(stranger.signer)).finish(true)).toBe("unknown");
   expect(stub.rows.size).toBe(0);
-  expect(stub.calls).toEqual(["attestations", "lookup"]);
+  expect(stub.calls).toEqual(["attestations"]);
+});
+
+it("a different closure for an attempt already attested is refused, never answered from the first one", async () => {
+  stub.dropAck();
+  expect(await session(client(pc1.signer, "one"), "one").finish(true)).toBe("unknown"); // stamped, reply lost
+  stub.rows.forEach(r => { r.delivered = false; }); // as if that delivery had never landed
+  // Same account/run/attempt and device, another local session: another closure hash.
+  expect(await session(client(pc1.signer, "two"), "two").finish(true)).toBe("unknown");
+  expect(stub.calls).toEqual(["attestations", "deliveries", "attestations"]);
+});
+
+it("refuses computer ids the platform cannot take and stale statements", async () => {
+  expect(client({ ...pc1.signer, computerId: pc1.signer.computerId.toUpperCase() })).toBeUndefined();
+  const late = httpCompletionAuthority({ tenantId, account, run: "run_1", attempt: "att-1", signer: pc1.signer, env: on,
+    workHash: () => closureDigest(join(base, "sessions"), "local"), now: () => Date.now() - 60_000,
+    request: apiCompletionRequest({ apiUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`, token }) });
+  expect(await session(late).finish(true)).toBe("unknown");
+  expect(stub.rows.size).toBe(0);
 });

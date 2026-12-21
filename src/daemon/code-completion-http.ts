@@ -12,12 +12,18 @@ import { textDigest } from "./turn-rewind";
 // with that key over the platform's canonical statement; tenant and user are
 // the access token's, the device is the enrolled computer.
 //
-// lookup(key) first attests the terminal outcome "completed" (idempotent on
-// the server: the same statement returns the same receipt) and returns the
-// receipt it gets back; when the attempt was already attested it falls back
-// to the signed lookup. notifyCompletion calls it only after durable local
-// closure, so attestation happens exactly then. consumeOnce is the signed
-// delivery ack, once per account/run/attempt across devices.
+// lookup(key) attests the terminal outcome "completed" with the hash of the
+// durable closure record and returns the receipt it gets back. The server
+// answers the same statement idempotently (same receipt) and refuses any
+// other statement for the attempt (other hash, outcome, device or key), so a
+// refusal is never followed by the unbound signed lookup: a receipt is only
+// ever the one for this exact closure. notifyCompletion calls it only after
+// durable local closure. consumeOnce is the signed delivery ack, once per
+// account/run/attempt across devices.
+//
+// Known limit: the server accepts statements issued at most 30 s before or
+// 5 s after its clock; a computer clock outside that window gets "unknown"
+// for every completion (no retry, by the seam's design).
 export const codingCompletionEnabled = (env: NodeJS.ProcessEnv = process.env) => env.BRAAVO_CODING_COMPLETION === "1";
 
 export interface CompletionSigner {
@@ -27,7 +33,7 @@ export interface CompletionSigner {
   sign(statement: string): Promise<string>;
 }
 
-export type CompletionRequest = (path: "attestations" | "lookup" | "deliveries", body: unknown) => Promise<{ status: number; body: unknown }>;
+export type CompletionRequest = (path: "attestations" | "deliveries", body: unknown) => Promise<{ status: number; body: unknown }>;
 
 const domain = "braavo.coding-completion";
 const statement = (actor: { tenantId: string; userId: string }, op: string, s: CompletionSigner, ...rest: (string | number)[]) =>
@@ -43,6 +49,8 @@ export function httpCompletionAuthority(o: {
   env?: NodeJS.ProcessEnv;
 }): CompletionAuthority | undefined {
   if (!codingCompletionEnabled(o.env)) return undefined;
+  // The platform takes only a lowercase UUID computer id.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(o.signer.computerId)) return undefined;
   const actor = { tenantId: o.tenantId, userId: o.account };
   const s = o.signer;
   const now = o.now ?? Date.now;
@@ -58,12 +66,9 @@ export function httpCompletionAuthority(o: {
       if (!/^[0-9a-f]{64}$/.test(workHash)) return null;
       const attested = await o.request("attestations",
         await signed("attest", { key, outcome: "completed", workHash }, key, "completed", workHash));
-      if (attested.status === 201) {
-        const b = attested.body as { outcome?: unknown; receipt?: unknown } | null;
-        return b && b.outcome === "completed" ? b.receipt ?? null : null;
-      }
-      const found = await o.request("lookup", await signed("lookup", { key }, key));
-      return found.status === 200 ? found.body : null;
+      if (attested.status !== 201) return null;
+      const b = attested.body as { outcome?: unknown; receipt?: unknown } | null;
+      return b && b.outcome === "completed" ? b.receipt ?? null : null;
     },
     async consumeOnce(key, receipt) {
       const ack = await o.request("deliveries", await signed("deliver", { key, receipt }, key, receipt));
