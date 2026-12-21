@@ -27,3 +27,4 @@ After a verified rotation only the standby verifies manifests and revocation lis
 - A server or registry channel that publishes the rotation to users, and the server swapping its signing key: needs a platform contract that does not exist yet. Until then the rotation file is handed over by hand.
 - Revoking a stolen key for users who never receive the rotation still needs a CLI release with new pins.
 - Live signing with the standby and the drill with real keys (founder, live).
+- A rotation file left on disk is treated as damage (market closed) when a build with other pins no longer matches it, unless a newer build has absorbed it (target is the active pin); an unpinned build with an old rotation file ignores the operator key until the file is deleted.

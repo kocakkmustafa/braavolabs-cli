@@ -723,6 +723,15 @@ describe("standby key rotation (EK3-01 J)", () => {
     vi.unstubAllEnvs();
   });
 
+  it("a rotation already absorbed by a newer build (its target is now the active pin) is ignored, not treated as damage", () => {
+    pinKey = KEY; standbyPin = STANDBY; loadKeyRotation(dir);
+    acceptKeyRotation(dir, rotation);
+    const NEXT = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    pinKey = STANDBY; standbyPin = NEXT; loadKeyRotation(dir);
+    expect(builtinPin()).toBe(STANDBY);
+    expect(marketAvailable()).toBe(true);
+  });
+
   it("a damaged rotation file closes the market instead of reviving the retired key", () => {
     pinKey = KEY; standbyPin = STANDBY; loadKeyRotation(dir);
     acceptKeyRotation(dir, rotation);

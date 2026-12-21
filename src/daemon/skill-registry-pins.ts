@@ -73,7 +73,16 @@ export function loadRotation(skillsDir: string, pins: PinList = builtinPins()): 
 /** True when a rotation file exists but does not verify (damaged, unreadable or foreign): callers must fail closed. */
 export function rotationFileInvalid(skillsDir: string, pins: PinList = builtinPins()): boolean {
   try { readFileSync(join(skillsDir, ROTATION_FILE)); } catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT"; }
-  return loadRotation(skillsDir, pins) === null;
+  return loadRotation(skillsDir, pins) === null && !superseded(skillsDir, pins);
+}
+
+/** A stored rotation that a newer build has already absorbed: its target is now the active pin and it is signed by that pin. Harmless, not damage. */
+function superseded(skillsDir: string, pins: PinList): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(join(skillsDir, ROTATION_FILE), "utf8")) as KeyRotation;
+    const d = JSON.parse(raw.signedRotation);
+    return d?.version === 1 && d.kind === "registry-key-rotation" && d.to === pins.active && verifySignature(raw.signedRotation, raw.signature, pins.active);
+  } catch { return false; }
 }
 
 /** Verify and store a rotation (atomic replace). Throws on an invalid one; storing the same rotation again is fine. */
