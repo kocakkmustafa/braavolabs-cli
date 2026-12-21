@@ -73,7 +73,11 @@ export class RelayApprovals {
   /** approvalId → relay session it was shown on (and whether the phone may only reject it). */
   private mirrored = new Map<string, Mirrored>();
 
-  constructor(private readonly approvals: ApprovalCenter, private readonly bridge: ApprovalRelayBridge) {
+  /**
+   * DGR-04: `ownerRouted` is true when approval cards go only to the owner-paired phone. Audit lines travel on the
+   * account-wide relay, which other phones read, so they then carry only the short reference, never a title or path.
+   */
+  constructor(private readonly approvals: ApprovalCenter, private readonly bridge: ApprovalRelayBridge, private readonly ownerRouted = false) {
     approvals.observe({
       onRequest: info => this.onRequest(info),
       onSettled: (info, status, by) => this.onSettled(info, status, by),
@@ -120,6 +124,11 @@ export class RelayApprovals {
       this.audit(t("Approve on your computer: the request could not be shown"));
       return;
     }
+    if (local && this.ownerRouted) {
+      this.mirrored.set(info.id, { sessionId, info, local, private: true });
+      this.audit(t("Approve on your computer: the request could not be shown") + " (" + approvalRef(info.id) + ")");
+      return;
+    }
     if (local) {
       // No card with an Allow button that can only fail: the phone is told where to approve it (and, when it hides something, that it does).
       let verdict = hiddenOfText(text.audit, text.cut, text.upstreamCut, undefined, text.invisible);
@@ -141,7 +150,7 @@ export class RelayApprovals {
     try { title = String(info.title ?? ""); } catch { /* unreadable: no title */ }
     // A local decision, phone rejection or timeout must not echo the hidden
     // request. The observed title can also have changed since registration.
-    const withheld = entry.private || privateApprovalText(title);
+    const withheld = this.ownerRouted || entry.private || privateApprovalText(title);
     if (withheld) title = approvalRef(info.id);
     const line = status === "expired" ? t("Expired and rejected automatically: {0}", title)
       : t(status === "allowed" ? "Approved ({0}): {1}" : "Rejected ({0}): {1}", from, title);
@@ -157,7 +166,7 @@ export class RelayApprovals {
       return "unknown";
     }
     // Destructive class: only a reject may come from the phone.
-    if (decision === "allow" && (entry.local || !remoteClass(entry.info).remote || hiddenOf(entry.info).hidden)) { // BRA-339: the hidden rule runs again, from the raw request
+    if (decision === "allow" && (entry.local || !this.approvals.sourceVerified(entry.info) || !remoteClass(entry.info).remote || hiddenOf(entry.info).hidden)) { // BRA-339: the hidden rule runs again, from the raw request
       this.audit(t("Approval refused: approve this on your computer (braavo company approve {0}).", approvalRef(actionId)));
       return "local-only";
     }

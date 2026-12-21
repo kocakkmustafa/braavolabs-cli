@@ -56,7 +56,38 @@ describe("approval source verification (DGR-04)", () => {
     ["changed paths", { paths: ["/etc/passwd"] }],
     ["a changed action hash", { actionHash: "0".repeat(64) }],
     ["an unknown request id", { id: "ap_unknown" }],
+    ["a forged folder", { workdir: "/" }],
+    ["a forged summary", { summary: { text: "harmless" } as never }],
+    ["a forged agent name", { agentName: "Root" }],
   ];
+
+  it("verifies long titles, many paths and a clipped surrogate pair as stored", () => {
+    const { center, store, agent } = setup();
+    const req = { id: "tc9", title: "x".repeat(299) + "😀tail", tool: "fetch", paths: Array.from({ length: 25 }, (_, i) => "p" + i) };
+    void center.ask(agent, null, req);
+    const row = store.listApprovals(agent.company_id)[0];
+    const info = { id: row.id, companyId: row.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths,
+      actionHash: approvalActionHash(req), timeoutMs: 1, workdir: agent.workdir } as ApprovalInfo;
+    expect(center.sourceVerified(info)).toBe(true);
+  });
+
+  it("with owner routing the audit lines carry only the short reference, never title or path", async () => {
+    const store = new DaemonStore(":memory:");
+    closers.push(() => store.close());
+    const co = store.createCompany({ name: "Acme" });
+    const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
+    const agent = store.getAgent(created.id)!;
+    const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
+    const bridge = new FakeBridge();
+    new RelayApprovals(center, bridge, true);
+    void center.ask(agent, null, { id: "e1", title: "Edit ~/.ssh/config", tool: "edit", paths: ["/home/u/.ssh/config"] });
+    const id = store.listApprovals(co.id)[0].id;
+    center.decide(id, "reject");
+    const all = bridge.audits.join("\n");
+    expect(bridge.audits.length).toBeGreaterThanOrEqual(2);
+    expect(all).not.toContain(".ssh");
+    expect(all).toContain("ap_" + id.slice(3, 11));
+  });
   it.each(cases)("does not verify %s", (_name, patch) => {
     const { center, store, agent } = setup();
     expect(center.sourceVerified(real(center, store, agent, patch))).toBe(false);
@@ -95,6 +126,7 @@ describe("end to end: approval source to the right phone only (DGR-04)", () => {
     const transport = createRelayTransport({ cfg: { apiUrl: "https://braavolabs.com/api/v1", token: "t", refreshToken: "r" }, fetchImpl, owner: { enrolled: () => undefined } });
     const bridge = new RelayBridge(transport, { onSteer() {}, async onApprove() {}, async onReject() {}, async onKill() {} });
     await bridge.start({ surface: "cli" });
+    expect(bridge.getSessionId()).toBe("relay1");
     const store = new DaemonStore(":memory:");
     closers.push(() => store.close());
     const co = store.createCompany({ name: "Acme" });
