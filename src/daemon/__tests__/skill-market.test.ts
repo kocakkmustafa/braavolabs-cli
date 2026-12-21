@@ -8,7 +8,7 @@ import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  registryKey, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
+  registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -16,6 +16,8 @@ import { SkillRegistry } from "../skills";
 import { installAuthority, type InstallTarget } from "../skill-authority";
 let pinKey = "";
 vi.mock("../skill-registry-key", () => ({ get SKILL_REGISTRY_PUBLIC_KEY() { return pinKey; } }));
+let standbyPin = "";
+vi.mock("../skill-registry-pins", async (orig) => ({ ...await orig<typeof import("../skill-registry-pins")>(), builtinPins: () => ({ active: pinKey, standby: standbyPin }) }));
 vi.mock("../skill-authority", () => ({ installAuthority: vi.fn() }));
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -670,5 +672,48 @@ describe("closed local catalog", () => {
     for (const change of [{ bundle: item.bundle + " " }, { signature: "" }]) {
       expect(previewCatalog([row], [{ ...item, ...change }], revocationList([]), KEY)).toEqual([]);
     }
+  });
+});
+
+describe("standby key rotation (EK3-01 J)", () => {
+  const standbyPair = generateKeyPairSync("ed25519");
+  const STANDBY = standbyPair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const text = JSON.stringify({ version: 1, kind: "registry-key-rotation", from: KEY, to: STANDBY, issuedAt: "2026-12-21T12:00:00.000Z" });
+  const rotation = { signedRotation: text, signature: sign(null, Buffer.from(text), standbyPair.privateKey).toString("base64") };
+  const forged = { signedRotation: text, signature: sign(null, Buffer.from(text), privateKey).toString("base64") };
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "rot-")); });
+  afterEach(() => { pinKey = ""; standbyPin = ""; loadKeyRotation(dir); rmSync(dir, { recursive: true, force: true }); });
+
+  it("without a standby pin nothing changes and a rotation is refused", () => {
+    pinKey = KEY; loadKeyRotation(dir);
+    expect(builtinPin()).toBe(KEY);
+    expect(() => acceptKeyRotation(dir, rotation)).toThrow(MarketError);
+    expect(builtinPin()).toBe(KEY);
+  });
+
+  it("a rotation signed by the standby moves trust: old active signatures stop verifying, standby signatures verify, and it survives a reload", () => {
+    pinKey = KEY; standbyPin = STANDBY; loadKeyRotation(dir);
+    const s = (k: typeof privateKey) => sign(null, Buffer.from("x"), k).toString("base64");
+    expect(builtinPin()).toBe(KEY);
+    expect(verifySignature("x", s(privateKey), builtinPin())).toBe(true);
+    expect(() => acceptKeyRotation(dir, forged)).toThrow(MarketError);
+    expect(builtinPin()).toBe(KEY);
+    acceptKeyRotation(dir, rotation);
+    expect(builtinPin()).toBe(STANDBY);
+    expect(registryKey()).toBe(STANDBY);
+    expect(verifySignature("x", s(privateKey), builtinPin())).toBe(false);
+    expect(verifySignature("x", s(standbyPair.privateKey), builtinPin())).toBe(true);
+    loadKeyRotation(mkdtempSync(join(tmpdir(), "rot-empty-")));
+    expect(builtinPin()).toBe(KEY);
+    loadKeyRotation(dir);
+    expect(builtinPin()).toBe(STANDBY);
+  });
+
+  it("an old-key revocation list is refused after rotation", () => {
+    pinKey = KEY; standbyPin = STANDBY; loadKeyRotation(dir);
+    acceptKeyRotation(dir, rotation);
+    const list = signed({ version: 1, issuedAt: new Date().toISOString(), count: 0, entries: [] });
+    expect(() => verifyRevocations({ issuedAt: "", entries: [], signedList: list.text, signature: list.signature }, builtinPin())).toThrow(MarketError);
   });
 });

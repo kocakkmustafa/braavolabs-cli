@@ -1182,6 +1182,7 @@ async function main(): Promise<void> {
       const market = await import("./daemon/skill-market");
       const skillsUsage = market.skillsUsage();
       const skillsDir = `${CONFIG_DIR}/skills`;
+      market.loadKeyRotation(skillsDir);
       const pub = (path: string) => apiFetch(path, { cfg, auth: false });
       const freshRevocations = async () => {
         // Installing wants a list at most an hour old; otherwise fetch and verify a new one.
@@ -1230,6 +1231,14 @@ async function main(): Promise<void> {
           const skill = positionals[1] ? registry.get(positionals[1], [process.cwd()]) : null;
           if (!skill) die(t("No such skill: {0}", positionals[1] ?? ""));
           emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${skill!.dir}`, skill!.description, ...(skill!.files.length ? [`files: ${skill!.files.join(", ")}`] : []), "", skill!.body].join("\n"));
+          return;
+        }
+        if (action === "rotate") {
+          // Switch trust to the pinned standby key with a rotation signed by it (EK3-01 J); file path only, no network.
+          if (!positionals[1]) die("usage: braavo skills rotate <rotation.json>");
+          const { readFileSync } = await import("node:fs");
+          market.acceptKeyRotation(skillsDir, JSON.parse(readFileSync(positionals[1]!, "utf8")));
+          emit(flags, { rotated: true }, () => "Registry key rotated to the standby key.");
           return;
         }
         // Registry commands stop here, before any network request, while this build has no registry key.
@@ -3128,6 +3137,7 @@ async function main(): Promise<void> {
         triggers.start();
         // Community skills: check the registry's signed revocation list a minute after start, then daily.
         const skillMarket = await import("./daemon/skill-market");
+        skillMarket.loadKeyRotation(`${CONFIG_DIR}/skills`);
         const checkSkillRevocations = () => void skillMarket.refreshRevocations({
           skillsDir: `${CONFIG_DIR}/skills`, store, notify,
           fetchList: () => apiFetch("/skills/revocations", { cfg, auth: false }),

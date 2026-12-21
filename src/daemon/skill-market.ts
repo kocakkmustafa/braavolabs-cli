@@ -3,7 +3,7 @@ import { permissionReport } from "../permission-contract";
 import { installAuthority, type InstallTarget } from "./skill-authority";
 import { DatabaseSync } from "node:sqlite";
 import { t } from "../forge/locale";
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isSkillName, parseSkillFile } from "./skills";
@@ -25,18 +25,24 @@ import { isSkillName, parseSkillFile } from "./skills";
  */
 
 import { SKILL_REGISTRY_PUBLIC_KEY } from "./skill-registry-key";
-export { SKILL_REGISTRY_PUBLIC_KEY };
-// An explicit operator key is for unpinned builds only. Never learn trust from a response.
-export const registryKey = () => SKILL_REGISTRY_PUBLIC_KEY || (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim();
+import { builtinPins, effectivePin, loadRotation, saveRotation, spkiKey, verifySignature, type KeyRotation } from "./skill-registry-pins";
+export { SKILL_REGISTRY_PUBLIC_KEY, verifySignature };
 
-function registryPublicKey(key: string) {
-  if (typeof key !== "string" || key.length !== 60) return null;
-  try {
-    const parsed = createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" });
-    return parsed.asymmetricKeyType === "ed25519" &&
-      parsed.export({ format: "der", type: "spki" }).toString("base64") === key ? parsed : null;
-  } catch { return null; }
+// A verified standby rotation (EK3-01 J) loaded from the skills folder; null means the active pin is in force.
+let rotation: KeyRotation | null = null;
+/** Load the stored key rotation for this skills folder (call before using the market). Invalid or absent: active pin. */
+export function loadKeyRotation(skillsDir: string): void { rotation = loadRotation(skillsDir, builtinPins()); }
+/** Verify and store a rotation, then use it. Throws MarketError when it does not verify. */
+export function acceptKeyRotation(skillsDir: string, next: KeyRotation): void {
+  try { saveRotation(skillsDir, next, builtinPins()); } catch (e) { throw new MarketError((e as Error).message); }
+  loadKeyRotation(skillsDir);
 }
+/** This build's trusted pin now: the standby after a verified rotation, else the active pin; "" while unpinned. */
+export const builtinPin = (): string => effectivePin(builtinPins(), rotation);
+// An explicit operator key is for unpinned builds only. Never learn trust from a response.
+export const registryKey = () => builtinPin() || (process.env.BRAAVO_SKILL_REGISTRY_KEY ?? "").trim();
+
+const registryPublicKey = spkiKey;
 
 /** Community skills can be used only when a registry key is present (this build's or BRAAVO_SKILL_REGISTRY_KEY). */
 export const marketAvailable = (key = registryKey()): boolean => !!registryPublicKey(key);
@@ -49,7 +55,7 @@ export const REGISTRY_ACTIONS = ["search", "info", "install", "update", "recover
 /** Gate for a `braavo skills <action>`; throws before any request for registry actions while the key is empty. */
 export function gateSkillsAction(action: string, key = registryKey()): void {
   if (REGISTRY_ACTIONS.includes(action)) assertMarketAvailable(key);
-  if (["install", "update", "recover"].includes(action)) assertMarketAvailable(SKILL_REGISTRY_PUBLIC_KEY);
+  if (["install", "update", "recover"].includes(action)) assertMarketAvailable(builtinPin());
 }
 /** Usage line for `braavo skills`; the registry commands appear only while the market is open. */
 export function skillsUsage(open = marketAvailable()): string {
@@ -72,15 +78,6 @@ export interface Revocation { name: string; version: string; sha256: string; rea
 export interface RevocationList { issuedAt: string; entries: Revocation[]; signedList: string; signature: string }
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-
-export function verifySignature(text: string, signature: string, key: string): boolean {
-  const signer = registryPublicKey(key);
-  if (!signer || typeof text !== "string" || typeof signature !== "string" || signature.length !== 88) return false;
-  try {
-    const bytes = Buffer.from(signature, "base64");
-    return bytes.length === 64 && bytes.toString("base64") === signature && verify(null, Buffer.from(text), signer, bytes);
-  } catch { return false; }
-}
 
 const safePath = (p: string) => !!p && !p.startsWith("/") && !p.includes("\\") && p.split("/").every(s => s && s !== "." && s !== ".." && !s.startsWith("."));
 
@@ -188,7 +185,7 @@ function authorize(operation: InstallTarget["operation"], lock: RegistryPackage 
       d.operation !== operation || d.sha256 !== target.sha256 || d.manifestHash !== target.manifestHash ||
       d.revocationsHash !== sha256(issuer.revocations.signedList) ||
       JSON.stringify(d) !== JSON.stringify(proof.data.decision)) throw denied;
-  const entries = verifyRevocations(issuer.revocations, SKILL_REGISTRY_PUBLIC_KEY);
+  const entries = verifyRevocations(issuer.revocations, builtinPin());
   if (isRevoked(entries, lock)) throw new MarketError("revoked skill");
   if (proof.data.expiresAt <= Date.now() || issuer.consume(proof.data.id) !== true) throw denied;
 }
@@ -201,7 +198,7 @@ export function installPackage(skillsDir: string, verified: { manifest: Manifest
   onBackup = (path: string) => console.error(t("Previous skill may contain local changes. Backup kept at {0}", path)),
   key = registryKey()): string {
   pkg = { ...pkg };
-  const { manifest, files } = verifyPackage(pkg, verified.manifest, SKILL_REGISTRY_PUBLIC_KEY);
+  const { manifest, files } = verifyPackage(pkg, verified.manifest, builtinPin());
   if (!isSkillName(manifest.name)) throw new MarketError("invalid skill name");
   const target = join(skillsDir, manifest.name);
   const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
@@ -317,7 +314,7 @@ export async function recoverInterrupted(
   const current = interruptedSkills(root, name).get(name);
   const lock = readLock(old);
   const moved = stat(old);
-  if (!lock || key !== SKILL_REGISTRY_PUBLIC_KEY || current?.work !== work || current.ambiguous || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
+  if (!lock || key !== builtinPin() || current?.work !== work || current.ambiguous || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
       !pristine(old, name, key, lock) || !pristine(next, name, key)) throw recoveryBlocked(old);
   if (lock.name !== name || lock.revoked || isRevoked(entries, lock) || stat(target)) throw recoveryBlocked(old);
   authorize("recover", lock);
