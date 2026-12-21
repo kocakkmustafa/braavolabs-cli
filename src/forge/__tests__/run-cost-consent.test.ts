@@ -1,0 +1,288 @@
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ApiError } from "../client";
+import { EXIT } from "../exit-codes";
+import {
+  approvalMatches,
+  explainStartRefusal,
+  obtainCostConsent,
+  offerValue,
+  parseCostQuote,
+  renderOffer,
+  runCostConsentEnabled,
+} from "../run-cost-consent";
+
+const ID = "a".repeat(64);
+const verified = {
+  status: "verified",
+  upperBoundUsd: "1.500000",
+  taskBudgetUsd: "1.500000",
+  enforcedBy: "provider-spend-cap",
+  unverifiedReasons: [],
+  quoteId: ID,
+};
+const unverified = {
+  status: "unverified",
+  upperBoundUsd: null,
+  taskBudgetUsd: "2.000000",
+  enforcedBy: null,
+  unverifiedReasons: ["spend-cap-off", "provider-proxy-base-url"],
+  quoteId: ID,
+};
+const unbounded = {
+  status: "unbounded",
+  upperBoundUsd: null,
+  taskBudgetUsd: null,
+  enforcedBy: null,
+  unverifiedReasons: [],
+  quoteId: ID,
+};
+
+describe("parseCostQuote", () => {
+  it("accepts the three server shapes", () => {
+    expect(parseCostQuote({ quote: verified }).upperBoundUsd).toBe("1.500000");
+    expect(parseCostQuote({ quote: unverified }).upperBoundUsd).toBeNull();
+    expect(parseCostQuote({ quote: unbounded }).upperBoundUsd).toBeNull();
+  });
+  it.each([
+    [{}],
+    [{ quote: { ...verified, upperBoundUsd: null } }],
+    [{ quote: { ...verified, upperBoundUsd: "0" } }],
+    [{ quote: { ...verified, upperBoundUsd: 1.5 } }],
+    [{ quote: { ...unverified, upperBoundUsd: "0.000000" } }],
+    [{ quote: { ...unverified, unverifiedReasons: [] } }],
+    [{ quote: { ...verified, quoteId: "x" } }],
+    [{ quote: { ...verified, status: "free" } }],
+  ])("refuses a malformed quote %j", (b) => {
+    expect(() => parseCostQuote(b)).toThrow(ApiError);
+  });
+});
+
+describe("offer text and matching", () => {
+  it("never prints unknown as zero", () => {
+    for (const q of [unverified, unbounded]) {
+      const text = renderOffer(parseCostQuote({ quote: q }), "p1").join("\n");
+      expect(text).toContain("unknown");
+      expect(text).not.toMatch(/\$0|0\.000000|\bfree\b/);
+    }
+    expect(renderOffer(parseCostQuote({ quote: unverified }), "p1").join("\n")).toContain(
+      "spend-cap-off, provider-proxy-base-url",
+    );
+    expect(renderOffer(parseCostQuote({ quote: verified }), "p1").join("\n")).toContain("$1.500000 (verified");
+  });
+  it("matches only the exact value", () => {
+    const v = parseCostQuote({ quote: verified }),
+      u = parseCostQuote({ quote: unbounded });
+    expect(offerValue(v)).toBe("1.500000");
+    expect(offerValue(u)).toBe("unknown");
+    expect(approvalMatches(v, "1.500000")).toBe(true);
+    expect(approvalMatches(v, "$1.500000")).toBe(true);
+    for (const w of ["1.5", "1.500001", "0.000000", "unknown", "", "y", "yes"])
+      expect(approvalMatches(v, w)).toBe(false);
+    expect(approvalMatches(u, "unknown")).toBe(true);
+    for (const w of ["0", "0.000000", "1.500000", "yes", ""]) expect(approvalMatches(u, w)).toBe(false);
+  });
+});
+
+describe("obtainCostConsent", () => {
+  const io = (q: unknown, extra: Record<string, unknown> = {}) =>
+    ({
+      pipelineId: "p1",
+      fetchQuote: async () => ({ quote: q }),
+      print: () => {},
+      approveFlag: undefined,
+      ...extra,
+    }) as Parameters<typeof obtainCostConsent>[0];
+  it("returns exactly the offered value on a typed match", async () => {
+    await expect(obtainCostConsent(io(verified, { ask: async () => "1.500000" }))).resolves.toEqual({
+      quoteId: ID,
+      upperBoundUsd: "1.500000",
+    });
+    await expect(obtainCostConsent(io(unbounded, { ask: async () => "unknown" }))).resolves.toEqual({
+      quoteId: ID,
+      upperBoundUsd: null,
+    });
+  });
+  it("refuses on mismatch, bare flag, and no terminal", async () => {
+    await expect(obtainCostConsent(io(verified, { ask: async () => "2.000000" }))).rejects.toThrow(/does not match/);
+    await expect(obtainCostConsent(io(verified, { approveFlag: true }))).rejects.toThrow(/exact value/);
+    await expect(obtainCostConsent(io(unbounded, {}))).rejects.toThrow(/--approve-cost unknown/);
+    await expect(obtainCostConsent(io(unbounded, { approveFlag: "0.000000" }))).rejects.toThrow(/does not match/);
+  });
+  it("script flag carries the value", async () => {
+    await expect(obtainCostConsent(io(verified, { approveFlag: "1.500000" }))).resolves.toMatchObject({
+      upperBoundUsd: "1.500000",
+    });
+  });
+});
+
+it("flag is OFF unless exactly 1", () => {
+  expect(runCostConsentEnabled({})).toBe(false);
+  expect(runCostConsentEnabled({ BRAAVO_RUN_COST_CONSENT: "true" })).toBe(false);
+  expect(runCostConsentEnabled({ BRAAVO_RUN_COST_CONSENT: "1" })).toBe(true);
+});
+
+it("explains a stale offer, passes other errors through", () => {
+  const stale = explainStartRefusal(new ApiError(409, "Confirm the run's cost limit before starting."));
+  expect(stale.message).toMatch(/Nothing was started/);
+  const other = new ApiError(500, "boom");
+  expect(explainStartRefusal(other)).toBe(other);
+});
+
+// ── compiled binary against a local server stub (no network, no real config) ──
+let buildRoot: string, bin: string, preload: string;
+beforeAll(() => {
+  buildRoot = mkdtempSync(join(tmpdir(), "braavo-mal02-"));
+  bin = join(buildRoot, "dist", "braavo.js");
+  preload = join(buildRoot, "stub.cjs");
+  copyFileSync(join(process.cwd(), "package.json"), join(buildRoot, "package.json"));
+  symlinkSync(
+    join(process.cwd(), "node_modules"),
+    join(buildRoot, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const build = spawnSync(
+    process.execPath,
+    [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json", "--outDir", join(buildRoot, "dist")],
+    { cwd: process.cwd(), encoding: "utf8", timeout: 60000 },
+  );
+  expect(build.status, build.stdout + build.stderr).toBe(0);
+  // Stub server: same consent rule as platform #792 (POST /cost-quote, costConsent on /run).
+  writeFileSync(
+    preload,
+    `
+const os = require("node:os"), fs = require("node:fs");
+os.homedir = () => process.env.BRAAVO_TEST_HOME;
+globalThis.fetch = async (url, init = {}) => {
+  const path = new URL(String(url)).pathname;
+  const body = init.body ? JSON.parse(init.body) : undefined;
+  fs.appendFileSync(process.env.CALLS, JSON.stringify({ path, body }) + "\\n");
+  const quote = JSON.parse(process.env.QUOTE);
+  const send = (s, b) => new Response(JSON.stringify(b), { status: s });
+  if (path.endsWith("/cost-quote")) return send(200, { quote, consentRequired: true });
+  if (path.endsWith("/run")) {
+    const c = body && body.costConsent;
+    const current = process.env.STALE ? "f".repeat(64) : quote.quoteId;
+    if (!c) return send(409, { error: "Confirm the run's cost limit before starting." });
+    if (c.quoteId !== current || c.upperBoundUsd !== quote.upperBoundUsd) return send(409, { error: "Confirm the run's cost limit before starting." });
+    return send(201, { id: "run-1" });
+  }
+  return send(404, { error: "nope" });
+};`,
+  );
+}, 90000);
+afterAll(() => {
+  if (buildRoot) rmSync(buildRoot, { recursive: true, force: true });
+});
+
+function fx() {
+  const home = mkdtempSync(join(buildRoot, "home-"));
+  mkdirSync(join(home, ".braavo"), { mode: 0o700 });
+  writeFileSync(
+    join(home, ".braavo", "config.json"),
+    JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token: "synthetic" }),
+    { mode: 0o600 },
+  );
+  const calls = join(home, "calls.jsonl");
+  return {
+    calls: () =>
+      existsSync(calls)
+        ? readFileSync(calls, "utf8")
+            .trim()
+            .split("\n")
+            .map((l) => JSON.parse(l))
+        : [],
+    run: (args: string[], quote: unknown, env: Record<string, string> = {}) =>
+      spawnSync(process.execPath, ["--require", preload, bin, ...args], {
+        cwd: home,
+        encoding: "utf8",
+        timeout: 15000,
+        input: "",
+        env: {
+          PATH: process.env.PATH,
+          LANG: "C",
+          TERM: "dumb",
+          NO_COLOR: "1",
+          BRAAVO_TEST_HOME: home,
+          CALLS: calls,
+          BRAAVO_NO_KEYCHAIN: "1",
+          QUOTE: JSON.stringify(quote),
+          ...env,
+        },
+      }),
+  };
+}
+const ON = { BRAAVO_RUN_COST_CONSENT: "1" };
+const last = (c: { path: string }) => c.path.split("/").pop();
+
+describe("braavo run against the stub", () => {
+  it("flag OFF: unchanged, no quote call, no costConsent", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes"], verified);
+    expect(r.status).toBe(EXIT.API); // stub /run demands consent; the OFF path sends none
+    expect(f.calls().map(last)).toEqual(["run"]);
+    expect(f.calls()[0].body).toEqual({ input: {} });
+  });
+  it("verified: flag value approves exactly and is sent with the start", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.500000"], verified, ON);
+    expect(r.status).toBe(EXIT.OK);
+    expect(r.stdout).toContain("Upper limit: $1.500000 (verified");
+    expect(f.calls().map(last)).toEqual(["cost-quote", "run"]);
+    expect(f.calls()[1].body).toEqual({ input: {}, costConsent: { quoteId: ID, upperBoundUsd: "1.500000" } });
+  });
+  it("mismatch refuses before any run request", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.5"], verified, ON);
+    expect(r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(r.stderr).toContain("does not match");
+    expect(f.calls().map(last)).toEqual(["cost-quote"]);
+  });
+  it("no terminal and no flag refuses; unknown is never accepted as zero", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes"], unbounded, ON);
+    expect(r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(r.stdout).toContain("Upper limit: unknown");
+    expect(r.stdout).not.toMatch(/\$0|0\.000000/);
+    expect(f.calls()).toHaveLength(1);
+    const g = fx();
+    expect(g.run(["run", "p1", "--yes", "--approve-cost", "0.000000"], unbounded, ON).status).toBe(
+      EXIT.CONFIRMATION_REQUIRED,
+    );
+    expect(g.calls()).toHaveLength(1);
+  });
+  it("unverified shows reasons; approving the word unknown sends null", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes", "--approve-cost", "unknown"], unverified, ON);
+    expect(r.status).toBe(EXIT.OK);
+    expect(r.stdout).toContain("NOT verified");
+    expect(r.stdout).toContain("spend-cap-off");
+    expect(f.calls()[1].body.costConsent).toEqual({ quoteId: ID, upperBoundUsd: null });
+  });
+  it("stale offer is refused by the server and reported as not started", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.500000"], verified, { ...ON, STALE: "1" });
+    expect(r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(r.stderr).toContain("changed or expired");
+    expect(r.stdout).not.toContain("Run started");
+  });
+  it("--json keeps stdout clean JSON, offer goes to stderr", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.500000", "--json"], verified, ON);
+    expect(r.status).toBe(EXIT.OK);
+    expect(JSON.parse(r.stdout)).toEqual({ id: "run-1" });
+    expect(r.stderr).toContain("Upper limit");
+  });
+});
