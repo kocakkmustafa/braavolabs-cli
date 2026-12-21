@@ -654,18 +654,38 @@ async function main(): Promise<void> {
       (a === "--import-from" && language.argv[i + 1] === "micro-app"))) {
     const dir = flag(flags, "dir");
     const review = flag(flags, "review-dir");
+    const { policyTarget } = await import("./forge/bundle-policy");
+    const policyFlags = ["company", "agent", "installation"].filter(k => flags[k] !== undefined);
+    const policy = policyFlags.length === 3 && ["company", "agent", "installation"].every(k => typeof flags[k] === "string")
+      ? policyTarget.safeParse({ companyId: flags.company, agentId: flags.agent, installationId: flags.installation })
+      : { success: false as const };
     if ((flags["review-dir"] !== undefined && !review?.trim()) || language.argv[1] !== "catalog" || positionals.length !== 1 || !dir?.trim() ||
         flag(flags, "import-from") !== "micro-app" || (flags.json !== undefined && flags.json !== true) ||
-        Object.keys(flags).some(k => !["dir", "import-from", "json", "review-dir"].includes(k)) ||
-        language.argv.length !== (flags.json ? 7 : 6) + (review ? 2 : 0)) {
-      usage("usage: braavo skills catalog --import-from micro-app --dir <root> [--review-dir <folder-with-review.json>] [--json]");
+        Object.keys(flags).some(k => !["dir", "import-from", "json", "review-dir", "company", "agent", "installation"].includes(k)) ||
+        (policyFlags.length > 0 && !policy.success) ||
+        language.argv.length !== (flags.json ? 7 : 6) + (review ? 2 : 0) + policyFlags.length * 2) {
+      usage("usage: braavo skills catalog --import-from micro-app --dir <root> [--review-dir <folder-with-review.json>] [--company <id> --agent <id> --installation <id>] [--json]");
     }
-    const { previewBundle } = await import("./daemon/bundle-preview");
-    let report: ReturnType<typeof previewBundle>;
-    try { report = previewBundle(dir, review); }
+    const { previewBundleWithText } = await import("./daemon/bundle-preview");
+    let report: ReturnType<typeof previewBundleWithText>["report"]; let manifestText: string;
+    try { ({ report, text: manifestText } = previewBundleWithText(dir, review)); }
     catch { die(t("Cannot preview this manifest. Check its version, format and permission fields.")); }
     const { permissionSummary } = await import("./permission-contract");
-    emit(flags, report, () => permissionSummary(report, getLocale() === "tr"));
+    if (!policy.success || !policy.data) {
+      emit(flags, report, () => permissionSummary(report, getLocale() === "tr"));
+      return;
+    }
+    // EK3-02: shared policy from the platform, off unless the preview switch is on.
+    if (process.env.BRAAVO_MCP_AUTHORITY_PREVIEW !== "1") die(t("Platform MCP restriction preview is disabled."));
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const { readBundlePolicy, unavailablePolicy, policySummary } = await import("./forge/bundle-policy");
+    const connectors = report.schemaVersion === "2" ? report.connectorRequests.map(r => ({ provider: r.provider, scopes: r.scopes })) : [];
+    const shared = report.schemaVersion === "2"
+      ? await readBundlePolicy(cfg, manifestText, policy.data, connectors).catch(() => unavailablePolicy())
+      : unavailablePolicy();
+    emit(flags, { ...report, policy: shared },
+      () => permissionSummary(report, getLocale() === "tr") + "\n" + policySummary(shared, getLocale() === "tr"));
     return;
   }
   if (cmd === "skills" && positionals[0] === "catalog") {
