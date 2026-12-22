@@ -315,7 +315,7 @@ export function spawnFallbackLines(ui: Ui, vendor: SpawnVendor, bridged = false)
 /** `spawn --list`: installed-or-not + version, per vendor. Never probes login state. */
 export function renderSpawnList(ui: Ui, statuses: VendorStatus[]): string[] {
   const out: string[] = [];
-  out.push(ui.primary(`── ${t("spawn vendors (your own authenticated CLI)")} ──`));
+  out.push(ui.primary(`── ${t("spawn vendors (official CLIs)")} ──`));
   for (const s of statuses) {
     const state = s.installed
       ? ui.primary(t("installed{0}", s.version ? ` · ${s.version}` : ""))

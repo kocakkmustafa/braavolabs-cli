@@ -12,9 +12,10 @@ import { t } from "../forge/locale";
  * official source, and keep the doc and this file in step.
  *
  * What the gate can and cannot prove: Braavolabs never reads, stores or forwards a vendor
- * credential (spawn.ts rule d; acp.ts). The API-key route is recognised by the presence of the
+ * sign-in (spawn.ts rule d; acp.ts). The API-key route is recognised by the presence of the
  * customer's own key variable in the environment the vendor program inherits; the value is
- * never read beyond "set and non-empty", printed or logged. Which credential the vendor program
+ * never printed, logged or written to disk. Only for codex is it handed on, to that program
+ * alone and as `CODEX_API_KEY` (`codexOwnKey` below). Which credential the vendor program
  * finally uses is that program's behaviour and is not proven here.
  */
 
@@ -315,10 +316,11 @@ const TAKES_CONFIG = /^(?:--config|-[a-z]*c)$/i;
 
 /**
  * True when the caller's own arguments set codex's login method (they could undo the force): inside an option
- * (`-cforced...`, `--config=forced...`) or as the value of one. A prompt that only contains the words is text.
+ * (`-cforced...`, `--config=forced...`) or as the value of one. A prompt that only contains the words is text, and so
+ * is everything behind `--`.
  */
 export const overridesLoginMethod = (args: readonly string[]): boolean =>
-  args.some(
+  args.slice(0, args.includes("--") ? args.indexOf("--") : undefined).some(
     (a, i) => /forced_login_method/i.test(a) && (a.startsWith("-") || (i > 0 && TAKES_CONFIG.test(args[i - 1]))),
   );
 

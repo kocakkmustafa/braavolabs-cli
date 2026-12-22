@@ -140,7 +140,7 @@ describe("codex start arguments (MAL-10)", () => {
       ["exec", "-c", "Forced_Login_Method=1"],
     ])
       expect(overridesLoginMethod(a), a.join(" ")).toBe(true);
-    for (const a of [["exec", "--json", `why ${x}?`], [x], ["-c", "model=o3", `why ${x}?`]])
+    for (const a of [["exec", "--json", `why ${x}?`], [x], ["exec", "--", `- explain ${x}`], ["-c", "model=o3", `why ${x}?`]])
       expect(overridesLoginMethod(a), a.join(" ")).toBe(false);
   });
   it("finds app-server behind the settings in front of it, and nothing else", async () => {

@@ -37,6 +37,7 @@ const run = (args: string[], env: Record<string, string> = {}) =>
       HOME: join(root, "home"),
       BRAAVO_LOCALE: "en",
       NO_COLOR: "1",
+      BRAAVO_NO_KEYCHAIN: "1", // never touch the developer's real keychain
       ...env,
     },
   });
