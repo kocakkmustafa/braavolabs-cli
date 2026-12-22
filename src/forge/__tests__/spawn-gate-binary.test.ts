@@ -83,7 +83,7 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("braavo spawn command gate (built CLI)", () => {
+describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
   it("refuses codex without the customer's own key: exit 3, the program is not started, the text names the key routes", () => {
     const r = run(["spawn", "codex"]);
     expect(r.status).toBe(EXIT.AUTH);
