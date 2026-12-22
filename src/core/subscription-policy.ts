@@ -1,3 +1,5 @@
+import { t } from "../forge/locale";
+
 /**
  * Subscription sign-in policy (MAL-10, BRA-404; founder decision 2026-12-20).
  *
@@ -170,11 +172,18 @@ export function subscriptionGate(
 export function refusalMessage(surface: LaunchSurface): string {
   const rule = SURFACE_RULES[surface];
   const p = PROVIDER_RULES[rule.provider];
-  const keys = p.keyEnv.join(" or ");
-  return (
-    `${p.label} subscription sign-in is not available in Braavolabs: ${rule.basis}. ` +
-    `Use your own API key (set ${keys}) or a local model (${p.local}).`
+  return t(
+    "{0} subscription sign-in is not available in Braavolabs: {1}. Use your own API key (set {2}) or a local model ({3}).",
+    p.label,
+    t(rule.basis), // the one-line reasons are catalogue rows (locale-signin.ts); a missing row falls back to English
+    keyList(p.keyEnv),
+    p.local,
   );
+}
+
+/** "A or B" for the customer's key variables, in the active language. */
+function keyList(keys: readonly string[]): string {
+  return keys.reduce((acc, k) => (acc ? t("{0} or {1}", acc, k) : k), "");
 }
 
 /**
@@ -210,12 +219,20 @@ export function signInOption(vendor: "claude" | "codex", bridged = false): SignI
 export function signInLine(vendor: "claude" | "codex"): string {
   const o = signInOption(vendor);
   if (o.subscription) {
-    return (
-      `sign-in: your own ${o.label} subscription, through the official program` +
-      (o.bridgedNeedsKey ? `; --bridge needs your own API key (set ${o.keyEnv.join(" or ")})` : "")
-    );
+    return o.bridgedNeedsKey
+      ? t(
+          "sign-in: your own {0} subscription, through the official program; --bridge needs your own API key (set {1})",
+          o.label,
+          keyList(o.keyEnv),
+        )
+      : t("sign-in: your own {0} subscription, through the official program", o.label);
   }
-  return `sign-in: no subscription sign-in for ${o.label}; use your own API key (set ${o.keyEnv.join(" or ")}) or a local model (${o.local}). Braavolabs cannot check which login the program then uses`;
+  return t(
+    "sign-in: no subscription sign-in for {0}; use your own API key (set {1}) or a local model ({2}). Braavolabs cannot check which login the program then uses",
+    o.label,
+    keyList(o.keyEnv),
+    o.local,
+  );
 }
 
 export interface LauncherLike {
@@ -249,7 +266,12 @@ export function acpLaunchGate(
       ok: false,
       surface,
       provider,
-      message: `A custom ${engine} launcher (adapters.json) is not verified against the provider's terms and is refused. Remove the override and use your own API key (set ${PROVIDER_RULES[provider].keyEnv.join(" or ")}) or a local model (${PROVIDER_RULES[provider].local}).`,
+      message: t(
+        "A custom {0} launcher (adapters.json) is not verified against the provider's terms and is refused. Remove the override and use your own API key (set {1}) or a local model ({2}).",
+        engine,
+        keyList(PROVIDER_RULES[provider].keyEnv),
+        PROVIDER_RULES[provider].local,
+      ),
     };
   }
   return subscriptionGate(acpSurface(engine), env);

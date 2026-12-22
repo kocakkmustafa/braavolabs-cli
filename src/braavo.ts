@@ -302,14 +302,12 @@ export function spawnRiskLine(ui: Ui, vendor: SpawnVendor): string {
   return ui.steel(`· ${t("Official CLI; your account and the provider terms apply.")}`);
 }
 
-const NO_SUBSCRIPTION_NOTE = "{0} CLI not found. Subscription sign-in is not available for it here; use your own API key or a local model (braavo local). API-key mode:";
-
 /** Honest "not installed" message + the graceful API-key fallback (rule g). */
 export function spawnFallbackLines(ui: Ui, vendor: SpawnVendor, bridged = false): string[] {
   // EK4-03: only offer "log in with the official binary" where the MAL-10 table permits a subscription.
   const head = signInOption(vendor, bridged).subscription
     ? ui.fail(t("{0} CLI not found. Log in with the official {1} binary first, or use API-key mode:", vendor, vendor))
-    : ui.fail(t(NO_SUBSCRIPTION_NOTE, vendor)); // English until the catalogue gets a reviewed translation
+    : ui.fail(t("{0} CLI not found. Subscription sign-in is not available for it here; use your own API key or a local model (braavo local). API-key mode:", vendor));
   return [head, `  ${ui.primary(VENDOR_SPECS[vendor].fallback)}`];
 }
 
@@ -324,7 +322,7 @@ export function renderSpawnList(ui: Ui, statuses: VendorStatus[]): string[] {
     out.push(`  ${s.vendor.padEnd(8)} ${state}`);
     out.push(`  ${" ".repeat(8)} ${ui.steel(t("Official CLI; your account and the provider terms apply."))}`);
     // EK4-03: the sign-in route offered here is exactly what the MAL-10 provider table permits.
-    out.push(`  ${" ".repeat(8)} ${ui.dim(t(signInLine(s.vendor)))}`);
+    out.push(`  ${" ".repeat(8)} ${ui.dim(signInLine(s.vendor))}`);
   }
   return out;
 }

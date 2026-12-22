@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, TaskRow } from "./store";
 import { budgetBlock } from "./budget";
 import { acpLaunchGate } from "../core/subscription-policy";
+import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
 import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
@@ -218,7 +219,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   // MAL-10: a subscription is used only where the provider's terms permit it; else the customer's own key is required.
   // The daemon reads its own environment: a key set later in a shell is seen only after a daemon restart from it.
   const gate = acpLaunchGate(agent.engine, deps.adapters[agent.engine], deps.verifiedAdapters ?? DEFAULT_ADAPTERS, deps.env ?? process.env);
-  if (!gate.ok) return wait(`${gate.message} The daemon must see the variable in its own environment (restart it after setting it).`);
+  if (!gate.ok) return wait(`${gate.message} ${t("The daemon must see the variable in its own environment (restart it after setting it).")}`);
 
   const runId = `tr_${randomUUID()}`;
   if (!store.claimTask(task.id, runId)) return { outcome: "skipped", note: "already claimed" };
