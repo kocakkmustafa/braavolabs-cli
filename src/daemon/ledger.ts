@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, GoalRow } from "./store";
 import type { CompanyMemory } from "./memory";
-import { goalSpendBlock, unknownUsage } from "./goal-spend";
+import { GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, goalSpendBlock, unknownUsage } from "./goal-spend";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
 import { goalProvider, prepareCall, type ProviderDeps } from "./provider";
@@ -27,7 +27,6 @@ export const MAX_REPLANS = 3;
 // One plan, one delegation and assessment per step, replans and summary.
 // Interrupted and failed attempts consume the same finite local allowance.
 export const MAX_GOAL_TURNS = MAX_STEPS * 2 + MAX_REPLANS + 2;
-class GoalBlocked extends Error {}
 const UNVERIFIED = "independent verification required";
 export const STALL_LIMIT = 2;
 
@@ -133,7 +132,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
         live.engine !== "native" || live.provider !== agent.provider || live.model !== agent.model)
       throw new GoalBlocked("goal or agent unavailable");
     const blocked = goalSpendBlock(store, goal.company_id, live, now(), inputChars);
-    if (blocked) throw new GoalBlocked(blocked);
+    if (blocked) throw new GoalBudgetStop(blocked);
   };
   try { check(manager); } catch (e) { if (e instanceof GoalBlocked) return wait(e.message); throw e; }
   const call = prepareCall({ provider: manager.provider, model: manager.model, effort: manager.effort, effortRounding: manager.effort_rounding }, goalProvider(deps));
@@ -255,6 +254,10 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
       });
       store.setTaskGoal(task.id, goal.id);
       const run = await deps.runTask(task.id, (inputChars?: number) => recheck(assignee, inputChars));
+      // No goal-linked task stays OPEN (nothing runs it later: a goal task only runs through its goal); a resume plans the step again.
+      const left = store.getTask(task.id);
+      if (left?.status === "OPEN") store.updateTask(task.id, { status: "CANCELLED", note: `step did not run${run.note ? `: ${run.note}` : ""}`.slice(0, 300), endedAt: now() });
+      if (run.outcome === STOPPED_BUDGET) { if (stopped()) return halt(); throw new GoalBudgetStop(run.note || "goal budget stop"); } // parked WAITING, not a failed step
       if (stopped() && run.outcome !== "done") return halt();
       const finished = store.getTask(task.id)!;
       if (finished.result) results.push(`Step ${step + 1} (${assignee.name}): ${finished.result.slice(0, 1_500)}`);
