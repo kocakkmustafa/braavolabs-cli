@@ -26,7 +26,9 @@ export interface Adapter { command: string; args: string[] }
 /** Default ACP launchers: Gemini speaks ACP itself; Claude Code and Codex through Zed's adapters. */
 export const DEFAULT_ADAPTERS: Record<WorkerEngine, Adapter> = {
   "claude-code": { command: "claude-code-acp", args: [] },
-  codex: { command: "codex-acp", args: [] },
+  // MAL-10: the own key is the login (forced_login_method=api, see CODEX_FORCED_API_LOGIN); the adapter flag is not checked
+  // against a real codex-acp (not installed here): if it refuses the flag the employee fails to start, it never falls back.
+  codex: { command: "codex-acp", args: ["-c", 'forced_login_method="api"'] },
   gemini: { command: "gemini", args: ["--acp"] },
 };
 

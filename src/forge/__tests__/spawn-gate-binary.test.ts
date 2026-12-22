@@ -67,7 +67,10 @@ beforeAll(() => {
   expect(build.status, build.stdout + build.stderr).toBe(0);
   for (const name of ["claude", "codex"]) {
     const p = join(fakeBin, name);
-    writeFileSync(p, `#!/bin/sh\necho "${name} started" >> "${marker}"\nexit 0\n`);
+    writeFileSync(
+      p,
+      `#!/bin/sh\necho "${name} started" >> "${marker}"\nfor a in "$@"; do echo "arg:$a" >> "${marker}"; done\nenv | grep -E '^(OPENAI_API_KEY|CODEX_API_KEY)=' | sed 's/=.*/ is set/' >> "${marker}"\nexit 0\n`,
+    );
     chmodSync(p, 0o755);
   }
 }, 180000);
@@ -124,4 +127,26 @@ describe("braavo spawn command gate (built CLI)", () => {
     expect(list.stdout).toContain("Anmeldung: Ihr eigenes Anthropic (Claude)-Abonnement");
     expect(list.stdout).toContain("keine Abo-Anmeldung für OpenAI (ChatGPT / Codex)");
   });
+
+  it("starts codex with the API login forced (stand-in program records its arguments and environment)", () => {
+    const r = run(["spawn", "codex", "--quiet", "hello"], { OPENAI_API_KEY: "sk-test-not-a-real-key" });
+    expect(r.status).toBe(0);
+    const log = started();
+    expect(log).toContain("arg:hello");
+    expect(log).toContain("arg:-c");
+    expect(log).toContain('arg:forced_login_method="api"');
+    expect(log).toContain("OPENAI_API_KEY is set");
+    expect(log).not.toContain("sk-test-not-a-real-key");
+  });
+
+  it("adds nothing for claude, and refuses a caller that sets the login method itself", () => {
+    run(["spawn", "claude", "--quiet"]);
+    expect(started()).not.toContain("forced_login_method");
+    rmSync(marker, { force: true });
+    const r = run(["spawn", "codex", "--quiet", "-c", 'forced_login_method="chatgpt"'], {
+      OPENAI_API_KEY: "sk-test-not-a-real-key",
+    });
+    expect(r.status).not.toBe(0);
+    expect(started()).toBe("");
+  }, 30000);
 });

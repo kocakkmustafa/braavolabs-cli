@@ -25,7 +25,7 @@ import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
-import { signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
@@ -1498,6 +1498,9 @@ async function main(): Promise<void> {
         console.error(errorUi.fail(subscription.message));
         process.exit(EXIT.AUTH);
       }
+      // MAL-10: the own key must be the login the program uses, so the API login is forced at the start.
+      if (overridesLoginMethod(passthrough)) usage("usage: the login method is fixed by Braavolabs for this program and cannot be set in its arguments");
+      passthrough.push(...forcedLoginArgs(vendor));
       const binPath = findBinary(vendor);
       if (!binPath) {
         for (const line of spawnFallbackLines(errorUi, vendor, bridged)) console.error(line);

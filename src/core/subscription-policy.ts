@@ -276,3 +276,17 @@ export function acpLaunchGate(
   }
   return subscriptionGate(acpSurface(engine), env);
 }
+
+/**
+ * MAL-10: the program's own setting that forces the API-key login (`forced_login_method = "api"`, present in codex
+ * 0.169.0 and passed as `-c` at the start; the person's config file is not written). Without it a codex started with the
+ * real HOME may take a saved ChatGPT login instead of the customer's key.
+ */
+export const CODEX_FORCED_API_LOGIN: readonly string[] = Object.freeze(["-c", 'forced_login_method="api"']);
+
+export const forcedLoginArgs = (vendor: "claude" | "codex"): readonly string[] =>
+  vendor === "codex" ? CODEX_FORCED_API_LOGIN : [];
+
+/** True when the caller's own arguments set the login method (they could undo the force). */
+export const overridesLoginMethod = (args: readonly string[]): boolean =>
+  args.some((a) => a.toLowerCase().includes("forced_login_method"));
