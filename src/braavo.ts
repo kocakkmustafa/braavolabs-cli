@@ -1263,16 +1263,18 @@ async function main(): Promise<void> {
             cfg.apiUrl, positionals[1], playbook);
           const built = draft.buildDraft(source, { name, version, description });
           const signed = signKey && publisher ? draft.signDraft(built, draft.readSigningKey(signKey), publisher, cfg.apiUrl) : undefined;
-          const dir = draft.writeDraft(out, skillsDir, built, signed);
+          const live = [skillsDir, ...draft.skillFolders(registry.config().projects)];
+          const dir = draft.writeDraft(out, live, built, signed);
           // Trust comes from this build's pin only; a signature by any other key does not make the skill installable.
           const trusted = !!signed && signed.publicKey === market.builtinPin();
           emit(flags, { dir, name: built.name, version: built.version, sha256: built.sha256, permissions: built.permissions, signed: !!signed, trusted, notes: built.notes, provenance: source.provenance }, () => [
-            `Skill draft written to ${dir}. Nothing was installed.`,
+            t("Skill draft written to {0}. Nothing was installed.", dir),
             permissionLine(built.permissions),
-            `Reviewed by ${source.provenance.review.reviewer} on ${source.provenance.review.reviewedAt}.`,
-            !signed ? "Unsigned: no key was given." : trusted ? "Signed with this build's registry key." : "Signed with your key. This build does not trust that key, so the signature does not allow an install.",
-            ...built.notes.map(n => `Note: ${n}`),
-            "Read SKILL.md and provenance.json before you share them.",
+            t("Reviewed by {0} on {1}.", source.provenance.review.reviewer, dateText(source.provenance.review.reviewedAt)),
+            !signed ? t("Unsigned: no key was given.") : trusted ? t("Signed with this build's registry key.") : t("Signed with your key. This build does not trust that key, so the signature does not allow an install."),
+            ...(built.omitted.length ? [t("Note: step settings not copied: {0}", built.omitted.join(", "))] : []),
+            ...(built.masked ? [t("Note: text that looks like a secret was masked")] : []),
+            t("Read SKILL.md and provenance.json before you share them."),
           ].join("\n"));
           return;
         }

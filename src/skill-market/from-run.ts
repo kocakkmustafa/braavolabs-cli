@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, type KeyObject, sign } from "node:crypto";
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
@@ -11,6 +12,7 @@ import {
 } from "../daemon/skill-market";
 import { isSkillName, SKILL_BODY_MAX } from "../daemon/skills";
 import { classifyApiHost } from "../forge/config";
+import { t } from "../forge/locale";
 import { redact, stripZeroWidth } from "../forge/relay-redaction";
 
 /**
@@ -33,8 +35,9 @@ const MAX_ACTIVITY_PAGES = 20;
 /** The registry's version rule (platform skills-registry). */
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]{1,40})?$/;
 
-const refuse = (message: string): never => {
-  throw new MarketError(message);
+/** A refusal in the user's language. The text must be a key of the locale tables (locale-skill-draft.ts). */
+const refuse = (message: string, ...values: unknown[]): never => {
+  throw new MarketError(t(message, ...values));
 };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -150,9 +153,9 @@ async function read<T>(
 ): Promise<T> {
   const { status, body } = await get(path);
   if (explain[status]) return refuse(explain[status]);
-  if (status !== 200) return refuse(`cannot read ${what} (HTTP ${status})`);
+  if (status !== 200) return refuse("cannot read from the platform: {0} (HTTP {1})", t(what), status);
   const parsed = schema.safeParse(body);
-  return parsed.success ? parsed.data : refuse(`${what} is missing or not in the expected form`);
+  return parsed.success ? parsed.data : refuse("missing or not in the expected form: {0}", t(what));
 }
 
 // ── the checks ──────────────────────────────────────────────────────────────
@@ -246,7 +249,8 @@ function permissionsUsed(run: z.infer<typeof runSchema>): string[] {
     const parsed = declaredPermissions(probe, "x", "0.1.0");
     if (parsed?.length !== 1 || parsed[0] !== tool)
       refuse(
-        `the run used the tool "${tool.replace(/[^\w.:-]/g, "?").slice(0, 100)}", which cannot be written as a skill permission`,
+        'the run used the tool "{0}", which cannot be written as a skill permission',
+        tool.replace(/[^\w.:-]/g, "?").slice(0, 100),
       );
   }
   return [...used.values()].sort();
@@ -414,6 +418,9 @@ export interface Draft {
   bundle: string;
   sha256: string;
   /** Settings of the job that were not copied, and whether text was masked: for the person who edits the draft. */
+  omitted: string[];
+  masked: boolean;
+  /** The same two facts as fixed English text, for the JSON output. */
   notes: string[];
 }
 
@@ -449,9 +456,10 @@ export function buildDraft(source: RunSource, want: { name: string; version?: st
   });
   const text = body.join("\n").trim();
   if (text.length > SKILL_BODY_MAX)
-    refuse(`the job's instructions are longer than the ${SKILL_BODY_MAX} characters an agent keeps`);
+    refuse("the job's instructions are longer than the {0} characters an agent keeps", SKILL_BODY_MAX);
+  const masked = text.includes(MASK) || description.includes(MASK);
   if (omitted.size) notes.push(`step settings not copied: ${[...omitted].sort().join(", ")}`);
-  if (text.includes(MASK) || description.includes(MASK)) notes.push("text that looks like a secret was masked");
+  if (masked) notes.push("text that looks like a secret was masked");
   const skillMd = `---\nname: ${name}\ndescription: ${description}\npermissions: ${permissions.join(", ")}\n---\n\n${text}\n`;
   // The same reader the installer uses: a draft it would refuse is never written.
   const declared = requirePermissions(skillMd, name, version);
@@ -461,7 +469,17 @@ export function buildDraft(source: RunSource, want: { name: string; version?: st
     { path: "provenance.json", content: `${JSON.stringify(source.provenance, null, 2)}\n` },
   ];
   const bundle = JSON.stringify({ files, format: 1 }); // the registry's bundleBytes key order
-  return { name, version, permissions, files, bundle, sha256: sha256(bundle), notes };
+  return {
+    name,
+    version,
+    permissions,
+    files,
+    bundle,
+    sha256: sha256(bundle),
+    omitted: [...omitted].sort(),
+    masked,
+    notes,
+  };
 }
 
 // ── signing (only with a key the caller passes) ─────────────────────────────
@@ -511,7 +529,7 @@ export function signDraft(
   now = () => new Date(),
 ): SignedDraft {
   if (key.type !== "private" || key.asymmetricKeyType !== "ed25519")
-    refuse("the signing key must be an ed25519 private key");
+    refuse("the signing key must be an ed25519 private key (PKCS8 PEM, not encrypted)");
   if (!isSkillName(publisher)) refuse("a signed draft needs --publisher <handle>");
   if (classifyApiHost(apiUrl).kind !== "official") refuse("a run from an unofficial host cannot be signed");
   const signedManifest = canonicalJson({
@@ -538,9 +556,17 @@ export function signDraft(
 
 // ── writing ─────────────────────────────────────────────────────────────────
 
-/** A draft inside a skills folder would be live at once, without signature or authority. */
-function outsideSkills(target: string, skillsDir: string): void {
-  const low = (p: string) => p.toLowerCase();
+const SKILL_HOMES = [".braavo", ".claude", ".codex", ".agents"];
+/** The skills folders of the user, the current folder and these projects. */
+export const skillFolders = (projects: string[]): string[] =>
+  [homedir(), process.cwd(), ...projects].flatMap((base) => SKILL_HOMES.map((home) => join(base, home, "skills")));
+
+/**
+ * A draft inside a skills folder would be live at once, without signature or authority. A folder can be reached under
+ * more than one path, so the path as typed and the path without links are both checked, against each known skills
+ * folder in both forms and against the usual folder names.
+ */
+function outsideSkills(out: string, live: string[]): void {
   // The folder may not exist yet: resolve links in the part that does.
   const real = (p: string): string => {
     try {
@@ -549,22 +575,25 @@ function outsideSkills(target: string, skillsDir: string): void {
       return dirname(p) === p ? p : join(real(dirname(p)), basename(p));
     }
   };
-  const live = low(real(resolve(skillsDir)));
-  const parts = low(target).split(sep);
-  if (
-    low(target) === live ||
-    low(target).startsWith(live + sep) ||
-    parts.some((p, i) => p === "skills" && [".braavo", ".claude", ".codex", ".agents"].includes(parts[i - 1]))
-  ) {
-    refuse("choose a folder outside the skills folders: a draft is not an installed skill");
-  }
+  const forms = (p: string) => [resolve(p), real(resolve(p))].map((x) => x.toLowerCase());
+  const folders = live.flatMap(forms);
+  const isLive = (path: string) => {
+    const parts = path.split(sep);
+    return (
+      folders.some((f) => path === f || path.startsWith(f + sep)) ||
+      parts.some((p, i) => p === "skills" && SKILL_HOMES.includes(parts[i - 1]))
+    );
+  };
+  if (forms(out).some(isLive)) refuse("choose a folder outside the skills folders: a draft is not an installed skill");
 }
 
 /**
  * Write <out>/skill/{SKILL.md,provenance.json} and <out>/skill-package.json. The folder must not exist. An unsigned
  * package carries `signed: false` and no signature fields, so nothing can mistake it for a registry package.
+ * `live`: the skills folders that are read on this machine.
  */
-export function writeDraft(out: string, skillsDir: string, draft: Draft, signed?: SignedDraft): string {
+export function writeDraft(out: string, live: string[], draft: Draft, signed?: SignedDraft): string {
+  outsideSkills(out, live);
   let parent: string;
   try {
     parent = realpathSync.native(dirname(resolve(out)));
@@ -572,11 +601,10 @@ export function writeDraft(out: string, skillsDir: string, draft: Draft, signed?
     return refuse("the output folder's parent does not exist");
   }
   const target = join(parent, basename(resolve(out)));
-  outsideSkills(target, skillsDir);
   try {
     mkdirSync(target, { mode: 0o700 });
   } catch {
-    return refuse(`cannot create ${target}; choose a new folder`);
+    return refuse("cannot create {0}; choose a new folder", target);
   }
   try {
     const put = (path: string, content: string) =>

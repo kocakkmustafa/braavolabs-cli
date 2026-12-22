@@ -4,6 +4,7 @@ import { EXTRA_LOCALES, extraRows } from "./locale-extra";
 import { approvalRows } from "./locale-approval";
 import { summaryRows } from "./locale-summary";
 import { keychainRows } from "./locale-keychain";
+import { skillDraftRows } from "./locale-skill-draft";
 export const LOCALES = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const;
 export type Locale = (typeof LOCALES)[number];
 const intlLocales: Record<Locale, string> = { tr: "tr-TR", en: "en-US", "es-419": "es-419", "pt-BR": "pt-BR", de: "de-DE", fr: "fr-FR", ja: "ja-JP", ar: "ar-u-nu-arab", it: "it-IT", ko: "ko-KR", id: "id-ID", pl: "pl-PL", hi: "hi-IN", "zh-Hans": "zh-Hans-CN" };
@@ -681,6 +682,8 @@ for (const row of [...approvalRows, ...pairingRows]) { const all = [...columns, 
 for (const row of summaryRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // YENI-19: session keychain warnings, same shape.
 for (const row of keychainRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// MAL-12: skill draft from a reviewed run, same shape.
+for (const row of skillDraftRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 export function t(source: string, ...values: unknown[]): string {
   const template = catalogue[active][source] ?? catalogue.en[source] ?? source;
   return template.replace(/\{(\d+)\}/g, (_match, index) => {

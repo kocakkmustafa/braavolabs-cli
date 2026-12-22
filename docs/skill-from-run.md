@@ -43,6 +43,10 @@ A workspace with one person cannot pass rule 2. That is intended.
 - `skill-package.json`: the bundle and its SHA-256, in the registry's format.
 
 A folder inside a skills folder (`skills` in `.braavo`, `.claude`, `.codex` or `.agents`) is refused, because the draft would be live at once.
+The folder is checked as typed and with its links resolved, against the CLI's own skills folder and those of the home folder,
+the current folder and the projects added with `skills add-dir`. A folder that another, unknown project links to is not detected.
+
+The command speaks the chosen language (`--lang`); the JSON output and the written files are always the same English text.
 
 ## Signing
 

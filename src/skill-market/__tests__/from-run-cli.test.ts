@@ -103,8 +103,15 @@ function fixture(reviewer = "user-review-1") {
   };
 }
 
-function cli(args: string[], answers: unknown = fixture(), env: Record<string, string> = {}, token = "access") {
+function cli(
+  args: string[],
+  answers: unknown = fixture(),
+  env: Record<string, string> = {},
+  token = "access",
+  prepare = (_home: string) => {},
+) {
   const home = mkdtempSync(join(root, "home-"));
+  prepare(home);
   mkdirSync(join(home, ".braavo"), { mode: 0o700 });
   writeFileSync(
     join(home, ".braavo/config.json"),
@@ -166,6 +173,36 @@ it("signs with the named key only and says that this build does not trust it", (
   });
   expect(r.out + r.err).not.toContain("PRIVATE KEY");
 });
+
+it("speaks the chosen language, with the same JSON and files", () => {
+  const tr = { BRAAVO_LOCALE: "tr" };
+  const r = cli(base, fixture(), tr);
+  expect(r.status, r.err).toBe(0);
+  expect(r.out).toContain("Hiçbir şey kurulmadı.");
+  expect(r.out).toContain("İmzasız: anahtar verilmedi.");
+  expect(r.out).not.toMatch(/Reviewed by|Read SKILL\.md/);
+  const json = [cli([...base, "--json"], fixture(), tr), cli([...base, "--json"])].map((x) => {
+    const { dir: _dir, ...rest } = JSON.parse(x.out);
+    return { ...rest, md: readFileSync(join(x.home, "draft/skill/SKILL.md"), "utf8") };
+  });
+  expect(json[0]).toEqual(json[1]);
+  expect(cli(base, fixture("user-owner-1"), tr).err).toContain("bağımsız incelemesi gerekli");
+}, 60_000);
+
+it("refuses a skills folder of this project behind a linked .claude", () => {
+  const r = cli(
+    ["run-0001", "--name", "weekly-numbers", "--out", "shared/skills/a"],
+    fixture(),
+    {},
+    "access",
+    (home) => {
+      mkdirSync(join(home, "shared/skills"), { recursive: true });
+      symlinkSync(join(home, "shared"), join(home, ".claude"));
+    },
+  );
+  expect(r).toMatchObject({ status: 1, err: expect.stringMatching(/outside the skills folders/) });
+  expect(existsSync(join(r.home, "shared/skills/a"))).toBe(false);
+}, 60_000);
 
 it("refuses a self-reviewed run, a missing login, a skills folder and unknown options", () => {
   const self = cli(base, fixture("user-owner-1"));

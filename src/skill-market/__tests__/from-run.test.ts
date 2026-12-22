@@ -13,8 +13,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { declaredPermissions, verifyPackage } from "../../daemon/skill-market";
+import { catalogue, setLocale } from "../../forge/locale";
 import {
   buildDraft,
   canonicalJson,
@@ -22,6 +24,7 @@ import {
   type RunSource,
   readSigningKey,
   signDraft,
+  skillFolders,
   writeDraft,
 } from "../from-run";
 
@@ -261,7 +264,7 @@ describe("loadReviewedRun", () => {
       (w) => {
         w.logTruncated = true;
       },
-      /activity log is missing/,
+      /expected form: the run's activity log/,
     ],
     [
       "run without a receipt",
@@ -618,7 +621,7 @@ describe("signing and writing", () => {
 
   it("writes an unsigned draft with private modes and never overwrites", async () => {
     const out = join(root, "draft");
-    const dir = writeDraft(out, join(root, "home", "skills"), await draft());
+    const dir = writeDraft(out, [join(root, "home", "skills")], await draft());
     expect(readdirSync(dir).sort()).toEqual(["skill", "skill-package.json"]);
     const pkg = JSON.parse(readFileSync(join(dir, "skill-package.json"), "utf8"));
     expect(pkg).toMatchObject({ signed: false, name: "weekly-numbers" });
@@ -627,7 +630,7 @@ describe("signing and writing", () => {
     if (process.platform !== "win32") expect(statSync(join(dir, "skill", "SKILL.md")).mode & 0o777).toBe(0o600);
     writeFileSync(join(dir, "mine.txt"), "keep");
     const again = await draft();
-    expect(() => writeDraft(out, join(root, "home", "skills"), again)).toThrow(/new folder/);
+    expect(() => writeDraft(out, [join(root, "home", "skills")], again)).toThrow(/new folder/);
     expect(readFileSync(join(dir, "mine.txt"), "utf8")).toBe("keep");
   });
 
@@ -647,11 +650,77 @@ describe("signing and writing", () => {
       join(root, "project/.agents/skills/a"),
       join(root, "project/.claude/skills/../skills/a"),
     ]) {
-      expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);
+      expect(() => writeDraft(out, [live], d)).toThrow(/outside the skills folders/);
       expect(existsSync(out)).toBe(false);
     }
     // The skills folder itself does not exist yet: a draft with that name would become it.
-    expect(() => writeDraft(join(root, "project", "later"), join(root, "project", "later"), d)).toThrow(/outside/);
-    expect(() => writeDraft(join(root, "missing", "a"), live, d)).toThrow(/parent/);
+    expect(() => writeDraft(join(root, "project", "later"), [join(root, "project", "later")], d)).toThrow(/outside/);
+    expect(() => writeDraft(join(root, "missing", "a"), [live], d)).toThrow(/parent/);
+  });
+
+  it.each([".claude", ".braavo", ".codex", ".agents"])("refuses a project's linked %s folder", async (home) => {
+    const d = await draft();
+    const project = join(root, "project");
+    const shared = join(root, "shared");
+    mkdirSync(project);
+    mkdirSync(shared);
+    symlinkSync(shared, join(project, home));
+    let existed = false;
+    const refused = (out: string, live: string[] = []) => {
+      expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);
+      expect(existsSync(join(shared, "skills"))).toBe(existed);
+    };
+    // The skills folder itself, or a folder in it, while it does not exist yet.
+    refused(join(project, home, "skills"));
+    refused(join(project, home, "skills", "a"));
+    refused(join(project, home.toUpperCase(), "Skills", "a"));
+    // The link's target under its own path: known from the project.
+    refused(join(shared, "skills", "a"), skillFolders([project]));
+    mkdirSync(join(shared, "skills"));
+    existed = true;
+    refused(join(project, home, "skills", "a"));
+    refused(join(shared, "skills", "a"), skillFolders([project]));
+    expect(readdirSync(join(shared, "skills"))).toEqual([]);
+    // Another folder behind the same link is not a skills folder.
+    expect(existsSync(writeDraft(join(project, home, "drafts"), skillFolders([project]), d))).toBe(true);
+  });
+});
+
+describe("text in the user's language", () => {
+  afterEach(() => {
+    setLocale("en");
+  });
+
+  it("has every refusal and every name used in one in the locale tables", () => {
+    const file = "src/skill-market/from-run.ts";
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    const texts: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const called = node.expression.getText(source);
+        const text = called === "refuse" ? node.arguments[0] : called === "read" ? node.arguments[3] : undefined;
+        if (text && ts.isStringLiteral(text)) texts.push(text.text);
+        else if (text) expect(text.getText(source)).toBe("explain[status]");
+        // The answers explained by status.
+        const explain = called === "read" ? node.arguments[4] : undefined;
+        if (explain && ts.isObjectLiteralExpression(explain))
+          for (const p of explain.properties)
+            if (ts.isPropertyAssignment(p) && ts.isStringLiteral(p.initializer)) texts.push(p.initializer.text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(texts.length).toBeGreaterThan(40);
+    expect(texts.filter((text) => !(text in catalogue.en))).toEqual([]);
+  });
+
+  it("translates refusals and leaves the files as they are", async () => {
+    const english = buildDraft(await world().load(), { name: "weekly-numbers" });
+    setLocale("tr");
+    const { w, load } = world();
+    expect(buildDraft(await load(), { name: "weekly-numbers" })).toEqual(english);
+    w.logTruncated = true;
+    await expect(load()).rejects.toThrow("eksik ya da beklenen biçimde değil: çalıştırmanın etkinlik kaydı");
+    await expect(load(undefined, "run-9999")).rejects.toThrow(/platformdan okunamadı: .* \(HTTP 404\)/);
   });
 });
