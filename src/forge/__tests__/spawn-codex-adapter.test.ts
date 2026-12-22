@@ -78,6 +78,16 @@ describe("a turn is adopted only when its thread is known to be the run's own", 
   });
 });
 
+describe("the first line locks the thread", () => {
+  it("a first turn/started names its thread and keeps its own turn", () => {
+    const got: string[] = [];
+    const a = new CodexAppServerAdapter((r) => got.push(`${r.kind}:${r.id}`));
+    a.feed(j({ method: "turn/started", params: { threadId: "main", turn: { id: "T1" } } }) + "\n");
+    a.feed(j({ method: "turn/started", params: { threadId: "sub", turn: { id: "S1" } } }) + "\n");
+    expect(got).toEqual(["session:main", "turn:T1"]);
+  });
+});
+
 describe("official ids reach the run record", () => {
   it("codex: the run adopts thread and each Turn id with the documented sources; claude refuses the codex sources", () => {
     const turns = new RunTurns({ program: "codex", dir: null });
