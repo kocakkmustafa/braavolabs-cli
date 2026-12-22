@@ -112,7 +112,7 @@ function cli(
 ) {
   const home = mkdtempSync(join(root, "home-"));
   prepare(home);
-  mkdirSync(join(home, ".braavo"), { mode: 0o700 });
+  mkdirSync(join(home, ".braavo"), { mode: 0o700, recursive: true });
   writeFileSync(
     join(home, ".braavo/config.json"),
     JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", ...(token ? { token } : {}) }),
