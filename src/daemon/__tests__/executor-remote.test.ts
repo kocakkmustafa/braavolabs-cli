@@ -1,0 +1,154 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { memorySecrets } from "../../test-support/memory-secrets";
+import type { SecretBackend } from "../../forge/secret-store";
+import type { Work } from "../executor-client";
+import { executorCommand, localCompletion, type ExecutorCommandOptions } from "../executor-command";
+import { DISPATCH_PINS } from "../executor-dispatch-pins";
+import { remoteArgs, remoteEffects, remoteEnv, remoteOutcome, type RemoteRun, type RunResult } from "../executor-remote";
+import { RemoteExecGate } from "../remote-exec-authority";
+import { executorStub, token, type ExecutorStub } from "./executor-stub";
+
+// No real ssh or docker: the program lookup and the runner are always replaced.
+const COMPUTER = "11111111-1111-8111-8111-111111111111", EFFECT = "22222222-2222-4222-8222-222222222222";
+const ok: RunResult = { started: true, code: 0, digests: ["a", "b"], stderr: "", output: "up 3 days\u001b[31m\n" };
+const ssh = { kind: "computer.remote-exec", remote: "ssh", target: "deploy@build.example", operations: ["uptime"], command: "ssh deploy@build.example uptime" };
+const docker = { kind: "computer.remote-exec", remote: "docker", target: "web", operations: ["docker exec web ls /app"], command: "docker exec web ls /app" };
+const work = (input: unknown) => ({ effectId: EFFECT, effectHash: "ab".repeat(32), computerId: COMPUTER, step: { stepIndex: 0, name: "s", input } }) as unknown as Work;
+
+describe("remote effect", () => {
+  let started: { bin: string; args: readonly string[]; env: Record<string, string> }[];
+  const run: RemoteRun = async (bin, args, env) => { started.push({ bin, args, env }); return ok; };
+  beforeEach(() => { started = []; });
+  const prepare = (input: unknown, targets = ["ssh:deploy@build.example", "docker:web"], over = {}) =>
+    remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets, run, find: k => "/usr/bin/" + k, ...over })(work(input), { startBefore: Date.now() + 10_000 });
+  const reason = (p: ReturnType<typeof prepare>) => (p.ok ? "ALLOW" : p.reason);
+
+  it("starts nothing until told, then exactly the granted ssh command without a user config", async () => {
+    const p = prepare(ssh);
+    expect(started).toEqual([]);
+    expect(p.ok && await p.start()).toMatchObject({ outcome: "succeeded", resultHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(started).toHaveLength(1);
+    expect(started[0].bin).toBe("/usr/bin/ssh");
+    expect(started[0].args.slice(0, 2)).toEqual(["-F", "none"]);
+    expect(started[0].args.slice(-2)).toEqual(["deploy@build.example", "uptime"]);
+    expect(started[0].args).toContain("StrictHostKeyChecking=yes");
+  });
+
+  it("pins docker to the local default context and never pulls", () => {
+    expect(remoteArgs("docker", ["docker", "exec", "web", "ls", "/app"])).toEqual(["--context", "default", "exec", "web", "ls", "/app"]);
+    expect(remoteArgs("docker", ["docker", "run", "alpine", "id"])).toEqual(["--context", "default", "run", "--pull=never", "alpine", "id"]);
+  });
+
+  it("does not hand the caller's environment on", () => {
+    const env = remoteEnv({ DOCKER_HOST: "tcp://evil", DOCKER_CONTEXT: "evil", SECRET: "x", PATH: "/evil", SSH_AUTH_SOCK: "/s" });
+    expect(Object.keys(env).sort()).toEqual(["HOME", "LC_ALL", "PATH", "SSH_AUTH_SOCK"]);
+    expect(env.PATH).not.toContain("evil");
+  });
+
+  it("refuses everything the user, the format or the gate does not allow", () => {
+    expect(reason(prepare(ssh, ["ssh:root@build.example"]))).toBe("target_not_allowed_here");
+    expect(reason(prepare(ssh, ["docker:deploy@build.example"]))).toBe("target_not_allowed_here");
+    expect(reason(prepare({ ...ssh, command: "ssh deploy@build.example reboot" }))).toBe("operation_not_granted");
+    expect(reason(prepare({ ...ssh, command: "ssh root@build.example uptime" }))).toBe("target_not_granted");
+    expect(reason(prepare({ ...ssh, command: "ssh deploy@build.example uptime; id" }))).toBe("compound");
+    expect(reason(prepare({ ...ssh, command: "uptime" }))).toBe("not_a_remote_command");
+    expect(reason(prepare({ ...ssh, command: docker.command }))).toBe("wrong_kind");
+    expect(reason(prepare({ ...docker, operations: ["podman exec web ls"], command: "podman exec web ls" }))).toBe("unsupported_program");
+    expect(reason(prepare({ ...ssh, mode: "execute" }))).toBe("unsupported_step");
+    expect(reason(prepare("ssh deploy@build.example uptime"))).toBe("unsupported_step");
+    expect(reason(prepare(ssh, undefined, { find: () => undefined }))).toBe("program_missing");
+    expect(started).toEqual([]);
+  });
+
+  it("consumes the gate once per effect", () => {
+    const decide = remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker:web"], run, find: () => "/usr/bin/docker" });
+    const deadline = { startBefore: Date.now() + 10_000 };
+    expect(decide(work(docker), deadline).ok).toBe(true);
+    expect(decide(work(docker), deadline)).toEqual({ ok: false, reason: "already_used" });
+    expect(remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker:web"], run, find: () => "/x" })(work(docker), { startBefore: Date.now() - 1 }))
+      .toEqual({ ok: false, reason: "expired" });
+  });
+
+  it("calls a lost connection or a kill unknown, never failed", () => {
+    const r = (over: Partial<RunResult>) => ({ ...ok, ...over });
+    expect(remoteOutcome("ssh", r({ code: 255 }))).toBe("unknown");
+    expect(remoteOutcome("ssh", r({ code: null }))).toBe("unknown");
+    expect(remoteOutcome("ssh", r({ code: 1 }))).toBe("failed");
+    expect(remoteOutcome("ssh", r({ started: false, code: null }))).toBe("failed");
+    expect(remoteOutcome("docker", r({ code: 125 }))).toBe("unknown");
+    expect(remoteOutcome("docker", r({ code: 1, stderr: "error during connect: EOF" }))).toBe("unknown");
+    expect(remoteOutcome("docker", r({ code: 2, stderr: "ls: no such file" }))).toBe("failed");
+  });
+});
+
+describe("executor command, end to end against the stub", () => {
+  let stub: ExecutorStub, dir: string, backend: SecretBackend, lines: string[], ran: number;
+  beforeEach(async () => { stub = await executorStub(); dir = mkdtempSync(join(tmpdir(), "executor-cmd-")); backend = memorySecrets().backend; lines = []; ran = 0; });
+  afterEach(async () => { await stub.close(); rmSync(dir, { recursive: true, force: true }); });
+  const cmd = (args: string[], over: Partial<ExecutorCommandOptions> = {}) => executorCommand({
+    cfg: { apiUrl: stub.url, token }, configDir: dir, args, yes: true, print: l => lines.push(l), env: { BRAAVO_EXECUTOR: "1" }, backend,
+    pins: stub.pins, run: async () => { ran++; return ok; }, find: () => "/usr/bin/ssh", offerWaitMs: 0, ...over,
+  });
+  const target = "ssh:deploy@build.example";
+
+  it("is off without the flag and ships without a dispatch key", async () => {
+    expect(await cmd(["enroll"], { env: {} })).toBe(1);
+    expect(stub.calls).toEqual([]);
+    expect(DISPATCH_PINS).toEqual({});
+  });
+
+  it("needs --yes to change the enrollment and exact arguments", async () => {
+    expect(await cmd(["enroll"], { yes: false })).toBe(4);
+    expect(await cmd(["revoke"], { yes: false })).toBe(4);
+    for (const args of [[], ["enroll", "x"], ["run"], ["run", "run_1"], ["run", "run_1", "build.example"], ["run", "../x", target]]) expect(await cmd(args)).toBe(2);
+    expect(stub.calls).toEqual([]);
+  });
+
+  it("enrolls, runs one step of the named run and prints clean output", async () => {
+    expect(await cmd(["run", "run_1", target])).toBe(1); // not enrolled
+    expect(await cmd(["enroll"])).toBe(0);
+    expect(await cmd(["run", "run_1", target])).toBe(0);
+    expect(ran).toBe(1);
+    expect(stub.effect!.settled!.outcome).toBe("succeeded");
+    expect(lines).toContain("Running: ssh deploy@build.example uptime");
+    expect(lines.join("")).not.toContain("\u001b");
+    expect(await cmd(["run", "run_1", target])).toBe(1); // nothing offered any more
+    expect(ran).toBe(1);
+  });
+
+  it("does not exit 0 for an unknown result, and says so again on recover", async () => {
+    await cmd(["enroll"]);
+    expect(await cmd(["run", "run_1", target], { run: async () => { ran++; return { ...ok, code: 255 }; } })).toBe(1);
+    expect(lines.at(-1)).toMatch(/UNKNOWN/);
+    expect(await cmd(["recover"])).toBe(1);
+    expect(stub.effect!.settled).toBeUndefined();
+    expect(ran).toBe(1);
+  });
+
+  it("takes no attempt with this release's empty key list or a target the user did not name", async () => {
+    await cmd(["enroll"]);
+    expect(await cmd(["run", "run_1", target], { pins: undefined })).toBe(1);
+    expect(stub.assignment).toBeUndefined();
+    expect(await cmd(["run", "run_1", "ssh:other@build.example"])).toBe(1);
+    expect(lines.at(-1)).toContain("target_not_allowed_here");
+    expect(ran).toBe(0);
+  });
+
+  it("signs coding completions with the enrolled key, only behind its own flag", async () => {
+    const root = join(dir, "project");
+    mkdirSync(root);
+    const o = { cfg: { apiUrl: stub.url, token }, folder: join(dir, "sessions"), root, id: "local", backend };
+    expect(await localCompletion({ ...o, env: {} })).toBeUndefined();
+    expect(stub.calls).toEqual([]);
+    const env = { BRAAVO_CODING_COMPLETION: "1" };
+    await expect(localCompletion({ ...o, env })).rejects.toThrow(/enrolled/);
+    await cmd(["enroll"]);
+    const first = (await localCompletion({ ...o, env }))!.current();
+    expect(first).toMatchObject({ account: "user-synthetic", device: [...stub.computers.keys()][0], run: "local" });
+    expect((await localCompletion({ ...o, env }))!.current()).toEqual(first); // stable for a resume
+    expect((await localCompletion({ ...o, env, root: dir }))!.current().attempt).not.toBe(first.attempt);
+  });
+});

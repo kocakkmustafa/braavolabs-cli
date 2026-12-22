@@ -1,0 +1,139 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { accessSync, constants } from "node:fs";
+import { homedir } from "node:os";
+import { z } from "zod";
+import type { EffectOutcome, Prepared, Work } from "./executor-client";
+import type { RemoteExecGate, RemoteExecGrant, RemoteKind } from "./remote-exec-authority";
+
+// EK2-04 b: one ssh or docker command as the effect of a computer step. The
+// command, target and operations come from the step input, which the platform
+// signed (dispatch proof, stepDigest); the effect id and hash from the same
+// proof. RemoteExecGate decides, once. Two things the signed work cannot grant
+// itself: the target must be one the user named on this computer for this
+// start, and the program runs without a shell, a user config or the caller's
+// environment, so an ssh_config, DOCKER_HOST or docker context cannot turn the
+// approved target into another one.
+//
+// The input format below is this client's own. The platform passes step.input
+// through unread and its contract document does not describe it yet.
+export const remoteInputSchema = z.strictObject({
+  kind: z.literal("computer.remote-exec"),
+  remote: z.enum(["ssh", "docker"]),
+  target: z.string().min(1).max(300),
+  operations: z.array(z.string().min(1).max(4_000)).min(1).max(20),
+  command: z.string().min(1).max(4_000),
+});
+
+export interface RunResult {
+  /** False only when the program certainly never started. */
+  started: boolean;
+  /** Null when it was killed or timed out. */
+  code: number | null;
+  /** SHA-256 of the complete stdout and stderr. */
+  digests: [string, string];
+  /** Last part of stderr and of the combined output. */
+  stderr: string;
+  output: string;
+}
+export type RemoteRun = (bin: string, args: readonly string[], env: Record<string, string>) => Promise<RunResult>;
+
+const RUN_LIMIT_MS = 540_000; // inside the server's 10 minute settlement wait
+const KEEP = 64 * 1024;
+const PLACES: Record<RemoteKind, readonly string[]> = {
+  ssh: ["/usr/bin/ssh"], docker: ["/usr/bin/docker", "/usr/local/bin/docker", "/opt/homebrew/bin/docker"],
+};
+// Fixed places only: PATH or a project folder never chooses the program.
+export function findRemoteTool(kind: RemoteKind): string | undefined {
+  return PLACES[kind].find(p => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } });
+}
+
+export function remoteEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return { PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME: homedir(), LC_ALL: "C",
+    ...(source.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: source.SSH_AUTH_SOCK } : {}) };
+}
+
+export function remoteArgs(kind: RemoteKind, argv: readonly string[]): string[] {
+  if (kind === "ssh") {
+    return ["-F", "none", ...["BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "ForwardAgent=no", "ControlPath=none",
+      "ConnectTimeout=15", "ServerAliveInterval=15", "ServerAliveCountMax=3"].flatMap(x => ["-o", x]), ...argv.slice(1)];
+  }
+  // `run` never fetches another image than the one already here.
+  return ["--context", "default", argv[1], ...(argv[1] === "run" ? ["--pull=never"] : []), ...argv.slice(2)];
+}
+
+const spawnRemote: RemoteRun = (bin, args, env) => new Promise(resolve => {
+  const child = spawn(bin, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], env, cwd: "/", windowsHide: true });
+  const sums = [createHash("sha256"), createHash("sha256")];
+  let started = false, stderr = "", output = "";
+  child.once("spawn", () => { started = true; });
+  const take = (index: 0 | 1) => (chunk: Buffer) => {
+    sums[index].update(chunk);
+    const text = chunk.toString("utf8");
+    if (index === 1) stderr = (stderr + text).slice(-KEEP);
+    output = (output + text).slice(-KEEP);
+  };
+  child.stdout.on("data", take(0));
+  child.stderr.on("data", take(1));
+  const timer = setTimeout(() => child.kill("SIGKILL"), RUN_LIMIT_MS);
+  let ended = false;
+  const end = (code: number | null) => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(timer);
+    resolve({ started, code, digests: [sums[0].digest("hex"), sums[1].digest("hex")], stderr, output });
+  };
+  child.once("error", () => { if (!started) end(null); });
+  child.once("close", end);
+});
+
+// `failed` lets the owner's retry dispatch the step again, so it is reported
+// only when the program itself says the command ran and ended with an error,
+// or never started. A connection error is unknown.
+const DOCKER_DOUBT = /error during connect|cannot connect to the docker daemon|error response from daemon|unexpected eof|connection (?:refused|reset)|context canceled/i;
+export function remoteOutcome(kind: RemoteKind, r: RunResult): "succeeded" | "failed" | "unknown" {
+  if (!r.started) return "failed";
+  if (r.code === null) return "unknown";
+  if (r.code === 0) return "succeeded";
+  if (kind === "ssh" ? r.code === 255 : r.code === 125 || DOCKER_DOUBT.test(r.stderr)) return "unknown";
+  return "failed";
+}
+
+export function remoteEffects(o: {
+  computerId: string;
+  gate: RemoteExecGate;
+  /** `ssh:<target>` or `docker:<container or image>`, named by the user on this computer. */
+  targets: readonly string[];
+  run?: RemoteRun;
+  find?: (kind: RemoteKind) => string | undefined;
+  /** Told right before the start and right after the end; never blocks the effect. */
+  onStart?: (command: string) => void;
+  onOutput?: (text: string) => void;
+}) {
+  return (work: Work, deadline: { startBefore: number }): Prepared => {
+    const parsed = remoteInputSchema.safeParse(work.step.input);
+    if (!parsed.success) return { ok: false, reason: "unsupported_step" };
+    const { remote, target, operations, command } = parsed.data;
+    if (!o.targets.includes(`${remote}:${target}`)) return { ok: false, reason: "target_not_allowed_here" };
+    const bin = (o.find ?? findRemoteTool)(remote);
+    if (!bin) return { ok: false, reason: "program_missing" };
+    const grant: RemoteExecGrant = { mode: "execute", kind: remote, effectId: work.effectId, effectHash: work.effectHash,
+      computerId: work.computerId, target, operations, expiresAt: deadline.startBefore };
+    const decision = o.gate.authorize(command, grant, { effectId: work.effectId, effectHash: work.effectHash });
+    if (!decision.remote) return { ok: false, reason: "not_a_remote_command" };
+    if (!decision.allow) return { ok: false, reason: decision.reason };
+    // podman reads its remote connection from its own config, which cannot be pinned here.
+    if (decision.argv[0].toLowerCase() !== remote) return { ok: false, reason: "unsupported_program" };
+    const args = remoteArgs(remote, decision.argv);
+    return { ok: true, start: async (): Promise<EffectOutcome> => {
+      const running = (o.run ?? spawnRemote)(bin, args, remoteEnv());
+      try { o.onStart?.(command); } catch { /* display only */ }
+      const r = await running;
+      try { o.onOutput?.(r.output); } catch { /* display only */ }
+      const outcome = remoteOutcome(remote, r);
+      if (outcome === "unknown") return { outcome };
+      return { outcome, resultHash: createHash("sha256").update(JSON.stringify(["braavo.executor-result", 1, work.effectId, outcome,
+        r.started, r.code, ...r.digests]), "utf8").digest("hex") };
+    } };
+  };
+}
