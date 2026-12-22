@@ -1256,8 +1256,9 @@ async function main(): Promise<void> {
               options.some(o => flags[o] === true || flags[o] === "") || !signKey !== !publisher) {
             return usage("usage: braavo skills from-run <runId> --name <name> --out <new-folder> [--playbook <id>] [--version <v>] [--description <text>] [--sign-key <file> --publisher <handle>] [--json]");
           }
-          requireAuth(cfg);
           const draft = await import("./skill-market/from-run");
+          draft.checkRequest({ name, version, description });
+          requireAuth(cfg);
           const source = await draft.loadReviewedRun(
             path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }),
             cfg.apiUrl, positionals[1], playbook);

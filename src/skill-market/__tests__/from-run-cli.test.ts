@@ -204,6 +204,30 @@ it("refuses a skills folder of this project behind a linked .claude", () => {
   expect(existsSync(join(r.home, "shared/skills/a"))).toBe(false);
 }, 60_000);
 
+it("refuses the linked skills folder of a project added with add-dir", () => {
+  const project = mkdtempSync(join(root, "project-"));
+  const shared = mkdtempSync(join(root, "shared-"));
+  symlinkSync(shared, join(project, ".claude"));
+  mkdirSync(join(shared, "skills"));
+  const out = join(shared, "skills", "a");
+  const run = ["run-0001", "--name", "weekly-numbers", "--out", out];
+  const added = cli(run, fixture(), {}, "access", (home) => {
+    const r = spawnSync(process.execPath, ["--require", preload, bin, "skills", "add-dir", project], {
+      cwd: home,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", FIXTURE: "{}" },
+    });
+    expect(r.status, r.stderr).toBe(0);
+  });
+  expect(added).toMatchObject({ status: 1, err: expect.stringMatching(/outside the skills folders/) });
+  expect(existsSync(out)).toBe(false);
+}, 60_000);
+
+it("refuses a name the installer would refuse before anything is read, in the chosen language", () => {
+  const r = cli(["run-0001", "--name", "password-audit", "--out", "draft"], fixture(), { BRAAVO_LOCALE: "tr" });
+  expect(r).toMatchObject({ status: 1, calls: "", err: expect.stringContaining('"password-audit" adıyla kurulamaz') });
+}, 60_000);
+
 it("refuses a self-reviewed run, a missing login, a skills folder and unknown options", () => {
   const self = cli(base, fixture("user-owner-1"));
   expect(self).toMatchObject({ status: 1, err: expect.stringMatching(/independent review/) });

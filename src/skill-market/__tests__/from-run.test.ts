@@ -14,12 +14,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { declaredPermissions, verifyPackage } from "../../daemon/skill-market";
 import { catalogue, setLocale } from "../../forge/locale";
 import {
   buildDraft,
   canonicalJson,
+  checkRequest,
   loadReviewedRun,
   type RunSource,
   readSigningKey,
@@ -272,6 +273,16 @@ describe("loadReviewedRun", () => {
         w.noReceipt = true;
       },
       /no receipt/,
+    ],
+    [
+      "more tools than a skill may have permissions",
+      (w) => {
+        w.run.steps[0].toolCalls = Array.from({ length: 51 }, (_, i) => ({
+          toolName: `tool_${i}`,
+          status: "COMPLETED",
+        }));
+      },
+      /at most 50 permissions/,
     ],
     [
       "tool name that would read as two permissions",
@@ -553,6 +564,26 @@ describe("buildDraft", () => {
     expect(d.notes).toContain("text that looks like a secret was masked");
   });
 
+  it("masks a password after an option and one with a slash in a URL", async () => {
+    const s = await source();
+    const hidden = ["hunter2pw", "two words", "tok9", "pa/ss", "w@rd"]; // synthetic
+    s.steps[0].config = {
+      prompt: `Run db --password ${hidden[0]} --db-secret "${hidden[1]}" --access-token ${hidden[2]} --verbose, open ftp://me:${hidden[3]}${hidden[4]}@db.test/x, see https://docs.test/a/@me and pass --password --stdin.`,
+    };
+    const md = buildDraft(s, { name: "weekly-numbers" }).files[0].content;
+    for (const h of hidden) expect(md).not.toContain(h);
+    for (const kept of ["--verbose", "@db.test/x", "https://docs.test/a/@me", "--password --stdin"])
+      expect(md).toContain(kept);
+  });
+
+  it("refuses what the installer would refuse, without the run", () => {
+    expect(() => checkRequest({ name: "weekly-numbers", version: "1.0.0", description: "Numbers" })).not.toThrow();
+    expect(() => checkRequest({ name: "password-audit" })).toThrow('under the name "password-audit"');
+    expect(() => checkRequest({ name: "ok", version: "1.0.0-password" })).toThrow('version "1.0.0-password"');
+    expect(() => checkRequest({ name: "ok", version: "1" })).toThrow(/version must look/);
+    expect(() => checkRequest({ name: "ok", description: "| x" })).toThrow(/description/);
+  });
+
   it("writes a description that is one plain YAML value", async () => {
     const s = await source();
     const described = (description?: string) =>
@@ -722,6 +753,48 @@ describe("signing and writing", () => {
     // A broken link in a skills folder does not block other places.
     symlinkSync("bad", join(home, "skills", "bad"));
     expect(existsSync(writeDraft(join(root, "three"), live, d))).toBe(true);
+  });
+
+  it("reads '..' in a link target as the system does", async () => {
+    const d = await draft();
+    mkdirSync(join(root, "x/y/z"), { recursive: true });
+    mkdirSync(join(root, "x/y/agent-skills"));
+    mkdirSync(join(root, "home/.claude"), { recursive: true });
+    symlinkSync(join(root, "x/y/z"), join(root, "home/.claude/dl"));
+    symlinkSync("dl/../agent-skills", join(root, "home/.claude/skills"));
+    const live = [join(root, "home/.claude/skills")];
+    const refused = (out: string) => {
+      expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);
+      expect(existsSync(out)).toBe(false);
+    };
+    refused(join(root, "x/y/agent-skills/a"));
+    // The same while the real folder does not exist yet.
+    rmSync(join(root, "x/y/agent-skills"), { recursive: true });
+    refused(join(root, "x/y/agent-skills"));
+    // What the text alone would say is another place.
+    expect(existsSync(writeDraft(join(root, "home/.claude/agent-skills"), live, d))).toBe(true);
+  });
+
+  describe("the skills folders of this machine", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    });
+    it.each([
+      ["the home folder", ".claude/skills", (dir: string) => vi.stubEnv("HOME", dir)],
+      ["the current folder", ".codex/skills", (dir: string) => vi.spyOn(process, "cwd").mockReturnValue(dir)],
+      ["CLAUDE_CONFIG_DIR", "skills", (dir: string) => vi.stubEnv("CLAUDE_CONFIG_DIR", dir)],
+      ["CODEX_HOME", "skills", (dir: string) => vi.stubEnv("CODEX_HOME", dir)],
+    ])("refuses the target of a linked skills folder in %s", async (_name, folder, use) => {
+      const d = await draft();
+      const place = join(root, "place");
+      mkdirSync(join(place, folder, ".."), { recursive: true });
+      mkdirSync(join(root, "shared"));
+      symlinkSync(join(root, "shared"), join(place, folder));
+      use(place);
+      expect(() => writeDraft(join(root, "shared", "a"), skillFolders([]), d)).toThrow(/outside the skills folders/);
+      expect(readdirSync(join(root, "shared"))).toEqual([]);
+    });
   });
 });
 

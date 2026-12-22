@@ -12,15 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { z } from "zod";
-import {
-  declaredPermissions,
-  MarketError,
-  type RegistryPackage,
-  requirePermissions,
-  verifyPackage,
-} from "../daemon/skill-market";
+import { declaredPermissions, MarketError, type RegistryPackage, verifyPackage } from "../daemon/skill-market";
 import { isSkillName, SKILL_BODY_MAX } from "../daemon/skills";
 import { classifyApiHost } from "../forge/config";
 import { t } from "../forge/locale";
@@ -43,6 +37,8 @@ export const PROVENANCE_CONTRACT = "braavo.skill-provenance.v1";
 /** Text fields of a step's configuration that are instructions; every other field is left out by name. */
 const TEXT_KEYS = ["title", "description", "goal", "task", "instructions", "prompt", "systemPrompt"];
 const MAX_ACTIVITY_PAGES = 20;
+/** The most permissions one skill may declare (the scope rule in daemon/skill-market.ts). */
+const MAX_PERMISSIONS = 50;
 /** The registry's version rule (platform skills-registry). */
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]{1,40})?$/;
 
@@ -244,6 +240,10 @@ function successful(run: z.infer<typeof runSchema>) {
   if (run.approvals.some((a) => a.status !== "APPROVED")) refuse("every approval in the run must have been approved");
 }
 
+/** What the installer would read from a skill with this name, version and permission; null when it would refuse it. */
+const probe = (name: string, version: string, permission: string) =>
+  declaredPermissions(`---\nname: ${name}\npermissions: ${permission}\n---\n`, name, version);
+
 /** Tools that really ran, once each. A requested, failed or unfinished call is not evidence that the job needs the tool. */
 function permissionsUsed(run: z.infer<typeof runSchema>): string[] {
   const used = new Map<string, string>();
@@ -255,9 +255,10 @@ function permissionsUsed(run: z.infer<typeof runSchema>): string[] {
     refuse(
       "the run used no tool, so the skill's permissions line would be empty; a skill needs at least one permission",
     );
+  if (used.size > MAX_PERMISSIONS)
+    refuse("the run used {0} tools; a skill can have at most {1} permissions", used.size, MAX_PERMISSIONS);
   for (const tool of used.values()) {
-    const probe = `---\nname: x\npermissions: ${tool}\n---\n`;
-    const parsed = declaredPermissions(probe, "x", "0.1.0");
+    const parsed = probe("x", "0.1.0", tool);
     if (parsed?.length !== 1 || parsed[0] !== tool)
       refuse(
         'the run used the tool "{0}", which cannot be written as a skill permission',
@@ -311,6 +312,7 @@ export async function loadReviewedRun(
   const run = await read(get, path, runSchema, "the run");
   if (run.id !== runId) refuse("the platform answered with another run");
   successful(run);
+  const permissions = permissionsUsed(run);
   const review = independentReview(run, log);
   // The platform lists the last 10 edits of the job's steps, and not who created the job.
   const { revisions } = await read(
@@ -377,7 +379,7 @@ export async function loadReviewedRun(
         agentsDigest: mark.agentsDigest,
       },
       evidence: { packHash: evidence.packHash, receiptHash: evidence.receipt.contentHash },
-      permissionsUsed: permissionsUsed(run),
+      permissionsUsed: permissions,
     },
   };
 }
@@ -413,7 +415,11 @@ const clean = (text: string) =>
   )
     .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK)
     .replace(/\b[sr]k_(?:live|test)_[A-Za-z0-9]+/g, MASK)
-    .replace(/(:\/\/)[^\s/@]+@/g, `$1${MASK}@`)
+    .replace(/(:\/\/)(?:[^\s/@:]{0,256}:\S{0,256}|[^\s/@]+)@/g, `$1${MASK}@`)
+    .replace(
+      /(--?[\w-]{0,40}(?:password|passwd|secret|token|key)[ \t]+)(?!--|«)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
+      `$1${MASK}`,
+    )
     .replace(
       /(password|passwd|secret|token|(?:api|access|secret|private)[_-]?key)(["']?[ \t]*[=:][ \t]*)(?!«)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
       `$1$2${MASK}`,
@@ -435,18 +441,40 @@ export interface Draft {
   notes: string[];
 }
 
-export function buildDraft(source: RunSource, want: { name: string; version?: string; description?: string }): Draft {
-  const { name, version = "0.1.0" } = want;
-  if (!isSkillName(name) || name.endsWith("-"))
-    refuse("a skill name uses lowercase letters, digits and dashes, at most 64");
-  if (!SEMVER_RE.test(version)) refuse("the version must look like 1.2.3 or 1.2.3-beta");
-  // One plain YAML value: ": " and " #" would end it for a strict reader.
-  const description = line(want.description ?? `Repeat the reviewed job ${source.playbookName}`)
+export interface DraftRequest {
+  name: string;
+  version?: string;
+  description?: string;
+}
+
+/** One plain YAML value: ": " and " #" would end it for a strict reader. */
+function describe(text: string): string {
+  const description = line(text)
     .replace(/:(?=\s|$)/g, " -")
     .replace(/\s#+/g, " ")
     .slice(0, 500)
     .replace(/[\s:]+$/, "");
-  if (!/^[\p{L}\p{N}]/u.test(description)) refuse("the description must start with a letter or a digit");
+  return /^[\p{L}\p{N}]/u.test(description)
+    ? description
+    : refuse("the description must start with a letter or a digit");
+}
+
+/** Everything that can be refused without the run. Call it before the platform is read. */
+export function checkRequest({ name, version = "0.1.0", description }: DraftRequest): void {
+  if (!isSkillName(name) || name.endsWith("-"))
+    refuse("a skill name uses lowercase letters, digits and dashes, at most 64");
+  if (!SEMVER_RE.test(version)) refuse("the version must look like 1.2.3 or 1.2.3-beta");
+  // The installer's permission rules also refuse names that look like a secret.
+  if (!probe(name, "0.1.0", "x")) refuse('a skill cannot be installed under the name "{0}"; choose another name', name);
+  if (!probe("x", version, "x"))
+    refuse('a skill cannot be installed with the version "{0}"; choose another version', version);
+  if (description !== undefined) describe(description);
+}
+
+export function buildDraft(source: RunSource, want: DraftRequest): Draft {
+  checkRequest(want);
+  const { name, version = "0.1.0" } = want;
+  const description = describe(want.description ?? `Repeat the reviewed job ${source.playbookName}`);
   const permissions = source.provenance.permissionsUsed;
   const notes: string[] = [];
   const omitted = new Set<string>();
@@ -473,8 +501,8 @@ export function buildDraft(source: RunSource, want: { name: string; version?: st
   if (masked) notes.push("text that looks like a secret was masked");
   const skillMd = `---\nname: ${name}\ndescription: ${description}\npermissions: ${permissions.join(", ")}\n---\n\n${text}\n`;
   // The same reader the installer uses: a draft it would refuse is never written.
-  const declared = requirePermissions(skillMd, name, version);
-  if (declared.join() !== permissions.join()) refuse("the permissions line does not match the tools the run used");
+  const declared = declaredPermissions(skillMd, name, version);
+  if (declared?.join() !== permissions.join()) refuse("the permissions line does not match the tools the run used");
   const files = [
     { path: "SKILL.md", content: skillMd },
     { path: "provenance.json", content: `${JSON.stringify(source.provenance, null, 2)}\n` },
@@ -568,28 +596,51 @@ export function signDraft(
 // ── writing ─────────────────────────────────────────────────────────────────
 
 const SKILL_HOMES = [".braavo", ".claude", ".codex", ".agents"];
-/** The skills folders of the user, the current folder and these projects. */
-export const skillFolders = (projects: string[]): string[] =>
-  [homedir(), process.cwd(), ...projects].flatMap((base) => SKILL_HOMES.map((home) => join(base, home, "skills")));
+/** The skills folders of the user (also a moved Claude or Codex folder), the current folder and these projects. */
+export const skillFolders = (projects: string[]): string[] => [
+  ...[homedir(), process.cwd(), ...projects].flatMap((base) => SKILL_HOMES.map((home) => join(base, home, "skills"))),
+  ...[process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME].flatMap((home) => (home ? [join(home, "skills")] : [])),
+];
 
-/** A path as typed, then again after each link in it is replaced by its target. A target may be missing: links are read, not opened. Stops after 64 links; the system follows fewer. */
+/**
+ * A path as typed, as it reads at each link on the way, and where it ends. It is walked name by name as the system does:
+ * ".." in a link target leaves the folder that was really reached. A target may be missing: links are read, not opened.
+ * Stops after 64 links; the system follows fewer.
+ */
 function linkSteps(path: string): string[] {
-  const steps = [resolve(path)];
-  for (let from = steps[0]; steps.length <= 64; from = steps[steps.length - 1]) {
-    const { root } = parse(from);
-    const parts = from.slice(root.length).split(sep);
-    let at = root;
-    let next: string | undefined;
-    for (let i = 0; i < parts.length && next === undefined; i++) {
-      const entry = join(at, parts[i]);
-      try {
-        next = resolve(at, readlinkSync(entry), ...parts.slice(i + 1));
-      } catch {
-        at = entry; // not a link, or not there
-      }
+  const typed = resolve(path);
+  const steps = [typed];
+  const names = (p: string) => p.slice(parse(p).root.length).split(sep === "\\" ? /[\\/]/ : sep);
+  let at = parse(typed).root;
+  let rest = names(typed);
+  let links = 0;
+  while (rest.length && links <= 64) {
+    const [name, ...after] = rest;
+    rest = after;
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      at = dirname(at);
+      continue;
     }
-    if (next === undefined) return steps;
-    steps.push(next);
+    const entry = join(at, name);
+    let target: string;
+    try {
+      target = readlinkSync(entry);
+    } catch {
+      at = entry; // not a link, or not there
+      continue;
+    }
+    // As text only while no ".." follows: text cannot tell which folder that one leaves.
+    if (!after.includes("..")) steps.push(join(entry, ...after));
+    links++;
+    if (isAbsolute(target)) at = parse(target).root;
+    rest = [...names(target), ...after];
+  }
+  steps.push(at);
+  try {
+    steps.push(realpathSync.native(typed)); // the system's own answer, when the path exists
+  } catch {
+    /* not there yet, or links in a circle */
   }
   return steps;
 }
