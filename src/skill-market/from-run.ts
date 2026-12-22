@@ -1,0 +1,530 @@
+import { createHash, createPrivateKey, createPublicKey, type KeyObject, sign } from "node:crypto";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { z } from "zod";
+import { MarketError, type RegistryPackage, requirePermissions, verifyPackage } from "../daemon/skill-market";
+import { isSkillName, SKILL_BODY_MAX } from "../daemon/skills";
+import { classifyApiHost } from "../forge/config";
+import { redact, stripZeroWidth } from "../forge/relay-redaction";
+
+/**
+ * MAL-12 (BRA-502): turn one reviewed, successful platform run into a skill DRAFT.
+ *
+ * The source must be a run that was already saved as a playbook (EK1-08, `playbook.capture`),
+ * so the platform has checked success, approvals and budget. This client checks again what it
+ * can read, and adds one rule the platform does not have: the review must be INDEPENDENT. The
+ * person who approved the delivery is not the person who started the run and did not touch it.
+ *
+ * Nothing here installs. The draft is written to a folder outside every skills folder; a real
+ * install still goes through the registry signature and the ENT-03 authority. The package is
+ * unsigned unless the caller passes a key; no key is ever looked up. See docs/skill-from-run.md.
+ */
+
+export const PROVENANCE_CONTRACT = "braavo.skill-provenance.v1";
+/** Text fields of a step's configuration that are instructions; every other field is left out by name. */
+const TEXT_KEYS = ["title", "description", "goal", "task", "instructions", "prompt", "systemPrompt"];
+const MAX_ACTIVITY_PAGES = 20;
+
+const refuse = (message: string): never => {
+  throw new MarketError(message);
+};
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/** Same bytes as the platform's canonicalJson (playbook.ts, evidence-pack.ts, signing.ts): sorted keys, undefined dropped. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const row = value as Record<string, unknown>;
+    return `{${Object.keys(row)
+      .sort()
+      .filter((k) => row[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(row[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+// ── what the platform answers (only the fields used; everything else is ignored) ──
+
+const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const hash = z.string().regex(/^[0-9a-f]{64}$/);
+const time = z.string().refine((v) => Number.isFinite(Date.parse(v)));
+// Loose: the definition digest covers every field of a step, also those not used here.
+const steps = z.array(
+  z.looseObject({
+    name: z.string().min(1).max(500),
+    agentRole: z.string().max(500),
+    order: z.number().optional(),
+    config: z.record(z.string(), z.unknown()).nullish(),
+  }),
+);
+
+const runSchema = z.object({
+  id,
+  companyId: id,
+  pipelineId: id,
+  status: z.string(),
+  state: z.string().nullish(),
+  resultStatus: z.string().nullish(),
+  trigger: z.string(),
+  completedAt: time.nullish(),
+  ownerUserId: id.nullish(),
+  deliveryApprovedById: id.nullish(),
+  deliveryApprovedAt: time.nullish(),
+  steps: z.array(
+    z.object({
+      status: z.string(),
+      toolCalls: z.array(z.object({ toolName: z.string(), status: z.string() })),
+    }),
+  ),
+  approvals: z.array(z.object({ status: z.string() })),
+});
+
+const marker = z.object({
+  v: z.literal(1),
+  sourceRunId: id,
+  sourcePipelineId: id,
+  capturedBy: id,
+  capturedAt: time,
+  definitionDigest: hash,
+  agentsDigest: hash,
+});
+const playbookSchema = z.object({
+  id,
+  companyId: id,
+  name: z.string(),
+  trigger: z.literal("MANUAL"),
+  steps,
+  pipelineType: z.string(),
+  managerAgentId: z.string().nullable(),
+  maxDelegationDepth: z.number(),
+  config: z.object({ playbook: marker }),
+});
+
+const evidenceSchema = z.object({
+  runId: id,
+  packHash: hash,
+  truncated: z.literal(false),
+  receipt: z.object({ outcome: z.string(), contentHash: hash }),
+  code: z.object({
+    commits: z.discriminatedUnion("status", [
+      z.object({
+        status: z.literal("available"),
+        value: z.array(z.object({ sha: z.string().regex(/^[0-9a-f]{7,40}$/) })).min(1),
+      }),
+      z.object({ status: z.literal("unavailable") }),
+    ]),
+    tests: z.discriminatedUnion("status", [
+      z.object({ status: z.literal("available"), value: z.object({ ok: z.boolean() }) }),
+      z.object({ status: z.literal("unavailable") }),
+    ]),
+  }),
+});
+
+const activitySchema = z.object({
+  items: z.array(z.object({ id, action: z.string(), at: time, actor: z.string().optional() })),
+  nextCursor: z.string().min(1).nullable(),
+});
+type Activity = z.infer<typeof activitySchema>["items"][number];
+
+/** GET one API path; never throws for a status. The caller owns the session. */
+export type ApiGet = (path: string) => Promise<{ status: number; body: unknown }>;
+
+async function read<T>(get: ApiGet, path: string, schema: z.ZodType<T>, what: string): Promise<T> {
+  const { status, body } = await get(path);
+  if (status !== 200) return refuse(`cannot read ${what} (HTTP ${status})`);
+  const parsed = schema.safeParse(body);
+  return parsed.success ? parsed.data : refuse(`${what} is missing or not in the expected form`);
+}
+
+// ── the checks ──────────────────────────────────────────────────────────────
+
+/** Events that change the run or its result. After the approval none may follow. */
+const CHANGES = new Set([
+  "unknown",
+  "run.start",
+  "run.execute",
+  "run.steer",
+  "run.chat.send",
+  "run.chat.edit",
+  "run.resume",
+  "run.retry",
+  "run.stop",
+  "run.owner.assign",
+  "run.handoff_claimed",
+  "run_step.rerun",
+  "run_step.rollback",
+  "run_step.complete",
+]);
+/** All a reviewer may have done on the run and still be independent of it. */
+const reviewerMay = (action: string) =>
+  action === "run.delivery.approve" || action === "run.explain" || action.startsWith("approval.");
+
+function independentReview(run: z.infer<typeof runSchema>, log: Activity[]) {
+  const { ownerUserId: owner, deliveryApprovedById: reviewer, deliveryApprovedAt: at } = run;
+  if (!owner || !reviewer || !at)
+    return refuse("this run's delivery was not reviewed and approved; only a reviewed run can become a skill");
+  if (reviewer === owner)
+    return refuse("the run was approved by the person who owns it; an independent review by someone else is needed");
+  // The owner can be reassigned, so the owner field alone does not say who started the run (same rule as the platform's ordered review).
+  const starts = log.filter((e) => e.action === "run.start");
+  if (starts.length !== 1 || starts[0].actor !== owner || log.some((e) => e.action === "run.owner.assign")) {
+    return refuse("cannot prove who started this run, so its review cannot be shown to be independent");
+  }
+  const approvals = log.filter((e) => e.action === "run.delivery.approve");
+  if (approvals.length !== 1 || approvals[0].actor !== reviewer)
+    return refuse("the run's activity log does not confirm this approval");
+  if (log.some((e) => e.actor === reviewer && !reviewerMay(e.action)))
+    return refuse("the reviewer also worked on this run; an independent review by someone else is needed");
+  const approved = Date.parse(approvals[0].at);
+  if (log.some((e) => CHANGES.has(e.action) && Date.parse(e.at) >= approved))
+    return refuse("the run changed after it was approved");
+  return { reviewer, reviewedAt: new Date(at).toISOString(), startedBy: owner, activityId: approvals[0].id };
+}
+
+function successful(run: z.infer<typeof runSchema>) {
+  if (
+    run.status !== "COMPLETED" ||
+    (run.state != null && run.state !== "COMPLETED") ||
+    run.resultStatus === "UNVERIFIED"
+  ) {
+    refuse("only a successfully completed run can become a skill");
+  }
+  if (!run.steps.length || run.steps.some((s) => s.status !== "COMPLETED"))
+    refuse("every step of the run must have completed");
+  if (run.trigger !== "manual") refuse("only a run started by a person can become a skill");
+  if (run.approvals.some((a) => a.status !== "APPROVED")) refuse("every approval in the run must have been approved");
+}
+
+/** Tools that really ran, once each. A requested, failed or unfinished call is not evidence that the job needs the tool. */
+function permissionsUsed(run: z.infer<typeof runSchema>): string[] {
+  const used = new Map<string, string>();
+  for (const call of run.steps.flatMap((s) => s.toolCalls)) {
+    if (call.status === "COMPLETED" && !used.has(call.toolName.toLowerCase()))
+      used.set(call.toolName.toLowerCase(), call.toolName);
+  }
+  if (!used.size)
+    refuse(
+      "the run used no tool, so the skill's permissions line would be empty; a skill needs at least one permission",
+    );
+  return [...used.values()].sort();
+}
+
+export interface Provenance {
+  contract: typeof PROVENANCE_CONTRACT;
+  source: string;
+  run: { id: string; completedAt: string | null; commits: string[] };
+  review: { reviewer: string; reviewedAt: string; startedBy: string; activityId: string };
+  playbook: { id: string; capturedBy: string; capturedAt: string; definitionDigest: string; agentsDigest: string };
+  evidence: { packHash: string; receiptHash: string };
+  permissionsUsed: string[];
+}
+
+export interface RunSource {
+  provenance: Provenance;
+  playbookName: string;
+  steps: z.infer<typeof steps>;
+}
+
+/** Read one run and refuse it unless success, independent review and the captured playbook all hold. */
+export async function loadReviewedRun(
+  get: ApiGet,
+  apiUrl: string,
+  runId: string,
+  playbookId?: string,
+): Promise<RunSource> {
+  if (!id.safeParse(runId).success || (playbookId !== undefined && !id.safeParse(playbookId).success))
+    refuse("that is not a run or playbook id");
+  const path = `/runs/${encodeURIComponent(runId)}`;
+  const log: Activity[] = [];
+  // The log is read before the run and its evidence: a change in between shows up as a run that no longer matches.
+  let cursor: string | null = null;
+  for (let page = 0; ; page++) {
+    if (page >= MAX_ACTIVITY_PAGES) refuse("the run's activity log is too long to check");
+    const next: z.infer<typeof activitySchema> = await read(
+      get,
+      `${path}/activity?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+      activitySchema,
+      "the run's activity log",
+    );
+    log.push(...next.items);
+    if (!next.nextCursor) break;
+    cursor = next.nextCursor;
+  }
+  const run = await read(get, path, runSchema, "the run");
+  if (run.id !== runId) refuse("the platform answered with another run");
+  successful(run);
+  const review = independentReview(run, log);
+
+  const pack = await read(get, `${path}/evidence`, z.record(z.string(), z.unknown()), "the run's evidence");
+  const { packHash, ...packBody } = pack;
+  if (packHash !== sha256(canonicalJson(packBody))) refuse("the run's evidence does not match its own hash");
+  const checked = evidenceSchema.safeParse(pack);
+  if (!checked.success) return refuse("the run's evidence is incomplete or not in the expected form");
+  const evidence = checked.data;
+  if (evidence.runId !== runId || evidence.receipt.outcome !== "COMPLETED")
+    refuse("the run's receipt does not confirm success");
+  if (evidence.code.tests.status === "available" && !evidence.code.tests.value.ok)
+    refuse("the run's tests did not pass");
+  const commits = evidence.code.commits.status === "available" ? evidence.code.commits.value.map((c) => c.sha) : [];
+
+  // The playbook.capture record as the API exposes it: the marker the platform wrote on the frozen pipeline.
+  let playbook: z.infer<typeof playbookSchema> | undefined;
+  if (playbookId)
+    playbook = await read(get, `/pipelines/${encodeURIComponent(playbookId)}`, playbookSchema, "the playbook");
+  else {
+    const rows = await read(
+      get,
+      `/pipelines?companyId=${encodeURIComponent(run.companyId)}`,
+      z.array(z.unknown()),
+      "the workspace's playbooks",
+    );
+    const found = rows
+      .map((r) => playbookSchema.safeParse(r))
+      .filter((r) => r.success)
+      .map((r) => r.data)
+      .filter((p) => p.config.playbook.sourceRunId === runId);
+    if (found.length === 1) playbook = found[0];
+  }
+  if (!playbook)
+    return refuse("this run was not saved as a playbook; save it first, or name the playbook with --playbook <id>");
+  const mark = playbook.config.playbook;
+  if (mark.sourceRunId !== runId || mark.sourcePipelineId !== run.pipelineId || playbook.companyId !== run.companyId)
+    refuse("the playbook was not captured from this run");
+  if (Date.parse(mark.capturedAt) < Date.parse(review.reviewedAt))
+    refuse("the playbook was captured before the run was approved");
+  return {
+    playbookName: playbook.name,
+    steps: verifiedSteps(playbook),
+    provenance: {
+      contract: PROVENANCE_CONTRACT,
+      source: new URL(apiUrl).host,
+      run: { id: runId, completedAt: run.completedAt ? new Date(run.completedAt).toISOString() : null, commits },
+      review,
+      playbook: {
+        id: playbook.id,
+        capturedBy: mark.capturedBy,
+        capturedAt: new Date(mark.capturedAt).toISOString(),
+        definitionDigest: mark.definitionDigest,
+        agentsDigest: mark.agentsDigest,
+      },
+      evidence: { packHash: evidence.packHash, receiptHash: evidence.receipt.contentHash },
+      permissionsUsed: permissionsUsed(run),
+    },
+  };
+}
+
+/** The frozen steps, only when they still hash to the digest taken at capture. */
+function verifiedSteps(p: z.infer<typeof playbookSchema>): z.infer<typeof steps> {
+  if (p.pipelineType !== "SEQUENTIAL" || !p.steps.length) refuse("only a job with fixed steps can become a skill");
+  const digest = sha256(
+    canonicalJson({
+      steps: p.steps,
+      pipelineType: p.pipelineType,
+      managerAgentId: p.managerAgentId,
+      maxDelegationDepth: p.maxDelegationDepth,
+    }),
+  );
+  if (digest !== p.config.playbook.definitionDigest) refuse("the playbook's steps do not match what was captured");
+  // The runner's order: `order`, or the position when an old step has none.
+  return p.steps
+    .map((s, i) => ({ s, at: s.order ?? i }))
+    .sort((a, b) => a.at - b.at)
+    .map(({ s }) => s);
+}
+
+// ── the draft ───────────────────────────────────────────────────────────────
+
+/** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns). */
+const clean = (text: string) =>
+  redact(
+    stripZeroWidth(text)
+      .replace(/\r\n?/g, "\n")
+      .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
+  );
+const line = (text: string) => clean(text).replace(/\s+/g, " ").trim();
+
+export interface Draft {
+  name: string;
+  version: string;
+  permissions: string[];
+  /** Sorted by path, as the registry bundles them. */
+  files: Array<{ path: string; content: string }>;
+  bundle: string;
+  sha256: string;
+  /** Settings of the job that were not copied, and whether text was masked: for the person who edits the draft. */
+  notes: string[];
+}
+
+export function buildDraft(source: RunSource, want: { name: string; version?: string; description?: string }): Draft {
+  const { name, version = "0.1.0" } = want;
+  if (!isSkillName(name) || name.endsWith("-"))
+    refuse("a skill name uses lowercase letters, digits and dashes, at most 64");
+  const description = line(want.description ?? `Repeat the reviewed job: ${source.playbookName}`).slice(0, 500);
+  if (!/^[\p{L}\p{N}]/u.test(description)) refuse("the description must start with a letter or a digit");
+  const permissions = source.provenance.permissionsUsed;
+  const notes: string[] = [];
+  const omitted = new Set<string>();
+  const body = [
+    `# ${name}`,
+    "",
+    "Follow these steps in order. They come from one reviewed run; see provenance.json.",
+    "",
+  ];
+  source.steps.forEach((step, i) => {
+    body.push(`## ${i + 1}. ${line(step.name)}`, "");
+    if (step.agentRole.trim()) body.push(`Role: ${line(step.agentRole)}`, "");
+    for (const [key, value] of Object.entries(step.config ?? {})) {
+      if (TEXT_KEYS.includes(key) && typeof value === "string") {
+        if (value.trim()) body.push(clean(value).trim(), "");
+      } else omitted.add(line(key).slice(0, 64));
+    }
+  });
+  const text = body.join("\n").trim();
+  if (text.length > SKILL_BODY_MAX)
+    refuse(`the job's instructions are longer than the ${SKILL_BODY_MAX} characters an agent keeps`);
+  if (omitted.size) notes.push(`step settings not copied: ${[...omitted].sort().join(", ")}`);
+  if (text.includes("«redacted»") || description.includes("«redacted»"))
+    notes.push("text that looks like a secret was masked");
+  const skillMd = `---\nname: ${name}\ndescription: ${description}\npermissions: ${permissions.join(", ")}\n---\n\n${text}\n`;
+  // The same reader the installer uses: a draft it would refuse is never written.
+  const declared = requirePermissions(skillMd, name, version);
+  if (declared.join() !== permissions.join()) refuse("the permissions line does not match the tools the run used");
+  const files = [
+    { path: "SKILL.md", content: skillMd },
+    { path: "provenance.json", content: `${JSON.stringify(source.provenance, null, 2)}\n` },
+  ];
+  const bundle = JSON.stringify({ files, format: 1 }); // the registry's bundleBytes key order
+  return { name, version, permissions, files, bundle, sha256: sha256(bundle), notes };
+}
+
+// ── signing (only with a key the caller passes) ─────────────────────────────
+
+/** An ed25519 private key (PKCS8 PEM) from a file the caller named. The file's content never appears in an error. */
+export function readSigningKey(path: string): KeyObject {
+  let pem: string;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > 16_384) return refuse("the signing key must be a small regular file");
+    if (process.platform !== "win32" && info.mode & 0o077)
+      return refuse("other users can read the signing key file; run chmod 600 on it first");
+    pem = readFileSync(fd, "utf8");
+  } catch (error) {
+    if (error instanceof MarketError) throw error;
+    return refuse("cannot read the signing key file");
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  let key: KeyObject | undefined;
+  try {
+    key = createPrivateKey(pem);
+  } catch {
+    /* reported below without details */
+  }
+  return key?.asymmetricKeyType === "ed25519"
+    ? key
+    : refuse("the signing key must be an ed25519 private key (PKCS8 PEM, not encrypted)");
+}
+
+export interface SignedDraft {
+  pkg: RegistryPackage;
+  publicKey: string;
+}
+
+/**
+ * Sign the draft as the registry signs an approved version (platform signing.ts, manifestFor), so the CLI's own
+ * verifyPackage accepts it for the matching public key and for no other. A draft read from an unofficial host is not signed.
+ */
+export function signDraft(
+  draft: Draft,
+  key: KeyObject,
+  publisher: string,
+  apiUrl: string,
+  now = () => new Date(),
+): SignedDraft {
+  if (key.type !== "private" || key.asymmetricKeyType !== "ed25519")
+    refuse("the signing key must be an ed25519 private key");
+  if (!isSkillName(publisher)) refuse("a signed draft needs --publisher <handle>");
+  if (classifyApiHost(apiUrl).kind !== "official") refuse("a run from an unofficial host cannot be signed");
+  const signedManifest = canonicalJson({
+    name: draft.name,
+    version: draft.version,
+    sha256: draft.sha256,
+    publisher,
+    trust: "COMMUNITY",
+    approvedAt: now().toISOString(),
+    files: draft.files.map((f) => ({ path: f.path, size: Buffer.byteLength(f.content), sha256: sha256(f.content) })),
+  });
+  const pkg = {
+    name: draft.name,
+    version: draft.version,
+    sha256: draft.sha256,
+    bundle: draft.bundle,
+    signedManifest,
+    signature: sign(null, Buffer.from(signedManifest), key).toString("base64"),
+  };
+  const publicKey = createPublicKey(key).export({ type: "spki", format: "der" }).toString("base64");
+  verifyPackage(pkg, { name: draft.name, version: draft.version }, publicKey);
+  return { pkg, publicKey };
+}
+
+// ── writing ─────────────────────────────────────────────────────────────────
+
+/** A draft inside a skills folder would be live at once, without signature or authority. */
+function outsideSkills(target: string, skillsDir: string): void {
+  const low = (p: string) => p.toLowerCase();
+  // The folder may not exist yet: resolve links in the part that does.
+  const real = (p: string): string => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return dirname(p) === p ? p : join(real(dirname(p)), basename(p));
+    }
+  };
+  const live = low(real(resolve(skillsDir)));
+  const parts = low(target).split(sep);
+  if (
+    low(target) === live ||
+    low(target).startsWith(live + sep) ||
+    parts.some((p, i) => p === "skills" && [".braavo", ".claude"].includes(parts[i - 1]))
+  ) {
+    refuse("choose a folder outside the skills folders: a draft is not an installed skill");
+  }
+}
+
+/**
+ * Write <out>/skill/{SKILL.md,provenance.json} and <out>/skill-package.json. The folder must not exist. An unsigned
+ * package carries `signed: false` and no signature fields, so nothing can mistake it for a registry package.
+ */
+export function writeDraft(out: string, skillsDir: string, draft: Draft, signed?: SignedDraft): string {
+  let parent: string;
+  try {
+    parent = realpathSync.native(dirname(resolve(out)));
+  } catch {
+    return refuse("the output folder's parent does not exist");
+  }
+  const target = join(parent, basename(resolve(out)));
+  outsideSkills(target, skillsDir);
+  try {
+    mkdirSync(target, { mode: 0o700 });
+  } catch {
+    return refuse(`cannot create ${target}; choose a new folder`);
+  }
+  try {
+    const put = (path: string, content: string) =>
+      writeFileSync(join(target, path), content, { mode: 0o600, flag: "wx" });
+    mkdirSync(join(target, "skill"), { mode: 0o700 });
+    for (const f of draft.files) put(join("skill", f.path), f.content);
+    const { name, version, sha256: digest, bundle } = draft;
+    put(
+      "skill-package.json",
+      `${JSON.stringify(signed ? { signed: true, publicKey: signed.publicKey, ...signed.pkg } : { signed: false, name, version, sha256: digest, bundle }, null, 2)}\n`,
+    );
+  } catch (error) {
+    rmSync(target, { recursive: true, force: true });
+    throw error;
+  }
+  return target;
+}

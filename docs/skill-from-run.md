@@ -1,0 +1,42 @@
+# Skill draft from a reviewed run (MAL-12, CLI side)
+
+`braavo skills from-run <runId> --name <name> --out <new-folder>` reads one platform run and writes a skill draft.
+It installs nothing. Options: `--playbook <id>`, `--version <v>` (default 0.1.0), `--description <text>`,
+`--sign-key <file> --publisher <handle>`, `--json`.
+
+## What is accepted
+
+All of these must hold, otherwise nothing is written:
+
+1. The run is COMPLETED (not UNVERIFIED), was started by hand, every step completed, every approval was approved.
+2. The review is independent. The delivery was approved by someone who does not own the run. The activity log shows exactly
+   one start, by the owner, no owner change, and the same approval. The reviewer did nothing else on the run
+   (steer, chat, retry, rerun and so on), and nothing changed after the approval.
+3. The evidence pack matches its own hash, is not truncated, its receipt says COMPLETED, and tests, when there are any, passed.
+4. The run was saved as a playbook (EK1-08) after the approval, and the playbook's steps still match the captured digest.
+   The playbook is searched in the run's workspace; the platform caps that list, so name it with `--playbook` if it is not found.
+
+A workspace with one person cannot pass rule 2. That is intended.
+
+## What is written
+
+- `skill/SKILL.md`: name, description, the `permissions:` line and the frozen steps. The permissions are the tools with a
+  completed call in the run. A run without any tool is refused, because a skill needs at least one permission (EK3-06). Only
+  text fields of a step are copied; other settings are named in the command's notes. Text that looks like a secret is masked,
+  but this is a safety net: read the draft before you share it.
+- `skill/provenance.json`: host, run, commits (empty when the run made none), reviewer, starter, playbook, digests, permissions.
+  It contains internal user ids, no names or e-mail addresses.
+- `skill-package.json`: the bundle and its SHA-256, in the registry's format.
+
+A folder inside a skills folder (`.braavo/skills`, `.claude/skills`) is refused, because the draft would be live at once.
+
+## Signing
+
+Without `--sign-key` the package says `signed: false`. The key is an unencrypted ed25519 PKCS8 PEM file that only its owner
+can read. No key is searched in the environment, the keychain or the configuration. The signature has the registry's manifest
+form, so `verifyPackage` accepts it for exactly that public key. This build pins no registry key, so no signature makes a
+skill installable here; install stays with the registry and the ENT-03 authority (`skill-install-authority.md`).
+A run read from an unofficial host is never signed.
+
+The provenance is what the platform answered to the signed-in user. The platform does not sign it, so it is evidence for a
+reviewer, not proof to a third party.

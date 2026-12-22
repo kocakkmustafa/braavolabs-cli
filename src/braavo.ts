@@ -1248,6 +1248,34 @@ async function main(): Promise<void> {
           emit(flags, { rotated: true }, () => "Registry key rotated to the standby key.");
           return;
         }
+        if (action === "from-run") {
+          // MAL-12: a reviewed, successful run becomes a skill draft in a new folder. Installs nothing; signs only with the key file named here.
+          const options = ["name", "out", "playbook", "version", "description", "sign-key", "publisher"];
+          const [name, out, playbook, version, description, signKey, publisher] = options.map(o => flag(flags, o));
+          if (positionals.length !== 2 || !name || !out || Object.keys(flags).some(k => ![...options, "json"].includes(k)) ||
+              options.some(o => flags[o] === true || flags[o] === "") || !signKey !== !publisher) {
+            return usage("usage: braavo skills from-run <runId> --name <name> --out <new-folder> [--playbook <id>] [--version <v>] [--description <text>] [--sign-key <file> --publisher <handle>] [--json]");
+          }
+          requireAuth(cfg);
+          const draft = await import("./skill-market/from-run");
+          const source = await draft.loadReviewedRun(
+            path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }),
+            cfg.apiUrl, positionals[1], playbook);
+          const built = draft.buildDraft(source, { name, version, description });
+          const signed = signKey && publisher ? draft.signDraft(built, draft.readSigningKey(signKey), publisher, cfg.apiUrl) : undefined;
+          const dir = draft.writeDraft(out, skillsDir, built, signed);
+          // Trust comes from this build's pin only; a signature by any other key does not make the skill installable.
+          const trusted = !!signed && signed.publicKey === market.builtinPin();
+          emit(flags, { dir, name: built.name, version: built.version, sha256: built.sha256, permissions: built.permissions, signed: !!signed, trusted, notes: built.notes, provenance: source.provenance }, () => [
+            `Skill draft written to ${dir}. Nothing was installed.`,
+            permissionLine(built.permissions),
+            `Reviewed by ${source.provenance.review.reviewer} on ${source.provenance.review.reviewedAt}.`,
+            !signed ? "Unsigned: no key was given." : trusted ? "Signed with this build's registry key." : "Signed with your key. This build does not trust that key, so the signature does not allow an install.",
+            ...built.notes.map(n => `Note: ${n}`),
+            "Read SKILL.md and provenance.json before you share them.",
+          ].join("\n"));
+          return;
+        }
         // Registry commands stop here, before any network request, while this build has no registry key.
         market.gateSkillsAction(action);
         if (action === "search") {
