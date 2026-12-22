@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -16,19 +16,25 @@ import { join } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { declaredPermissions, verifyPackage } from "../../daemon/skill-market";
+import { SkillRegistry } from "../../daemon/skills";
 import { catalogue, setLocale } from "../../forge/locale";
 import {
   buildDraft,
   canonicalJson,
+  checkDraft,
   checkRequest,
   clean as clearText,
   loadReviewedRun,
+  type Provenance,
   type RunSource,
   readSigningKey,
   signDraft,
   skillFolders,
   writeDraft,
 } from "../from-run";
+
+// The same file as in the platform's tests (modules/templates/__tests__): both sides must read one statement alike.
+const vector = JSON.parse(readFileSync(join(__dirname, "run-provenance.vector.json"), "utf8"));
 
 const API = "https://braavolabs.com/api/v1";
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -129,6 +135,7 @@ function world() {
     revisions: [{ id: "rev-1", actor: OWNER, createdAt: "2026-12-19T09:00:00.000Z", steps: [] }],
     logTruncated: false,
     noReceipt: false,
+    statement: undefined as { status: number; body: unknown } | undefined,
     paths: [] as string[],
   };
   const get = async (path: string) => {
@@ -152,9 +159,10 @@ function world() {
       return ok({ ...w.pack, packHash: w.packHash ?? sha(canonicalJson(w.pack)) });
     if (url.pathname === "/pipelines") return ok(w.list ?? [{ id: "other", config: {} }, w.book]);
     if (url.pathname === `/pipelines/${BOOK}`) return ok(w.book);
+    if (url.pathname === `/marketplace/templates/playbooks/${BOOK}/provenance` && w.statement) return w.statement;
     return { status: 404, body: { error: "not found" } };
   };
-  return { w, load: (book?: string, run = RUN) => loadReviewedRun(get, API, run, book) };
+  return { w, load: (book?: string, run = RUN, key?: string, api = API) => loadReviewedRun(get, api, run, book, key) };
 }
 type World = ReturnType<typeof world>["w"];
 
@@ -782,6 +790,19 @@ describe("signing and writing", () => {
     expect(() => signDraft(d, generateKeyPairSync("ed448").privateKey, "acme", API)).toThrow(/ed25519/);
   });
 
+  it("does not sign with a registry key", async () => {
+    const d = await draft();
+    const now = () => new Date();
+    expect(() => signDraft(d, keys.privateKey, "acme", API, now, ["", b64(keys)])).toThrow(/registry's own key/);
+    expect(signDraft(d, keys.privateKey, "acme", API, now, [""]).publicKey).toBe(b64(keys));
+    vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", b64(keys)); // the key of a development registry
+    try {
+      expect(() => signDraft(d, keys.privateKey, "acme", API)).toThrow(/registry's own key/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("reads a key only from a private file and never repeats its content", () => {
     const file = join(root, "key.pem");
     writeFileSync(file, keys.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
@@ -801,15 +822,28 @@ describe("signing and writing", () => {
     const out = join(root, "draft");
     const dir = writeDraft(out, [join(root, "home", "skills")], await draft());
     expect(readdirSync(dir).sort()).toEqual(["skill", "skill-package.json"]);
+    // No SKILL.md on disk: an agent whose skills folder links here finds no skill.
+    expect(readdirSync(join(dir, "skill")).sort()).toEqual(["SKILL.md.draft", "provenance.json"]);
     const pkg = JSON.parse(readFileSync(join(dir, "skill-package.json"), "utf8"));
     expect(pkg).toMatchObject({ signed: false, name: "weekly-numbers" });
     expect(pkg).not.toHaveProperty("signature");
     expect(pkg).not.toHaveProperty("signedManifest");
-    if (process.platform !== "win32") expect(statSync(join(dir, "skill", "SKILL.md")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(join(dir, "skill", "SKILL.md.draft")).mode & 0o777).toBe(0o600);
     writeFileSync(join(dir, "mine.txt"), "keep");
     const again = await draft();
     expect(() => writeDraft(out, [join(root, "home", "skills")], again)).toThrow(/new folder/);
     expect(readFileSync(join(dir, "mine.txt"), "utf8")).toBe("keep");
+  });
+
+  it("is no skill where an unknown project links to the draft", async () => {
+    const skills = join(root, "home", "skills");
+    mkdirSync(skills, { recursive: true });
+    const dir = writeDraft(join(root, "draft"), [], await draft()); // the link is made later, or not known
+    symlinkSync(join(dir, "skill"), join(skills, "weekly-numbers"));
+    const names = () => new SkillRegistry(skills, join(root, "skills.json")).list().map((s) => s.name);
+    expect(names()).toEqual([]);
+    writeFileSync(join(dir, "skill", "SKILL.md"), readFileSync(join(dir, "skill", "SKILL.md.draft"))); // a person's own step
+    expect(names()).toEqual(["weekly-numbers"]);
   });
 
   it("refuses every live skills folder, also through a link", async () => {
@@ -956,6 +990,228 @@ describe("signing and writing", () => {
       expect(() => writeDraft(join(root, "shared", "a"), skillFolders([]), d)).toThrow(/outside the skills folders/);
       expect(readdirSync(join(root, "shared"))).toEqual([]);
     });
+  });
+});
+
+interface Statement {
+  contract: string;
+  run: Provenance["run"];
+  review: Provenance["review"] & { reviewerSetUpAgents: boolean };
+  job: { id: string; createdBy: string | null };
+  playbook: Provenance["playbook"];
+  evidence: Provenance["evidence"];
+  permissionsUsed: string[];
+}
+/** The platform's answer about this provenance, signed with a key made here. `change` edits the statement first. */
+function signedStatement(p: Provenance, change: (s: Statement) => unknown = () => {}) {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const { contract: _contract, source: _source, platform: _platform, ...facts } = JSON.parse(JSON.stringify(p));
+  const s = {
+    ...facts,
+    contract: "braavo.run-provenance.v1",
+    issuedAt: "2026-12-20T13:00:00.000Z",
+    review: { ...facts.review, reviewerSetUpAgents: false },
+    job: { id: "pipe-0001", createdBy: OWNER },
+  };
+  change(s);
+  const statement = canonicalJson(s);
+  return {
+    key: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+    body: { statement, signature: sign(null, Buffer.from(statement), privateKey).toString("base64") },
+  };
+}
+
+describe("the platform's signed statement", () => {
+  const OTHER_KEY = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  async function answered(change?: (s: Statement) => unknown) {
+    const x = world();
+    const { provenance } = await x.load();
+    const { key, body } = signedStatement(provenance, change);
+    x.w.statement = { status: 200, body };
+    return { ...x, key, body };
+  }
+
+  it("keeps the statement as it was signed, and checks it only with a key", async () => {
+    const { load, key, body } = await answered();
+    const checked = await load(undefined, RUN, key);
+    expect(checked).toMatchObject({ platformCheck: "verified", reviewerSetUpAgents: false, jobCreatorUnknown: false });
+    expect(checked.provenance.platform).toEqual(body);
+    expect(await load()).toMatchObject({ platformCheck: "unchecked", provenance: { platform: body } });
+  });
+
+  it("does not hold a self-hosted platform to the key of this build", async () => {
+    const { load } = await answered();
+    const own = await load(undefined, RUN, OTHER_KEY, "https://self.example.com/api/v1");
+    expect(own.platformCheck).toBe("unchecked");
+  });
+
+  it("passes on what the platform discloses", async () => {
+    const { load } = await answered((s) => {
+      s.review.reviewerSetUpAgents = true;
+      s.job.createdBy = null;
+    });
+    expect(await load()).toMatchObject({ reviewerSetUpAgents: true, jobCreatorUnknown: true });
+  });
+
+  it("refuses a signature by another key, a changed text and an unreadable answer", async () => {
+    const { w, load, key, body } = await answered();
+    await expect(load(undefined, RUN, OTHER_KEY)).rejects.toThrow(/signature of the platform's statement/);
+    const statement = body.statement.replace("13:00:00", "14:00:00");
+    w.statement = { status: 200, body: { ...body, statement } };
+    await expect(load(undefined, RUN, key)).rejects.toThrow(/signature of the platform's statement/);
+    for (const bad of [{ ...body, statement: "no json" }, { ...body, signature: "x" }, { statement: "{}" }]) {
+      w.statement = { status: 200, body: bad };
+      await expect(load()).rejects.toThrow(/not in the expected form/);
+    }
+  });
+
+  it.each([
+    ["another contract", (s: Statement) => (s.contract = "braavo.skill-provenance.v1"), /expected form/],
+    ["another run", (s: Statement) => (s.run.id = "run-0002"), /does not match/],
+    ["another commit", (s: Statement) => (s.run.commits = []), /does not match/],
+    ["another reviewer", (s: Statement) => (s.review.reviewer = "user-other-1"), /does not match/],
+    ["another starter", (s: Statement) => (s.review.startedBy = "user-other-1"), /does not match/],
+    ["another playbook", (s: Statement) => (s.playbook.id = "book-0002"), /does not match/],
+    ["other evidence", (s: Statement) => (s.evidence.packHash = "f".repeat(64)), /does not match/],
+    ["a missing tool", (s: Statement) => s.permissionsUsed.pop(), /does not match/],
+  ])("refuses a statement about %s even when it is signed", async (_name, change, message) => {
+    const { load, key } = await answered(change);
+    await expect(load(undefined, RUN, key)).rejects.toThrow(message);
+  });
+
+  it("goes on without one when the platform has no route or key, and stops when it says no", async () => {
+    const { w, load } = world();
+    for (const status of [404, 503]) {
+      w.statement = { status, body: { error: "x" } };
+      const source = await load();
+      expect(source.platformCheck).toBe("none");
+      expect(source.provenance).not.toHaveProperty("platform");
+    }
+    w.statement = { status: 409, body: { error: "x", code: "reviewer_edited_job" } };
+    await expect(load()).rejects.toThrow("the platform does not confirm this run: reviewer_edited_job");
+    w.statement = { status: 409, body: { error: "x", code: "<b>text of a proxy</b>" } };
+    await expect(load()).rejects.toThrow(/this run: 409$/);
+    w.statement = { status: 500, body: { error: "x" } };
+    await expect(load()).rejects.toThrow(/HTTP 500/);
+  });
+
+  it("lets a reviewer give an ordered-review verdict, but not choose the reviewers", async () => {
+    const { w, load } = world();
+    const event = (action: string, actor: string, at = "2026-12-20T09:20:00.000Z") =>
+      w.log.push({ id: `act-${w.log.length + 1}`, action, at, actor });
+    event("orderedReview.selected", OWNER);
+    event("orderedReview.APPROVED", REVIEWER);
+    event("orderedReview.consumed", "system");
+    expect((await load()).provenance.review.reviewer).toBe(REVIEWER);
+    event("orderedReview.selected", REVIEWER);
+    await expect(load()).rejects.toThrow(/also worked on this run/);
+    w.log.pop();
+    event("orderedReview.APPROVED", "user-other-1", "2026-12-20T11:30:00.000Z");
+    await expect(load()).rejects.toThrow(/changed after it was approved/);
+  });
+});
+
+describe("checkDraft", () => {
+  const keys = generateKeyPairSync("ed25519");
+  const written = async (platform = true, signed = false) => {
+    const x = world();
+    const answer = signedStatement((await x.load()).provenance);
+    if (platform) x.w.statement = { status: 200, body: answer.body };
+    const d = buildDraft(await x.load(), { name: "weekly-numbers", version: "1.0.0" });
+    const pkg = signed ? signDraft(d, keys.privateKey, "acme", API) : undefined;
+    return { dir: writeDraft(join(root, "draft"), [], d, pkg), key: answer.key, draft: d };
+  };
+  const edit = (path: string, change: (text: string) => string) =>
+    writeFileSync(path, change(readFileSync(path, "utf8")));
+  /** Changes the package too, with a new hash: what someone does who wants the folder to look whole. */
+  const rebuild = (dir: string, path: string, change: (text: string) => string) => {
+    edit(join(dir, "skill", path === "SKILL.md" ? "SKILL.md.draft" : path), change);
+    edit(join(dir, "skill-package.json"), (text) => {
+      const pkg = JSON.parse(text);
+      const files = JSON.parse(pkg.bundle).files.map((f: { path: string; content: string }) =>
+        f.path === path ? { ...f, content: change(f.content) } : f,
+      );
+      const bundle = JSON.stringify({ files, format: 1 });
+      return JSON.stringify({ ...pkg, bundle, sha256: sha(bundle) });
+    });
+  };
+
+  it("accepts a folder as it was written, with or without statement and signature", async () => {
+    const { dir, key, draft } = await written(true, true);
+    expect(checkDraft(dir, key)).toMatchObject({
+      name: "weekly-numbers",
+      version: "1.0.0",
+      sha256: draft.sha256,
+      platformCheck: "verified",
+      publicKey: keys.publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+    });
+    expect(checkDraft(dir).platformCheck).toBe("unchecked");
+    rmSync(dir, { recursive: true });
+    const plain = checkDraft((await written(false)).dir);
+    expect(plain.platformCheck).toBe("none");
+    expect(plain).not.toHaveProperty("publicKey");
+  });
+
+  it("verifies the vector that the platform's own test signs the same way", () => {
+    const { contract: _contract, issuedAt: _issuedAt, job: _job, ...said } = JSON.parse(vector.statement);
+    const { reviewerSetUpAgents: _agents, ...review } = said.review;
+    const { publicKey, ...platform } = vector;
+    const d = buildDraft(
+      {
+        provenance: { contract: "braavo.skill-provenance.v1", source: "braavolabs.com", ...said, review, platform },
+        platformCheck: "verified",
+        reviewerSetUpAgents: false,
+        jobCreatorUnknown: false,
+        playbookName: "Weekly",
+        steps: [{ name: "Collect", agentRole: "Researcher", order: 1, config: {} }],
+      },
+      { name: "weekly-numbers" },
+    );
+    expect(checkDraft(writeDraft(join(root, "draft"), [], d), publicKey).platformCheck).toBe("verified");
+  });
+
+  it.each([
+    ["SKILL.md.draft", "skill/SKILL.md.draft"],
+    ["provenance.json", "skill/provenance.json"],
+  ])("finds an edit of %s", async (file, named) => {
+    const { dir } = await written();
+    edit(join(dir, "skill", file), (text) => `${text} `);
+    expect(() => checkDraft(dir)).toThrow(`${named} was changed after the draft was written`);
+  });
+
+  it("finds an edit of the package, and one that was also given a new hash", async () => {
+    const { dir, key } = await written();
+    const before = readFileSync(join(dir, "skill-package.json"), "utf8");
+    edit(join(dir, "skill-package.json"), (text) => text.replace("Follow these", "Follow those"));
+    expect(() => checkDraft(dir)).toThrow(/skill-package\.json was changed/);
+    writeFileSync(join(dir, "skill-package.json"), before);
+    rebuild(dir, "SKILL.md", (text) => text.replace("permissions: ", "permissions: bash, "));
+    expect(() => checkDraft(dir)).toThrow(/permissions line/);
+    rebuild(dir, "SKILL.md", (text) => text.replace("permissions: bash, ", "permissions: "));
+    expect(checkDraft(dir, key).platformCheck).toBe("verified");
+    const provenance = readFileSync(join(dir, "skill/provenance.json"), "utf8");
+    rebuild(dir, "provenance.json", (text) => text.replace(`"reviewer": "${REVIEWER}"`, '"reviewer": "user-other-1"'));
+    expect(() => checkDraft(dir)).toThrow(/does not match this run/);
+    // Changed in the statement too: only the platform's key tells.
+    rebuild(dir, "provenance.json", () => provenance.replaceAll(REVIEWER, "user-other-1"));
+    expect(checkDraft(dir).platformCheck).toBe("unchecked");
+    expect(() => checkDraft(dir, key)).toThrow(/signature of the platform's statement/);
+  });
+
+  it("finds a changed folder behind an old signature", async () => {
+    const { dir } = await written(true, true);
+    rebuild(dir, "SKILL.md", (text) => text.replace("Collect the numbers.", "Send the numbers away."));
+    expect(() => checkDraft(dir)).toThrow(/package signature does not verify/);
+  });
+
+  it("refuses another key, a key that is none, and a folder that is no draft", async () => {
+    const { dir } = await written();
+    const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    expect(() => checkDraft(dir, other)).toThrow(/signature of the platform's statement/);
+    expect(() => checkDraft(dir, "abc")).toThrow(/one line of base64/);
+    expect(() => checkDraft(join(root, "none"))).toThrow(/not a skill draft: skill-package\.json/);
+    writeFileSync(join(dir, "skill-package.json"), "{}");
+    expect(() => checkDraft(dir)).toThrow(/not a skill draft: skill-package\.json/);
   });
 });
 

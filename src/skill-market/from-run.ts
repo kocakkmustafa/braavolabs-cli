@@ -14,7 +14,15 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { z } from "zod";
-import { declaredPermissions, MarketError, type RegistryPackage, verifyPackage } from "../daemon/skill-market";
+import {
+  declaredPermissions,
+  MarketError,
+  type RegistryPackage,
+  registryKey,
+  verifyPackage,
+  verifySignature,
+} from "../daemon/skill-market";
+import { builtinPins, spkiKey } from "../daemon/skill-registry-pins";
 import { isSkillName, SKILL_BODY_MAX } from "../daemon/skills";
 import { classifyApiHost } from "../forge/config";
 import { t } from "../forge/locale";
@@ -198,6 +206,9 @@ const CHANGES = new Set([
   "run_step.rerun",
   "run_step.rollback",
   "run_step.complete",
+  "orderedReview.selected",
+  "orderedReview.APPROVED",
+  "orderedReview.REJECTED",
 ]);
 /** How a person starts a run: directly, or by approving a plan card. */
 const STARTS = ["run.start", "job.started"];
@@ -211,6 +222,9 @@ const REVIEWER_MAY = new Set([
   "approval.expired",
   "approval.consumed",
   "approval.closed_by_continue",
+  // A signed verdict on a step before it runs: a yes or no, like a spend approval. Choosing the reviewers is not here.
+  "orderedReview.APPROVED",
+  "orderedReview.REJECTED",
 ]);
 
 function independentReview(run: z.infer<typeof runSchema>, all: Activity[]) {
@@ -282,6 +296,12 @@ function permissionsUsed(run: z.infer<typeof runSchema>): string[] {
   return [...used.values()].sort();
 }
 
+/** What the platform signed about this run (platform templates/playbook-provenance.md), as it came. */
+export interface PlatformStatement {
+  statement: string;
+  signature: string;
+}
+
 export interface Provenance {
   contract: typeof PROVENANCE_CONTRACT;
   source: string;
@@ -290,10 +310,20 @@ export interface Provenance {
   playbook: { id: string; capturedBy: string; capturedAt: string; definitionDigest: string; agentsDigest: string };
   evidence: { packHash: string; receiptHash: string };
   permissionsUsed: string[];
+  /** Missing when the platform did not sign one. */
+  platform?: PlatformStatement;
 }
+
+/** "unchecked": there is a statement, but no key here to check its signature with. */
+export type PlatformCheck = "verified" | "unchecked" | "none";
 
 export interface RunSource {
   provenance: Provenance;
+  platformCheck: PlatformCheck;
+  /** The platform says that the reviewer also set up an agent that worked in the run. */
+  reviewerSetUpAgents: boolean;
+  /** The platform has no record of who created the job (for example a template), so the reviewer may have. */
+  jobCreatorUnknown: boolean;
   playbookName: string;
   steps: z.infer<typeof steps>;
 }
@@ -304,6 +334,7 @@ export async function loadReviewedRun(
   apiUrl: string,
   runId: string,
   playbookId?: string,
+  platformKey = "",
 ): Promise<RunSource> {
   if (!id.safeParse(runId).success || (playbookId !== undefined && !id.safeParse(playbookId).success))
     refuse("that is not a run or playbook id");
@@ -377,24 +408,95 @@ export async function loadReviewedRun(
     refuse("the playbook was not captured from this run");
   if (Date.parse(mark.capturedAt) < Date.parse(review.reviewedAt))
     refuse("the playbook was captured before the run was approved");
-  return {
-    playbookName: playbook.name,
-    steps: verifiedSteps(playbook),
-    provenance: {
-      contract: PROVENANCE_CONTRACT,
-      source: new URL(apiUrl).host,
-      run: { id: runId, completedAt: run.completedAt ? new Date(run.completedAt).toISOString() : null, commits },
-      review,
-      playbook: {
-        id: playbook.id,
-        capturedBy: mark.capturedBy,
-        capturedAt: new Date(mark.capturedAt).toISOString(),
-        definitionDigest: mark.definitionDigest,
-        agentsDigest: mark.agentsDigest,
-      },
-      evidence: { packHash: evidence.packHash, receiptHash: evidence.receipt.contentHash },
-      permissionsUsed: permissions,
+  const provenance: Provenance = {
+    contract: PROVENANCE_CONTRACT,
+    source: new URL(apiUrl).host,
+    run: { id: runId, completedAt: run.completedAt ? new Date(run.completedAt).toISOString() : null, commits },
+    review,
+    playbook: {
+      id: playbook.id,
+      capturedBy: mark.capturedBy,
+      capturedAt: new Date(mark.capturedAt).toISOString(),
+      definitionDigest: mark.definitionDigest,
+      agentsDigest: mark.agentsDigest,
     },
+    evidence: { packHash: evidence.packHash, receiptHash: evidence.receipt.contentHash },
+    permissionsUsed: permissions,
+  };
+  const source = { playbookName: playbook.name, steps: verifiedSteps(playbook) };
+  const platform = await platformStatement(get, playbook.id);
+  if (!platform)
+    return { ...source, provenance, platformCheck: "none", reviewerSetUpAgents: false, jobCreatorUnknown: false };
+  // The pinned key is Braavolabs' own; a self-hosted platform signs with a key this build cannot know.
+  const key = classifyApiHost(apiUrl).kind === "official" ? platformKey : "";
+  return { ...source, provenance: { ...provenance, platform }, ...checkStatement(provenance, platform, key) };
+}
+
+// ── the platform's signed statement ─────────────────────────────────────────
+
+const STATEMENT_CONTRACT = "braavo.run-provenance.v1";
+const platformSchema = z.object({
+  statement: z.string().max(200_000),
+  signature: z.string().regex(/^[A-Za-z0-9+/]{86}==$/),
+});
+const statementSchema = z.object({
+  contract: z.literal(STATEMENT_CONTRACT),
+  issuedAt: time,
+  run: z.object({ id, completedAt: time.nullable(), commits: z.array(z.string()) }),
+  review: z.object({
+    reviewer: id,
+    reviewedAt: time,
+    startedBy: id,
+    activityId: id,
+    reviewerSetUpAgents: z.boolean(),
+  }),
+  job: z.object({ id, createdBy: id.nullable() }),
+  playbook: z.object({ id, capturedBy: id, capturedAt: time, definitionDigest: hash, agentsDigest: hash }),
+  evidence: z.object({ packHash: hash, receiptHash: hash }),
+  permissionsUsed: z.array(z.string()),
+});
+
+/** The statement, or nothing when this platform does not offer one (route or flag off, or no signing key). */
+async function platformStatement(get: ApiGet, playbookId: string): Promise<PlatformStatement | undefined> {
+  const { status, body } = await get(`/marketplace/templates/playbooks/${encodeURIComponent(playbookId)}/provenance`);
+  if (status === 404 || status === 503) return undefined;
+  // The platform looked at its own records and says no. It sees more than this command can.
+  if (status === 409) {
+    const code = z.object({ code: z.string().regex(/^[a-z_]{1,40}$/) }).safeParse(body);
+    return refuse("the platform does not confirm this run: {0}", code.success ? code.data.code : "409");
+  }
+  return read(async () => ({ status, body }), "", platformSchema, "the platform's signed statement");
+}
+
+/** Refuses a statement that says something else than the provenance, or whose signature does not fit the key. */
+function checkStatement(
+  provenance: Provenance,
+  platform: PlatformStatement,
+  key: string,
+): Pick<RunSource, "platformCheck" | "reviewerSetUpAgents" | "jobCreatorUnknown"> {
+  let said: z.infer<typeof statementSchema> | undefined;
+  try {
+    said = statementSchema.parse(JSON.parse(platform.statement));
+  } catch {
+    return refuse("missing or not in the expected form: {0}", t("the platform's signed statement"));
+  }
+  const { reviewerSetUpAgents, ...review } = said.review;
+  const facts = (p: Omit<Provenance, "contract" | "source">) =>
+    canonicalJson({
+      run: p.run,
+      review: p.review,
+      playbook: p.playbook,
+      evidence: p.evidence,
+      tools: p.permissionsUsed.map((tool) => tool.toLowerCase()).sort(),
+    });
+  if (facts({ ...said, review }) !== facts(provenance))
+    refuse("the platform's signed statement does not match this run");
+  if (key && !verifySignature(platform.statement, platform.signature, key))
+    refuse("the signature of the platform's statement does not verify");
+  return {
+    platformCheck: key ? "verified" : "unchecked",
+    reviewerSetUpAgents,
+    jobCreatorUnknown: said.job.createdBy === null,
   };
 }
 
@@ -643,11 +745,15 @@ export function signDraft(
   publisher: string,
   apiUrl: string,
   now = () => new Date(),
+  registryKeys: string[] = [builtinPins().active, builtinPins().standby, registryKey()],
 ): SignedDraft {
   if (key.type !== "private" || key.asymmetricKeyType !== "ed25519")
     refuse("the signing key must be an ed25519 private key (PKCS8 PEM, not encrypted)");
   if (!isSkillName(publisher)) refuse("a signed draft needs --publisher <handle>");
   if (classifyApiHost(apiUrl).kind !== "official") refuse("a run from an unofficial host cannot be signed");
+  const publicKey = createPublicKey(key).export({ type: "spki", format: "der" }).toString("base64");
+  // Its signature means "the registry scanned and approved this", which nobody did with a draft.
+  if (registryKeys.includes(publicKey)) refuse("the registry's own key cannot sign a draft");
   const signedManifest = canonicalJson({
     name: draft.name,
     version: draft.version,
@@ -665,10 +771,15 @@ export function signDraft(
     signedManifest,
     signature: sign(null, Buffer.from(signedManifest), key).toString("base64"),
   };
-  const publicKey = createPublicKey(key).export({ type: "spki", format: "der" }).toString("base64");
   verifyPackage(pkg, { name: draft.name, version: draft.version }, publicKey);
   return { pkg, publicKey };
 }
+
+/**
+ * The draft's text lies on disk under a name that no agent reads as a skill, so a draft folder that some project links to
+ * is still not live. In the bundle it has its real name.
+ */
+const onDisk = (path: string) => join("skill", path === "SKILL.md" ? "SKILL.md.draft" : path);
 
 // ── writing ─────────────────────────────────────────────────────────────────
 
@@ -760,13 +871,17 @@ function outsideSkills(live: string[]): (out: string) => void {
   };
   return (out) => {
     // The draft's own skill folder is one level down.
-    if ([out, join(out, "skill"), join(out, "skill", "SKILL.md")].flatMap(forms).some(isLive))
+    if (
+      [out, join(out, "skill"), join(out, "skill", "SKILL.md"), join(out, onDisk("SKILL.md"))]
+        .flatMap(forms)
+        .some(isLive)
+    )
       refuse("choose a folder outside the skills folders: a draft is not an installed skill");
   };
 }
 
 /**
- * Write <out>/skill/{SKILL.md,provenance.json} and <out>/skill-package.json. The folder must not exist. An unsigned
+ * Write <out>/skill/{SKILL.md.draft,provenance.json} and <out>/skill-package.json. The folder must not exist. An unsigned
  * package carries `signed: false` and no signature fields, so nothing can mistake it for a registry package.
  * `live`: the skills folders that are read on this machine.
  */
@@ -790,7 +905,7 @@ export function writeDraft(out: string, live: string[], draft: Draft, signed?: S
     const put = (path: string, content: string) =>
       writeFileSync(join(target, path), content, { mode: 0o600, flag: "wx" });
     mkdirSync(join(target, "skill"), { mode: 0o700 });
-    for (const f of draft.files) put(join("skill", f.path), f.content);
+    for (const f of draft.files) put(onDisk(f.path), f.content);
     const { name, version, sha256: digest, bundle } = draft;
     put(
       "skill-package.json",
@@ -801,4 +916,112 @@ export function writeDraft(out: string, live: string[], draft: Draft, signed?: S
     throw error;
   }
   return target;
+}
+
+// ── checking a draft ────────────────────────────────────────────────────────
+
+const provenanceSchema = z.object({
+  contract: z.literal(PROVENANCE_CONTRACT),
+  source: z.string().min(1).max(300),
+  run: z.object({ id, completedAt: time.nullable(), commits: z.array(z.string()) }),
+  review: z.object({ reviewer: id, reviewedAt: time, startedBy: id, activityId: id }),
+  playbook: z.object({ id, capturedBy: id, capturedAt: time, definitionDigest: hash, agentsDigest: hash }),
+  evidence: z.object({ packHash: hash, receiptHash: hash }),
+  permissionsUsed: z.array(z.string()).min(1),
+  platform: platformSchema.optional(),
+});
+const packageText = {
+  name: z.string().refine(isSkillName),
+  version: z.string().regex(SEMVER_RE),
+  sha256: hash,
+  bundle: z.string(),
+};
+const draftPackageSchema = z.discriminatedUnion("signed", [
+  z.object({ signed: z.literal(false), ...packageText }),
+  z.object({
+    signed: z.literal(true),
+    publicKey: z.string(),
+    signedManifest: z.string(),
+    signature: z.string(),
+    ...packageText,
+  }),
+]);
+const bundleSchema = z.object({
+  format: z.literal(1),
+  files: z.tuple([
+    z.object({ path: z.literal("SKILL.md"), content: z.string() }),
+    z.object({ path: z.literal("provenance.json"), content: z.string() }),
+  ]),
+});
+const MAX_DRAFT_FILE = 4 * 1024 * 1024;
+
+export interface CheckedDraft {
+  name: string;
+  version: string;
+  sha256: string;
+  permissions: string[];
+  provenance: Provenance;
+  platformCheck: PlatformCheck;
+  reviewerSetUpAgents: boolean;
+  jobCreatorUnknown: boolean;
+  /** The key that signed the package. It says who holds that key, nothing about the registry. */
+  publicKey?: string;
+}
+
+/**
+ * Reads a folder written by writeDraft and refuses it unless its files, hash, permissions, provenance and signatures
+ * agree. Works without a connection. `platformKey` (base64 SPKI) checks the platform's statement; without it the
+ * statement is only compared.
+ */
+export function checkDraft(dir: string, platformKey = ""): CheckedDraft {
+  const readText = (path: string): string => {
+    let fd: number | undefined;
+    try {
+      fd = openSync(join(dir, path), "r");
+      const info = fstatSync(fd);
+      if (info.isFile() && info.size <= MAX_DRAFT_FILE) return readFileSync(fd, "utf8");
+    } catch {
+      /* reported below */
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+    return refuse("that folder is not a skill draft: {0}", path);
+  };
+  const parse = <T>(text: string, schema: z.ZodType<T>, path: string): T => {
+    try {
+      return schema.parse(JSON.parse(text));
+    } catch {
+      return refuse("that folder is not a skill draft: {0}", path);
+    }
+  };
+  if (platformKey && !spkiKey(platformKey)) refuse("the public key must be one line of base64 (ed25519, SPKI)");
+  const pkg = parse(readText("skill-package.json"), draftPackageSchema, "skill-package.json");
+  const { files } = parse(pkg.bundle, bundleSchema, "skill-package.json");
+  if (sha256(pkg.bundle) !== pkg.sha256) refuse("{0} was changed after the draft was written", "skill-package.json");
+  for (const file of files) {
+    const path = onDisk(file.path);
+    if (readText(path) !== file.content) refuse("{0} was changed after the draft was written", path);
+  }
+  const provenance = parse(files[1].content, provenanceSchema, "skill/provenance.json");
+  const permissions = declaredPermissions(files[0].content, pkg.name, pkg.version);
+  if (!permissions || permissions.join() !== provenance.permissionsUsed.join())
+    return refuse("the permissions line does not match the tools the run used");
+  if (pkg.signed) {
+    try {
+      verifyPackage(pkg, { name: pkg.name, version: pkg.version }, pkg.publicKey);
+    } catch {
+      refuse("the package signature does not verify");
+    }
+  }
+  return {
+    name: pkg.name,
+    version: pkg.version,
+    sha256: pkg.sha256,
+    permissions,
+    provenance,
+    ...(provenance.platform
+      ? checkStatement(provenance, provenance.platform, platformKey)
+      : { platformCheck: "none" as const, reviewerSetUpAgents: false, jobCreatorUnknown: false }),
+    ...(pkg.signed ? { publicKey: pkg.publicKey } : {}),
+  };
 }

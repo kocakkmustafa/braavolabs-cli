@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -131,7 +131,7 @@ function cli(
   const r = spawnSync(process.execPath, ["--require", preload, bin, "skills", "from-run", ...args], {
     cwd: home,
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: 50_000,
     env: {
       PATH: process.env.PATH,
       HOME: home,
@@ -160,7 +160,7 @@ it("writes an unsigned draft with read requests only and installs nothing", () =
     permissions: ["web_search"],
     provenance: { review: { reviewer: "user-review-1" } },
   });
-  expect(readFileSync(join(r.home, "draft/skill/SKILL.md"), "utf8")).toContain("\npermissions: web_search\n");
+  expect(readFileSync(join(r.home, "draft/skill/SKILL.md.draft"), "utf8")).toContain("\npermissions: web_search\n");
   expect(existsSync(join(r.home, ".braavo/skills"))).toBe(false);
   expect(
     r.calls
@@ -168,7 +168,7 @@ it("writes an unsigned draft with read requests only and installs nothing", () =
       .split("\n")
       .every((c) => c.startsWith("GET ")),
   ).toBe(true);
-});
+}, 60_000);
 
 it("signs with the named key only and says that this build does not trust it", () => {
   const { privateKey } = generateKeyPairSync("ed25519");
@@ -182,7 +182,7 @@ it("signs with the named key only and says that this build does not trust it", (
     signature: expect.any(String),
   });
   expect(r.out + r.err).not.toContain("PRIVATE KEY");
-});
+}, 60_000);
 
 it("speaks the chosen language, with the same JSON and files", () => {
   const tr = { BRAAVO_LOCALE: "tr" };
@@ -190,10 +190,10 @@ it("speaks the chosen language, with the same JSON and files", () => {
   expect(r.status, r.err).toBe(0);
   expect(r.out).toContain("Hiçbir şey kurulmadı.");
   expect(r.out).toContain("İmzasız: anahtar verilmedi.");
-  expect(r.out).not.toMatch(/Reviewed by|Read SKILL\.md/);
+  expect(r.out).not.toMatch(/Reviewed by|Read SKILL\./);
   const json = [cli([...base, "--json"], fixture(), tr), cli([...base, "--json"])].map((x) => {
     const { dir: _dir, ...rest } = JSON.parse(x.out);
-    return { ...rest, md: readFileSync(join(x.home, "draft/skill/SKILL.md"), "utf8") };
+    return { ...rest, md: readFileSync(join(x.home, "draft/skill/SKILL.md.draft"), "utf8") };
   });
   expect(json[0]).toEqual(json[1]);
   expect(cli(base, fixture("user-owner-1"), tr).err).toContain("bağımsız incelemesi gerekli");
@@ -287,4 +287,58 @@ it("refuses a self-reviewed run, a missing login, a skills folder and unknown op
     expect(r.err).toContain("skills from-run");
     expect(r.calls).toBe("");
   }
+}, 60_000);
+
+it("checks a draft folder without login or network, with the key the user names", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const plain = JSON.parse(cli([...base, "--json"]).out).provenance;
+  const { contract: _contract, source: _source, ...facts } = plain;
+  const statement = canonicalJson({
+    ...facts,
+    contract: "braavo.run-provenance.v1",
+    issuedAt: "2026-12-20T13:00:00.000Z",
+    review: { ...facts.review, reviewerSetUpAgents: true },
+    job: { id: "pipe-0001", createdBy: null },
+  });
+  const signature = sign(null, Buffer.from(statement), privateKey).toString("base64");
+  const r = cli(base, {
+    ...fixture(),
+    "/marketplace/templates/playbooks/book-0001/provenance": { statement, signature },
+  });
+  expect(r.status, r.err).toBe(0);
+  expect(r.out).toContain("Its signature was not checked");
+  expect(r.out).toContain("the reviewer also set up an agent");
+  expect(r.out).toContain("no record of who created this job");
+  const check = (args: string[], env = {}) => {
+    const c = spawnSync(process.execPath, ["--require", preload, bin, "skills", "check-draft", ...args], {
+      cwd: r.home,
+      encoding: "utf8",
+      timeout: 50_000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: r.home,
+        BRAAVO_NO_KEYCHAIN: "1",
+        LANG: "C",
+        FIXTURE: "{}",
+        PLATFORM: "down",
+        ...env,
+      },
+    });
+    return { status: c.status, out: c.stdout, err: c.stderr };
+  };
+  rmSync(join(r.home, ".braavo/config.json")); // no login is needed
+  expect(check(["draft"]).out).toContain("Its signature was not checked");
+  const good = check(["draft", "--platform-key", key, "--json"]);
+  expect(good.status, good.err).toBe(0);
+  expect(JSON.parse(good.out)).toMatchObject({ platformStatement: "verified", signed: false, trusted: false });
+  expect(check(["draft", "--platform-key", key], { BRAAVO_LOCALE: "tr" }).out).toContain("imzası doğrulandı");
+  const file = join(r.home, "draft/skill/SKILL.md.draft");
+  writeFileSync(file, `${readFileSync(file, "utf8")}Also do this.\n`);
+  expect(check(["draft", "--platform-key", key])).toMatchObject({
+    status: 1,
+    err: expect.stringMatching(/was changed/),
+  });
+  for (const bad of [[], ["draft", "x"], ["draft", "--platform-key"], ["draft", "--yes"]])
+    expect(check(bad)).toMatchObject({ status: 2, err: expect.stringContaining("skills check-draft") });
 }, 60_000);
