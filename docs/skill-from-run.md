@@ -38,7 +38,7 @@ A workspace with one person cannot pass rule 2. That is intended.
   completed call in the run. A run without any tool is refused, because a skill needs at least one permission (EK3-06). Only
   text fields of a step are copied; other settings are named in the command's notes. Text that looks like a secret is masked,
   but this is a safety net: read the draft before you share it. Paths and links made of ordinary words stay readable, so a
-  secret that looks like such a path is not masked.
+  secret that looks like such a path is not masked. Masking can also hide some ordinary text, for example a word after `--token`.
 - `skill/provenance.json`: host, run, commits (empty when the run made none), reviewer, starter, playbook, digests, permissions.
   It contains internal user ids, no names or e-mail addresses.
 - `skill-package.json`: the bundle and its SHA-256, in the registry's format.
@@ -46,7 +46,7 @@ A workspace with one person cannot pass rule 2. That is intended.
 A folder inside a skills folder (`skills` in `.braavo`, `.claude`, `.codex` or `.agents`) is refused, because the draft would be live at once.
 The folder is checked as typed and after each link on the way (also links whose target is missing), against the CLI's own skills folder and those of the home folder,
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, the current folder and the projects added with `skills add-dir`. A folder that another, unknown project links to is not detected.
-Links inside a skills folder are followed up to four levels deep.
+Links inside a skills folder are found up to four levels deep, but not inside a folder that is itself a link.
 
 The command speaks the chosen language (`--lang`); the JSON output and the written files are always the same English text.
 

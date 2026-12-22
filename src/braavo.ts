@@ -1268,13 +1268,16 @@ async function main(): Promise<void> {
             return usage("usage: braavo skills from-run <runId> --name <name> --out <new-folder> [--playbook <id>] [--version <v>] [--description <text>] [--sign-key <file> --publisher <handle>] [--json]");
           }
           const draft = await import("./skill-market/from-run");
+          const { RequestTimeoutError } = await import("./forge/request-scope");
           draft.checkRequest({ name, version, description });
           requireAuth(cfg);
           const source = await draft.loadReviewedRun(
-            path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }).catch(e => {
+            path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }).catch(e => {
+              // No connection, or one lost while the answer was read; a time limit has its own translated text.
               if (e instanceof TypeError) die(t("{0} unreachable: {1}", new URL(cfg.apiUrl).host, (e.cause as { code?: string } | undefined)?.code ?? "?"), EXIT.API);
+              if (e instanceof RequestTimeoutError) die(e.message, EXIT.API);
               throw e;
-            }) }),
+            }),
             cfg.apiUrl, positionals[1], playbook).catch(e => {
             if (!(e instanceof draft.PlatformError)) throw e;
             if (e.status === 401) die(t("Not logged in. Run: braavo login"), EXIT.AUTH);

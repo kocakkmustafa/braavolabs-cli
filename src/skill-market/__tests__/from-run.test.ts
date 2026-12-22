@@ -583,13 +583,23 @@ describe("buildDraft", () => {
       "Edit src/components/dashboard/summary-table.tsx and docs/HTTPServerNotes.md.",
       "Open http://localhost:4873/npm/@scope/pkg and https://registry.example.com:8080/a/@b.",
       "Read https://docs.example.com/guides/getting-started/first-steps.html and sort with --primary-key id.",
+      "Run --file=src/components/dashboard/summary-table.tsx and src/e2e/checkout/payment-flow.spec.ts.",
     ];
     // Synthetic: a key with slashes, quoted marks, a masked value with a tail.
-    const hidden = [`wJalrXUtnFEMI/K7MDENG/${"bPxRfi"}CYEXAMPLE`, "hunter2", "a-real", "tail9", "short-k1", "short-k2"];
+    const hidden = [
+      `wJalrXUtnFEMI/K7MDENG/${"bPxRfi"}CYEXAMPLE`,
+      "hunter2",
+      "a-real",
+      "tail9",
+      "short-k1",
+      "short-k2",
+      "short-k3",
+      "12345/pw6",
+    ];
     s.steps[0].config = {
       prompt: [
         ...kept,
-        `Use ${hidden[0]}, password: «x»${hidden[1]} --token «a»${hidden[2]} token=sk-${"abcdefghij"}klmnop!${hidden[3]} --key ${hidden[4]} --signing-key ${hidden[5]}`,
+        `Use ${hidden[0]}, password: «x»${hidden[1]} --token «a»${hidden[2]} token=sk-${"abcdefghij"}klmnop!${hidden[3]} --key ${hidden[4]} --ssh-key ${hidden[5]} --account-key=${hidden[6]} postgres://john.doe:${hidden[7]}@db.example.com/x`,
       ].join("\n"),
     };
     const md = buildDraft(s, { name: "weekly-numbers" }).files[0].content;

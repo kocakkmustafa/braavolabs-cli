@@ -30,9 +30,16 @@ beforeAll(() => {
     `
 require("node:os").homedir = () => process.cwd();
 const answers = JSON.parse(process.env.FIXTURE);
+if (process.env.PLATFORM === "slow") {
+  const wait = globalThis.setTimeout;
+  globalThis.setTimeout = (run, ms, ...rest) => wait(run, ms > 5000 ? 5 : ms, ...rest);
+}
 globalThis.fetch = async (url, init) => {
   const { pathname } = new URL(url);
   if (process.env.PLATFORM === "down") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  if (process.env.PLATFORM === "cut")
+    return new Response(new ReadableStream({ start: (c) => c.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } })) }));
+  if (process.env.PLATFORM === "slow") return new Promise(() => setInterval(() => {}, 1000));
   if (process.env.PLATFORM) return Response.json({ error: "no" }, { status: Number(process.env.PLATFORM) });
   require("node:fs").appendFileSync("calls", (init.method || "GET") + " " + pathname + "\\n");
   const body = init.headers.Authorization === "Bearer access" ? answers[pathname.replace("/api/v1", "")] : undefined;
@@ -235,6 +242,8 @@ it.each([
   ["404", 6, "platformdan okunamadı"],
   ["500", 7, "platformdan okunamadı"],
   ["down", 7, "erişilemiyor: ECONNREFUSED"],
+  ["cut", 7, "erişilemiyor: UND_ERR_SOCKET"],
+  ["slow", 7, "zaman aşımına uğradı"],
 ])(
   "answers a platform that says %s with exit code %i and a translated text",
   (platform, status, text) => {

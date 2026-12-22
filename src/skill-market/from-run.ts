@@ -416,10 +416,13 @@ function verifiedSteps(p: z.infer<typeof playbookSchema>): z.infer<typeof steps>
 // ── the draft ───────────────────────────────────────────────────────────────
 
 const MASK = "«redacted»";
-/** A path or link made of ordinary words ("src/components/summary-table.tsx"): long, but no secret. */
+/** A path or link made of ordinary words ("--file=src/i18n/summary-table.tsx"): long, but no secret. */
 const wordPath = (text: string) =>
   text.includes("/") &&
-  text.split(/[/._-]/).every((w) => w.length <= 24 && /^(?:[a-z]+|[A-Z]+)?(?:[A-Z][a-z]+)*\d{0,4}$/.test(w));
+  text
+    .replace(/^-{0,2}[a-z-]{1,24}=/, "")
+    .split(/[/._-]/)
+    .every((w) => w.length <= 24 && /^(?:(?:[a-z]+|[A-Z]+)?(?:[A-Z][a-z]+)*\d{0,4}|[a-z]\d{1,2}[a-z])$/.test(w));
 /** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns, and the short forms they miss). */
 const clean = (text: string) =>
   SECRET_PATTERNS.reduce(
@@ -430,17 +433,17 @@ const clean = (text: string) =>
   )
     .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK)
     .replace(/\b[sr]k_(?:live|test)_[A-Za-z0-9]+/g, MASK)
-    // user:password@ in a URL; "host:4873/npm/@scope" is a port and a path.
+    // user:password@ in a URL; "host:4873/npm/@scope" is a port and a path: there "@" starts a path part.
     .replace(
-      /(:\/\/)(?!(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}):\d{1,5}\/)(?:[^\s/@:]{0,256}:\S{0,256}|[^\s/@]+)@/g,
+      /(:\/\/)(?!(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}):\d{1,5}\/(?:[^\s@]{0,256}\/)?@)(?:[^\s/@:]{0,256}:\S{0,256}|[^\s/@]+)@/g,
       `$1${MASK}@`,
     )
     .replace(
-      /(?<![\w-])(--?(?:[\w-]{0,40}(?:password|passwd|secret|token|(?:api|access|secret|private|signing|encryption)[_-]?key)|key)[ \t]+)(?!--)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
+      /(?<![\w-])(?!--?(?:primary|foreign|sort|partition)[_-]?key\b)(--?[\w-]{0,40}(?:password|passwd|secret|token|key)[ \t]+)(?!--)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
       `$1${MASK}`,
     )
     .replace(
-      /(password|passwd|secret|token|(?:api|access|secret|private)[_-]?key)(["']?[ \t]*[=:][ \t]*)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
+      /(password|passwd|secret|token|(?:api|access|secret|private|signing|encryption|ssh|client|account|master|license)[_-]?key)(["']?[ \t]*[=:][ \t]*)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
       `$1$2${MASK}`,
     );
 const line = (text: string) => clean(text).replace(/\s+/g, " ").trim();
