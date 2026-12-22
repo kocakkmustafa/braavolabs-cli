@@ -515,7 +515,7 @@ export function spawnVendorBridged(
     // byte-for-byte the same as the default passthrough).
     // MOB-07 b: for `codex app-server` the official thread and Turn ids are read from a COPY of stdout (the terminal and relay
     // mirror are unchanged); only ids are kept. RunTurns accepts them for program `codex` only, with the documented source.
-    const idReader = turns && turns.program === "codex" && args[0] === "app-server" && args[0] === "app-server"
+    const idReader = turns && turns.program === "codex" && args[0] === "app-server"
       ? new CodexAppServerAdapter((r) => { turns.report({ kind: r.kind, id: r.id, source: r.source }); })
       : undefined;
     const tee = (input: BridgedStream, out: NodeJS.WritableStream, ids?: CodexAppServerAdapter) => {

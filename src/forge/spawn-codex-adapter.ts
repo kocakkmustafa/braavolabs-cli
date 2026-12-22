@@ -65,7 +65,8 @@ export class CodexAppServerAdapter {
   }
   private line(line: string) {
     for (const r of codexIdsFromLine(line)) {
-      if (r.kind === "turn" && r.threadId !== undefined && this.thread !== undefined && r.threadId !== this.thread) continue; // another thread's turn
+      // a turn id is adopted only when its thread is KNOWN to be the run's own: a response that names no thread cannot show that
+      if (r.kind === "turn" && (r.threadId === undefined || this.thread === undefined || r.threadId !== this.thread)) continue;
       if (r.kind === "session") { if (this.thread !== undefined) continue; this.thread = r.id; } // the run belongs to ONE thread
       else if (this.seenTurns.has(r.id) || this.seenTurns.size >= 10_000) continue; // each turn id once, also when a response arrives late
       else this.seenTurns.add(r.id);

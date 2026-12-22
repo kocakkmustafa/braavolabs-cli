@@ -53,6 +53,31 @@ describe("one thread, each turn once", () => {
   });
 });
 
+describe("a turn is adopted only when its thread is known to be the run's own", () => {
+  it("own thread, other thread's notification, other thread's response: the run's current turn stays", () => {
+    const turns = new RunTurns({ program: "codex", dir: null });
+    turns.launch();
+    const a = new CodexAppServerAdapter((r) => { turns.report({ kind: r.kind, id: r.id, source: r.source }); });
+    const line = (o: unknown) => a.feed(j(o) + "\n");
+    line({ method: "thread/started", params: { thread: { id: "main" } } });
+    line({ method: "turn/started", params: { threadId: "main", turn: { id: "T1" } } }); // own
+    line({ method: "turn/started", params: { threadId: "sub", turn: { id: "S1" } } }); // other thread's notification
+    line({ id: 7, result: { turn: { id: "S2" } } }); // a response that names no thread: cannot be shown to be ours
+    line({ id: 8, result: { thread: { id: "sub" }, turn: { id: "S3" } } }); // other thread's response
+    const s = turns.snapshot();
+    expect(s.turns.map((x) => x.providerTurnId)).toEqual(["T1"]);
+    expect(s.providerSession?.id).toBe("main");
+    expect(s.currentTurnId).toBe(s.turns[0].turnId);
+    // the turn's own notification still arrives and is adopted, also after a threadless response named it first
+    line({ id: 9, result: { turn: { id: "T2" } } });
+    expect(turns.snapshot().turns).toHaveLength(1);
+    line({ method: "turn/started", params: { threadId: "main", turn: { id: "T2" } } });
+    expect(turns.snapshot().turns.map((x) => x.providerTurnId)).toEqual(["T1", "T2"]);
+    // commands for the real current turn are not refused as stale
+    expect(turns.stop({ turnId: "T2" }).outcome).not.toBe("refused_stale_turn");
+  });
+});
+
 describe("official ids reach the run record", () => {
   it("codex: the run adopts thread and each Turn id with the documented sources; claude refuses the codex sources", () => {
     const turns = new RunTurns({ program: "codex", dir: null });
