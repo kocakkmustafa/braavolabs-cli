@@ -440,6 +440,19 @@ describe("subscription gate for CLI employees (MAL-10)", () => {
     expect(r.outcome).not.toBe("waiting");
   });
 
+  it("tells a Codex employee that the route is not available yet, with and without a key, and asks for nothing", async () => {
+    const { store, co, worker } = setup("ask");
+    const turn = vi.fn();
+    for (const env of [{}, { OPENAI_API_KEY: "x" }]) {
+      const task = store.createTask({ companyId: co.id, title: "Refactor", assigneeAgentId: worker.id, createdBy: "user" });
+      const r = await runWorkerTask(store, task, { ...worker, engine: "codex" }, deps(store, { env, turn: turn as never }));
+      expect(r.outcome).toBe("waiting");
+      expect(r.note).toMatch(/^The codex employee route is not available yet/);
+      expect(r.note).not.toContain("must see the variable");
+    }
+    expect(turn).not.toHaveBeenCalled();
+  });
+
   it("refuses a replaced launcher (adapters.json) even with the customer's own key, before the agent starts", async () => {
     const { store, co, worker } = setup("ask");
     const task = store.createTask({ companyId: co.id, title: "Refactor", assigneeAgentId: worker.id, createdBy: "user" });

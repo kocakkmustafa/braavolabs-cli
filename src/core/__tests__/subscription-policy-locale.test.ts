@@ -17,7 +17,8 @@ const DEFAULTS = {
   codex: { command: "codex-acp", args: [] },
   gemini: { command: "gemini", args: ["--acp"] },
 };
-const custom = () => acpLaunchGate("codex", { command: "agy", args: [] }, DEFAULTS, {});
+const custom = () => acpLaunchGate("gemini", { command: "agy", args: [] }, DEFAULTS, {});
+const codexEmployee = () => acpLaunchGate("codex", DEFAULTS.codex, DEFAULTS, {});
 
 describe("sign-in text in every language (EK4-03)", () => {
   afterEach(() => setLocale("en"));
@@ -31,6 +32,7 @@ describe("sign-in text in every language (EK4-03)", () => {
     const refusalEn = SURFACES.map((s) => refusalMessage(s));
     const lineEn = [signInLine("claude"), signInLine("codex")];
     const customEn = custom();
+    const codexEn = codexEmployee();
     expect(customEn.ok).toBe(false);
     for (const l of others) {
       setLocale(l);
@@ -47,7 +49,20 @@ describe("sign-in text in every language (EK4-03)", () => {
       const c = custom();
       expect(c.ok, l).toBe(false);
       expect(!c.ok && c.message, l).not.toBe(!customEn.ok && customEn.message);
+      const x = codexEmployee();
+      expect(!x.ok && x.message, l).not.toBe(!codexEn.ok && codexEn.message);
     }
+  });
+
+  it("has all 14 texts of the codex start and its refusals, with the same placeholders", () => {
+    const rows = Object.keys(catalogue.en).filter((k) => /^codex (starts with|is not started)/.test(k));
+    expect(rows).toHaveLength(6);
+    for (const k of rows)
+      for (const l of others) {
+        expect(catalogue[l][k], `${l}: ${k}`).toBeTruthy();
+        expect(catalogue[l][k], `${l}: ${k}`).not.toBe(k);
+        expect(catalogue[l][k].match(/\{\d\}/g) ?? [], `${l}: ${k}`).toEqual(k.match(/\{\d\}/g) ?? []);
+      }
   });
 
   it("keeps the English text as before when the language is English", () => {

@@ -2,9 +2,13 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -14,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-codes";
+import { LOCALES } from "../locale";
 
 // MAL-10 / EK4-03: the command gate of `braavo spawn`, proven on the BUILT entry point with fake vendor programs on
 // PATH (no real vendor binary, no key value used, nothing leaves the machine). A refused surface exits 3 and never
@@ -70,7 +75,7 @@ beforeAll(() => {
     const p = join(fakeBin, name);
     writeFileSync(
       p,
-      `#!/bin/sh\necho "${name} started" >> "${marker}"\nfor a in "$@"; do echo "arg:$a" >> "${marker}"; done\nenv | grep -E '^(OPENAI_API_KEY|CODEX_API_KEY)=' | sed 's/=.*/ is set/' >> "${marker}"\necho "home:$CODEX_HOME" >> "${marker}"\n[ "$CODEX_API_KEY" = "$OPENAI_API_KEY" ] && echo "key-passed" >> "${marker}"\nexit 0\n`,
+      `#!/bin/sh\necho "${name} started" >> "${marker}"\nfor a in "$@"; do echo "arg:$a" >> "${marker}"; done\nenv | grep -E '^(OPENAI_API_KEY|CODEX_API_KEY)=' | sed 's/=.*/ is set/' >> "${marker}"\necho "home:$CODEX_HOME" >> "${marker}"\n[ "$CODEX_API_KEY" = "$OPENAI_API_KEY" ] && echo "key-passed" >> "${marker}"\nfor a in "$@"; do [ "$a" = app-server ] && printf '%s\\n' '{"method":"thread/started","params":{"thread":{"id":"thr_made_up"}}}' '{"method":"turn/started","params":{"threadId":"thr_made_up","turn":{"id":"turn_made_up"}}}' && sleep 2; done\nexit 0\n`,
     );
     chmodSync(p, 0o755);
   }
@@ -143,7 +148,7 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
     expect(log.indexOf("arg:-c")).toBeLessThan(forced);
     expect(forced).toBeLessThan(log.indexOf("arg:hello"));
     expect(log).toContain("key-passed"); // CODEX_API_KEY carries the key
-    expect(log).toContain(`home:${join(root, "home", ".braavo", "codex-home")}`);
+    expect(log).toContain(`home:${join(realpathSync(root), "home", ".braavo", "codex-home")}`);
     expect(log).not.toContain("sk-test-not-a-real-key");
     expect(readFileSync(join(personHome, "auth.json"), "utf8")).toBe(saved);
     expect(statSync(join(root, "home", ".braavo", "codex-home")).mode & 0o777).toBe(0o700);
@@ -159,4 +164,96 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
     expect(r.status).not.toBe(0);
     expect(started()).toBe("");
   }, 30000);
+
+  const KEY = { OPENAI_API_KEY: "sk-test-not-a-real-key" };
+  const personHome = () => join(root, "home", ".codex");
+  const ownHome = () => join(root, "home", ".braavo", "codex-home");
+  const SAVED = '{"auth_mode":"chatgpt","tokens":{"id_token":"made-up"}}';
+  const freshHomes = () => {
+    rmSync(ownHome(), { recursive: true, force: true });
+    rmSync(personHome(), { recursive: true, force: true });
+    mkdirSync(personHome(), { recursive: true });
+    mkdirSync(join(root, "home", ".braavo"), { recursive: true });
+    writeFileSync(join(personHome(), "auth.json"), SAVED);
+  };
+
+  it("an own home or login file that is a link to the person's codex home: refused, codex is not started, the saved login stays", () => {
+    freshHomes();
+    symlinkSync(personHome(), ownHome());
+    const linked = run(["spawn", "codex", "--quiet", "hello"], KEY);
+    expect(linked.status).toBe(EXIT.GENERAL);
+    expect(linked.stderr).toContain("is a link or not a folder");
+    rmSync(ownHome());
+    mkdirSync(ownHome());
+    for (const link of [symlinkSync, linkSync]) {
+      link(join(personHome(), "auth.json"), join(ownHome(), "auth.json"));
+      const r = run(["--lang", "tr", "spawn", "codex", "--quiet", "hello"], KEY);
+      expect(r.status).toBe(EXIT.GENERAL);
+      expect(r.stderr).toContain("codex başlatılmadı");
+      rmSync(join(ownHome(), "auth.json"));
+    }
+    expect(started()).toBe("");
+    expect(readFileSync(join(personHome(), "auth.json"), "utf8")).toBe(SAVED);
+    expect(readdirSync(personHome())).toEqual(["auth.json"]);
+  });
+
+  it("the person's own CODEX_HOME is never used, and a braavo started inside our codex session still works", () => {
+    freshHomes();
+    const refused = run(["spawn", "codex", "--quiet"], { ...KEY, CODEX_HOME: ownHome() });
+    expect(refused.status).toBe(EXIT.GENERAL);
+    expect(refused.stderr).toContain("same place as your own codex folder");
+    expect(started()).toBe("");
+    const other = run(["spawn", "codex", "--quiet"], { ...KEY, CODEX_HOME: join(root, "home", "mine") });
+    expect(other.status).toBe(0);
+    expect(started()).toContain(`home:${realpathSync(ownHome())}`);
+    const nested = run(["spawn", "codex", "--quiet"], { ...KEY, CODEX_HOME: ownHome(), BRAAVO_CODEX_HOME: ownHome() });
+    expect(nested.status).toBe(0);
+  });
+
+  it("--list looks at codex's version in the own home; with an unusable one it shows no version and starts nothing", () => {
+    freshHomes();
+    expect(run(["spawn", "--list"]).status).toBe(0);
+    expect(started()).toMatch(new RegExp(`codex started\\narg:--version\\nhome:${realpathSync(ownHome())}\\n`));
+    rmSync(marker);
+    rmSync(ownHome(), { recursive: true });
+    symlinkSync(personHome(), ownHome());
+    expect(run(["spawn", "--list"]).status).toBe(0);
+    expect(started()).not.toContain("codex started");
+    expect(readdirSync(personHome())).toEqual(["auth.json"]);
+    rmSync(ownHome());
+  });
+
+  it("codex app-server --bridge keeps its thread and turn ids although the forced login stands first", () => {
+    freshHomes();
+    writeFileSync(
+      join(root, "home", ".braavo", "config.json"),
+      JSON.stringify({ apiUrl: "http://127.0.0.1:9/api/v1", token: "made-up", companyId: "c" }),
+    );
+    const r = run(["spawn", "codex", "app-server", "--bridge", "--quiet"], KEY);
+    rmSync(join(root, "home", ".braavo", "config.json"));
+    expect(r.status, r.stderr).toBe(0);
+    expect(started().indexOf("arg:-c")).toBeLessThan(started().indexOf("arg:app-server"));
+    const dir = join(root, "home", ".braavo", "spawn-runs");
+    const record = readdirSync(dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => readFileSync(join(dir, f), "utf8"))
+      .join("");
+    expect(record).toContain("thr_made_up");
+    expect(record).toContain("turn_made_up");
+  });
+
+  it("a prompt that only contains the words forced_login_method is not refused; the setting is, in every language", () => {
+    freshHomes();
+    expect(run(["spawn", "claude", "--quiet", "-p", "what is forced_login_method?"]).status).toBe(0);
+    expect(run(["spawn", "claude", "--quiet", "-c", "forced_login_method"]).status).toBe(0);
+    expect(run(["spawn", "codex", "--quiet", "exec", "what is forced_login_method?"], KEY).status).toBe(0);
+    rmSync(marker);
+    const texts = LOCALES.map((l) => {
+      const r = run(["--lang", l, "spawn", "codex", "-c", "forced_login_method=1"], KEY);
+      expect(r.status, l).toBe(EXIT.USAGE);
+      return r.stderr;
+    });
+    expect(new Set(texts).size).toBe(14);
+    expect(existsSync(marker)).toBe(false);
+  }, 120000);
 });

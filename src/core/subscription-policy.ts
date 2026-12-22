@@ -138,7 +138,14 @@ export const acpSurface = (engine: "claude-code" | "codex" | "gemini"): LaunchSu
 
 export type GateResult =
   | { ok: true; route: "subscription-permitted" | "own-key" | "own-cloud-provider" }
-  | { ok: false; surface: LaunchSurface; provider: SubscriptionProvider; message: string };
+  | {
+      ok: false;
+      surface: LaunchSurface;
+      provider: SubscriptionProvider;
+      message: string;
+      /** True when no key and no setting would help: the route does not exist yet. */
+      unavailable?: true;
+    };
 
 const isSet = (v: string | undefined) => typeof v === "string" && v.trim().length > 0;
 const isOn = (v: string | undefined) => typeof v === "string" && /^(1|true|yes)$/i.test(v.trim());
@@ -228,7 +235,7 @@ export function signInLine(vendor: "claude" | "codex"): string {
       : t("sign-in: your own {0} subscription, through the official program", o.label);
   }
   return t(
-    "sign-in: no subscription sign-in for {0}; use your own API key (set {1}) or a local model ({2}). Braavolabs cannot check which login the program then uses",
+    "sign-in: no subscription sign-in for {0}; use your own API key (set {1}) or a local model ({2}). Braavolabs starts the program with the API-key login only, in a settings folder of its own",
     o.label,
     keyList(o.keyEnv),
     o.local,
@@ -253,6 +260,19 @@ export function acpLaunchGate(
   defaults: Readonly<Record<"claude-code" | "codex" | "gemini", LauncherLike>>,
   env: Readonly<Record<string, string | undefined>>,
 ): GateResult {
+  // MAL-10: the codex-acp adapter is not installed where this was written, so that it takes the forced API login and
+  // its own home cannot be proven. Until it is proven the route is refused, whatever keys or launchers are set (fail
+  // closed). Said FIRST: asking for a key that then does not help would send the person the wrong way.
+  if (engine === "codex")
+    return {
+      ok: false,
+      surface: acpSurface(engine),
+      provider: "openai",
+      unavailable: true,
+      message: t(
+        "The codex employee route is not available yet: it has not been proven that it uses your own API key without touching your saved ChatGPT login. Use `braavo spawn codex` with your own key or a local model (braavo local).",
+      ),
+    };
   const d = defaults[engine];
   const same =
     !!d &&
@@ -274,42 +294,41 @@ export function acpLaunchGate(
       ),
     };
   }
-  const gate = subscriptionGate(acpSurface(engine), env);
-  // MAL-10: the codex-acp adapter is not installed where this was written, so that it takes the forced API login and
-  // its own home cannot be proven. Until it is proven the route is refused, whatever keys are set (fail closed).
-  if (gate.ok && engine === "codex")
-    return {
-      ok: false,
-      surface: acpSurface(engine),
-      provider: "openai",
-      message: t(
-        "The codex employee route is not available yet: it has not been proven that it uses your own API key without touching your saved ChatGPT login. Use `braavo spawn codex` with your own key or a local model (braavo local).",
-      ),
-    };
-  return gate;
+  return subscriptionGate(acpSurface(engine), env);
 }
 
 /**
  * MAL-10: how `braavo spawn codex` is started on the customer's own key. The program gets (1) the forced API login
  * (`-c forced_login_method="api"`, a config key of codex 0.169.0) put BEFORE the caller's arguments, (2) its own
- * `CODEX_HOME` (a Braavolabs folder), because with that setting codex logs out a saved ChatGPT login it finds in its
- * home, and (3) the key as `CODEX_API_KEY` in this process's environment only. Nothing of the person's own codex
- * home is read, copied, changed or deleted, and the key is never written to disk by Braavolabs.
+ * `CODEX_HOME` (codex-home.ts), because with that setting codex deletes a saved ChatGPT login it finds in its home, and
+ * (3) the key as `CODEX_API_KEY` in this process's environment only. `codex exec` uses that variable; the interactive
+ * screen of 0.169.0 does not, it asks for the key once and codex itself stores it in its own home. Nothing of the
+ * person's own codex home is read, copied, changed or deleted, and Braavolabs never writes the key to disk.
  */
 export const CODEX_FORCED_API_LOGIN: readonly string[] = Object.freeze(["-c", 'forced_login_method="api"']);
 
 export const forcedLoginArgs = (vendor: "claude" | "codex"): readonly string[] =>
   vendor === "codex" ? CODEX_FORCED_API_LOGIN : [];
 
-/** True when the caller's own arguments set the login method (they could undo the force). */
-export const overridesLoginMethod = (args: readonly string[]): boolean =>
-  args.some((a) => a.toLowerCase().includes("forced_login_method"));
+/** An option whose next argument is a codex setting: `-c`, `--config`, or `-c` at the end of joined short options (`-qc`). */
+const TAKES_CONFIG = /^(?:--config|-[a-z]*c)$/i;
 
-/** The environment additions for the own-key codex start, or undefined when no own key is set. CODEX_API_KEY wins. */
-export function codexOwnKeyEnv(
-  env: Readonly<Record<string, string | undefined>>,
-  ownHome: string,
-): { CODEX_HOME: string; CODEX_API_KEY: string } | undefined {
-  const key = [env.CODEX_API_KEY, env.OPENAI_API_KEY].find(isSet);
-  return key ? { CODEX_HOME: ownHome, CODEX_API_KEY: key } : undefined;
+/**
+ * True when the caller's own arguments set codex's login method (they could undo the force): inside an option
+ * (`-cforced...`, `--config=forced...`) or as the value of one. A prompt that only contains the words is text.
+ */
+export const overridesLoginMethod = (args: readonly string[]): boolean =>
+  args.some(
+    (a, i) => /forced_login_method/i.test(a) && (a.startsWith("-") || (i > 0 && TAKES_CONFIG.test(args[i - 1]))),
+  );
+
+/** The codex subcommand is `app-server`, also behind the settings in front of it (our forced login stands first). */
+export function isCodexAppServer(args: readonly string[]): boolean {
+  let i = 0;
+  while (i < args.length && /^(?:-c|--config)/.test(args[i])) i += TAKES_CONFIG.test(args[i]) ? 2 : 1;
+  return args[i] === "app-server";
 }
+
+/** The customer's own key for codex, or undefined when none is set. CODEX_API_KEY wins. */
+export const codexOwnKey = (env: Readonly<Record<string, string | undefined>>): string | undefined =>
+  [env.CODEX_API_KEY, env.OPENAI_API_KEY].find(isSet);

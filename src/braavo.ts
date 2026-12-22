@@ -23,10 +23,10 @@ import { t, getLocale, setLocale, localeArgs, numberText, moneyText, dateText, s
 import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
-import { codexOwnKeyEnv, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
@@ -1499,26 +1499,30 @@ async function main(): Promise<void> {
         console.error(errorUi.fail(subscription.message));
         process.exit(EXIT.AUTH);
       }
-      // MAL-10: the own key must be the login the program uses, so the API login is forced at the start.
-      if (overridesLoginMethod(passthrough)) usage("usage: the login method is fixed by Braavolabs for this program and cannot be set in its arguments");
-      if (vendor === "codex") {
-        // The forced API login makes codex log out a saved ChatGPT login of its home: the person's own codex home is
-        // never used. The program gets its own private home and the key (CODEX_API_KEY) in the environment only.
-        const ownHome = join(CONFIG_DIR, "codex-home");
-        const own = codexOwnKeyEnv(process.env, ownHome);
-        if (!own) die(t("No own API key is set for codex (set OPENAI_API_KEY or CODEX_API_KEY)."), EXIT.AUTH);
-        mkdirSync(ownHome, { recursive: true, mode: 0o700 });
-        chmodSync(ownHome, 0o700);
-        process.env.CODEX_HOME = own.CODEX_HOME;
-        process.env.CODEX_API_KEY = own.CODEX_API_KEY;
-        passthrough.unshift(...forcedLoginArgs(vendor));
-        if (!quiet) console.error(errorUi.dim(t("codex starts with your own API key in a Braavolabs settings folder; your own codex settings and saved login do not apply here and are not touched.")));
-      }
+      // MAL-10: the own key must be the login codex uses, so the API login is forced at the start.
+      if (vendor === "codex" && overridesLoginMethod(passthrough)) die(t("codex is not started: Braavolabs sets the login method of this program, so forced_login_method cannot be set in its arguments."), EXIT.USAGE);
       const binPath = findBinary(vendor);
       if (!binPath) {
         for (const line of spawnFallbackLines(errorUi, vendor, bridged)) console.error(line);
         process.exit(1);
       }
+      const personHomes = personCodexHomes();
+      if (vendor === "codex") {
+        // The forced API login makes codex delete a saved ChatGPT login of its home: the person's own codex home is
+        // never used. The program gets its own private home and the key (CODEX_API_KEY) in the environment only.
+        const key = codexOwnKey(process.env);
+        if (!key) die(t("No own API key is set for codex (set OPENAI_API_KEY or CODEX_API_KEY)."), EXIT.AUTH);
+        const own = prepareCodexHome(CODEX_OWN_HOME, personHomes);
+        if (own.problem !== undefined) die(own.problem);
+        Object.assign(process.env, codexHomeEnv(own.home), { CODEX_API_KEY: key });
+        passthrough.unshift(...forcedLoginArgs(vendor));
+        if (!quiet) console.error(errorUi.dim(t("codex starts with your own API key in a Braavolabs settings folder; your own codex settings and saved login do not apply here and are not touched. The interactive screen may ask for the key once; codex then keeps it in that folder.")));
+      }
+      // Once more right before each start: the folder may have been replaced since the first look.
+      const lastLook = () => {
+        const problem = vendor === "codex" ? codexHomeProblem(CODEX_OWN_HOME, personHomes) : undefined;
+        if (problem !== undefined) die(problem);
+      };
       if (!quiet) console.error(spawnRiskLine(errorUi, vendor));
 
       if (bridged) {
@@ -1538,6 +1542,7 @@ async function main(): Promise<void> {
         const { RelayBridge } = await import("./forge/relay-bridge");
         const transport = createRelayTransport({ cfg });
         const bridge = new RelayBridge(transport, handlers, { onOutputDropped: () => ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")) });
+        lastLook();
         try {
           const code = await spawnVendorBridged(binPath, passthrough, { cwd, bridge, childRef, label: vendor, turns });
           process.exit(code); // own the child's exit code verbatim
@@ -1548,6 +1553,7 @@ async function main(): Promise<void> {
         return;
       }
 
+      lastLook();
       try {
         const code = await spawnVendor(binPath, passthrough, { cwd });
         process.exit(code); // own the child's exit code verbatim
