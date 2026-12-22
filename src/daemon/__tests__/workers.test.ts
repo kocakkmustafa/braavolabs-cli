@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
@@ -262,11 +262,29 @@ describe("CLI employee tasks over ACP", () => {
   });
 
   it("cancels a silent agent at the time limit", async () => {
-    process.env.FAKE_ACP_SCENARIO = "silent";
+    // The limit runs on a fake clock that only moves once the agent has the prompt, so the result does not depend on how
+    // fast the child process starts (a real 300 ms clock fired during start-up on a loaded machine: "agent timed out").
+    const realSetTimeout = globalThis.setTimeout;
     const dir = mkdtempSync(join(tmpdir(), "braavo-w3-"));
-    const r = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "hi", policy: "ask", onEvent: () => {}, ask: async () => ({ decision: "reject", by: "timeout" }), timeoutMs: 300 });
-    expect(r.stopReason).toBe("error");
-    expect(r.error).toMatch(/exited/);
+    const promptFile = join(dir, "prompt-seen");
+    process.env.FAKE_ACP_SCENARIO = "silent";
+    process.env.FAKE_ACP_PROMPTFILE = promptFile;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "hi", policy: "ask", onEvent: () => {}, ask: async () => ({ decision: "reject", by: "timeout" }), timeoutMs: 300 });
+      const sleep = (ms: number) => new Promise<void>(res => realSetTimeout(res, ms));
+      const guard = sleep(15_000).then(() => { throw new Error("silent agent was not cancelled by the time limit"); });
+      const waitForPrompt = async () => { while (!existsSync(promptFile)) await sleep(10); };
+      await Promise.race([waitForPrompt(), guard]);
+      vi.advanceTimersByTime(300); // the limit: cancel, then SIGTERM after 2 s
+      vi.advanceTimersByTime(2_000);
+      const r = await Promise.race([turn, guard]) as Awaited<typeof turn>;
+      expect(r.stopReason).toBe("error");
+      expect(r.error).toMatch(/exited/);
+    } finally {
+      vi.useRealTimers();
+      delete process.env.FAKE_ACP_PROMPTFILE;
+    }
   });
 
   it("leaves authentication to the external CLI even with legacy adapter settings", async () => {

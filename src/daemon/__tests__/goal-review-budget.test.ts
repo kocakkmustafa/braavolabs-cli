@@ -173,3 +173,39 @@ it("compares the manager's own metered goal calls too", () => {
     expect(t.read()).toBeNull();
   } finally { t.store.close(); }
 });
+
+// A task the budget stopped before anything was sent never ran; one that ran or cost money keeps every check (KOD-11 b return).
+function withStopped(variant: "unsent" | "cost" | "result" | "other-note" | "only" | "conversation" | "dispatch-only") {
+  const s = setup("OLLAMA", "local", null, null, true);
+  const goal = s.store.getGoal("goal")!;
+  const stopped = s.store.createTask({ companyId: s.companyId, createdBy: goal.manager_agent_id, assigneeAgentId: s.worker, title: "Stopped", origin: "goal" });
+  s.store.setTaskGoal(stopped.id, goal.id);
+  s.store.updateTask(stopped.id, { status: "CANCELLED", note: variant === "other-note" ? "stopped by user" : "stopped by budget: goal budget used", endedAt: "2026-01-01T00:00:00Z" });
+  if (variant === "conversation") s.store.updateTask(stopped.id, { conversationId: s.store.createConversation({ companyId: s.companyId, agentId: s.worker, provider: "OLLAMA", model: "local" }) });
+  if (variant === "cost" || variant === "dispatch-only") {
+    const runId = `tr_${stopped.id}`;
+    s.store.db.prepare("UPDATE task SET status = 'RUNNING', locked_by_run_id = ? WHERE id = ?").run(runId, stopped.id);
+    s.store.beginTaskDispatch(stopped.id, runId);
+    if (variant === "cost") s.store.recordCost({ companyId: s.companyId, agentId: s.worker, runId, provider: "OLLAMA", model: "local", inputTokens: 5, outputTokens: 5, usd: 0 });
+    s.store.updateTask(stopped.id, { status: "CANCELLED", lockedByRunId: null });
+  }
+  if (variant === "result") s.store.updateTask(stopped.id, { result: "partial" });
+  if (variant === "only") for (const t of s.store.goalTasks("goal")) if (t.id !== stopped.id) s.store.db.prepare("DELETE FROM task WHERE id = ?").run(t.id);
+  return s;
+}
+
+it("review skips a budget-stopped task that sent nothing", () => {
+  const s = withStopped("unsent");
+  try {
+    const hash = s.read();
+    expect(hash).toMatch(/^[a-f0-9]{64}$/);
+    const stopped = s.store.goalTasks("goal").find(t => t.status === "CANCELLED")!;
+    s.store.db.prepare("DELETE FROM task WHERE id = ?").run(stopped.id);
+    expect(s.read()).toEqual(hash); // the skipped task does not change the posture
+  } finally { s.store.close(); }
+});
+
+it.each(["cost", "result", "other-note", "only", "conversation", "dispatch-only"] as const)("review still refuses a cancelled task that %s", variant => {
+  const s = withStopped(variant);
+  try { expect(s.read()).toBeNull(); } finally { s.store.close(); }
+});
