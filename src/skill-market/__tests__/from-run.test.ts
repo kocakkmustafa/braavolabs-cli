@@ -708,6 +708,7 @@ describe("buildDraft", () => {
     `glpat-${"hunter2"}abcdefghij`,
     `xoxb-${"hunter2"}-abcdefghij`,
     "\n| User | Password |\n|---|---|\n| admin | hunter2 |\n| root | also hunter2 |\n",
+    "\n| Password | Note |\n|---|---|\n| hunter2-summer | a |\n| - | - |\n| hunter2 | b |\n",
     "<password>hunter2</password>",
     "Cookie: sid=hunter2; theme=dark",
     "use password `hunter2`",
@@ -746,6 +747,13 @@ describe("buildDraft", () => {
     "Authorization: required for every call",
     "getToken(): string",
     "tests pass: 12",
+    "First pass: 10minutes, second pass: v1.2.3-beta",
+    "The access token is base64-encoded",
+    "TOKEN_URL=https://login.example.com/oauth2/token",
+    "KEY_FILE_PATH=/etc/ssl/key1.pem",
+    "docker run --name mysql -p3306:3306",
+    "curl example.com && docker run -u 1000:1000 app",
+    "\n| Token | Value |\n|---|---|\n| color-blue-500 | #3366ff |\n| spacing-4 | 16px |\n",
     "The token is required",
     "docker run -u 1000:1000 -p 8080:80 app",
     "mysql -u root -p shop",
@@ -802,6 +810,8 @@ describe("buildDraft", () => {
       clearText(text.repeat(Math.floor(400_000 / text.length)));
     clearText(`password${" ".repeat(400_000)}`);
     clearText(`password: ${"*".repeat(400_000)}`);
+    clearText(`password:${" ".repeat(400_000)}`);
+    clearText(`password: |${"\t".repeat(400_000)}`);
     expect(process.cpuUsage(started).user / 1000).toBeLessThan(15_000);
   });
 
@@ -1290,6 +1300,15 @@ describe("checkDraft", () => {
     rmSync(join(dir, "e\u001b[2Jvil"));
     rebuild(dir, "provenance.json", (text) => text.replace("b".repeat(40), `${"b".repeat(39)}\u009b`));
     expect(() => checkDraft(dir)).toThrow(/not a skill draft/);
+    for (const [from, to] of [
+      ['"reviewedAt": "', '"reviewedAt": "20 Dec 2026 (\u009b2J) '],
+      ['"source": "', '"source": "x\u009b2J'],
+    ]) {
+      rmSync(dir, { recursive: true });
+      const other = await written();
+      rebuild(other.dir, "provenance.json", (text) => text.replace(from, to));
+      expect(() => checkDraft(other.dir)).toThrow(/not a skill draft/);
+    }
   });
 
   it("verifies the vector that the platform's own test signs the same way", () => {

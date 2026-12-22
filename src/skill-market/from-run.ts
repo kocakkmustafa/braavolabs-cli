@@ -83,7 +83,11 @@ export function canonicalJson(value: unknown): string {
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
-const time = z.string().refine((v) => Number.isFinite(Date.parse(v)));
+// The form is checked too: Date.parse alone also takes free text in brackets.
+const time = z
+  .string()
+  .regex(/^\d{4}-\d\d-\d\dT[\d:.]{5,20}(?:Z|[+-]\d\d:?\d\d)$/)
+  .refine((v) => Number.isFinite(Date.parse(v)));
 // Loose: the definition digest covers every field of a step, also those not used here.
 const steps = z.array(
   z.looseObject({
@@ -602,39 +606,52 @@ const CELL = new RegExp(
 const OPAQUE = "(?=[^\\s|]{0,200}\\d)(?=[^\\s|]{0,200}[A-Za-z])[^\\s|]{6,}";
 /** The value on the line below its name: "password:" or "password: |", then nothing else on that line. */
 const NEXT_LINE = new RegExp(
-  `(${SECRET_NAME}${MARKS}[ \\t]*[:：]${MARKS}[ \\t]*(?:[|>][-+]?)?[ \\t]*\\n[ \\t]*)${OPAQUE}(?=[ \\t]*(?:\\n|$))`,
+  `(${SECRET_NAME}${MARKS}[ \\t]*[:：]${MARKS}[ \\t]*(?:[|>][-+]?[ \\t]*)?\\n[ \\t]*)${OPAQUE}(?=[ \\t]*(?:\\n|$))`,
   "gi",
 );
-/** `DB_PASS=x`, `pw: x`; "tests pass: 12" stays. */
-const PASS = new RegExp(`((?<![A-Za-z])(?:\\w{0,20}_)?(?:pass|pw)${SEPARATOR})["'\`]?${OPAQUE}`, "gi");
-/** `SECRET_KEY_BASE=x`: a variable that goes on after the secret's name. */
+/** "base64-encoded", "color-blue-500", "gpt-4o": words and short numbers, no secret where a sentence or a table names a token. */
+const WORDY = "[a-z]+\\d{0,3}(?:-(?:[a-z]+|\\d{1,4}[a-z]?))+(?![^\\s|,.;)`*])";
+/** `DB_PASS=x`, `pw: x`; "tests pass: 12", "first pass: 10minutes" and "pass: v1.2" stay. */
+const PASS = new RegExp(
+  `((?<![A-Za-z])(?:\\w{0,20}_)?(?:pass|pw)${SEPARATOR})(?!\\d{1,6}[a-z]{1,8}(?![\\w-])|v\\d)["'\`]?${OPAQUE}`,
+  "gi",
+);
+/** `SECRET_KEY_BASE=x`: a variable that goes on after the secret's name; an address or a path stays. */
 const VARIABLE = new RegExp(
-  `(\\b[A-Z_]{0,40}(?:SECRET|TOKEN|PASSWORD|KEY)(?:_[A-Z]{1,20}){1,3}[ \\t]*=[ \\t]*["'\`]?)${OPAQUE}`,
+  `(\\b[A-Z_]{0,40}(?:SECRET|TOKEN|PASSWORD|KEY)(?:_[A-Z]{1,20}){1,3}[ \\t]*=[ \\t]*["'\`]?)(?!https?:|[.~]{0,2}/)${OPAQUE}`,
   "g",
 );
 /** "the password is x", "use password `x`". */
-const SPOKEN = new RegExp(`(${SECRET_NAME}[ \\t]+(?:is[ \\t]+["'\`]?|["'\`]))${OPAQUE}`, "gi");
+const SPOKEN = new RegExp(`(${SECRET_NAME}[ \\t]+(?:is[ \\t]+["'\`]?|["'\`]))(?!${WORDY})${OPAQUE}`, "gi");
 /** `<password>x</password>` */
 const ELEMENT = new RegExp(`(<[\\w:-]{0,40}${SECRET_NAME}>)[^<\\n]+(?=</)`, "gi");
+const WORDY_CELL = new RegExp(`^${MARKS}(?:${WORDY}|\\d+)${MARKS}$`);
 const NAME_CELL = new RegExp(`^${MARKS}[\\w ]{0,30}${SECRET_NAME}${MARKS}$`, "i");
 
-/** A table with a column for a secret: every cell below that head with a digit in it. */
+/** A table with a column for a secret: every cell below that head with a digit in it. Under "Token" or "Key", names and numbers stay. */
 function maskColumns(text: string): string {
-  let columns: number[] = [];
+  let columns: number[] | undefined;
+  let strict: number[] = [];
   return text
     .split("\n")
     .map((row, i, rows) => {
       if (!row.trimStart().startsWith("|")) {
-        columns = [];
+        columns = undefined;
         return row;
       }
       const cells = row.split("|");
-      if (/^[\s|:-]+$/.test(rows[i + 1] ?? "") && rows[i + 1].includes("-")) {
+      // Only the first row of a table is its head; a later row of dashes is data.
+      if (!columns && /^[\s|:-]+$/.test(rows[i + 1] ?? "") && rows[i + 1].includes("-")) {
         columns = cells.flatMap((cell, at) => (NAME_CELL.test(cell.trim()) ? [at] : []));
+        strict = columns.filter((at) => !/token|key/i.test(cells[at]));
         return row;
       }
       return cells
-        .map((cell, at) => (columns.includes(at) && /\d/.test(cell) && !/^\s*\d+\s*$/.test(cell) ? ` ${MASK} ` : cell))
+        .map((cell, at) =>
+          columns?.includes(at) && /\d/.test(cell) && (strict.includes(at) || !WORDY_CELL.test(cell.trim()))
+            ? ` ${MASK} `
+            : cell,
+        )
         .join("|");
     })
     .join("\n");
@@ -657,13 +674,16 @@ export const clean = (text: string) =>
       .replace(/\b[sr]k_(?:live|test)_[A-Za-z0-9]+/g, MASK)
       .replace(/\b(?:glpat-|xox[abeprs]-)[\w-]{10,}/g, MASK)
       // Programs with a password option of their own: curl -u user:x, mysql -px, sshpass -p x.
-      .replace(/(\bcurl\b[^\n]{0,300}?[ \t](?:-u|--user)[ \t=]*["']?[^\s:"']{1,100}:)[^\s"']+/g, `$1${MASK}`)
       .replace(
-        /(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,300}?[ \t]-p)(?=\S)(?:"[^"\n]*"|'[^'\n]*'|\S+)/g,
+        /(\bcurl\b[^\n]{0,300}?[ \t](?:-u|--user)[ \t=]*["']?(?!\d{1,6}:\d{1,6}(?!\S))[^\s:"']{1,100}:)[^\s"']+/g,
+        `$1${MASK}`,
+      )
+      .replace(
+        /(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,300}?[ \t]-p)(?=\S)(?!\d{1,5}:\d|rint\b)(?:"[^"\n]*"|'[^'\n]*'|\S+)/g,
         `$1${MASK}`,
       )
       .replace(/(\bsshpass[ \t]+-p[ \t]*)(?:"[^"\n]*"|'[^'\n]*'|\S+)/g, `$1${MASK}`)
-      .replace(/(\b(?:set-)?cookie[ \t]*:[ \t]*)[^\s=;]{1,100}=[^\n"']+/gi, `$1${MASK}`)
+      .replace(/(\b(?:set-)?cookie[ \t]*:[ \t]*)[^\s=;]{1,100}=[^\n"'|]+/gi, `$1${MASK}`)
       // user:password@ in a URL; "host:4873/npm/@scope" is a port and a path: there "@" starts a path part.
       .replace(
         /(:\/\/)(?!(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}):\d{1,5}\/(?:[^\s@]{0,256}\/)?@)(?:[^\s/@:]{0,256}:\S{0,256}|[^\s/@]+)@/g,
@@ -1012,7 +1032,7 @@ export function writeDraft(out: string, live: string[], draft: Draft, signed?: S
 
 const provenanceSchema = z.object({
   contract: z.literal(PROVENANCE_CONTRACT),
-  source: z.string().min(1).max(300),
+  source: z.string().regex(/^[\w.:[\]-]{1,300}$/),
   run: z.object({
     id,
     completedAt: time.nullable(),
