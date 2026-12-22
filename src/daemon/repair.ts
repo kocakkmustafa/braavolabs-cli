@@ -1,5 +1,5 @@
 import { repairStore } from "./repair-state";
-import { checkSpendPolicy, micro, turnHold, type CompanyBudget, type RepairRequest, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
+import { checkCompanyBudget, checkSpendPolicy, micro, turnHold, type CompanyBudget, type RepairRequest, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
 import { repairLedger } from "./repair-ledger";
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "../core/providers";
@@ -32,8 +32,11 @@ interface Options extends Pick<CoderOptions, "root" | "checkpointDir" | "sandbox
   spend?: RepairSpendPolicy;
   /** Shared folder of the spend counter, the same for every checkpoint folder. Required for a customer route. */
   spendDir?: string;
-  /** The customer's budget on the platform (repair-budget.ts), read again before every turn. A failure stops the repair. */
-  companyBudget?(signal: AbortSignal): Promise<CompanyBudget>;
+  /**
+   * The customer's budget on the platform (repair-budget.ts), read again before every turn. A failure
+   * stops the repair. A customer route must pass it, or null to say that no company is involved.
+   */
+  companyBudget?: ((signal: AbortSignal) => Promise<CompanyBudget>) | null;
   /**
    * Asked only when a larger pull request budget was passed and the stored one
    * stops the next turn. Only `true` raises it, to exactly this amount. The
@@ -55,7 +58,7 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
   // Platform-key spend is OFF: nothing below (directories, state) may be touched.
   if (spend.route === "platform") return async (_script?: readonly (readonly StreamEvent[])[]) =>
     ({ reason: "platform_spend_off", rounds: 0, turns: 0, verification: "unverified" as const });
-  if (spend.route === "customer" && !spendDir) throw new Error("Invalid repair scope");
+  if (spend.route === "customer" && (!spendDir || companyBudget === undefined)) throw new Error("Invalid repair scope");
   root = realpathSync(root);
   const checkRoot = pinDirectory(root);
   const acquire = repairStore(checkpointDir, root, pull);
@@ -134,54 +137,63 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
       turns = limits.used;
       if (rounds >= limits.rounds) return report("repair_limit");
       if (turns >= limits.turns) return report("turn_limit");
-      // Decide (and with `charge` hold) the next turn. Local models have no ledger and no limit.
-      const afford = async (charge: boolean, request: RepairRequest) => {
+      if (store.claimed(head, eventId)) return report("duplicate");
+      // Decide and hold the next turn. Local models have no ledger and no limit.
+      const afford = async (request: RepairRequest) => {
         if (!ledger) return { ok: true as const, hold: 0, company: null };
-        let company: CompanyBudget | null = null;
-        if (companyBudget) {
-          try { company = await waitWithAbort(companyBudget(abort), abort); }
-          catch { check(); return { ok: false as const, reason: "budget_unreadable" as const }; }
+        for (;;) {
+          let company: CompanyBudget | null = null;
+          if (companyBudget) {
+            try { company = checkCompanyBudget(await waitWithAbort(companyBudget(abort), abort)); }
+            catch { check(); return { ok: false as const, reason: "budget_unreadable" as const }; }
+            check();
+          }
+          const hold = turnHold(spend, request);
+          const wanted = spend.budgetMicroUsd;
+          let turn: ReturnType<typeof ledger.turn>;
+          let helps = false;
+          try {
+            turn = ledger.turn(spend, hold, company, true);
+            // A raise that would not let this turn run (company budget used, still too small) is not asked for.
+            if (!turn.ok && turn.reason === "budget_used" && approveRaise && wanted != null && turn.budget !== null && wanted > turn.budget)
+              helps = ledger.turn(spend, hold, company, false, wanted).ok;
+          } catch { return { ok: false as const, reason: "spend_unrecorded" as const }; }
+          if (!helps) return { ...turn, company };
+          let accepted: unknown;
+          try { accepted = await waitWithAbort(approveRaise!({ pull, fromMicroUsd: turn.budget!, toMicroUsd: wanted!, spentMicroUsd: turn.spent }, abort), abort); }
+          catch { accepted = false; }
           check();
+          try { if (accepted !== true || !ledger.raise(turn.budget!, wanted!)) return { ...turn, company }; }
+          catch { return { ok: false as const, reason: "spend_unrecorded" as const }; }
+          // Decide again from a fresh read: the company budget may have moved while the user was asked.
         }
-        const hold = turnHold(spend, request);
-        const turn = ledger.turn(spend, hold, company, charge);
-        const wanted = spend.budgetMicroUsd;
-        if (turn.ok || turn.reason !== "budget_used" || !approveRaise || wanted == null || turn.budget === null || wanted <= turn.budget) return { ...turn, company };
-        // A raise that would not let this turn run (company budget used, still too small) is not asked for.
-        if (!ledger.turn(spend, hold, company, false, wanted).ok) return { ...turn, company };
-        let accepted: unknown;
-        try { accepted = await waitWithAbort(approveRaise({ pull, fromMicroUsd: turn.budget, toMicroUsd: wanted, spentMicroUsd: turn.spent }, abort), abort); }
-        catch { accepted = false; }
-        check();
-        if (accepted !== true || !ledger.raise(turn.budget, wanted)) return { ...turn, company };
-        // The company budget may have moved while the user was asked.
-        return afford(charge, request);
       };
-      // Budget before the attempt is claimed: a round that cannot afford one turn does not start.
-      // There is no request yet; an empty one still proves the price and room for its output.
-      const first = await afford(false, { messages: [] });
-      if (!first.ok) return report(first.reason);
-      if (!store.claim(head, eventId)) return report("duplicate");
-      rounds++;
+      let claimed = false;
       let index = 0;
       const result = await runCoder({
         root, checkpointDir, sandbox, sessionId: randomUUID(), signal: abort,
         task: "Propose a local repair for the failed checks.", maxTurns: limits.turns - turns,
         call: { ok: true, mask: spend.mask, async *stream(request, coderSignal) {
           check();
-          const next = await afford(true, request);
+          const next = await afford(request);
           if (!next.ok) {
             spendStop = next.reason;
             controller.abort();
             return;
           }
+          // The head is claimed with the first turn that may run, so a budget stop or a failed read before it can be retried.
+          if (!claimed) {
+            if (!store.claim(head, eventId)) throw new Error("Repair attempt unavailable");
+            claimed = true;
+            rounds++;
+          }
           store.debit();
           turns++;
-          const events = spend.stream ? spend.stream(request, coderSignal) : script[index++];
-          if (!events) { controller.abort(); return; }
           // One turn is settled once, from its last usage report (never per event).
           let last: Extract<StreamEvent, { type: "usage" }> | undefined;
           try {
+            const events = spend.stream ? spend.stream(request, coderSignal) : script[index++];
+            if (!events) { controller.abort(); return; }
             for await (const event of events) {
               if (event.type === "usage") last = event;
               yield event;
@@ -193,7 +205,8 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
             // No usage report: the hold stays as the charge. An unpriced turn is already counted as unknown.
             if (last && ledger && spend.settleMicroUsd && next.hold !== null) {
               const actual = spend.settleMicroUsd(last.inputTokens, last.outputTokens);
-              ledger.settle(micro(actual) ? actual - next.hold : null, next.company);
+              try { ledger.settle(micro(actual) ? actual - next.hold : null, next.company); }
+              catch { spendStop = "spend_unrecorded"; controller.abort(); }
             }
           }
         } },

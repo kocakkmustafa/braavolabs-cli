@@ -27,7 +27,7 @@ function spentMicro(value: unknown): number {
 /**
  * The customer's own budget, read from the platform on every call (nothing is
  * cached, so a budget an admin raises or lowers there counts for the next turn).
- * Read-only routes any member of the tenant may call. The platform's month total
+ * Read-only routes any member of the company may call. The platform's month total
  * holds platform runs only; the repair ledger adds this computer's repair spend.
  * See docs/repair-spend.md.
  */
@@ -42,7 +42,8 @@ export function platformBudget(options: Pick<RequestOpts, "cfg" | "fetchImpl" | 
         || limit === undefined || !Array.isArray(view.projects)) throw new BudgetUnreadable();
       const result: CompanyBudget = { companyId, month: view.month, limitMicroUsd: limit === null ? null : limitMicro(limit), spentMicroUsd: 0 };
       if (result.limitMicroUsd !== null) {
-        // Runs without a cost are unknown spend, not zero. A cut list cannot show that none exists.
+        // A project whose runs all lack a cost is unknown spend, not zero. A cut list cannot show that none
+        // exists. A single run without a cost next to priced ones is not visible in this answer.
         if (view.truncated || view.projects.some((p: { spentUsd?: unknown } | null) => typeof p?.spentUsd !== "string")) throw new BudgetUnreadable();
         if (view.projects.length || view.totalSpentUsd !== null) result.spentMicroUsd = spentMicro(view.totalSpentUsd);
       }

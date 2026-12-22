@@ -1,5 +1,7 @@
 import { afterEach, expect, it } from "vitest";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { chmodSync, linkSync, truncateSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { repairLedger } from "../repair-ledger";
@@ -10,6 +12,9 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 const temp = () => { const path = realpathSync(mkdtempSync(join(tmpdir(), "pr-spend-"))); dirs.push(path); return path; };
 const customer: RepairSpendPolicy = { route: "customer" };
 const FILE = "repair-spend-v1.sqlite";
+/** Lets a plain node child load the repo's extensionless TypeScript imports. */
+const RESOLVE = "data:text/javascript," + encodeURIComponent(`import { registerHooks } from "node:module";
+registerHooks({ resolve: (s, c, next) => { try { return next(s, c); } catch (e) { if (s.startsWith(".")) return next(s + ".ts", c); throw e; } } });`);
 
 it("lets open sessions of different pull requests share the company month and never overspend it", () => {
   const dir = temp(), root = temp();
@@ -82,3 +87,42 @@ it("refuses a linked or replaced counter file instead of starting from zero", ()
   writeFileSync(join(dir, FILE), "");
   expect(() => ledger.turn(customer, 1, null, true)).toThrow("Repair spend changed");
 });
+
+it("refuses a deleted, swapped or emptied counter in a later session", () => {
+  const root = temp();
+  const used = () => { const dir = temp(); repairLedger(dir, root, "org/one#1").turn(customer, 1, null, true); return dir; };
+  const open = (dir: string) => () => repairLedger(dir, root, "org/one#1").turn(customer, 1, null, true);
+  const kept = used();
+  expect(open(kept)).not.toThrow();
+  const deleted = used();
+  rmSync(join(deleted, FILE));
+  expect(open(deleted)).toThrow("Repair spend changed");
+  const swapped = used();
+  renameSync(join(swapped, FILE), join(swapped, "old"));
+  writeFileSync(join(swapped, FILE), "", { mode: 0o600 });
+  expect(open(swapped)).toThrow("Repair spend changed");
+  const emptied = used();
+  truncateSync(join(emptied, FILE));
+  expect(open(emptied)).toThrow("Repair spend changed");
+});
+
+it.skipIf(process.platform === "win32")("refuses a folder or counter others may write", () => {
+  const dir = temp(), root = temp();
+  repairLedger(dir, root, "org/one#1");
+  chmodSync(join(dir, FILE), 0o666);
+  expect(() => repairLedger(dir, root, "org/one#1")).toThrow("Unsafe repair spend");
+  chmodSync(join(dir, FILE), 0o600);
+  chmodSync(dir, 0o777);
+  expect(() => repairLedger(dir, root, "org/one#1")).toThrow("Unsafe repair spend");
+});
+
+it("separate processes never spend the same remaining budget", async () => {
+  const dir = temp(), root = temp();
+  repairLedger(dir, root, "org/one#1").turn(customer, 1, null, false);
+  const script = `import { repairLedger } from ${JSON.stringify(join(__dirname, "../repair-ledger.ts"))};
+    const l = repairLedger(${JSON.stringify(dir)}, ${JSON.stringify(root)}, "org/one#" + process.argv[1]);
+    let n = 0; for (let i = 0; i < 40; i++) if (l.turn({ route: "customer" }, 1, { companyId: "c", month: "2026-12", limitMicroUsd: 50, spentMicroUsd: 0 }, true).ok) n++;
+    console.log(n);`;
+  const runs = await Promise.all([1, 2, 3].map(n => promisify(execFile)(process.execPath, ["--import", RESOLVE, "--input-type=module-typescript", "-e", script, String(n)])));
+  expect(runs.reduce((sum, r) => sum + Number(r.stdout), 0)).toBe(50);
+}, 30_000);

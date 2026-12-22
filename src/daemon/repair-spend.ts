@@ -30,7 +30,7 @@ export interface RepairSpendPolicy {
   mask?(value: string): string;
 }
 
-export type SpendStop = "platform_spend_off" | "budget_used" | "price_unknown" | "budget_unreadable";
+export type SpendStop = "platform_spend_off" | "budget_used" | "price_unknown" | "budget_unreadable" | "spend_unrecorded";
 
 /** One limit and what already counts against it. A null limit is not enforced. */
 export interface SpendLimit {
@@ -50,6 +50,13 @@ export interface CompanyBudget {
 }
 
 export const micro = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
+/** A malformed answer from any reader is refused, never compared. */
+export function checkCompanyBudget(company: CompanyBudget): CompanyBudget {
+  const { companyId, month, limitMicroUsd, spentMicroUsd } = company;
+  if (!companyId || !month || !(limitMicroUsd === null || micro(limitMicroUsd)) || !micro(spentMicroUsd)) throw new Error("Invalid company budget");
+  return company;
+}
 
 export function checkSpendPolicy(policy: RepairSpendPolicy) {
   if (!["local", "customer", "platform"].includes(policy.route)) throw new Error("Invalid repair spend");

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { decideTurn, type CompanyBudget, type RepairSpendPolicy, type SpendLimit } from "./repair-spend";
 import { pullKey } from "./repair-state";
@@ -23,12 +23,18 @@ export function repairLedger(folder: string, root: string, pull: string) {
   if (rel !== ".." && !rel.startsWith(".." + sep)) throw new Error("Repair spend must be outside the checkout");
   const checkDir = pinDirectory(dir);
   const path = join(dir, "repair-spend-v1.sqlite");
+  const marker = join(dir, "repair-spend-v1.identity");
+  const mine = (stat: { uid: number | bigint; mode: number | bigint }) =>
+    (process.getuid === undefined || Number(stat.uid) === process.getuid()) && (process.platform === "win32" || (Number(stat.mode) & 0o022) === 0);
+  if (!mine(statSync(dir))) throw new Error("Unsafe repair spend");
+  // The marker says a counter exists: a missing or replaced one is refused, not started again from zero.
+  if (existsSync(marker) && !existsSync(path)) throw new Error("Repair spend changed");
   try { closeSync(openSync(path, "wx", 0o600)); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
   const identity = () => {
     checkDir();
     const stat = lstatSync(path, { bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || realpathSync(path) !== path) throw new Error("Unsafe repair spend");
+    if (!stat.isFile() || stat.nlink !== 1n || !mine(stat) || realpathSync(path) !== path) throw new Error("Unsafe repair spend");
     return stat.dev + "/" + stat.ino;
   };
   const pinned = identity();
@@ -39,10 +45,19 @@ export function repairLedger(folder: string, root: string, pull: string) {
     try {
       db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
       try {
+        const known = existsSync(marker);
+        if (known && readFileSync(marker, "utf8") !== pinned) throw new Error("Repair spend changed");
+        if (known && !db.prepare("SELECT 1 FROM sqlite_master WHERE name='spend'").get()) throw new Error("Repair spend changed");
         db.exec(`CREATE TABLE IF NOT EXISTS spend (
           scope TEXT PRIMARY KEY, budget INTEGER, micro INTEGER NOT NULL DEFAULT 0 CHECK(micro>=0),
           unpriced INTEGER NOT NULL DEFAULT 0 CHECK(unpriced>=0)
         ) STRICT`);
+        if (!known) {
+          if (db.prepare("SELECT 1 FROM spend").get()) throw new Error("Repair spend changed");
+          db.exec("COMMIT; BEGIN IMMEDIATE");
+          try { writeFileSync(marker, pinned, { flag: "wx", mode: 0o600 }); }
+          catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(marker, "utf8") !== pinned) throw e; }
+        }
         const result = work(db);
         db.exec("COMMIT");
         return result;

@@ -94,6 +94,11 @@ export function repairStore(folder: string, root: string, pull: string) {
             (SELECT count(*) FROM attempts WHERE scope=?) AS attempts FROM limits WHERE scope=?`)
             .get(scope, scope) as { rounds: number; turns: number; used: number; attempts: number };
         },
+        /** The head or the delivery was already attempted; the lock keeps this true until close. */
+        claimed(head: string, event?: string) {
+          return state.prepare("SELECT 1 FROM attempts WHERE scope=? AND (head=? OR event=?)")
+            .get(scope, digest(head), digest(event === undefined ? "head:" + head : "event:" + event)) !== undefined;
+        },
         claim(head: string, event?: string) {
           return state.prepare("INSERT INTO attempts VALUES (?,?,?) ON CONFLICT DO NOTHING")
             .run(scope, digest(head), digest(event === undefined ? "head:" + head : "event:" + event)).changes === 1;
