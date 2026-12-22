@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { applyClaudeHook, HOOK_COMMAND, runHookReport, runSpawnHookCommand } from "../spawn-hooks";
+import { applyClaudeHook, defaultSettingsPath, HOOK_COMMAND, runHookReport, runSpawnHookCommand } from "../spawn-hooks";
 import { RunTurns, serveRunControl } from "../spawn-turns";
 
 const cleanups: Array<() => void> = [];
@@ -79,6 +79,13 @@ describe("Claude Code hook installer", () => {
     expect(read(p).hooks.SessionStart).toHaveLength(1);
     expect(runSpawnHookCommand(["claude", "status"], io)).toBe(0);
     expect(out.at(-1)).toContain("not installed"); // the default file, not x.json
+  });
+});
+
+describe("settings location", () => {
+  it("follows CLAUDE_CONFIG_DIR, else ~/.claude", () => {
+    expect(defaultSettingsPath({ CLAUDE_CONFIG_DIR: "/a/b" }, "/home/u")).toBe("/a/b/settings.json");
+    expect(defaultSettingsPath({}, "/home/u")).toBe("/home/u/.claude/settings.json");
   });
 });
 

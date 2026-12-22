@@ -28,7 +28,8 @@ type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 const ours = (h: unknown) => isObj(h) && h.type === "command" && h.command === HOOK_COMMAND;
 
-export const defaultSettingsPath = (home = homedir()) => join(home, ".claude", "settings.json");
+/** Claude Code reads CLAUDE_CONFIG_DIR when set (several accounts), else ~/.claude. */
+export const defaultSettingsPath = (env: NodeJS.ProcessEnv = process.env, home = homedir()) => join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json");
 
 class Refused extends Error {}
 
@@ -102,9 +103,9 @@ export function applyClaudeHook(path: string, action: HookAction): { ok: boolean
 /** "braavo spawn hook claude install|uninstall|status [--settings <file>]" (args after "hook"). */
 export function runSpawnHookCommand(args: string[], io: RunsCommandIo): number {
   const [program, action, ...rest] = args;
-  const usage = () => { io.err("usage: braavo spawn hook claude install|uninstall|status [--settings <file>]"); return 2; };
+  const usage = () => { io.err(t("Usage: {0}", "braavo spawn hook claude install|uninstall|status [--settings <file>]")); return 2; };
   if (program !== "claude" || (action !== "install" && action !== "uninstall" && action !== "status")) return usage();
-  let path = io.settingsPath ?? defaultSettingsPath();
+  let path = io.settingsPath ?? defaultSettingsPath(io.env);
   if (rest.length) {
     if (rest.length !== 2 || rest[0] !== "--settings" || !rest[1]) return usage();
     path = rest[1];
@@ -129,7 +130,7 @@ export async function runHookReport(io: RunsCommandIo): Promise<number> {
     const payload: unknown = JSON.parse(raw);
     const id = isObj(payload) ? payload.session_id : undefined;
     if (typeof id !== "string") return 0;
-    await controlRequest(control, { op: "report", runId, kind: "session", id, source: "claude-hook-session_id" }, 3_000);
+    await controlRequest(control, { op: "report", runId, kind: "session", id, source: "claude-hook-session_id" }, 2_000);
   } catch { /* a hook never disturbs the session */ }
   return 0;
 }
@@ -138,7 +139,7 @@ function readStdin(): Promise<string> {
   return new Promise((resolve) => {
     let buf = "";
     const done = () => resolve(buf);
-    const timer = setTimeout(done, 2_000);
+    const timer = setTimeout(done, 1_500);
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (c: string) => { buf += c; if (buf.length > MAX_PAYLOAD) { clearTimeout(timer); done(); } });
     process.stdin.on("end", () => { clearTimeout(timer); done(); });

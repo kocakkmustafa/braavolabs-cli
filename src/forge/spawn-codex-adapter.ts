@@ -7,13 +7,17 @@
  * carry the OFFICIAL ids. This adapter reads those lines and reports each id once, verbatim, to the run record
  * (`RunTurns.report`), which accepts it only for program `codex` with the documented source.
  *
+ * It is attached only when the child was started as `codex app-server` (plain `codex exec` prints model text on
+ * stdout, which must never count), keeps to the FIRST thread it sees (another thread's turns are ignored) and reports
+ * each turn id once.
+ *
  * It never invents an id: a line that is not JSON, has another shape, or carries an id outside the accepted
  * character set is ignored (the output still reaches the terminal untouched; the adapter only reads a copy). Only
  * the ids are kept, no text of the conversation. The program's own claim is not proof (see spawn-turns.ts, trust model).
  */
 import type { IdSource } from "./spawn-turns";
 
-export interface CodexIdReport { kind: "session" | "turn"; id: string; source: IdSource }
+export interface CodexIdReport { kind: "session" | "turn"; id: string; source: IdSource; /** For a turn: the thread it belongs to, when the message names it. */ threadId?: string }
 
 const MAX_LINE = 1024 * 1024; // a longer line is dropped whole, never buffered without bound
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -30,14 +34,14 @@ export function codexIdsFromLine(line: string): CodexIdReport[] {
   if (!msg) return [];
   const out: CodexIdReport[] = [];
   const thread = (id: string | null) => { if (id) out.push({ kind: "session", id, source: "codex-app-server-thread-id" }); };
-  const turn = (id: string | null) => { if (id) out.push({ kind: "turn", id, source: "codex-app-server-turn-id" }); };
+  const turn = (id: string | null, threadId?: string) => { if (id) out.push({ kind: "turn", id, source: "codex-app-server-turn-id", ...(threadId ? { threadId } : {}) }); };
   if (typeof msg.method === "string") {
     const p = obj(msg.params);
     if (msg.method === "thread/started" && p) thread(idOf(p.thread));
-    else if (msg.method === "turn/started" && p) { if (typeof p.threadId === "string" && ID.test(p.threadId)) thread(p.threadId); turn(idOf(p.turn)); }
+    else if (msg.method === "turn/started" && p) { const th = typeof p.threadId === "string" && ID.test(p.threadId) ? p.threadId : undefined; if (th) thread(th); turn(idOf(p.turn), th); }
   } else if ("result" in msg) {
     const r = obj(msg.result); // responses to thread/start and turn/start; other results have neither field
-    if (r) { thread(idOf(r.thread)); turn(idOf(r.turn)); }
+    if (r) { const th = idOf(r.thread); thread(th); turn(idOf(r.turn), th ?? undefined); }
   }
   return out;
 }
@@ -46,7 +50,8 @@ export function codexIdsFromLine(line: string): CodexIdReport[] {
 export class CodexAppServerAdapter {
   private buf = "";
   private dropping = false;
-  private readonly last: Record<CodexIdReport["kind"], string | undefined> = { session: undefined, turn: undefined };
+  private thread: string | undefined;
+  private readonly seenTurns = new Set<string>();
   constructor(private readonly report: (r: CodexIdReport) => void) {}
 
   feed(text: string): void {
@@ -60,8 +65,10 @@ export class CodexAppServerAdapter {
   }
   private line(line: string) {
     for (const r of codexIdsFromLine(line)) {
-      if (this.last[r.kind] === r.id) continue; // the notification and the response carry the same id: report it once
-      this.last[r.kind] = r.id;
+      if (r.kind === "turn" && r.threadId !== undefined && this.thread !== undefined && r.threadId !== this.thread) continue; // another thread's turn
+      if (r.kind === "session") { if (this.thread !== undefined) continue; this.thread = r.id; } // the run belongs to ONE thread
+      else if (this.seenTurns.has(r.id) || this.seenTurns.size >= 10_000) continue; // each turn id once, also when a response arrives late
+      else this.seenTurns.add(r.id);
       try { this.report(r); } catch { /* the program's output is never affected */ }
     }
   }

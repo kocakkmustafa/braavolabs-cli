@@ -105,9 +105,24 @@ describe("reconcileRuns: a SIGKILLed braavo", () => {
     put(dir, 2, { state: "running", startedAt: new Date(Date.now() - 120_000).toISOString() }, 0);
     expect(await reconcileRuns(dir)).toEqual([rid(2)]);
   });
+  it("an edited control address is never connected to; a run with a live program pid is not called lost", async () => {
+    const dir = tmp();
+    put(dir, 1, { state: "running", control: "/tmp/elsewhere.sock" });
+    put(dir, 2, { state: "running", pid: process.pid, startedAt: new Date(Date.now() - 120_000).toISOString() });
+    expect(await reconcileRuns(dir)).toEqual([]);
+    expect(listRuns(dir).every((r) => r.state === "running")).toBe(true);
+  });
+  it("a snapshot with a damaged turn list is skipped, not a crash", async () => {
+    const dir = tmp();
+    put(dir, 1, { state: "running", turns: [null] as never });
+    put(dir, 2, {});
+    const out: string[] = [];
+    expect(await runSpawnRunsCommand(["runs"], { dir, out: (l) => out.push(l), err: () => {} })).toBe(0);
+    expect(out).toHaveLength(1);
+  });
   it("a missing socket file is dead; a stop on a lost run says it has ended", async () => {
     const dir = tmp();
-    const id = put(dir, 5, { state: "running", control: join(dir, "gone.sock") });
+    const id = put(dir, 5, { state: "running", control: join(dir, `${rid(5)}.sock`) });
     const err: string[] = [];
     expect(await runSpawnRunsCommand(["stop", id], { dir, out: () => {}, err: (l) => err.push(l) })).toBe(1);
     expect(err[0]).toContain("has ended");
