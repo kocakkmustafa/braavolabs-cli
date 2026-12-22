@@ -15,7 +15,7 @@ import { RemoteExecGate } from "./remote-exec-authority";
 import { textDigest } from "./turn-rewind";
 
 // EK2-04 b: `braavo executor ...`, reachable only with BRAAVO_EXECUTOR=1.
-export const EXECUTOR_SYNTAX = "braavo executor status | enroll --yes | revoke --yes | recover | run <runId> <ssh:target|docker-exec:container|docker-run:image>...";
+export const EXECUTOR_SYNTAX = "braavo executor status | enroll --yes | revoke --yes | recover | run <runId> <ssh:target|docker-run:image>...";
 
 type Fetch = Parameters<typeof apiExecutorRequest>[1];
 export interface ExecutorCommandOptions {
@@ -45,10 +45,10 @@ function refusal(reason: string): string {
     case "claim_refused": case "effect_refused":
       return t("Nothing was run: the server refused to give this computer the step. ({0})", reason);
     case "claim_unknown": case "not_acknowledged": case "lease_lost":
-      return t("Nothing was run: the connection to the server was lost. ({0})", reason);
-    case "no_grant": case "too_late": case "expired": case "proof_time":
+      return t("Nothing was run: the connection was lost or the server ended the assignment. ({0})", reason);
+    case "no_grant": case "too_late": case "expired":
       return t("Nothing was run: the approval did not come in time or expired. ({0})", reason);
-    case "malformed": case "unknown_key": case "bad_signature": case "other_computer": case "other_assignment": case "other_attempt": case "step_changed":
+    case "malformed": case "unknown_key": case "bad_signature": case "other_computer": case "other_assignment": case "other_attempt": case "step_changed": case "proof_time":
       return t("Nothing was run: the step from the server could not be verified. ({0})", reason);
     case "target_not_allowed_here": return t("Nothing was run: the step's target is not one you named here. ({0})", reason);
     case "program_missing": return t("Nothing was run: ssh or docker is not installed in a standard place. ({0})", reason);
@@ -60,8 +60,8 @@ function describe(r: ExecutorResult): string {
   switch (r.status) {
     case "not_run": return refusal(r.reason);
     case "succeeded": return t("The command succeeded and the server recorded it. Effect {0}", r.effectId);
-    case "failed": return t("The command ended with an error. The server recorded the failure. Effect {0}", r.effectId);
-    case "unknown": return t("The result is UNKNOWN. The command may have run. It will not be run again; check the target yourself. Effect {0}", r.effectId);
+    case "failed": return t("The command failed or could not start. The server recorded the failure. Effect {0}", r.effectId);
+    case "unknown": return t("The result is UNKNOWN. The command may have run. Check the target yourself before you allow it again. Effect {0}", r.effectId);
     case "abandoned": return t("The owner closed this step as abandoned. Whether the command ran is unknown. Effect {0}", r.effectId);
   }
 }
@@ -72,7 +72,7 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   if (!executorEnabled(o.env)) { print(t("Computer execution is off.")); return 1; }
   const [action, runId, ...targets] = o.args;
   if (!["status", "enroll", "revoke", "recover", "run"].includes(action) || (action !== "run" && o.args.length !== 1) ||
-      (action === "run" && (!/^[A-Za-z0-9_-]{1,64}$/.test(runId ?? "") || !targets.length || !targets.every(x => /^(ssh|docker-exec|docker-run):./.test(x))))) {
+      (action === "run" && (!/^[A-Za-z0-9_-]{1,64}$/.test(runId ?? "") || !targets.length || !targets.every(x => /^(ssh|docker-run):./.test(x))))) {
     print(t("Usage: {0}", EXECUTOR_SYNTAX));
     return 2;
   }

@@ -123,7 +123,7 @@ export interface ExecutorClientOptions {
 
 const HEARTBEAT_MS = 5_000;
 const LEASE_MS = 15_000;
-const REPORT_LIMIT_MS = 3_000;
+const REPORT_LIMIT_MS = 4_500;
 const RETRY_MS = 500;
 const uncertain = (status: number) => status >= 500 || status === 408 || status === 429;
 
@@ -154,9 +154,10 @@ export function executorClient(o: ExecutorClientOptions) {
     async function beat(): Promise<void> {
       let resent = false;
       for (;;) {
-        // Short limit: a stalled report must leave time for another one within the lease.
+        // Short limit: a stalled report must leave time for another one within the
+        // lease. The first one gets the normal limit: nothing can run before it.
         const r = await attempt("POST", "/reports", { ...await signed("report", connectionId, [assignmentId, sequence, "running"]),
-          assignmentId, sequence, event: "running" }, REPORT_LIMIT_MS);
+          assignmentId, sequence, event: "running" }, sequence === 1 ? undefined : REPORT_LIMIT_MS);
         if (!r) { doubt = true; return; }
         if (r.status === 200) { sequence++; doubt = false; return; }
         // A lost race in the server's database is the same 409 as a refusal: send once more.
@@ -259,6 +260,7 @@ export function executorClient(o: ExecutorClientOptions) {
       // 409 claimed nothing. The session may only have moved on since the offer
       // was read: sign the current values if the same attempt is still offered.
       for (let tries = 0; tries < 2 && claim?.status === 409; tries++) {
+        if (o.signal?.aborted) return no("stopped");
         const again = (await offers(offer.runId).catch((): Offer[] => [])).find(x => x.stepId === offer.stepId && x.attempt === offer.attempt);
         if (!again) break;
         offer = again;
@@ -269,6 +271,8 @@ export function executorClient(o: ExecutorClientOptions) {
       if (!claimed?.success) return no("claim_refused");
       const { assignmentId } = claimed.data;
 
+      // Unacknowledged, the assignment lapses and nothing is dispatched to it.
+      if (o.signal?.aborted) return no("stopped");
       const beats = heartbeat(assignmentId);
       try {
         if (!await beats.start()) return no("not_acknowledged");

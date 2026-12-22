@@ -99,7 +99,10 @@ export function executorKeyStore(o: {
       throw new ExecutorError(t("The credential store did not keep the executor key. Nothing was enrolled."));
     }
   }
-  const remove = () => { store(b => b.delete(EXECUTOR_KEY_SERVICE, account)); };
+  const remove = () => {
+    try { store(b => b.delete(EXECUTOR_KEY_SERVICE, account)); }
+    catch { throw new ExecutorError(t("The executor key could not be removed from the credential store. Run revoke again.")); }
+  };
   const identity = ({ record, key }: { record: KeyRecord; key: KeyObject }): ExecutorIdentity => ({
     ...actor, computerId: record.computerId, keyId: record.keyId,
     sign: async statement => sign("sha256", Buffer.from(statement, "utf8"), { key, dsaEncoding: "ieee-p1363" }).toString("base64url"),
@@ -145,8 +148,13 @@ export function executorKeyStore(o: {
       if (r.status !== 201 || !z.strictObject({ computerId: z.literal(computerId), keyId: z.literal(keyId) }).safeParse(r.body).success) {
         throw new ExecutorError(t("The enrollment result is unknown. Run enroll again."));
       }
-      if (load()?.record.computerId !== computerId) throw new ExecutorError(t("Another enrollment ran at the same time. Run enroll again."));
-      save({ ...record, state: "enrolled" });
+      let stored: string | undefined;
+      try { stored = load()?.record.computerId; }
+      catch { throw new ExecutorError(t("The enrollment result is unknown. Run enroll again.")); }
+      if (stored !== computerId) throw new ExecutorError(t("Another enrollment ran at the same time. Run enroll again."));
+      // The server has enrolled this key. A key that stays pending is replaced by the next enroll.
+      try { save({ ...record, state: "enrolled" }); }
+      catch { throw new ExecutorError(t("The enrollment result is unknown. Run enroll again.")); }
       return me;
     },
     /** Revokes on the server first; the local key is removed only after the server confirmed. */

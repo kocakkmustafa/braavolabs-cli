@@ -17,14 +17,14 @@ import { executorStub, token, type ExecutorStub } from "./executor-stub";
 const COMPUTER = "11111111-1111-8111-8111-111111111111", EFFECT = "22222222-2222-4222-8222-222222222222";
 const ok: RunResult = { started: true, code: 0, digests: ["a", "b"], stderr: "", output: "up 3 days\u001b[31m\n" };
 const ssh = { kind: "computer.remote-exec", remote: "ssh", target: "deploy@build.example", operations: ["uptime"], command: "ssh deploy@build.example uptime" };
-const docker = { kind: "computer.remote-exec", remote: "docker", target: "web", operations: ["docker exec web ls /app"], command: "docker exec web ls /app" };
+const docker = { kind: "computer.remote-exec", remote: "docker", target: "web", operations: ["docker run web ls /app"], command: "docker run web ls /app" };
 const work = (input: unknown) => ({ effectId: EFFECT, effectHash: "ab".repeat(32), computerId: COMPUTER, step: { stepIndex: 0, name: "s", input } }) as unknown as Work;
 
 describe("remote effect", () => {
   let started: { bin: string; args: readonly string[]; env: Record<string, string> }[];
   const run: RemoteRun = async (bin, args, env) => { started.push({ bin, args, env }); return ok; };
   beforeEach(() => { started = []; });
-  const prepare = (input: unknown, targets = ["ssh:deploy@build.example", "docker-exec:web"], over = {}) =>
+  const prepare = (input: unknown, targets = ["ssh:deploy@build.example", "docker-run:web"], over = {}) =>
     remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets, run, find: k => "/usr/bin/" + k, ...over })(work(input), { startBefore: Date.now() + 10_000 });
   const reason = (p: ReturnType<typeof prepare>) => (p.ok ? "ALLOW" : p.reason);
 
@@ -40,7 +40,6 @@ describe("remote effect", () => {
   });
 
   it("pins docker to the local default context and never pulls", () => {
-    expect(remoteArgs("docker", ["docker", "exec", "web", "ls", "/app"])).toEqual(["--context", "default", "exec", "web", "ls", "/app"]);
     expect(remoteArgs("docker", ["docker", "run", "alpine", "id"])).toEqual(["--context", "default", "run", "--pull=never", "alpine", "id"]);
   });
 
@@ -52,16 +51,18 @@ describe("remote effect", () => {
 
   it("refuses everything the user, the format or the gate does not allow", () => {
     expect(reason(prepare(ssh, ["ssh:root@build.example"]))).toBe("target_not_allowed_here");
-    expect(reason(prepare(ssh, ["docker-exec:deploy@build.example"]))).toBe("target_not_allowed_here");
-    const image = { ...docker, operations: ["docker run web ls"], command: "docker run web ls" };
-    expect(reason(prepare(image))).toBe("target_not_allowed_here"); // named as a container, not as an image
-    expect(reason(prepare(image, ["docker-run:web"]))).toBe("ALLOW");
+    expect(reason(prepare(ssh, ["docker-run:deploy@build.example"]))).toBe("target_not_allowed_here");
+    expect(reason(prepare(docker))).toBe("ALLOW");
+    expect(reason(prepare(docker, ["ssh:web"]))).toBe("target_not_allowed_here");
+    // The docker client's exit code does not prove how an exec ended.
+    const exec = { ...docker, operations: ["docker exec web ls"], command: "docker exec web ls" };
+    for (const t of ["docker-run:web", "docker-exec:web"]) expect(reason(prepare(exec, [t]))).toBe("docker_exec_unproven");
     expect(reason(prepare({ ...ssh, command: "ssh deploy@build.example reboot" }))).toBe("operation_not_granted");
     expect(reason(prepare({ ...ssh, command: "ssh root@build.example uptime" }))).toBe("target_not_granted");
     expect(reason(prepare({ ...ssh, command: "ssh deploy@build.example uptime; id" }))).toBe("compound");
     expect(reason(prepare({ ...ssh, command: "uptime" }))).toBe("not_a_remote_command");
     expect(reason(prepare({ ...ssh, command: docker.command }))).toBe("wrong_kind");
-    expect(reason(prepare({ ...docker, operations: ["podman exec web ls"], command: "podman exec web ls" }))).toBe("unsupported_program");
+    expect(reason(prepare({ ...docker, operations: ["podman run web ls"], command: "podman run web ls" }))).toBe("unsupported_program");
     expect(reason(prepare({ ...ssh, mode: "execute" }))).toBe("unsupported_step");
     expect(reason(prepare("ssh deploy@build.example uptime"))).toBe("unsupported_step");
     expect(reason(prepare(ssh, undefined, { find: () => undefined }))).toBe("program_missing");
@@ -69,11 +70,11 @@ describe("remote effect", () => {
   });
 
   it("consumes the gate once per effect", () => {
-    const decide = remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker-exec:web"], run, find: () => "/usr/bin/docker" });
+    const decide = remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker-run:web"], run, find: () => "/usr/bin/docker" });
     const deadline = { startBefore: Date.now() + 10_000 };
     expect(decide(work(docker), deadline).ok).toBe(true);
     expect(decide(work(docker), deadline)).toEqual({ ok: false, reason: "already_used" });
-    expect(remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker-exec:web"], run, find: () => "/x" })(work(docker), { startBefore: Date.now() - 1 }))
+    expect(remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker-run:web"], run, find: () => "/x" })(work(docker), { startBefore: Date.now() - 1 }))
       .toEqual({ ok: false, reason: "expired" });
   });
 
@@ -118,7 +119,7 @@ describe("executor command, end to end against the stub", () => {
   it("needs --yes to change the enrollment and exact arguments", async () => {
     expect(await cmd(["enroll"], { yes: false })).toBe(4);
     expect(await cmd(["revoke"], { yes: false })).toBe(4);
-    for (const args of [[], ["enroll", "x"], ["run"], ["run", "run_1"], ["run", "run_1", "build.example"], ["run", "../x", target]]) expect(await cmd(args)).toBe(2);
+    for (const args of [[], ["enroll", "x"], ["run"], ["run", "run_1"], ["run", "run_1", "build.example"], ["run", "run_1", "docker-exec:web"], ["run", "../x", target]]) expect(await cmd(args)).toBe(2);
     expect(stub.calls).toEqual([]);
   });
 

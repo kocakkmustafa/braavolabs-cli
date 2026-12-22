@@ -10,7 +10,7 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
 |---|---|
 | `braavo executor enroll --yes` | Creates a P-256 key in the OS credential store and enrolls this computer |
 | `braavo executor status` | Shows the computer id |
-| `braavo executor run <runId> <ssh:target\|docker-exec:container\|docker-run:image>...` | Takes one offered step of that run and runs its command on one of the named targets |
+| `braavo executor run <runId> <ssh:target\|docker-run:image>...` | Takes one offered step of that run and runs its command on one of the named targets |
 | `braavo executor recover` | Finishes the reporting of earlier steps; never runs anything |
 | `braavo executor revoke --yes` | Revokes the computer on the server, then removes the key |
 
@@ -53,6 +53,11 @@ No shell. `ssh` and `docker` only from fixed system paths, with a small fixed
 environment. ssh runs with `-F none`, strict host keys, batch mode and no
 forwarding, so aliases from `~/.ssh/config` do not work. docker uses the local
 `default` context and never pulls. podman is refused. Windows is not supported.
+
+`docker exec` is refused before the start (`docker_exec_unproven`). The docker
+client exits 0 when the stream closes while the command still runs, and 1 both
+for the command's error and for its own, so its exit code proves neither success
+nor failure. It needs the exec's own state from the Docker API.
 
 ## Step input
 

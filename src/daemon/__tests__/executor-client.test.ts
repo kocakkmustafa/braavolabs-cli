@@ -170,7 +170,8 @@ describe("executor client", () => {
       request: async (...a) => { if (a[1] === "/reports") { limits.push(a[3]); if (++n === 2) { stalled = true; throw new Error("stalled"); } } return request(...a); },
       sleep: (t, signal) => { if (stalled && t !== 1_000) { waits.push(t); stalled = false; } return quick(t, signal); },
     }).run(stub.offer);
-    expect(Math.max(...limits.map(x => x ?? Number.POSITIVE_INFINITY)) + 5_000 + 500).toBeLessThan(15_000);
+    expect(limits[0]).toBeUndefined(); // nothing runs before the first one: the normal limit
+    expect(Math.max(...limits.slice(1).map(x => x ?? Number.POSITIVE_INFINITY)) + 5_000 + 500).toBeLessThan(15_000);
     expect(waits).toEqual([500]);
   });
 
@@ -186,6 +187,13 @@ describe("executor client", () => {
       await expect(client({ request: async () => ({ status: 404, body: {} }) }).offers("run_1")).rejects.toThrow(/bu sunucuda kullanılamıyor/);
       await expect(client({ request: async () => ({ status: 200, body: {} }) }).offers("run_1")).rejects.toThrow(/yanıtı okunamadı/);
     } finally { setLocale("en"); }
+  });
+
+  it.each([[409, ["claim"]], [201, ["claim"]]])("takes nothing when the user interrupts during a claim answered %i", async (status, calls) => {
+    const request = apiExecutorRequest({ apiUrl: stub.url, token }), stop = new AbortController();
+    if (status === 409) stub.fault.claim = ["409"];
+    expect(await refused({ signal: stop.signal, request: async (...a) => { const r = await request(...a); if (a[1] === "/claims") stop.abort(); return r; } })).toBe("stopped");
+    expect(stub.calls).toEqual(calls);
   });
 
   it("does not claim another attempt or a step that is no longer offered", async () => {
@@ -345,6 +353,9 @@ describe("executor journal", () => {
     expect(() => effectJournal(join(dir, "executor", "j"))).toThrow(/not private/);
     expect(() => effectJournal(join(dir, "executor", "new"))).toThrow(/not private/);
     expect(readdirSync(join(dir, "elsewhere"))).toEqual(["j"]);
+    symlinkSync(join(dir, "missing"), join(dir, "dangling"));
+    writeFileSync(join(dir, "file"), "");
+    for (const d of ["dangling", "file"]) expect(() => effectJournal(join(dir, d, "j"))).toThrow(/not private/);
   });
   it.skipIf(process.platform === "win32")("never follows a linked record: begun stays begun, a result or closing is not believed", () => {
     const j = effectJournal(join(dir, "j")), at = (kind: string) => join(dir, "j", `${effect.effectId}.${kind}`);

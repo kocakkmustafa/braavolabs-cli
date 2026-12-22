@@ -94,6 +94,20 @@ describe("executor key store", () => {
     expect(store({ apiUrl: "https://other.example/api/v1" }).open()).toBeUndefined();
   });
 
+  it("does not say that nothing happened when the store fails after the server acted", async () => {
+    let sets = 0;
+    const once: SecretBackend = { ...backend, set: (...a) => { if (++sets > 1) throw new Error("locked"); return backend.set(...a); } };
+    await expect(store({ backend: once }).enroll()).rejects.toThrow(/result is unknown/);
+    expect(live()).toBe(1);
+    expect(store().open()).toBeUndefined();
+    await store().enroll(); // revokes the unconfirmed one
+    expect(live()).toBe(1);
+    await expect(store({ backend: { ...backend, delete: () => { throw new Error("locked"); } } }).revoke()).rejects.toThrow(/could not be removed/);
+    expect(live()).toBe(0);
+    expect(await store().revoke()).toBe(true);
+    expect(values.size).toBe(0);
+  });
+
   it("removes the local key only after the server confirmed the revocation", async () => {
     await store().enroll();
     stub.fault.revoke = ["500"];

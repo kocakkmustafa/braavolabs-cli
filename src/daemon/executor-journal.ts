@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { t } from "../forge/locale";
@@ -17,25 +17,30 @@ export type EffectResult = z.infer<typeof doneSchema>;
 
 export type EffectJournal = ReturnType<typeof effectJournal>;
 
+function syncDir(dir: string): void {
+  if (process.platform === "win32") return; // directories cannot be opened for sync there
+  const fd = openSync(dir, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
 export function effectJournal(dir: string) {
   // The folder and the one above it: a link in either place could lead to an
   // empty journal, where an effect that already ran would look new.
   const check = () => {
     for (const d of [dirname(dir), dir]) {
-      mkdirSync(d, { recursive: true, mode: 0o700 });
-      const s = lstatSync(d);
-      if (!s.isDirectory() || (process.getuid && (s.uid !== process.getuid() || (s.mode & 0o077) !== 0))) {
+      let s: Stats | undefined;
+      try {
+        // A new folder must survive a power loss too, or its records are gone with it.
+        if (mkdirSync(d, { recursive: true, mode: 0o700 })) syncDir(dirname(d));
+        s = lstatSync(d);
+      } catch { /* a file or a dangling link in its place */ }
+      if (!s?.isDirectory() || (process.getuid && (s.uid !== process.getuid() || (s.mode & 0o077) !== 0))) {
         throw new Error(t("The folder of the local safety record is not private to you. Nothing was run."));
       }
     }
   };
   check();
   const file = (id: string, kind: string) => join(dir, `${uuid.parse(id)}.${kind}`);
-  const syncDir = () => {
-    if (process.platform === "win32") return; // directories cannot be opened for sync there
-    const fd = openSync(dir, "r");
-    try { fsyncSync(fd); } finally { closeSync(fd); }
-  };
   const write = (path: string, value: unknown) => {
     const fd = openSync(path, "wx", 0o600);
     try { writeSync(fd, JSON.stringify(value)); fsyncSync(fd); } finally { closeSync(fd); }
@@ -56,7 +61,7 @@ export function effectJournal(dir: string) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
         throw error;
       }
-      syncDir();
+      syncDir(dir);
       return true;
     },
     has: (id: string): boolean => lstatSync(file(id, "begun"), { throwIfNoEntry: false }) !== undefined, // a link counts as begun
@@ -65,7 +70,7 @@ export function effectJournal(dir: string) {
       const temp = `${path}.${process.pid}.tmp`;
       write(temp, doneSchema.parse(result));
       renameSync(temp, path);
-      syncDir();
+      syncDir(dir);
     },
     /** Best effort: an effect that stays open is only read back again, never run. */
     close(id: string, reason: "settled" | "abandoned" | "not_run" | "conflict"): void {

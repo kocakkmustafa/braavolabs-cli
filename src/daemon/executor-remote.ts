@@ -66,8 +66,8 @@ export function remoteArgs(kind: RemoteKind, argv: readonly string[]): string[] 
 }
 
 // Own process group: the terminal's Ctrl-C must not reach the program. The
-// docker client answers SIGINT during `exec` with exit 0 while the command in
-// the container may be unfinished, which would read as a success.
+// docker client would pass it on or stop waiting while the command in the
+// container may be unfinished.
 export const spawnRemote: RemoteRun = (bin, args, env) => new Promise(resolve => {
   const child = spawn(bin, args, { shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"], env, cwd: "/", windowsHide: true });
   const sums = [createHash("sha256"), createHash("sha256")];
@@ -95,7 +95,7 @@ export const spawnRemote: RemoteRun = (bin, args, env) => new Promise(resolve =>
 
 // `failed` lets the owner's retry dispatch the step again, so it is reported
 // only when the program itself says the command ran and ended with an error,
-// or never started. A connection error is unknown. Docker exits 255 without a
+// or never started. A connection error is unknown. `docker run` exits 255 without a
 // word when it loses the daemon and 128+n after a signal.
 const DOCKER_DOUBT = /error during connect|cannot connect to the docker daemon|error response from daemon|unexpected eof|connection (?:refused|reset)|context canceled/i;
 export function remoteOutcome(kind: RemoteKind, r: RunResult): "succeeded" | "failed" | "unknown" {
@@ -109,7 +109,7 @@ export function remoteOutcome(kind: RemoteKind, r: RunResult): "succeeded" | "fa
 export function remoteEffects(o: {
   computerId: string;
   gate: RemoteExecGate;
-  /** `ssh:<target>`, `docker-exec:<container>` or `docker-run:<image>`, named by the user on this computer. */
+  /** `ssh:<target>` or `docker-run:<image>`, named by the user on this computer. */
   targets: readonly string[];
   run?: RemoteRun;
   find?: (kind: RemoteKind) => string | undefined;
@@ -130,8 +130,11 @@ export function remoteEffects(o: {
     if (!decision.allow) return { ok: false, reason: decision.reason };
     // podman reads its remote connection from its own config, which cannot be pinned here.
     if (decision.argv[0].toLowerCase() !== remote) return { ok: false, reason: "unsupported_program" };
-    // A container and an image may share a name: exec and run are separate permissions.
-    const place = remote === "ssh" ? "ssh" : `docker-${decision.argv[1]}`;
+    // The docker client cannot prove how an `exec` ended: it exits 0 when the
+    // stream closes while the command still runs, and 1 both for the command's
+    // error and for its own. Refused until the exec's state is read from the API.
+    if (remote === "docker" && decision.argv[1] !== "run") return { ok: false, reason: "docker_exec_unproven" };
+    const place = remote === "ssh" ? "ssh" : "docker-run";
     if (!o.targets.includes(`${place}:${decision.target}`)) return { ok: false, reason: "target_not_allowed_here" };
     const args = remoteArgs(remote, decision.argv);
     return { ok: true, start: async (): Promise<EffectOutcome> => {
