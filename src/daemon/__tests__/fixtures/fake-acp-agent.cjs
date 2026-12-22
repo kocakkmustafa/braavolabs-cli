@@ -58,7 +58,11 @@ async function prompt(id, params) {
     send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
     return;
   }
-  if (scenario === "silent") return;
+  if (scenario === "silent") {
+    // Tells the test the prompt arrived, so it can start the time limit only now (no dependence on how fast this process started).
+    if (process.env.FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PROMPTFILE, "prompt");
+    return;
+  }
   if (scenario === "stubborn") {
     const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);setTimeout(()=>process.kill(process.pid,'SIGKILL'),60000)"], { stdio: "ignore" });
     if (process.env.FAKE_ACP_PIDFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PIDFILE, `${process.pid} ${kid.pid}`);

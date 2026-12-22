@@ -1,5 +1,6 @@
 /**
- * BRA-450 EK2-04: scoped authority for SSH and Docker execution. OFF: nothing calls this yet.
+ * BRA-450 EK2-04: scoped authority for SSH and Docker execution. Its one caller is `executor-remote.ts`
+ * (EK2-04 b), behind BRAAVO_EXECUTOR=1, OFF.
  *
  * The rule: reading is not running. A run location readback (`braavo runs --execution-host`), a host
  * disclosure, a review grant or an approval of a local command never authorizes `ssh` or `docker`.
@@ -12,9 +13,8 @@
  * binary, so the caller must refuse those separately (recorded as remaining gap). The once-only record is in
  * memory (per gate instance, lost on restart); the durable once-only is the server settle, not this.
  *
- * Not built here (see the receipt): the signed grant transport. MOB-04 #742 (contract) is on main, its
- * HTTP route #754 and MOB-02 execution-grant are not. The grant is therefore an input this gate validates
- * structurally; it does not verify a signature and never fabricates a grant.
+ * The grant is an input this gate validates structurally; it does not verify a signature and never
+ * fabricates a grant. `executor-client.ts` verifies the platform's dispatch proof before the fields get here.
  */
 import { parseShell, simpleCommands } from "./approval-shell";
 
@@ -40,7 +40,7 @@ export interface RemoteExecGrant {
 
 export type RemoteDecision =
   | { remote: false }
-  | { remote: true; allow: true; kind: RemoteKind; target: string; operation: string; effectId: string }
+  | { remote: true; allow: true; kind: RemoteKind; target: string; operation: string; effectId: string; /** The parsed words, for a caller that starts the program without a shell. */ argv: readonly string[] }
   | { remote: true; allow: false; reason: RemoteDenial; kind?: RemoteKind };
 
 const DOCKER_TOOLS = new Set(["docker", "podman"]);
@@ -108,6 +108,8 @@ export function decideRemoteExec(command: string, grant: unknown, ctx: { now: nu
     }
     target = words[i] ?? "";
     if (!target || target.startsWith("-") || target.includes("=")) return deny("unsupported_syntax", kind);
+    // The target is compared as one string: a flag value or host holding a space could spell another target.
+    if (words.slice(1, i + 1).some(w => /\s/.test(w))) return deny("unsupported_syntax", kind);
     const rest = words.slice(i + 1);
     if (rest[0]?.startsWith("-")) return deny("forbidden_option", kind); // OpenSSH reads options after the host too
     if (!rest.length) return deny("no_remote_command", kind); // an interactive login is open-ended execution
@@ -133,7 +135,7 @@ export function decideRemoteExec(command: string, grant: unknown, ctx: { now: nu
   if (ctx.used?.has(g.effectId)) return deny("already_used", kind);
   if (g.target !== target) return deny("target_not_granted", kind);
   if (!g.operations.some(o => norm(o) === operation)) return deny("operation_not_granted", kind);
-  return { remote: true, allow: true, kind, target, operation, effectId: g.effectId };
+  return { remote: true, allow: true, kind, target, operation, effectId: g.effectId, argv: words };
 }
 
 /** Once-only wrapper: an allowed effect is consumed on the decision, so the same grant cannot run a second command. */

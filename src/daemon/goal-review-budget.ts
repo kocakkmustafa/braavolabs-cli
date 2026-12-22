@@ -1,11 +1,18 @@
 import { createHash } from "node:crypto";
 import { isAIProvider } from "../core/providers";
+import { BUDGET_STOP_NOTE } from "./goal-spend";
 import { budgetLine, monthStart } from "./budget";
 import type { DaemonStore, GoalRow, TaskRow } from "./store";
 import type { UsageOutbox } from "./usage-outbox";
 
 type Line = (string | number | null)[];
 const LOCAL = ["OLLAMA", "LMSTUDIO"];
+
+function neverSent(store: DaemonStore, task: TaskRow): boolean {
+  if (task.status !== "CANCELLED" || !task.note?.startsWith(BUDGET_STOP_NOTE) || task.result || task.conversation_id || task.locked_by_run_id) return false;
+  // A dispatch record means a call may have been sent; its run id then also names any cost rows.
+  return !store.db.prepare("SELECT 1 FROM task_dispatch WHERE task_id = ?").get(task.id);
+}
 
 // Budget posture bound per target and version (budget-posture-v1). A local veto only. Never a reservation, execution grant or reviewer credential.
 // Keep this inside goal so the independent goal-v1 publisher hashes it too.
@@ -42,10 +49,14 @@ function budgetLines(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now: s
   if (goal.status !== "WAITING" || !tasks.length || !goal.manager_agent_id ||
       store.stoppedAt() !== null || store.getCompany(company)?.status !== "ACTIVE") return null;
   const participants = new Set([goal.manager_agent_id]);
+  let skipped = 0;
   const ran = new Map<string, [string | null, string | null][]>();
   for (const task of tasks) {
     if (!task.assignee_agent_id || task.company_id !== company || task.origin !== "goal" ||
         task.created_by !== goal.manager_agent_id) return null;
+    // A step the budget stopped before anything was sent (CANCELLED with the budget note, no result, no conversation,
+    // no dispatch record, so no cost row) never ran: it does not block review. A step that ran or cost money keeps every check below.
+    if (neverSent(store, task)) { skipped++; continue; }
     // A completed task can be reopened or reassigned. Charge the original
     // worker's scope or refuse review if its execution record is gone.
     if (task.status !== "DONE" || !task.result?.trim() || !task.conversation_id) return null;
@@ -73,6 +84,7 @@ function budgetLines(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now: s
     if (c.company_id !== company || c.agent_id !== goal.manager_agent_id) return null;
     ran.set(goal.manager_agent_id, [...(ran.get(goal.manager_agent_id) ?? []), [c.provider, c.model]]);
   }
+  if (skipped === tasks.length) return null; // no step finished: nothing to review
   const lines: Line[] = [];
   const line = (id: string | undefined, head: string[]) => {
     const { budgetUsd, spentUsd, unpricedCalls } = budgetLine(store, company, now, id);

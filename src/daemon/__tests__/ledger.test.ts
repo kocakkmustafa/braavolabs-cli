@@ -281,3 +281,68 @@ it("does not journal or complete a late goal reply after Stop", async () => {
   expect(journal).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+describe("budget stop is its own state (KOD-11 b)", () => {
+  it("worker-side budget stop: step is stopped_budget, task closed (not FAILED, not OPEN), goal parks WAITING without a failed step", async () => {
+    const { runTask } = await import("../tasks");
+    const { store, co, goal } = setup();
+    const fetch = answers(plan(["Writer", "draft"]));
+    let calls = 0;
+    // First check (before claim) passes; the check with the real input size (worker side) hits the budget.
+    const d = deps(fetch, (id, checkGoal) => runTask(store, id, {
+      keys: { get: () => undefined }, fetchImpl: fetch as never,
+      checkGoal: (n?: number) => { if (++calls === 2) store.setCompanyBudget(co.id, 0); checkGoal(n); },
+    }));
+    const out = await runGoal(store, goal.id, d);
+    expect(out.status).toBe("WAITING");
+    expect(out.note).toContain("budget");
+    const tasks = store.goalTasks(goal.id);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].status).toBe("CANCELLED");
+    expect(tasks[0].note).toContain("stopped by budget");
+    expect(tasks.filter(t => t.status === "OPEN")).toEqual([]);
+    expect(JSON.parse(store.getGoal(goal.id)!.ledger!).progress).toEqual([]); // no failed step recorded
+    expect(fetch).toHaveBeenCalledTimes(1); // only the plan call; the step model call was never sent
+  });
+
+  it("pre-claim budget stop returns stopped_budget and closes the goal task", async () => {
+    const { runTask, } = await import("../tasks");
+    const { store, co, goal, writer } = setup();
+    const t = store.createTask({ companyId: co.id, title: "x", createdBy: "m", origin: "goal", assigneeAgentId: writer.id, body: "b" });
+    store.setTaskGoal(t.id, goal.id);
+    const { GoalBudgetStop } = await import("../goal-spend");
+    const r = await runTask(store, t.id, { keys: { get: () => undefined }, checkGoal: () => { throw new GoalBudgetStop("goal budget used"); } });
+    expect(r).toEqual({ outcome: "stopped_budget", note: "goal budget used" });
+    expect(store.getTask(t.id)!.status).toBe("CANCELLED");
+  });
+
+  it("a goal step that did not run (task left OPEN by the runner) is closed, no orphan OPEN task", async () => {
+    const { store, goal } = setup();
+    const fetch = answers(plan(["Writer", "work"]));
+    const run = vi.fn(async () => ({ outcome: "waiting", note: "Writer is paused" }));
+    await runGoal(store, goal.id, deps(fetch, run));
+    expect(store.goalTasks(goal.id).filter(t => t.status === "OPEN")).toEqual([]);
+  });
+});
+
+it("a goal stopped by its budget can be verified after the budget is raised and the goal resumed (KOD-11 b return)", async () => {
+  const { runTask } = await import("../tasks");
+  const { reviewBudget } = await import("../goal-review-budget");
+  const { store, co, goal } = setup();
+  const plain = (f: unknown) => deps(f, (id, checkGoal) => runTask(store, id, { keys: { get: () => undefined }, fetchImpl: f as never, checkGoal }));
+  let calls = 0;
+  const first = answers(plan(["Writer", "draft"]));
+  const stopRun = deps(first, (id, checkGoal) => runTask(store, id, {
+    keys: { get: () => undefined }, fetchImpl: first as never,
+    checkGoal: (n?: number) => { if (++calls === 2) store.setCompanyBudget(co.id, 0); checkGoal(n); },
+  }));
+  expect((await runGoal(store, goal.id, stopRun)).status).toBe("WAITING");
+  expect(store.goalTasks(goal.id).map(t => t.status)).toEqual(["CANCELLED"]);
+  store.setCompanyBudget(co.id, 10);
+  const second = answers("the draft", verdict(true, true, "finish"), "Summary");
+  const out = await runGoal(store, goal.id, plain(second));
+  expect(out).toEqual({ status: "WAITING", note: "independent verification required" });
+  const tasks = store.goalTasks(goal.id);
+  expect(tasks.map(t => t.status)).toEqual(["CANCELLED", "DONE"]);
+  expect(reviewBudget(store, store.getGoal(goal.id)!, tasks)).toMatch(/^[a-f0-9]{64}$/);
+});
