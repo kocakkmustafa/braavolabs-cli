@@ -24,6 +24,7 @@ import {
   checkDraft,
   checkRequest,
   clean as clearText,
+  draftExit,
   loadReviewedRun,
   type Provenance,
   type RunSource,
@@ -734,7 +735,10 @@ describe("buildDraft", () => {
     "src/lib/base64url/decode-segment-parts.ts",
     "risk-assessment-summary",
     "risk-assessment-summary-of-the-quarter.xlsx",
-    "PWD=/Users/me/project",
+    "Read src/home/hero/index.tsx, /app/home/page.tsx and src/Users/UserList.tsx",
+    "GET /users/octocat/repos and https://example.com/home/products/list",
+    "/Users/Shared/data, C:\\Users\\Public\\data, /home/$USER/x, /Users/<name>/x and C:\\Users\\%USERNAME%\\x",
+    "the /home page and the /Users/ folder",
     "pwd: $HOME/project",
     "pwd: $HOME",
     "PWD=$(pwd)",
@@ -763,6 +767,46 @@ describe("buildDraft", () => {
     "| Step | Result |\n|---|---|\n| step1 | value2 |",
   ])("keeps %s", async (text) => {
     expect(await bodyOf(`Before ${text} after`)).toContain(`Before ${text} after`);
+  });
+
+  // The name stands for a person; "@" is where it was, and the rest of the path must stay.
+  it.each([
+    ["PWD=/Users/mina.k/project", "PWD=/Users/@/project"],
+    ["Open /Users/mina.k.", "Open /Users/@."],
+    ["cd /home/mina.k/work && ls", "cd /home/@/work && ls"],
+    ["cd C:\\Users\\mina.k\\work", "cd C:\\Users\\@\\work"],
+    ["c:/users/mina.k/work", "c:/users/@/work"],
+    ['{"dir":"C:\\\\Users\\\\mina.k\\\\work"}', '{"dir":"C:\\\\Users\\\\@\\\\work"}'],
+    ["C:\\Users\\Mina mina.k\\My work\\a.txt", "C:\\Users\\@\\My work\\a.txt"],
+    ['cd "C:\\Users\\Mina mina.k"', 'cd "C:\\Users\\@"'],
+    ["/Users/mina\\ mina.k/work", "/Users/@/work"],
+    ["file:///Users/mina.k/a.html and file:///home/mina.k/a.html", "file:///Users/@/a.html and file:///home/@/a.html"],
+    ["scp host:/home/mina.k/a.txt .", "scp host:/home/@/a.txt ."],
+    ["/System/Volumes/Data/Users/mina.k/a", "/System/Volumes/Data/Users/@/a"],
+    ["/mnt/c/Users/mina.k/a, /var/backups/home/mina.k/a", "/mnt/c/Users/@/a, /var/backups/home/@/a"],
+    ["PATH=/Users/mina.k/bin:/home/mina.k/bin", "PATH=/Users/@/bin:/home/@/bin"],
+    ["~/.claude/projects/-Users-mina.k-work/x", "~/.claude/projects/-Users-@-work/x"],
+    [
+      "/Users/mina.k/Developer/quarterly-reports/src/components/dashboard/summary-table.tsx",
+      "/Users/@/Developer/quarterly-reports/src/components/dashboard/summary-table.tsx",
+    ],
+    ["/home/mína.k/work and /Users/mi\u200bna.k/work", "/home/@/work and /Users/@/work"],
+    ["/Users/mina.k/Users/mina.k/a", "/Users/@/Users/@/a"],
+  ])("replaces the person in %s", async (text, want) => {
+    const md = await bodyOf(`Before ${text} after`);
+    expect(md).toContain(`Before ${want.replaceAll("@", "«redacted»")} after`);
+    expect(md).not.toMatch(/m[ií]na/i);
+  });
+
+  it("replaces the person in names, roles and the description too", async () => {
+    const s = await source();
+    s.playbookName = "Report of /Users/mina.k/work";
+    s.steps[0].name = "Read /home/mina.k/a";
+    s.steps[0].agentRole = "C:\\Users\\mina.k\\agent";
+    const d = buildDraft(s, { name: "weekly-numbers" });
+    expect(JSON.stringify(d)).not.toContain("mina.k");
+    expect(d.files[0].content).toContain("Report of /Users/«redacted»/work");
+    expect(d.masked).toBe(true);
   });
 
   it.each([
@@ -800,6 +844,13 @@ describe("buildDraft", () => {
       "SECRET_KEY_",
       "password is ",
       "<password>",
+      "/Users/",
+      "/home/",
+      "/a/home/",
+      "/Users/\\ ",
+      "C:\\Users\\a b c ",
+      '"C:/Users/a ',
+      "-Users-",
       "curl -u ",
       "mysql ",
       "cookie: ",
@@ -813,7 +864,7 @@ describe("buildDraft", () => {
     clearText(`password:${" ".repeat(400_000)}`);
     clearText(`password: |${"\t".repeat(400_000)}`);
     expect(process.cpuUsage(started).user / 1000).toBeLessThan(15_000);
-  });
+  }, 120_000);
 
   it("takes a step without a name, as the platform saves it", async () => {
     const { w, load } = world();
@@ -1103,7 +1154,7 @@ describe("signing and writing", () => {
 interface Statement {
   contract: string;
   run: Provenance["run"];
-  review: Provenance["review"] & { reviewerSetUpAgents: boolean };
+  review: Provenance["review"] & { reviewerSetUpAgents: boolean | null };
   job: { id: string; createdBy: string | null };
   playbook: Provenance["playbook"];
   evidence: Provenance["evidence"];
@@ -1157,7 +1208,7 @@ describe("the platform's signed statement", () => {
     x.w.run.resultStatus = "UNVERIFIED";
     await expect(x.load()).rejects.toThrow(/no machine check confirmed this run and the platform signed no statement/);
     x.w.run.resultStatus = "VERIFIED";
-    const says = (value: string) =>
+    const says = (value: Provenance["run"]["resultStatus"]) =>
       x.load().then(({ provenance }) =>
         signedStatement(provenance, (s) => {
           s.run.resultStatus = value;
@@ -1189,7 +1240,18 @@ describe("the platform's signed statement", () => {
     const statement = body.statement.replace("13:00:00", "14:00:00");
     w.statement = { status: 200, body: { ...body, statement } };
     await expect(load(undefined, RUN, key)).rejects.toThrow(/signature of the platform's statement/);
-    for (const bad of [{ ...body, statement: "no json" }, { ...body, signature: "x" }, { statement: "{}" }]) {
+    // Hidden signs in a field that nobody reads: the statement is printed as it came.
+    const hidden = ["\u009b", "\u202e", "\u007f", "é"].map((c) => ({
+      ...body,
+      statement: body.statement.replace(/^\{/, `{"a":"${c}",`),
+    }));
+    for (const bad of [
+      ...hidden,
+      { ...body, statement: `${body.statement}\n` },
+      { ...body, statement: "no json" },
+      { ...body, signature: "x" },
+      { statement: "{}" },
+    ]) {
       w.statement = { status: 200, body: bad };
       await expect(load()).rejects.toThrow(/not in the expected form/);
     }
@@ -1368,13 +1430,49 @@ describe("checkDraft", () => {
     expect(() => checkDraft(dir, key)).toThrow(/not part of the draft: notes\.txt/);
   });
 
-  it("holds only a draft from the official host to the pinned key", async () => {
+  it("refuses a draft without a statement when a key is there to check it", async () => {
+    const { dir, key } = await written();
+    // Taken out, the review rewritten, and a new hash: whole to a reader without a key.
+    rebuild(dir, "provenance.json", (text) => {
+      const { platform: _platform, ...p } = JSON.parse(text);
+      return JSON.stringify({ ...p, review: { ...p.review, reviewer: "user-other-1" } });
+    });
+    expect(checkDraft(dir).platformCheck).toBe("none");
+    expect(() => checkDraft(dir, key)).toThrow(/holds no statement signed by the platform/);
+    expect(() => checkDraft(dir, "", key)).toThrow(/holds no statement signed by the platform/);
+    // Another host does not help against the person's key, and is no success for the pinned one.
+    rebuild(dir, "provenance.json", (text) => text.replace(/"source":"[^"]+"/, '"source":"braavo.example.test"'));
+    expect(() => checkDraft(dir, key)).toThrow(/holds no statement signed by the platform/);
+    expect(draftExit(checkDraft(dir, "", key).platformCheck, true)).toBe(8);
+  });
+
+  it("refuses another result or reviewer with a new hash, also when both parts were changed", async () => {
+    for (const [from, to] of [
+      ["VERIFIED", "UNVERIFIED"],
+      [REVIEWER, "user-other-1"],
+    ]) {
+      const { dir, key } = await written();
+      rebuild(dir, "provenance.json", (text) => text.replaceAll(from, to));
+      expect(checkDraft(dir).platformCheck).toBe("unchecked");
+      expect(() => checkDraft(dir, key)).toThrow(/signature of the platform's statement/);
+      expect(() => checkDraft(dir, "", key)).toThrow(/signature of the platform's statement/);
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  it("is a success only when a build that can check did check", () => {
+    expect([draftExit("verified", true), draftExit("unchecked", true), draftExit("none", true)]).toEqual([0, 8, 8]);
+    expect([draftExit("verified", false), draftExit("unchecked", false), draftExit("none", false)]).toEqual([0, 0, 0]);
+  });
+
+  it("does not let the unsigned host decide whether the pinned key counts", async () => {
     const { dir, key } = await written();
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
     expect(checkDraft(dir, "", key).platformCheck).toBe("verified");
     expect(() => checkDraft(dir, "", other)).toThrow(/signature of the platform's statement/);
     rebuild(dir, "provenance.json", (text) => text.replace(/"source": "[^"]+"/, '"source": "braavo.example.test"'));
-    expect(checkDraft(dir, "", other).platformCheck).toBe("unchecked");
+    expect(checkDraft(dir, "", key).platformCheck).toBe("verified");
+    expect(draftExit(checkDraft(dir, "", other).platformCheck, true)).toBe(8);
   });
 
   it("finds a changed folder behind an old signature", async () => {

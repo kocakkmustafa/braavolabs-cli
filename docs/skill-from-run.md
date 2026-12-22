@@ -48,6 +48,9 @@ A workspace with one person cannot pass rule 2. That is intended.
   but this is a safety net: read the draft before you share it. Paths and links made of ordinary words stay readable, so a
   secret that looks like such a path is not masked, nor are all words of a password with spaces. Masking can also hide some
   ordinary text, for example a word after `--token` or `Password:`.
+  The user's name in a home path (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, also inside a longer path) is replaced
+  and the rest of the path stays. `/users/` in small letters, `/home/` in a web address or in a relative path, and a name
+  that stands anywhere else in the text stay as they are.
 - `skill/provenance.json`: host, run, commits (empty when the run made none), reviewer, starter, playbook, digests,
   permissions, and the platform's statement with its signature when there is one. It contains internal user ids, no names or
   e-mail addresses.
@@ -62,7 +65,8 @@ being read as a skill.
 The commands speak the chosen language (`--lang`); the JSON output and the written files are always the same English text.
 
 Exit codes: 3 when the platform does not accept the login, 6 when it does not know the run, 7 when it cannot be reached or
-answers with another error, 2 for a wrong option, 1 for every refusal.
+answers with another error, 8 when `check-draft` could not check a draft that this build should be able to check (see
+below), 2 for a wrong option, 1 for every refusal.
 
 ## Signing the draft
 
@@ -94,7 +98,13 @@ run, and when nobody is recorded as the one who made the agent or the job; the c
 
 `braavo skills check-draft <folder> [--platform-key <base64>] [--json]` checks a draft folder without login or network: files,
 hash, permissions, provenance, package signature and statement must agree. With `--platform-key` (the platform's public key,
-base64 SPKI) it also checks the platform's signature. A file that is not part of the draft refuses the folder.
+base64 SPKI) it also checks the platform's signature: a draft without a statement, or with one that this key did not sign, is
+refused. A file that is not part of the draft refuses the folder. A statement may hold printable ASCII only.
+
+Without `--platform-key` and without a pinned key nothing is checked with a key: the command says so and ends with 0, because
+the folder agrees with itself. That is no proof of who reviewed the run. A build with a pinned key uses it for every draft.
+A draft that names Braavolabs as its host is then refused like above. The host is not signed, so a draft that names another
+host is not trusted for it: when the pinned key does not verify its statement, the command says NOT CHECKED and ends with 8.
 
 The platform's signature is about the run: who started and reviewed it, which steps (as a digest) and which tools. It does not
 cover the text of `SKILL.md`, the skill's name or the host in `provenance.json`. Someone who rewrites those and the hash is not

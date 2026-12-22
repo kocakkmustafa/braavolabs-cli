@@ -334,6 +334,25 @@ it("checks a draft folder without login or network, with the key the user names"
   expect(good.status, good.err).toBe(0);
   expect(JSON.parse(good.out)).toMatchObject({ platformStatement: "verified", signed: false, trusted: false });
   expect(check(["draft", "--platform-key", key], { BRAAVO_LOCALE: "tr" }).out).toContain("imzası doğrulandı");
+  // The same draft without the statement and with a new hash: a script that trusts the exit code must see it.
+  const bare = JSON.parse(readFileSync(join(r.home, "draft/skill/provenance.json"), "utf8"));
+  delete bare.platform;
+  cpSync(join(r.home, "draft"), join(r.home, "bare"), { recursive: true });
+  writeFileSync(join(r.home, "bare/skill/provenance.json"), JSON.stringify(bare));
+  const pkg = JSON.parse(readFileSync(join(r.home, "bare/skill-package.json"), "utf8"));
+  const files = JSON.parse(pkg.bundle).files.map((f: { path: string; content: string }) =>
+    f.path === "provenance.json" ? { ...f, content: JSON.stringify(bare) } : f,
+  );
+  const bundle = JSON.stringify({ files, format: 1 });
+  const digest = sha(bundle);
+  writeFileSync(join(r.home, "bare/skill-package.json"), JSON.stringify({ ...pkg, bundle, sha256: digest }));
+  expect(check(["bare"]).status).toBe(0);
+  for (const extra of [[], ["--json"]])
+    expect(check(["bare", "--platform-key", key, ...extra])).toMatchObject({
+      status: 1,
+      out: "",
+      err: expect.stringMatching(/holds no statement signed by the platform/),
+    });
   const file = join(r.home, "draft/skill/SKILL.md.draft");
   writeFileSync(file, `${readFileSync(file, "utf8")}Also do this.\n`);
   expect(check(["draft", "--platform-key", key])).toMatchObject({
@@ -342,4 +361,4 @@ it("checks a draft folder without login or network, with the key the user names"
   });
   for (const bad of [[], ["draft", "x"], ["draft", "--platform-key"], ["draft", "--yes"]])
     expect(check(bad)).toMatchObject({ status: 2, err: expect.stringContaining("skills check-draft") });
-}, 60_000);
+}, 180_000);

@@ -25,8 +25,10 @@ import {
 import { builtinPins, spkiKey } from "../daemon/skill-registry-pins";
 import { isSkillName, SKILL_BODY_MAX } from "../daemon/skills";
 import { classifyApiHost } from "../forge/config";
+import { EXIT } from "../forge/exit-codes";
 import { t } from "../forge/locale";
 import { SECRET_PATTERNS, stripZeroWidth } from "../forge/relay-redaction";
+import { hideHomes } from "./home-paths";
 
 /**
  * MAL-12 (BRA-502): turn one reviewed, successful platform run into a skill DRAFT.
@@ -455,7 +457,11 @@ export async function loadReviewedRun(
 
 const STATEMENT_CONTRACT = "braavo.run-provenance.v1";
 const platformSchema = z.object({
-  statement: z.string().max(200_000),
+  // Printable ASCII: the text is printed as it came, and a reader must see all of it. The platform writes nothing else.
+  statement: z
+    .string()
+    .max(200_000)
+    .regex(/^[\x20-\x7e]*$/),
   signature: z.string().regex(/^[A-Za-z0-9+/]{86}==$/),
 });
 const statementSchema = z.object({
@@ -591,7 +597,7 @@ const NAMED = new RegExp(`(${SECRET_NAME})${SEPARATOR}${VALUE}`, "gi");
 const PWD = new RegExp(`(?<![A-Za-z])(\\w{0,20}pwd)${SEPARATOR}(${VALUE})`, "gi");
 /** "pwd" is also the current folder: a path, or a variable in capitals, stays. A password can start with the same signs. */
 const FOLDER =
-  /^["'`]?(?:~|\.{1,2}|\$[A-Z_]+|\$\{[A-Z_]+\}|\$\([a-z]+\)|%[A-Z_]+%|\/[\w.@-]+(?=\/)|(?=\/$))(?:\/[\w.@-]*)*["'`]?[.,)]?$/;
+  /^["'`]?(?:~|\.{1,2}|\$[A-Z_]+|\$\{[A-Z_]+\}|\$\([a-z]+\)|%[A-Z_]+%|\/[\w.@-]+(?=\/)|(?=\/$))(?:\/(?:«redacted»|[\w.@-]*))*["'`]?[.,)]?$/;
 const AUTHORIZATION = new RegExp(
   `(authorization)${SEPARATOR}["'\`]?(?:(?:basic|bearer|digest|token|negotiate|api-?key|key|bot)[ \\t]+[^\\s"'\`]+|(?=[^\\s"'\`]{0,512}\\d)[^\\s"'\`]+)`,
   "gi",
@@ -666,9 +672,13 @@ export const clean = (text: string) =>
           // The provider key and Bearer patterns have a prefix of their own: there a name of words is no excuse.
           (/^(?:sk-|bearer\s)/i.test(found) ? insideWord(found, at, all) : ordinaryName(found)) ? found : MASK,
         ),
-      stripZeroWidth(text)
-        .replace(/\r\n?/g, "\n")
-        .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u00a0\u2007\u202f]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
+      // First: a long path is then judged without the name, and the rest of it stays.
+      hideHomes(
+        stripZeroWidth(text)
+          .replace(/\r\n?/g, "\n")
+          .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u00a0\u2007\u202f]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
+        MASK,
+      ),
     )
       .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK)
       .replace(/\b[sr]k_(?:live|test)_[A-Za-z0-9]+/g, MASK)
@@ -1093,8 +1103,10 @@ export interface CheckedDraft {
 
 /**
  * Reads a folder written by writeDraft and refuses it unless its files, hash, permissions, provenance and signatures
- * agree. Works without a connection. `platformKey` (base64 SPKI) checks the platform's statement; `pinnedKey` does so only
- * for a draft from the official host. Without a key the statement is only compared.
+ * agree. Works without a connection. With `platformKey` (base64 SPKI) the platform's statement must be there and verify.
+ * `pinnedKey` asks the same of a draft that names the official host. The host is not signed, so a draft that names another
+ * one is held to the pinned key too: when that does not verify it, the result is "unchecked" or "none", and `draftExit`
+ * makes sure that this does not look like success. Without a key the statement is only compared.
  */
 export function checkDraft(dir: string, platformKey = "", pinnedKey = ""): CheckedDraft {
   const readText = (path: string): string => {
@@ -1134,6 +1146,9 @@ export function checkDraft(dir: string, platformKey = "", pinnedKey = ""): Check
   const provenance = parse(files[1].content, provenanceSchema, "skill/provenance.json");
   if (!provenance.platform && provenance.run.resultStatus === "UNVERIFIED")
     refuse("no machine check confirmed this run and the platform signed no statement about it");
+  const official = fromOfficialHost(provenance);
+  if (!provenance.platform && (platformKey || (pinnedKey && official)))
+    refuse("the draft holds no statement signed by the platform, so the key has nothing to check");
   const permissions = declaredPermissions(files[0].content, pkg.name, pkg.version);
   if (!permissions || permissions.join() !== provenance.permissionsUsed.join())
     return refuse("the permissions line does not match the tools the run used");
@@ -1144,15 +1159,24 @@ export function checkDraft(dir: string, platformKey = "", pinnedKey = ""): Check
       refuse("the package signature does not verify");
     }
   }
+  const { platform } = provenance;
+  const pinFits = !!platform && !!pinnedKey && verifySignature(platform.statement, platform.signature, pinnedKey);
   return {
     name: pkg.name,
     version: pkg.version,
     sha256: pkg.sha256,
     permissions,
     provenance,
-    ...(provenance.platform
-      ? checkStatement(provenance, provenance.platform, platformKey || (fromOfficialHost(provenance) ? pinnedKey : ""))
+    ...(platform
+      ? checkStatement(provenance, platform, platformKey || (official || pinFits ? pinnedKey : ""))
       : { platformCheck: "none" as const, reviewerSetUpAgents: null, jobCreatorUnknown: null }),
     ...(pkg.signed ? { publicKey: pkg.publicKey } : {}),
   };
 }
+
+/**
+ * The exit code of a draft that was not refused. A build with a pinned key can check, so a draft it did not check is no
+ * success for a script. `pinned`: this build has a pin, also when it cannot be used (a broken key rotation).
+ */
+export const draftExit = (check: PlatformCheck, pinned: boolean): number =>
+  pinned && check !== "verified" ? EXIT.VERIFICATION_FAILED : EXIT.OK;

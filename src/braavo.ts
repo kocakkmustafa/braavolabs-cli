@@ -1280,15 +1280,18 @@ async function main(): Promise<void> {
           if (positionals.length !== 2 || !positionals[1] || Object.keys(flags).some(k => !["platform-key", "json"].includes(k)) || flags["platform-key"] === true || flags["platform-key"] === "") {
             return usage("usage: braavo skills check-draft <folder> [--platform-key <base64>] [--json]");
           }
-          const { checkDraft } = await import("./skill-market/from-run");
+          const { checkDraft, draftExit } = await import("./skill-market/from-run");
+          const { builtinPins } = await import("./daemon/skill-registry-pins");
           const { platformCheck, publicKey, ...checked } = checkDraft(positionals[1], platformKey, market.builtinPin());
           const trusted = !!publicKey && publicKey === market.builtinPin();
+          process.exitCode = draftExit(platformCheck, !!builtinPins().active);
           emit(flags, { ...checked, platformStatement: platformCheck, signed: !!publicKey, trusted, ...(publicKey ? { publicKey } : {}) }, () => [
             t("Draft {0}: its files, permissions and provenance agree.", `${checked.name}@${checked.version}`),
             permissionLine(checked.permissions),
             t("Reviewed by {0} on {1}.", checked.provenance.review.reviewer, dateText(checked.provenance.review.reviewedAt)),
             ...resultLines(checked.provenance),
             ...statementLines({ ...checked, platformCheck }),
+            ...(process.exitCode === EXIT.VERIFICATION_FAILED ? [t("NOT CHECKED: this draft names {0} as its platform, and no key here confirms that.", checked.provenance.source)] : []),
             !publicKey ? t("The package is not signed.") : trusted ? t("Signed with this build's registry key.") : t("Signed with a key that this build does not trust."),
           ].join("\n"));
           return;
