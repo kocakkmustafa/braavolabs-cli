@@ -254,7 +254,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
       });
       store.setTaskGoal(task.id, goal.id);
       const run = await deps.runTask(task.id, (inputChars?: number) => recheck(assignee, inputChars));
-      // No goal-linked task stays OPEN (nothing runs it later: a goal task only runs through its goal); a resume plans the step again.
+      // No goal-linked task stays OPEN (nothing runs it later: a goal task only runs through its goal); a stopped or budget-stopped step is planned again on resume; a waiting or skipped one stays recorded as a failed step.
       const left = store.getTask(task.id);
       if (left?.status === "OPEN") store.updateTask(task.id, { status: "CANCELLED", note: `step did not run${run.note ? `: ${run.note}` : ""}`.slice(0, 300), endedAt: now() });
       if (run.outcome === STOPPED_BUDGET) { if (stopped()) return halt(); throw new GoalBudgetStop(run.note || "goal budget stop"); } // parked WAITING, not a failed step

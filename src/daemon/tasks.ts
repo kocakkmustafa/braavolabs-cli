@@ -8,7 +8,7 @@ import type { RunnerDeps } from "./runner";
 import { withMemory } from "./memory";
 import { UNTRUSTED_NOTE, untrusted, urlsIn } from "./browse";
 import { runWorkerTask } from "./workers";
-import { GoalBudgetStop, STOPPED_BUDGET, unknownUsage } from "./goal-spend";
+import { GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, unknownUsage } from "./goal-spend";
 
 /**
  * Tasks (plan 2.3): one-off work for one agent, outside routines and pipelines.
@@ -158,6 +158,10 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
       store.updateTask(task.id, { status: "CANCELLED", note: `stopped by budget: ${error.message}`.slice(0, 300), endedAt: now(), lockedByRunId: null });
       store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
       return { outcome: STOPPED_BUDGET, note: error.message };
+    }
+    if (error instanceof GoalBlocked) { // other goal gate stops (company or agent changed after the claim): closed and parked like the pre-claim check, not a failed step
+      store.updateTask(task.id, { status: "CANCELLED", note: `not run: ${error.message}`.slice(0, 300), endedAt: now(), lockedByRunId: null });
+      throw error;
     }
     const note = redact(error instanceof Error ? error.message : String(error), call.mask, 200);
     store.updateTask(task.id, { status: "FAILED", note, endedAt: now(), lockedByRunId: null });
