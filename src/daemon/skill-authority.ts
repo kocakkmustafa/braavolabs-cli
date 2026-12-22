@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { apiFetch, type RequestOpts } from "../forge/client";
-import { classifyApiHost } from "../forge/config";
+import { apiFetch, SessionChangedError, type RequestOpts } from "../forge/client";
+import { classifyApiHost, isConfigOwnerCurrent } from "../forge/config";
 import type { RevocationList } from "./skill-market";
 
 /** Exactly the body of the platform's POST /decisions (skill-install contract). */
@@ -49,12 +49,17 @@ function officialHost(apiUrl: string): boolean {
  * exactly this target. Undefined without a signed-in session on an official
  * host, and for every answer but 201 (404 while the issuer is off or has no
  * store, 409 refused). Network errors propagate; the caller denies on both.
+ * A sign-out or account change by another process stops both requests.
  * Neither request is retried after a network error, so a lost /consume answer
  * never installs.
  */
 export async function installAuthority(target: InstallTarget, session?: IssuerSession): Promise<InstallAuthority | undefined> {
   if (!session?.cfg.token || !officialHost(session.cfg.apiUrl)) return undefined;
-  const post = (path: string, body: unknown) => apiFetch(BASE + path, { ...session, method: "POST", body, raw: true });
+  const post = async (path: string, body: unknown) => {
+    // The user may have signed out in another terminal while this command waited.
+    if (!isConfigOwnerCurrent(session.cfg)) throw new SessionChangedError();
+    return apiFetch(BASE + path, { ...session, method: "POST", body, raw: true });
+  };
   const res = await post("/decisions", target);
   const answer = issued.safeParse(res.body);
   if (res.status !== 201 || !answer.success) return undefined;

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Config } from "../../forge/config";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, type Config } from "../../forge/config";
 import { installAuthority, type InstallTarget } from "../skill-authority";
 
 const target: InstallTarget = {
@@ -75,6 +78,21 @@ describe("platform install issuer", () => {
     const s = session([], { apiUrl, allowCustomHost: true });
     expect(await installAuthority(target, s)).toBeUndefined();
     expect(s.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("does not spend the approval after another process changed the stored session", async () => {
+    vi.stubEnv("BRAAVO_NO_KEYCHAIN", "1");
+    const dir = mkdtempSync(join(tmpdir(), "braavo-owner-"));
+    try {
+      const file = join(dir, "config.json");
+      writeFileSync(file, JSON.stringify({ apiUrl: API, token: "access" }), { mode: 0o600 });
+      const s = { ...session([[201, issued]]), cfg: loadConfig(file) };
+      const issuer = await installAuthority(target, s);
+      writeFileSync(file, JSON.stringify({ apiUrl: API, token: "other" }), { mode: 0o600 });
+      await expect(issuer!.consume("one")).rejects.toThrow(/Session changed/);
+      await expect(installAuthority(target, s)).rejects.toThrow(/Session changed/);
+      expect(s.fetchImpl).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("sends nothing without a session or a token", async () => {

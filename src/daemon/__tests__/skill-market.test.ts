@@ -164,7 +164,8 @@ describe("installation authority", () => {
     ["", null], ["web.read,", null], ["web.read, WEB.READ", null], ["web read", null], [">\n  web.read", null],
     ["web.read\npermissions: files.write", null], ["web.read\npermissions : files.write", null], ["'web.read", null],
     ["web.read\n---x\npermissions: files.write", null], ["api_key.read", null],
-  ])("reads permissions %j like the platform", (line, expected) => {
+    ["token.read", null],
+  ])("reads permissions %j, never more than the platform", (line, expected) => {
     expect(declaredPermissions(`---\nname: a\ndescription: b\npermissions: ${line}\n---\nBody\n`, "a", "1.0.0")).toEqual(expected);
   });
 
@@ -283,7 +284,9 @@ describe("interrupted skill updates", () => {
   it("recovers only the signed previous installation once, never the staged version", async () => {
     const { dir, target, old, work } = await interrupted();
     const before = readFileSync(join(old, LOCK_FILE));
-    expect(await recoverInterrupted(dir, "weekly-report", async () => [], async () => true, KEY)).toBe(target);
+    const session = { cfg: { apiUrl: "https://braavolabs.com/api/v1", token: "access" } };
+    expect(await recoverInterrupted(dir, "weekly-report", async () => [], async () => true, KEY, session)).toBe(target);
+    expect(vi.mocked(installAuthority).mock.lastCall).toEqual([expect.objectContaining({ operation: "recover", permissions: ["files.read"] }), session]);
     expect(readFileSync(join(target, LOCK_FILE))).toEqual(before);
     expect(installed(dir).get("weekly-report")?.version).toBe("1.0.0");
     expect(existsSync(join(work, "next"))).toBe(true);
@@ -657,6 +660,27 @@ globalThis.fetch = async (url, init) => {
 `);
     const p = pkg();
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    function recover() {
+      const home = mkdtempSync(join(root, "home-"));
+      const work = join(home, ".braavo/skills/.install-2147483647-ABC123");
+      for (const kind of ["previous", "next"]) {
+        const { files } = JSON.parse(p.bundle) as { files: Array<{ path: string; content: string }> };
+        for (const f of files) {
+          mkdirSync(join(work, kind, f.path, ".."), { recursive: true });
+          writeFileSync(join(work, kind, f.path), f.content);
+        }
+        const m = JSON.parse(p.signedManifest);
+        writeFileSync(join(work, kind, LOCK_FILE), JSON.stringify({ name: p.name, version: p.version, sha256: p.sha256,
+          publisher: m.publisher, trust: m.trust, signedManifest: p.signedManifest, signature: p.signature, installedAt: "" }));
+      }
+      writeFileSync(join(home, ".braavo/config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token: "access" }), { mode: 0o600 });
+      const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", "recover", p.name, "--yes", "--json"], {
+        cwd: home, encoding: "utf8", timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", ISSUER: "ok",
+          FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }) },
+      });
+      return { status: result.status, error: result.stderr, restored: existsSync(join(home, ".braavo/skills", p.name, "SKILL.md")) };
+    }
     function install(key: string, list = revocationList([]), issuer = "") {
       const home = mkdtempSync(join(root, "home-"));
       if (issuer) {
@@ -691,7 +715,8 @@ globalThis.fetch = async (url, init) => {
     expect(install(other)).toMatchObject({ status: 1, error: expect.stringMatching(/authorization/) });
     for (const issuer of ["404", "replay"])
       expect(install(other, undefined, issuer)).toMatchObject({ status: 1, error: expect.stringMatching(/authorization/) });
-    expect(install(other, undefined, "ok")).toMatchObject({ status: 0 });
+    expect(install(other, undefined, "ok")).toMatchObject({ status: 0, error: expect.stringContaining("Skill permissions (1): files.read") });
+    expect(recover()).toEqual({ status: 0, error: expect.stringContaining("Skill permissions (1): files.read"), restored: true });
     expect(install(other, { ...revocationList([]), signature: "broken" })).toMatchObject({ status: 1, error: expect.stringMatching(/revocation list signature/) });
     const revoked = revocationList([{ name: p.name, version: p.version, sha256: p.sha256,
       reason: "withdrawn", revokedAt: new Date().toISOString() }]);

@@ -179,9 +179,10 @@ const approval = z.strictObject({
 
 /**
  * The permission source of a registry skill: the one `permissions:` line of the
- * signed SKILL.md front matter, in declared order. Same rule as the platform
- * issuer (skill-install/contract.ts, declaredPermissions). Null when the line is
- * missing, repeated, invalid, or when our own front matter reader disagrees.
+ * signed SKILL.md front matter, in declared order. Never accepts more than the
+ * platform issuer (skill-install/contract.ts, declaredPermissions). Our identifier
+ * rules (permission-contract.ts) and quote handling are stricter for a few names.
+ * Null when the line is missing, repeated or invalid, or our own reader disagrees.
  */
 export function declaredPermissions(skillMd: string, name: string, version: string): string[] | null {
   const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skillMd)?.[1] ?? "";
@@ -193,10 +194,16 @@ export function declaredPermissions(skillMd: string, name: string, version: stri
   return parsed.success ? parsed.data.permissions : null;
 }
 
+/** The declared permissions, or a MarketError; call before asking the user or the issuer. */
+export function requirePermissions(skillMd: string, name: string, version: string): string[] {
+  const permissions = declaredPermissions(skillMd, name, version);
+  if (!permissions) throw new MarketError("this skill cannot be authorized: SKILL.md has no valid permissions line, or a name in it is not allowed");
+  return permissions;
+}
+
 async function authorize(operation: InstallTarget["operation"], lock: RegistryPackage | Lock, skillMd: string, session?: IssuerSession) {
   const denied = (cause?: unknown) => new MarketError("Missing current skill installation authorization", { cause });
-  const permissions = declaredPermissions(skillMd, lock.name, lock.version);
-  if (!permissions) throw new MarketError("SKILL.md does not declare valid permissions; the skill cannot be authorized");
+  const permissions = requirePermissions(skillMd, lock.name, lock.version);
   const target = { operation, target: lock.name, version: lock.version, sha256: lock.sha256,
     manifestHash: sha256(lock.signedManifest) };
   let issuer: InstallAuthority | undefined;
@@ -226,7 +233,7 @@ async function authorize(operation: InstallTarget["operation"], lock: RegistryPa
 export async function installPackage(skillsDir: string, verified: { manifest: Manifest; files: Array<{ path: string; content: string }> }, pkg: RegistryPackage, now = () => new Date(),
   onBackup = (path: string) => console.error(t("Previous skill may contain local changes. Backup kept at {0}", path)),
   key = registryKey(), session?: IssuerSession): Promise<string> {
-  pkg ={ ...pkg };
+  pkg = { ...pkg };
   const { manifest, files } = verifyPackage(pkg, verified.manifest, builtinPin());
   if (!isSkillName(manifest.name)) throw new MarketError("invalid skill name");
   const target = join(skillsDir, manifest.name);
@@ -338,7 +345,7 @@ function signedSkill(dir: string, name: string, key: string): { lock: Lock; skil
 // Only recover one explicitly selected backup; never activate it from a bulk update.
 export async function recoverInterrupted(
   root: string, name: string, revocations: () => Promise<Revocation[]>,
-  confirm: (name: string, permissions: string[] | null) => Promise<boolean>, key = registryKey(), session?: IssuerSession,
+  confirm: (name: string, permissions: string[]) => Promise<boolean>, key = registryKey(), session?: IssuerSession,
 ): Promise<string> {
   const candidate = isSkillName(name) && interruptedSkills(root, name).get(name);
   if (!candidate) throw new MarketError(t("No such skill: {0}", name));
@@ -355,7 +362,7 @@ export async function recoverInterrupted(
   }
   const before = stat(old);
   const reviewed = before?.isDirectory() ? signedSkill(old, name, key) : null;
-  if (!before || !reviewed || !await confirm(name, declaredPermissions(reviewed.skillMd, name, reviewed.lock.version))) throw recoveryBlocked(old);
+  if (!before || !reviewed || !await confirm(name, requirePermissions(reviewed.skillMd, name, reviewed.lock.version))) throw recoveryBlocked(old);
   const entries = await revocations();
   const current = interruptedSkills(root, name).get(name);
   const lock = readLock(old);
