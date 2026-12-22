@@ -680,6 +680,11 @@ const rows = [
 ["To {0}","Alıcı: {0}","To {0}","To {0}","To {0}","To {0}","To {0}","To {0}"],
 ] as const;
 
+/** EKP-03: turns paid with a member's own key, same shape as approvalRows. */
+const memberRows = [
+  ["Member's own key", "Üyenin kendi anahtarı", "Clave propia del miembro", "Chave própria do membro", "Eigener Schlüssel des Mitglieds", "Clé personnelle du membre", "メンバー自身のキー", "مفتاح العضو الخاص", "Chiave personale del membro", "Kunci milik anggota", "구성원 본인 키", "Własny klucz członka", "सदस्य की अपनी कुंजी", "成员自己的密钥"],
+  ["Member", "Üye", "Miembro", "Membro", "Mitglied", "Membre", "メンバー", "العضو", "Membro", "Anggota", "구성원", "Członek zespołu", "सदस्य", "成员"],
+];
 export const catalogue = Object.fromEntries(LOCALES.map(locale => [locale, {}])) as Record<Locale, Record<string, string>>;
 const columns: Locale[] = ["en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar"];
 for (const row of rows) columns.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; });
@@ -694,6 +699,7 @@ for (const row of summaryRows) { const all = [...columns, ...EXTRA_LOCALES]; all
 for (const row of keychainRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-12: skill draft from a reviewed run, same shape.
 for (const row of skillDraftRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of memberRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 export function t(source: string, ...values: unknown[]): string {
   const template = catalogue[active][source] ?? catalogue.en[source] ?? source;
   return template.replace(/\{(\d+)\}/g, (_match, index) => {
