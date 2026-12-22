@@ -78,7 +78,7 @@ function world() {
           ],
         },
       ],
-      approvals: [{ status: "APPROVED" }],
+      approvals: [{ status: "APPROVED", type: "SPEND", decidedBy: REVIEWER }],
     },
     log: [
       { id: "act-3", action: "run.delivery.approve", at: "2026-12-20T11:00:00.000Z", actor: REVIEWER },
@@ -121,6 +121,9 @@ function world() {
     pageSize: 100,
     packHash: undefined as string | undefined,
     list: undefined as unknown[] | undefined,
+    revisions: [{ id: "rev-1", actor: OWNER, createdAt: "2026-12-19T09:00:00.000Z", steps: [] }],
+    logTruncated: false,
+    noReceipt: false,
     paths: [] as string[],
   };
   const get = async (path: string) => {
@@ -134,9 +137,12 @@ function world() {
       return ok({
         items: w.log.slice(from, end),
         nextCursor: end < w.log.length ? String(end) : null,
-        truncated: false,
+        truncated: w.logTruncated,
       });
     }
+    if (url.pathname === "/pipelines/pipe-0001/revisions") return ok({ revisions: w.revisions });
+    if (url.pathname === `/runs/${RUN}/evidence` && w.noReceipt)
+      return { status: 404, body: { error: "receipt_not_found" } };
     if (url.pathname === `/runs/${RUN}/evidence`)
       return ok({ ...w.pack, packHash: w.packHash ?? sha(canonicalJson(w.pack)) });
     if (url.pathname === "/pipelines") return ok(w.list ?? [{ id: "other", config: {} }, w.book]);
@@ -193,7 +199,84 @@ describe("loadReviewedRun", () => {
     expect(w.paths.some((p) => p.startsWith("/pipelines?"))).toBe(false);
   });
 
+  it("accepts a run started from a plan card, and the platform's own unnamed events", async () => {
+    const { w, load } = world();
+    w.log[2].action = "job.started";
+    w.log.unshift({ id: "act-9", action: "unknown", at: "2026-12-20T11:30:00.000Z", actor: "system" });
+    expect((await load()).provenance.review.startedBy).toBe(OWNER);
+  });
+
   const refused: Array<[string, (w: World) => void, RegExp]> = [
+    [
+      "started twice, once from a plan card",
+      (w) => {
+        w.log.push({ id: "act-0", action: "job.started", at: "2026-12-20T08:59:00.000Z", actor: OWNER });
+      },
+      /who started/,
+    ],
+    [
+      "plan card approved by the reviewer",
+      (w) => {
+        w.log[2] = { ...w.log[2], action: "job.started", actor: REVIEWER };
+      },
+      /who started/,
+    ],
+    [
+      "unnamed event by a person after the approval",
+      (w) => {
+        w.log.unshift({ id: "act-9", action: "unknown", at: "2026-12-20T11:30:00.000Z", actor: OWNER });
+      },
+      /changed after/,
+    ],
+    [
+      "unnamed event by the reviewer",
+      (w) => {
+        w.log.push({ id: "act-9", action: "unknown", at: "2026-12-20T09:10:00.000Z", actor: REVIEWER });
+      },
+      /reviewer also worked/,
+    ],
+    [
+      "other approval event by the reviewer",
+      (w) => {
+        w.log.push({ id: "act-9", action: "approval.guest.issued", at: "2026-12-20T09:10:00.000Z", actor: REVIEWER });
+      },
+      /reviewer also worked/,
+    ],
+    ...["INPUT", "EXTERNAL_CONTROL", "HANDOFF", "SANDBOX_ESCAPE"].map((type): [string, (w: World) => void, RegExp] => [
+      `reviewer decided a ${type} request`,
+      (w) => {
+        w.run.approvals[0].type = type;
+      },
+      /answered or steered/,
+    ]),
+    [
+      "reviewer edited the job",
+      (w) => {
+        w.revisions[0].actor = REVIEWER;
+      },
+      /edited the steps/,
+    ],
+    [
+      "activity log with events left out",
+      (w) => {
+        w.logTruncated = true;
+      },
+      /activity log is missing/,
+    ],
+    [
+      "run without a receipt",
+      (w) => {
+        w.noReceipt = true;
+      },
+      /no receipt/,
+    ],
+    [
+      "connector tool that cannot be a permission",
+      (w) => {
+        w.run.steps[0].toolCalls[0].toolName = `mcp_p_${"c".repeat(25)}_${"x".repeat(40)}`;
+      },
+      /the run used the tool "mcp_p_c/,
+    ],
     [
       "failed run",
       (w) => {
@@ -440,10 +523,31 @@ describe("buildDraft", () => {
     expect(d.notes).toContain("text that looks like a secret was masked");
   });
 
+  it("masks short secrets that the relay patterns miss", async () => {
+    const s = await source();
+    const hidden = [`AKIA${"Q7".repeat(8)}`, "hunter2pw", "pw-in-url", "short-tok"]; // synthetic
+    s.steps[0].config = {
+      prompt: `Use ${hidden[0]}, password=${hidden[1]}, https://me:${hidden[2]}@db.test/x and "token": "${hidden[3]}".`,
+    };
+    const d = buildDraft(s, { name: "weekly-numbers" });
+    for (const h of hidden) expect(JSON.stringify(d)).not.toContain(h);
+    expect(d.files[0].content).toContain("@db.test/x");
+    expect(d.notes).toContain("text that looks like a secret was masked");
+  });
+
+  it("writes a description that is one plain YAML value", async () => {
+    const s = await source();
+    const described = (description?: string) =>
+      /^description: (.*)$/m.exec(buildDraft(s, { name: "ok", description }).files[0].content)?.[1];
+    expect(described()).toBe("Repeat the reviewed job Weekly numbers (playbook)");
+    expect(described("Report: weekly #1 at 10:30:")).toBe("Report - weekly 1 at 10:30 -");
+  });
+
   it("refuses bad names, versions, descriptions, tool names and long text", async () => {
     const s = await source();
     for (const name of ["Weekly", "a/b", "../x", "x-", ""]) expect(() => buildDraft(s, { name })).toThrow();
-    expect(() => buildDraft(s, { name: "ok", version: "one" })).toThrow();
+    for (const version of ["one", "1.0", "01.0.0", "1.0.0+build"])
+      expect(() => buildDraft(s, { name: "ok", version })).toThrow(/version/);
     expect(() => buildDraft(s, { name: "ok", description: "| block" })).toThrow(/description/);
     s.provenance.permissionsUsed = ["bad tool"];
     expect(() => buildDraft(s, { name: "ok" })).toThrow(/permissions line/);
@@ -516,13 +620,16 @@ describe("signing and writing", () => {
     const d = await draft();
     const live = join(root, "home", "skills");
     mkdirSync(live, { recursive: true });
-    for (const sub of [".claude/skills", ".braavo/skills"]) mkdirSync(join(root, "project", sub), { recursive: true });
+    for (const sub of [".claude/skills", ".braavo/skills", ".codex/skills", ".agents/skills"])
+      mkdirSync(join(root, "project", sub), { recursive: true });
     symlinkSync(live, join(root, "link"));
     for (const out of [
       join(live, "a"),
       join(root, "link", "a"),
       join(root, "project/.claude/skills/a"),
       join(root, "project/.braavo/skills/a"),
+      join(root, "project/.codex/skills/a"),
+      join(root, "project/.agents/skills/a"),
       join(root, "project/.claude/skills/../skills/a"),
     ]) {
       expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);

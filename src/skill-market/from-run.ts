@@ -2,7 +2,13 @@ import { createHash, createPrivateKey, createPublicKey, type KeyObject, sign } f
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
-import { MarketError, type RegistryPackage, requirePermissions, verifyPackage } from "../daemon/skill-market";
+import {
+  declaredPermissions,
+  MarketError,
+  type RegistryPackage,
+  requirePermissions,
+  verifyPackage,
+} from "../daemon/skill-market";
 import { isSkillName, SKILL_BODY_MAX } from "../daemon/skills";
 import { classifyApiHost } from "../forge/config";
 import { redact, stripZeroWidth } from "../forge/relay-redaction";
@@ -24,6 +30,8 @@ export const PROVENANCE_CONTRACT = "braavo.skill-provenance.v1";
 /** Text fields of a step's configuration that are instructions; every other field is left out by name. */
 const TEXT_KEYS = ["title", "description", "goal", "task", "instructions", "prompt", "systemPrompt"];
 const MAX_ACTIVITY_PAGES = 20;
+/** The registry's version rule (platform skills-registry). */
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]{1,40})?$/;
 
 const refuse = (message: string): never => {
   throw new MarketError(message);
@@ -77,7 +85,7 @@ const runSchema = z.object({
       toolCalls: z.array(z.object({ toolName: z.string(), status: z.string() })),
     }),
   ),
-  approvals: z.array(z.object({ status: z.string() })),
+  approvals: z.array(z.object({ status: z.string(), type: z.string(), decidedBy: id.nullish() })),
 });
 
 const marker = z.object({
@@ -124,14 +132,24 @@ const evidenceSchema = z.object({
 const activitySchema = z.object({
   items: z.array(z.object({ id, action: z.string(), at: time, actor: z.string().optional() })),
   nextCursor: z.string().min(1).nullable(),
+  // True when the platform left events out: then nothing can be concluded from the log.
+  truncated: z.literal(false),
 });
+const revisionsSchema = z.object({ revisions: z.array(z.object({ actor: z.string() })) });
 type Activity = z.infer<typeof activitySchema>["items"][number];
 
 /** GET one API path; never throws for a status. The caller owns the session. */
 export type ApiGet = (path: string) => Promise<{ status: number; body: unknown }>;
 
-async function read<T>(get: ApiGet, path: string, schema: z.ZodType<T>, what: string): Promise<T> {
+async function read<T>(
+  get: ApiGet,
+  path: string,
+  schema: z.ZodType<T>,
+  what: string,
+  explain: Record<number, string> = {},
+): Promise<T> {
   const { status, body } = await get(path);
+  if (explain[status]) return refuse(explain[status]);
   if (status !== 200) return refuse(`cannot read ${what} (HTTP ${status})`);
   const parsed = schema.safeParse(body);
   return parsed.success ? parsed.data : refuse(`${what} is missing or not in the expected form`);
@@ -143,6 +161,7 @@ async function read<T>(get: ApiGet, path: string, schema: z.ZodType<T>, what: st
 const CHANGES = new Set([
   "unknown",
   "run.start",
+  "job.started",
   "run.execute",
   "run.steer",
   "run.chat.send",
@@ -156,26 +175,41 @@ const CHANGES = new Set([
   "run_step.rollback",
   "run_step.complete",
 ]);
+/** How a person starts a run: directly, or by approving a plan card. */
+const STARTS = ["run.start", "job.started"];
 /** All a reviewer may have done on the run and still be independent of it. */
-const reviewerMay = (action: string) =>
-  action === "run.delivery.approve" || action === "run.explain" || action.startsWith("approval.");
+const REVIEWER_MAY = new Set([
+  "run.delivery.approve",
+  "run.explain",
+  "approval.requested",
+  "approval.approved",
+  "approval.rejected",
+  "approval.expired",
+  "approval.consumed",
+  "approval.closed_by_continue",
+]);
 
-function independentReview(run: z.infer<typeof runSchema>, log: Activity[]) {
+function independentReview(run: z.infer<typeof runSchema>, all: Activity[]) {
+  // The platform hides some action names as "unknown". Its own bookkeeping (actor "system") is not a person's change.
+  const log = all.filter((e) => !(e.action === "unknown" && e.actor === "system"));
   const { ownerUserId: owner, deliveryApprovedById: reviewer, deliveryApprovedAt: at } = run;
   if (!owner || !reviewer || !at)
     return refuse("this run's delivery was not reviewed and approved; only a reviewed run can become a skill");
   if (reviewer === owner)
     return refuse("the run was approved by the person who owns it; an independent review by someone else is needed");
   // The owner can be reassigned, so the owner field alone does not say who started the run (same rule as the platform's ordered review).
-  const starts = log.filter((e) => e.action === "run.start");
+  const starts = log.filter((e) => STARTS.includes(e.action));
   if (starts.length !== 1 || starts[0].actor !== owner || log.some((e) => e.action === "run.owner.assign")) {
     return refuse("cannot prove who started this run, so its review cannot be shown to be independent");
   }
   const approvals = log.filter((e) => e.action === "run.delivery.approve");
   if (approvals.length !== 1 || approvals[0].actor !== reviewer)
     return refuse("the run's activity log does not confirm this approval");
-  if (log.some((e) => e.actor === reviewer && !reviewerMay(e.action)))
+  if (log.some((e) => e.actor === reviewer && !REVIEWER_MAY.has(e.action)))
     return refuse("the reviewer also worked on this run; an independent review by someone else is needed");
+  // A spend approval is a yes or no. The other types answer the agent, change its model or let it act: that is work on the run.
+  if (run.approvals.some((a) => a.decidedBy === reviewer && a.type !== "SPEND"))
+    return refuse("the reviewer also answered or steered the agent during this run; an independent review is needed");
   const approved = Date.parse(approvals[0].at);
   if (log.some((e) => CHANGES.has(e.action) && Date.parse(e.at) >= approved))
     return refuse("the run changed after it was approved");
@@ -207,6 +241,13 @@ function permissionsUsed(run: z.infer<typeof runSchema>): string[] {
     refuse(
       "the run used no tool, so the skill's permissions line would be empty; a skill needs at least one permission",
     );
+  for (const tool of used.values()) {
+    const probe = `---\nname: x\npermissions: ${tool}\n---\n`;
+    if (declaredPermissions(probe, "x", "0.1.0")?.join() !== tool)
+      refuse(
+        `the run used the tool "${tool.replace(/[^\w.:-]/g, "?").slice(0, 100)}", which cannot be written as a skill permission`,
+      );
+  }
   return [...used.values()].sort();
 }
 
@@ -255,8 +296,19 @@ export async function loadReviewedRun(
   if (run.id !== runId) refuse("the platform answered with another run");
   successful(run);
   const review = independentReview(run, log);
+  // The platform lists the last 10 edits of the job's steps, and not who created the job.
+  const { revisions } = await read(
+    get,
+    `/pipelines/${encodeURIComponent(run.pipelineId)}/revisions`,
+    revisionsSchema,
+    "the edit history of the run's job",
+  );
+  if (revisions.some((r) => r.actor === review.reviewer))
+    refuse("the reviewer also edited the steps of this job; an independent review by someone else is needed");
 
-  const pack = await read(get, `${path}/evidence`, z.record(z.string(), z.unknown()), "the run's evidence");
+  const pack = await read(get, `${path}/evidence`, z.record(z.string(), z.unknown()), "the run's evidence", {
+    404: "the platform has no receipt for this run, so its success cannot be confirmed",
+  });
   const { packHash, ...packBody } = pack;
   if (packHash !== sha256(canonicalJson(packBody))) refuse("the run's evidence does not match its own hash");
   const checked = evidenceSchema.safeParse(pack);
@@ -335,13 +387,17 @@ function verifiedSteps(p: z.infer<typeof playbookSchema>): z.infer<typeof steps>
 
 // ── the draft ───────────────────────────────────────────────────────────────
 
-/** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns). */
+const MASK = "«redacted»";
+/** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns, and three short forms they miss). */
 const clean = (text: string) =>
   redact(
     stripZeroWidth(text)
       .replace(/\r\n?/g, "\n")
       .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
-  );
+  )
+    .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK)
+    .replace(/(:\/\/)[^\s/@]+@/g, `$1${MASK}@`)
+    .replace(/(password|passwd|secret|token|api[_-]?key)(["']?[ \t]*[=:][ \t]*)(?!«)\S+/gi, `$1$2${MASK}`);
 const line = (text: string) => clean(text).replace(/\s+/g, " ").trim();
 
 export interface Draft {
@@ -360,7 +416,13 @@ export function buildDraft(source: RunSource, want: { name: string; version?: st
   const { name, version = "0.1.0" } = want;
   if (!isSkillName(name) || name.endsWith("-"))
     refuse("a skill name uses lowercase letters, digits and dashes, at most 64");
-  const description = line(want.description ?? `Repeat the reviewed job: ${source.playbookName}`).slice(0, 500);
+  if (!SEMVER_RE.test(version)) refuse("the version must look like 1.2.3 or 1.2.3-beta");
+  // One plain YAML value: ": " and " #" would end it for a strict reader.
+  const description = line(want.description ?? `Repeat the reviewed job ${source.playbookName}`)
+    .replace(/:(?=\s|$)/g, " -")
+    .replace(/\s#+/g, " ")
+    .slice(0, 500)
+    .replace(/[\s:]+$/, "");
   if (!/^[\p{L}\p{N}]/u.test(description)) refuse("the description must start with a letter or a digit");
   const permissions = source.provenance.permissionsUsed;
   const notes: string[] = [];
@@ -384,8 +446,7 @@ export function buildDraft(source: RunSource, want: { name: string; version?: st
   if (text.length > SKILL_BODY_MAX)
     refuse(`the job's instructions are longer than the ${SKILL_BODY_MAX} characters an agent keeps`);
   if (omitted.size) notes.push(`step settings not copied: ${[...omitted].sort().join(", ")}`);
-  if (text.includes("«redacted»") || description.includes("«redacted»"))
-    notes.push("text that looks like a secret was masked");
+  if (text.includes(MASK) || description.includes(MASK)) notes.push("text that looks like a secret was masked");
   const skillMd = `---\nname: ${name}\ndescription: ${description}\npermissions: ${permissions.join(", ")}\n---\n\n${text}\n`;
   // The same reader the installer uses: a draft it would refuse is never written.
   const declared = requirePermissions(skillMd, name, version);
@@ -488,7 +549,7 @@ function outsideSkills(target: string, skillsDir: string): void {
   if (
     low(target) === live ||
     low(target).startsWith(live + sep) ||
-    parts.some((p, i) => p === "skills" && [".braavo", ".claude"].includes(parts[i - 1]))
+    parts.some((p, i) => p === "skills" && [".braavo", ".claude", ".codex", ".agents"].includes(parts[i - 1]))
   ) {
     refuse("choose a folder outside the skills folders: a draft is not an installed skill");
   }

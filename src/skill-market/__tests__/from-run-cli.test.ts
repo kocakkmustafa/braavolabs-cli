@@ -72,12 +72,14 @@ function fixture(reviewer = "user-review-1") {
     },
     "/runs/run-0001/activity": {
       nextCursor: null,
+      truncated: false,
       items: [
         { id: "act-2", action: "run.delivery.approve", at: "2026-12-20T11:00:00.000Z", actor: reviewer },
         { id: "act-1", action: "run.start", at: "2026-12-20T09:00:00.000Z", actor: "user-owner-1" },
       ],
     },
     "/runs/run-0001/evidence": { ...pack, packHash: sha(canonicalJson(pack)) },
+    "/pipelines/pipe-0001/revisions": { revisions: [] },
     "/pipelines": [
       {
         id: "book-0001",
