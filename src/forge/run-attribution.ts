@@ -17,7 +17,8 @@ export function observationText(run: unknown, id: string): string {
   const unknown = t("unknown");
   const lines = rows.map(({ model, keySource, payer }) => t("Model: {0} · Key source: {1} · Payer: {2}",
     typeof model === "string" && known.has(model) ? model : unknown,
-    keySource === "byok-default" ? t("default BYOK") : keySource === "byok-fallback" ? t("fallback BYOK") : unknown,
-    payer === "tenant" ? t("tenant") : unknown));
+    keySource === "byok-default" ? t("default BYOK") : keySource === "byok-fallback" ? t("fallback BYOK")
+      : keySource === "member" ? t("Member's own key") : unknown,
+    payer === "tenant" ? t("tenant") : payer === "member" ? t("Member") : unknown));
   return ["", t("Recent observations only. Payment is unconfirmed."), ...lines].join("\n");
 }

@@ -1198,6 +1198,12 @@ describe("watch cost attribution", () => {
     expect(JSON.parse(json.stdout)).toEqual({ id: "r", status: "COMPLETED", terminal: true });
   });
 
+  it("names a turn paid with a member's own key", () => {
+    const sources = [{ ...source, keySource: "member", payer: "member" }];
+    const result = run(["watch", "r"], [{ body: { ...body, costAttribution: { ...attribution, sources } } }]);
+    expect(result.stdout).toContain("deepseek-chat · Key source: Member's own key · Payer: Member");
+  });
+
   it("handles each field separately and never echoes unknown values", () => {
     const sources = [{ keySource: "byok-fallback", model: "private", key: "private" },
       { model: source.model, keySource: ["byok-default"], payer: "private" }];
