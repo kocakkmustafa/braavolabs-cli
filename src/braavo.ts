@@ -1413,7 +1413,7 @@ async function main(): Promise<void> {
 
     case "spawn": {
       // MOB-07 / SOH-04: manage runs started with `spawn --bridge` (local control socket, same user only).
-      if (positionals[0] === "runs" || positionals[0] === "stop" || positionals[0] === "steer" || positionals[0] === "queue") {
+      if (positionals[0] === "runs" || positionals[0] === "stop" || positionals[0] === "steer" || positionals[0] === "queue" || positionals[0] === "prune" || positionals[0] === "hook" || positionals[0] === "hook-report") {
         const { runSpawnRunsCommand } = await import("./forge/spawn-turns");
         const subArgs = language.argv.slice(language.argv.indexOf("spawn") + 1);
         process.exit(await runSpawnRunsCommand(subArgs, { out: (l) => console.log(l), err: (l) => console.error(l) }));
@@ -1426,7 +1426,7 @@ async function main(): Promise<void> {
       }
       const vendor = positionals[0];
       if (!vendor || !isSpawnVendor(vendor)) {
-        usage(`usage: braavo spawn <${SPAWN_VENDORS.join("|")}> [...args]  |  braavo spawn --list  |  braavo spawn runs|stop|steer|queue`);
+        usage(`usage: braavo spawn <${SPAWN_VENDORS.join("|")}> [...args]  |  braavo spawn --list  |  braavo spawn runs|stop|steer|queue|prune|hook`);
       }
       // Everything after the vendor is passed VERBATIM to the child (arg array —
       // no shell, no injection). --dir/--quiet/--bridge carve out their own

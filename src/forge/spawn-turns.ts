@@ -30,10 +30,12 @@
  * source it names; it is not cryptographic proof. (A named pipe on Windows relies on the default pipe ACL.)
  */
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { t } from "./locale";
+import "./spawn-locale";
 
 // ── Where each program's ids come from ─────────────────────────────────────
 
@@ -91,6 +93,8 @@ export interface RunSnapshot {
   startedAt: string;
   state: RunState;
   exitCode?: number | null;
+  /** MOB-07 b: set when the braavo process that owned this run is gone without ending it (killed); found by `reconcileRuns`. */
+  lost?: boolean;
   providerSession?: { id: string; source: IdSource };
   currentTurnId: string | null;
   turns: TurnRecord[];
@@ -481,7 +485,11 @@ export function controlRequest(address: string, req: ControlRequest, timeoutMs =
 
 // ── `braavo spawn runs | stop | steer | queue` (dispatched from braavo.ts) ────
 
-export interface RunsCommandIo { dir?: string; out: (line: string) => void; err: (line: string) => void }
+export interface RunsCommandIo {
+  dir?: string; out: (line: string) => void; err: (line: string) => void;
+  /** Tests: the Claude Code settings file, the hook's stdin and its environment. */
+  settingsPath?: string; stdin?: () => Promise<string>; env?: NodeJS.ProcessEnv;
+}
 
 export function listRuns(dir: string): RunSnapshot[] {
   if (!existsSync(dir)) return [];
@@ -524,9 +532,122 @@ export function listInstructions(dir: string, runId: string): InstructionStatus[
   return [...byId.values()];
 }
 
+// ── Stale runs and pruning (MOB-07 b) ───────────────────────────────────────
+
+const NEW_RUN_GRACE_MS = 30_000;
+const RECORD_FILE = /^(run_[0-9a-f]{16})\.(?:json|jsonl|sock|json\.tmp|json\.\d+\.tmp)$/;
+const DAY_MS = 86_400_000;
+
+/** Atomic rewrite of one snapshot (same private mode as `RunTurns.save`). */
+function writeSnapshot(dir: string, snap: RunSnapshot) {
+  const tmp = join(dir, `${snap.runId}.json.${process.pid}.tmp`); // never the name a live braavo uses
+  writeFileSync(tmp, JSON.stringify(snap), { mode: 0o600 });
+  renameSync(tmp, join(dir, `${snap.runId}.json`));
+}
+
+const isRegular = (path: string, allowSocket = false): boolean => {
+  try { const st = lstatSync(path); return st.isFile() || (allowSocket && st.isSocket()); } catch { return false; } // a link is never followed
+};
+
+const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
+
+
+/**
+ * A run whose snapshot says `running` or `stopping` but whose braavo no longer answers on its control socket was killed
+ * (SIGKILL cannot be caught): mark it ended and `lost`, with a record line. A live run is never touched: only a refused or
+ * missing socket counts as proof, a slow answer does not. A run without a control address gets 30 s to start it and counts as lost only if its program's pid is gone too (a control channel that could not be opened must not make a live run look dead).
+ * Returns the run ids marked lost.
+ */
+export async function reconcileRuns(dir: string, now: () => Date = () => new Date()): Promise<string[]> {
+  const lost: string[] = [];
+  for (const run of listRuns(dir)) {
+    if (run.state === "ended") continue;
+    if (!isRegular(join(dir, `${run.runId}.json`))) continue;
+    let dead = false;
+    // the address is derived, never trusted from the file: an edited record must not make braavo connect somewhere else
+    if (run.control !== undefined && run.control !== controlAddress(dir, run.runId)) continue;
+    if (!run.control) dead = now().getTime() - Date.parse(run.startedAt) > NEW_RUN_GRACE_MS && !(run.pid !== undefined && pidAlive(run.pid));
+    else {
+      try {
+        await controlRequest(run.control, { op: "status", runId: run.runId }, 1_500); // any answer means it is alive
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        dead = code === "ECONNREFUSED" || code === "ENOENT";
+      }
+    }
+    if (!dead) continue;
+    try {
+      // read again: the run may have ended on its own while we probed
+      const fresh: unknown = JSON.parse(readFileSync(join(dir, `${run.runId}.json`), "utf8"));
+      if (!validRun(fresh) || fresh.state === "ended") continue;
+      const cur = fresh.turns.find((x) => x.turnId === fresh.currentTurnId);
+      if (cur && cur.state === "open") cur.state = "aborted";
+      fresh.state = "ended"; fresh.exitCode = null; fresh.lost = true; fresh.control = undefined;
+      const op: OperationRecord = {
+        v: 1, opId: defaultMint("op"), at: now().toISOString(), kind: "exit", runId: fresh.runId, turnId: fresh.currentTurnId,
+        target: "implicit-current", outcome: "accepted", detail: "the braavo process is gone without ending the run (killed); marked lost, the program's own state is not known",
+      };
+      const log = join(dir, `${fresh.runId}.jsonl`);
+      if (!existsSync(log) || isRegular(log)) appendFileSync(log, JSON.stringify(op) + "\n", { mode: 0o600 });
+      writeSnapshot(dir, fresh);
+      const sock = join(dir, `${fresh.runId}.sock`);
+      if (process.platform !== "win32" && isRegular(sock, true)) rmSync(sock, { force: true });
+      lost.push(fresh.runId);
+    } catch { /* best effort: the next listing tries again */ }
+  }
+  return lost;
+}
+
+export interface PruneOptions {
+  /** Ended runs older than this are removed (default 14 days). */
+  olderThanDays?: number;
+  /** At most this many ended runs stay, newest first, counted over ALL records (default 200). */
+  keepMax?: number;
+  /** Never remove this run (the one starting now). */
+  keepRunId?: string;
+  now?: () => Date;
+}
+
+/** Remove old ENDED run records (snapshot, operation record, leftover socket and temp file). Running runs are never removed. Returns the number of runs removed. */
+export function pruneRuns(dir: string, o: PruneOptions = {}): number {
+  if (!existsSync(dir)) return 0;
+  const now = (o.now ?? (() => new Date()))().getTime();
+  const maxAge = (o.olderThanDays ?? 14) * DAY_MS;
+  const keepMax = o.keepMax ?? 200;
+  const ended: { runId: string; mtime: number }[] = [];
+  const names = readdirSync(dir);
+  const ids = new Set<string>();
+  for (const f of names) { const m = RECORD_FILE.exec(f); if (m) ids.add(m[1]); }
+  const drop = (runId: string) => {
+    for (const name of names) {
+      if (!name.startsWith(`${runId}.`) || !RECORD_FILE.test(name)) continue;
+      const f = join(dir, name);
+      if (isRegular(f, name.endsWith(".sock"))) { try { unlinkSync(f); } catch { /* best effort */ } }
+    }
+  };
+  let removed = 0;
+  for (const runId of ids) {
+    if (runId === o.keepRunId) continue;
+    const snap = join(dir, `${runId}.json`);
+    if (!isRegular(snap)) {
+      // no readable snapshot: only leftovers; remove once they are older than the age limit
+      const old = names.some((n) => { try { return n.startsWith(`${runId}.`) && n !== `${runId}.json` && RECORD_FILE.test(n) && now - lstatSync(join(dir, n)).mtimeMs > maxAge; } catch { return false; } });
+      if (old && !existsSync(snap)) { drop(runId); removed++; }
+      continue;
+    }
+    let state: string | undefined; let mtime = 0;
+    try { const r: unknown = JSON.parse(readFileSync(snap, "utf8")); if (validRun(r)) state = r.state; mtime = lstatSync(snap).mtimeMs; } catch { continue; }
+    if (state !== "ended") continue; // running, stopping or unreadable: never removed here
+    if (now - mtime > maxAge) { drop(runId); removed++; } else ended.push({ runId, mtime });
+  }
+  ended.sort((a, b) => b.mtime - a.mtime);
+  for (const e of ended.slice(Math.max(0, keepMax))) { drop(e.runId); removed++; }
+  return removed;
+}
+
 function validRun(r: unknown): r is RunSnapshot {
   const x = r as Partial<RunSnapshot> | null;
-  return !!x && typeof x === "object" && typeof x.runId === "string" && RUN_ID_RE.test(x.runId) && typeof x.startedAt === "string" && Array.isArray(x.turns) && typeof x.state === "string";
+  return !!x && typeof x === "object" && typeof x.runId === "string" && RUN_ID_RE.test(x.runId) && typeof x.startedAt === "string" && Array.isArray(x.turns) && x.turns.every((u) => !!u && typeof u === "object") && typeof x.state === "string" && (x.control === undefined || typeof x.control === "string");
 }
 
 /** Returns the process exit code. `args` start after `spawn` (`runs`, `stop <runId> [--turn id]`, `steer <runId> [--turn id] <text...>`). */
@@ -534,15 +655,30 @@ export async function runSpawnRunsCommand(args: string[], io: RunsCommandIo): Pr
   const dir = io.dir ?? defaultRunsDir();
   const [sub, ...rest] = args;
   if (sub === "runs") {
+    await reconcileRuns(dir); // a SIGKILLed braavo is shown as ended (lost), not running
     const runs = listRuns(dir);
     if (!runs.length) io.out("no spawned runs recorded");
     for (const r of runs) {
       const cur = r.turns.find((x) => x.turnId === r.currentTurnId);
-      io.out([r.runId, r.program, r.state, `turn=${r.currentTurnId ?? "-"}`, `turn-id-source=${cur ? (cur.providerTurnId ? cur.idSource : "braavo-wrapper") : "-"}`, `provider-session=${r.providerSession ? `${r.providerSession.id} (${r.providerSession.source})` : "none"}`].join("  "));
+      io.out([r.runId, r.program, r.state, `turn=${r.currentTurnId ?? "-"}`, `turn-id-source=${cur ? (cur.providerTurnId ? cur.idSource : "braavo-wrapper") : "-"}`, `provider-session=${r.providerSession ? `${r.providerSession.id} (${r.providerSession.source})` : "none"}`, ...(r.lost ? ["lost=true"] : [])].join("  "));
     }
     return 0;
   }
-  if (sub !== "stop" && sub !== "steer" && sub !== "queue") { io.err("usage: braavo spawn runs | stop <runId> [--turn <turnId>] | steer <runId> [--turn <turnId>] [--queue] <message> | queue <runId>"); return 2; }
+  if (sub === "hook" || sub === "hook-report") {
+    const hooks = await import("./spawn-hooks");
+    return sub === "hook" ? hooks.runSpawnHookCommand(rest, io) : hooks.runHookReport(io);
+  }
+  if (sub === "prune") {
+    let days: number | undefined;
+    if (rest[0] === "--days") {
+      days = Number(rest[1]);
+      if (!Number.isFinite(days) || days < 0 || !Number.isInteger(days) || rest.length !== 2) { io.err(t("Usage: {0}", "braavo spawn prune [--days <n>]")); return 2; }
+    } else if (rest.length) { io.err(t("Usage: {0}", "braavo spawn prune [--days <n>]")); return 2; }
+    await reconcileRuns(dir);
+    io.out(t("pruned {0} old run records", pruneRuns(dir, days === undefined ? {} : { olderThanDays: days })));
+    return 0;
+  }
+  if (sub !== "stop" && sub !== "steer" && sub !== "queue") { io.err(t("Usage: {0}", "braavo spawn runs | prune [--days <n>] | hook claude install|uninstall|status | stop <runId> [--turn <turnId>] | steer <runId> [--turn <turnId>] [--queue] <message> | queue <runId>")); return 2; }
   const runId = rest.shift();
   if (!runId || !RUN_ID_RE.test(runId)) { io.err("a valid run id is required (see `braavo spawn runs`)"); return 2; }
   if (sub === "queue") {
@@ -558,9 +694,10 @@ export async function runSpawnRunsCommand(args: string[], io: RunsCommandIo): Pr
     else if (rest[0] === "--queue") { rest.shift(); queue = true; }
     else break;
   }
+  await reconcileRuns(dir);
   let run: RunSnapshot;
   try { const r: unknown = JSON.parse(readFileSync(join(dir, `${runId}.json`), "utf8")); if (!validRun(r)) throw new Error("shape"); run = r; } catch { io.err(`unknown run ${runId}`); return 1; }
-  if (run.state === "ended" || !run.control) { io.err(`run ${runId} has ended`); return 1; }
+  if (run.state === "ended" || !run.control || run.control !== controlAddress(dir, runId)) { io.err(`run ${runId} has ended`); return 1; }
   const req: ControlRequest = sub === "stop"
     ? { op: "stop", runId, ...(turnId ? { turnId } : {}) }
     : { op: "steer", runId, message: rest.join(" "), ...(turnId ? { expectedTurnId: turnId } : {}), ...(queue ? { bindAtReceipt: true } : {}) };
