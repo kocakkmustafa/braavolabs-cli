@@ -2752,7 +2752,7 @@ async function main(): Promise<void> {
         emit(flags, s, () => [
           t("Usage reports: {0} reported · {1} not reported", s.reported, s.notReported),
           ...(s.platformCompanyId ? [t("Reports go to platform company {0}", s.platformCompanyId)] : []),
-          ...s.list.map(r => `${r.startedAt}  ${r.provider}/${r.model} · ${r.reason}`),
+          ...s.list.map(r => `${r.startedAt}  ${r.provider}/${r.model} · ${t(r.reason)}`),
         ].join("\n"));
         return;
       }

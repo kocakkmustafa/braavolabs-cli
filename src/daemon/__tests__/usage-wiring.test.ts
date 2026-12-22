@@ -64,6 +64,13 @@ it("meters a company chat with its compaction calls, for that company", async ()
   expect(new Set(usageFor.mock.calls.flat())).toEqual(new Set([co.id]));
 });
 
+it("has every reason of an unreported call in every language", () => {
+  const source = ["../../forge/locale.ts", "../../forge/locale-extra.ts"].map(f => readFileSync(join(__dirname, f), "utf8"));
+  for (const reason of ["call running", "waiting to be sent", "no platform company linked", "not recorded", "no answer"])
+    for (const s of source) expect(s).toContain(`\n["${reason}",`);
+  expect(readFileSync(join(__dirname, "../../braavo.ts"), "utf8")).toContain("${t(r.reason)}");
+});
+
 it("the daemon passes the meter to every company call and reads the session per report", () => {
   // The daemon command has no test entry of its own, so its wiring is pinned as text.
   const source = readFileSync(join(__dirname, "../../braavo.ts"), "utf8");
