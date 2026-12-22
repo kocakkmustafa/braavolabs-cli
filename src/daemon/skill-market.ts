@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { permissionReport } from "../permission-contract";
-import { installAuthority, type InstallTarget } from "./skill-authority";
+import { installAuthority, type InstallAuthority, type InstallTarget, type IssuerSession } from "./skill-authority";
 import { DatabaseSync } from "node:sqlite";
 import { t } from "../forge/locale";
 import { createHash } from "node:crypto";
@@ -177,47 +177,82 @@ const approval = z.strictObject({
   id: identity, approved: z.literal(true), expiresAt: z.int(), decision,
 });
 
-function authorize(operation: InstallTarget["operation"], lock: RegistryPackage | Lock) {
-  const denied = new MarketError("Missing current skill installation authorization");
+/**
+ * The permission source of a registry skill: the one `permissions:` line of the
+ * signed SKILL.md front matter, in declared order. Never accepts more than the
+ * platform issuer (skill-install/contract.ts, declaredPermissions). Our identifier
+ * rules (permission-contract.ts) and quote handling are stricter for a few names.
+ * Null when the line is missing, repeated or invalid, or our own reader disagrees.
+ */
+export function declaredPermissions(skillMd: string, name: string, version: string): string[] | null {
+  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skillMd)?.[1] ?? "";
+  const lines = block.split(/\r?\n/).filter(l => /^permissions\s*:/.test(l));
+  if (lines.length !== 1 || !lines[0].startsWith("permissions:")) return null;
+  const value = lines[0].slice("permissions:".length).trim().replace(/^["']|["']$/g, "").trim();
+  if (value !== parseSkillFile(skillMd)?.meta.permissions?.trim()) return null;
+  const parsed = scope.safeParse({ kind: "skill", target: name, version, permissions: value.split(",").map(p => p.trim()) });
+  return parsed.success ? parsed.data.permissions : null;
+}
+
+/** The declared permissions, or a MarketError; call before asking the user or the issuer. */
+export function requirePermissions(skillMd: string, name: string, version: string): string[] {
+  const permissions = declaredPermissions(skillMd, name, version);
+  if (!permissions) throw new MarketError("this skill cannot be authorized: SKILL.md has no valid permissions line, or a name in it is not allowed");
+  return permissions;
+}
+
+async function authorize(operation: InstallTarget["operation"], lock: RegistryPackage | Lock, skillMd: string, session?: IssuerSession) {
+  const denied = (cause?: unknown) => new MarketError("Missing current skill installation authorization", { cause });
+  const permissions = requirePermissions(skillMd, lock.name, lock.version);
   const target = { operation, target: lock.name, version: lock.version, sha256: lock.sha256,
     manifestHash: sha256(lock.signedManifest) };
-  const issuer = installAuthority({ ...target });
-  if (!issuer) throw denied;
+  let issuer: InstallAuthority | undefined;
+  try { issuer = await installAuthority({ ...target, permissions: [...permissions] }, session); } catch (error) { throw denied(error); }
+  if (!issuer) throw denied();
   const current = decision.safeParse(issuer.current);
   const proof = approval.safeParse(issuer.approval);
-  if (!current.success || !proof.success) throw denied;
+  if (!current.success || !proof.success) throw denied();
   const d = current.data;
   if (d.scope.kind !== "skill" || d.scope.target !== target.target || d.scope.version !== target.version ||
+      JSON.stringify(d.scope.permissions) !== JSON.stringify(permissions) ||
       d.operation !== operation || d.sha256 !== target.sha256 || d.manifestHash !== target.manifestHash ||
       d.revocationsHash !== sha256(issuer.revocations.signedList) ||
-      JSON.stringify(d) !== JSON.stringify(proof.data.decision)) throw denied;
+      JSON.stringify(d) !== JSON.stringify(proof.data.decision)) throw denied();
   const entries = verifyRevocations(issuer.revocations, builtinPin());
   if (isRevoked(entries, lock)) throw new MarketError("revoked skill");
-  if (proof.data.expiresAt <= Date.now() || issuer.consume(proof.data.id) !== true) throw denied;
+  if (proof.data.expiresAt <= Date.now()) throw denied();
+  let spent = false;
+  try { spent = await issuer.consume(proof.data.id); } catch (error) { throw denied(error); }
+  if (spent !== true) throw denied();
 }
 
 /**
  * Write a verified package to <skillsDir>/<name>, replacing an earlier registry install of
  * it; a skill the user wrote by hand (no lock) is never overwritten.
  */
-export function installPackage(skillsDir: string, verified: { manifest: Manifest; files: Array<{ path: string; content: string }> }, pkg: RegistryPackage, now = () => new Date(),
+export async function installPackage(skillsDir: string, verified: { manifest: Manifest; files: Array<{ path: string; content: string }> }, pkg: RegistryPackage, now = () => new Date(),
   onBackup = (path: string) => console.error(t("Previous skill may contain local changes. Backup kept at {0}", path)),
-  key = registryKey()): string {
+  key = registryKey(), session?: IssuerSession): Promise<string> {
   pkg = { ...pkg };
   const { manifest, files } = verifyPackage(pkg, verified.manifest, builtinPin());
   if (!isSkillName(manifest.name)) throw new MarketError("invalid skill name");
   const target = join(skillsDir, manifest.name);
   const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
   const initial = stat(target);
-  const prior = initial?.isDirectory() && readLock(target);
-  if (prior && prior.revoked && (prior.version === manifest.version || prior.sha256 === manifest.sha256)) {
-    throw new MarketError("cannot reinstall a revoked skill version");
-  }
+  const refuseRevoked = () => {
+    const prior = initial?.isDirectory() && readLock(target);
+    if (prior && prior.revoked && (prior.version === manifest.version || prior.sha256 === manifest.sha256)) {
+      throw new MarketError("cannot reinstall a revoked skill version");
+    }
+  };
+  refuseRevoked();
   if (initial && (!initial.isDirectory() || readLock(target)?.name !== manifest.name)) {
     throw new MarketError(`${target} is your own skill; rename it or remove it first`);
   }
 
-  authorize(initial ? "update" : "install", pkg);
+  await authorize(initial ? "update" : "install", pkg, files.find(f => f.path === "SKILL.md")!.content, session);
+  // The daemon may have marked the installed copy revoked in place while the issuer answered.
+  refuseRevoked();
   // Keep both versions below a private directory. Discovery only scans direct children.
   mkdirSync(skillsDir, { recursive: true, mode: 0o700 });
   const work = mkdtempSync(join(skillsDir, `.install-${process.pid}-`));
@@ -295,11 +330,22 @@ export function interruptedSkills(root: string, only?: string) {
   return candidates;
 }
 
+/** The lock and SKILL.md text of an unmodified signed install, else null. */
+function signedSkill(dir: string, name: string, key: string): { lock: Lock; skillMd: string } | null {
+  const lock = readLock(dir);
+  if (!lock || !pristine(dir, name, key, lock)) return null;
+  try {
+    const skillMd = readFileSync(join(dir, "SKILL.md"), "utf8");
+    const file = (JSON.parse(lock.signedManifest) as Manifest).files.find(f => f.path === "SKILL.md");
+    return file && sha256(skillMd) === file.sha256 ? { lock, skillMd } : null;
+  } catch { return null; }
+}
+
 // A user may have reinstalled and deliberately removed this skill since a crash.
 // Only recover one explicitly selected backup; never activate it from a bulk update.
 export async function recoverInterrupted(
   root: string, name: string, revocations: () => Promise<Revocation[]>,
-  confirm: (name: string) => Promise<boolean>, key = registryKey(),
+  confirm: (name: string, permissions: string[]) => Promise<boolean>, key = registryKey(), session?: IssuerSession,
 ): Promise<string> {
   const candidate = isSkillName(name) && interruptedSkills(root, name).get(name);
   if (!candidate) throw new MarketError(t("No such skill: {0}", name));
@@ -315,15 +361,17 @@ export async function recoverInterrupted(
     if (!exited) throw recoveryBlocked(old);
   }
   const before = stat(old);
-  if (!before?.isDirectory() || !await confirm(name)) throw recoveryBlocked(old);
+  const reviewed = before?.isDirectory() ? signedSkill(old, name, key) : null;
+  if (!before || !reviewed || !await confirm(name, requirePermissions(reviewed.skillMd, name, reviewed.lock.version))) throw recoveryBlocked(old);
   const entries = await revocations();
   const current = interruptedSkills(root, name).get(name);
   const lock = readLock(old);
   const moved = stat(old);
-  if (!lock || key !== builtinPin() || current?.work !== work || current.ambiguous || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
+  // The user agreed to one exact signed version; a swapped backup needs a new confirmation.
+  if (!lock || lock.signedManifest !== reviewed.lock.signedManifest || key !== builtinPin() || current?.work !== work || current.ambiguous || !moved?.isDirectory() || moved.dev !== before.dev || moved.ino !== before.ino ||
       !pristine(old, name, key, lock) || !pristine(next, name, key)) throw recoveryBlocked(old);
   if (lock.name !== name || lock.revoked || isRevoked(entries, lock) || stat(target)) throw recoveryBlocked(old);
-  authorize("recover", lock);
+  await authorize("recover", lock, reviewed.skillMd, session);
   const final = stat(old);
   if (!final?.isDirectory() || final.dev !== before.dev || final.ino !== before.ino ||
       !pristine(old, name, key, lock) || stat(target)) throw recoveryBlocked(old);
