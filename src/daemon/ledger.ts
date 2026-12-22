@@ -4,7 +4,7 @@ import type { CompanyMemory } from "./memory";
 import { GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, goalSpendBlock, unknownUsage } from "./goal-spend";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
-import { goalProvider, prepareCall, type ProviderDeps } from "./provider";
+import { goalProvider, prepareCall, refusedUnbilled, type ProviderDeps } from "./provider";
 
 /**
  * The manager's ledger (plan 4.5, Magentic-One's orchestrator pattern).
@@ -162,7 +162,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     let r;
     try {
       r = await collectStream(call.stream({ system, messages: [{ role: "user", content: user }] }, gate ? AbortSignal.any([timeout, gate.signal]) : timeout));
-    } catch (error) { charge(unknownUsage(manager, inputChars)); throw error; } // a broken stream may still have been billed
+    } catch (error) { if (!refusedUnbilled(error)) charge(unknownUsage(manager, inputChars)); throw error; } // a broken stream may still have been billed; a refusal before any output was not
     charge(r.inputTokens || r.outputTokens ? r : unknownUsage(manager, inputChars)); // no usage report is never zero spend
     if (stopped()) throw new GoalBlocked(STOPPED_NOTE);
     return r.text;

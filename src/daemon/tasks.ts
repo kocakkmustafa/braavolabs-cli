@@ -3,7 +3,7 @@ import type { DaemonStore } from "./store";
 import { budgetBlock, checkBudgets } from "./budget";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
-import { goalProvider, prepareCall, redact } from "./provider";
+import { goalProvider, prepareCall, redact, refusedUnbilled } from "./provider";
 import type { RunnerDeps } from "./runner";
 import { withMemory } from "./memory";
 import { UNTRUSTED_NOTE, untrusted, urlsIn } from "./browse";
@@ -122,8 +122,8 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     let result;
     try {
       result = await collectStream(call.stream({ system, messages: [{ role: "user", content: prompt }] }, signal));
-    } catch (error) { // a broken goal stream may still have been billed: charge the worst case, never zero
-      if (task.origin === "goal") store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, ...unknownUsage(agent, (system?.length ?? 0) + prompt.length) });
+    } catch (error) { // a broken goal stream may still have been billed: charge the worst case, never zero; a refusal before any output was not
+      if (task.origin === "goal" && !refusedUnbilled(error)) store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, ...unknownUsage(agent, (system?.length ?? 0) + prompt.length) });
       throw error;
     }
     if (task.origin === "goal" && !result.inputTokens && !result.outputTokens) result = { ...result, ...unknownUsage(agent, (system?.length ?? 0) + prompt.length) };
