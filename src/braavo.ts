@@ -24,6 +24,7 @@ import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
 import { codexOwnKeyEnv, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";

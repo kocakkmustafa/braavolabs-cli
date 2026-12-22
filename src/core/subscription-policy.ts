@@ -282,7 +282,9 @@ export function acpLaunchGate(
       ok: false,
       surface: acpSurface(engine),
       provider: "openai",
-      message: t("The codex employee route is not available yet: it has not been proven that it uses your own API key without touching your saved ChatGPT login. Use `braavo spawn codex` with your own key or a local model (braavo local)."),
+      message: t(
+        "The codex employee route is not available yet: it has not been proven that it uses your own API key without touching your saved ChatGPT login. Use `braavo spawn codex` with your own key or a local model (braavo local).",
+      ),
     };
   return gate;
 }

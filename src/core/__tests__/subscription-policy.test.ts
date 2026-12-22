@@ -110,7 +110,11 @@ describe("subscription policy (MAL-10)", () => {
     };
     const env = { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x" };
     expect(acpLaunchGate("gemini", defaults.gemini, defaults, env).ok).toBe(true);
-    expect(acpLaunchGate("codex", { command: "/opt/bin/codex-acp", args: [] }, defaults, env).ok).toBe(true);
+    // codex-acp: refused even on an own key until it is proven that it takes the forced API login in its own home
+    // (it would otherwise log out the person's saved ChatGPT login; return of 2026-12-22 21:06).
+    const codexAcp = acpLaunchGate("codex", { command: "/opt/bin/codex-acp", args: [] }, defaults, env);
+    expect(codexAcp.ok).toBe(false);
+    expect(!codexAcp.ok && codexAcp.message).toContain("not available yet");
     expect(acpLaunchGate("gemini", { command: "agy", args: ["acp"] }, defaults, env).ok).toBe(false);
     expect(acpLaunchGate("gemini", { command: "claude-code-acp", args: [] }, defaults, env).ok).toBe(false);
     expect(acpLaunchGate("gemini", { command: "gemini", args: [] }, defaults, env).ok).toBe(false);

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -69,7 +70,7 @@ beforeAll(() => {
     const p = join(fakeBin, name);
     writeFileSync(
       p,
-      `#!/bin/sh\necho "${name} started" >> "${marker}"\nfor a in "$@"; do echo "arg:$a" >> "${marker}"; done\nenv | grep -E '^(OPENAI_API_KEY|CODEX_API_KEY)=' | sed 's/=.*/ is set/' >> "${marker}"\nexit 0\n`,
+      `#!/bin/sh\necho "${name} started" >> "${marker}"\nfor a in "$@"; do echo "arg:$a" >> "${marker}"; done\nenv | grep -E '^(OPENAI_API_KEY|CODEX_API_KEY)=' | sed 's/=.*/ is set/' >> "${marker}"\necho "home:$CODEX_HOME" >> "${marker}"\n[ "$CODEX_API_KEY" = "$OPENAI_API_KEY" ] && echo "key-passed" >> "${marker}"\nexit 0\n`,
     );
     chmodSync(p, 0o755);
   }
@@ -128,15 +129,24 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
     expect(list.stdout).toContain("keine Abo-Anmeldung für OpenAI (ChatGPT / Codex)");
   });
 
-  it("starts codex with the API login forced (stand-in program records its arguments and environment)", () => {
+  it("starts codex in its own home, forced API login first, key in the environment only; the person's own codex home stays byte for byte the same", () => {
+    // a made-up saved ChatGPT login in the person's own home (never the real ~/.codex)
+    const personHome = join(root, "home", ".codex");
+    mkdirSync(personHome, { recursive: true });
+    const saved = '{"auth_mode":"chatgpt","tokens":{"id_token":"made-up"}}';
+    writeFileSync(join(personHome, "auth.json"), saved);
     const r = run(["spawn", "codex", "--quiet", "hello"], { OPENAI_API_KEY: "sk-test-not-a-real-key" });
     expect(r.status).toBe(0);
     const log = started();
-    expect(log).toContain("arg:hello");
-    expect(log).toContain("arg:-c");
-    expect(log).toContain('arg:forced_login_method="api"');
-    expect(log).toContain("OPENAI_API_KEY is set");
+    const forced = log.indexOf('arg:forced_login_method="api"');
+    expect(forced).toBeGreaterThan(-1);
+    expect(log.indexOf("arg:-c")).toBeLessThan(forced);
+    expect(forced).toBeLessThan(log.indexOf("arg:hello"));
+    expect(log).toContain("key-passed"); // CODEX_API_KEY carries the key
+    expect(log).toContain(`home:${join(root, "home", ".braavo", "codex-home")}`);
     expect(log).not.toContain("sk-test-not-a-real-key");
+    expect(readFileSync(join(personHome, "auth.json"), "utf8")).toBe(saved);
+    expect(statSync(join(root, "home", ".braavo", "codex-home")).mode & 0o777).toBe(0o700);
   });
 
   it("adds nothing for claude, and refuses a caller that sets the login method itself", () => {
