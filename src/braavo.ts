@@ -1496,7 +1496,7 @@ async function main(): Promise<void> {
       }
       const binPath = findBinary(vendor);
       if (!binPath) {
-        for (const line of spawnFallbackLines(errorUi, vendor)) console.error(line);
+        for (const line of spawnFallbackLines(errorUi, vendor, bridged)) console.error(line);
         process.exit(1);
       }
       if (!quiet) console.error(spawnRiskLine(errorUi, vendor));
