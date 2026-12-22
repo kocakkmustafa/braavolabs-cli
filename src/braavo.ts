@@ -524,6 +524,17 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  // EK2-04 b, OFF: without the flag the command does not exist.
+  if (cmd === "executor" && process.env.BRAAVO_EXECUTOR === "1") {
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    const { executorCommand } = await import("./daemon/executor-command");
+    process.exitCode = await executorCommand({ cfg, configDir: CONFIG_DIR, args: positionals, yes: flags.yes === true,
+      print: line => console.log(line), signal: stop.signal });
+    return;
+  }
   if (cmd === "company" && language.argv[1] === "team-defaults") {
     const { teamDefaults } = await import("./team-defaults");
     const cfg = loadConfig();
@@ -2278,8 +2289,12 @@ async function main(): Promise<void> {
         return /^y/i.test(answer.trim());
       };
       const sessionId = (await import("node:crypto")).randomUUID();
+      // KOD-09, OFF: undefined unless BRAAVO_CODING_COMPLETION=1; then it needs a signed-in, enrolled computer.
+      const completion = localId && process.env.BRAAVO_CODING_COMPLETION === "1"
+        ? await import("./daemon/executor-command").then(m => { const cfg = loadConfig(); requireAuth(cfg);
+          return m.localCompletion({ cfg, folder: checkpointDir, root, id: localId }); }).catch((error: Error) => die(error.message)) : undefined;
       const session = localId ? await import("./daemon/code-session").then(({ codeSession, SessionLocked }) => {
-        try { return codeSession(checkpointDir, root, localId, task, modelFlag!, resume); }
+        try { return codeSession(checkpointDir, root, localId, task, modelFlag!, resume, completion); }
         catch (error) {
           if (error instanceof SessionLocked) {
             if (error.status === "present") die(t("The local writer may still be active. Wait for it to exit. Keep the lock."));
@@ -2361,8 +2376,10 @@ async function main(): Promise<void> {
       }
       if (session) {
         completed = Boolean(result && completed && !controller.signal.aborted);
-        session.finish(completed);
-        if (completed) console.error("\n" + t("Local session finished. Work unverified. No remote notice sent."));
+        const notice = await session.finish(completed);
+        if (completed && notice === "delivered") console.error("\n" + t("Local session finished. Work unverified. Completion notice delivered."));
+        else if (completed && notice) console.error("\n" + t("Local session finished. Work unverified. Completion notice unknown; it is not sent again."));
+        else if (completed) console.error("\n" + t("Local session finished. Work unverified. No remote notice sent."));
         else {
           process.exitCode ||= EXIT.GENERAL;
           console.error(t("Session incomplete. Resume with the same task, model and directory if turns remain.") + " --resume-code " + localId);
