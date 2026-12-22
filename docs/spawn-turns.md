@@ -38,7 +38,7 @@ Each run serves a same-user unix socket (`<runId>.sock`, named pipe on Windows).
 - One request per connection, 16 KiB line cap, 5 s idle timeout, 8 connections.
 - A stdin write not confirmed within 3 s is recorded `write_failed` ("may still be written later, not retried") and opens no turn; more than 8 steers waiting behind it are refused `refused_busy`. A late write cannot be cancelled: pass `--turn` so a late line is not meant for newer work.
 - A targetless command is checked when its place in the per-run queue comes and binds to the turn current then.
-- Records are not pruned and a braavo killed by SIGKILL leaves its run shown as `running` (no liveness check yet).
+- Stale runs and pruning: see the section below (a braavo killed by SIGKILL is found and marked `lost`; old ended records are pruned).
 
 ## Instruction queue bound to a turn (SOH-04, BRA-525)
 
@@ -55,8 +55,18 @@ An explicit `--turn` that is not current at receipt is refused (`refused_stale_t
 
 Not covered: the instruction text is held in memory only (a queue that survives a braavo restart would have to store text; the child process is gone then anyway), and the phone's own commands still carry no turn id (relay v2).
 
+## Official ids from Codex and Claude Code (MOB-07 b, BRA-231)
+
+- **Codex app-server** (`src/forge/spawn-codex-adapter.ts`): only when the run is `braavo spawn --bridge codex app-server ...` (first argument `app-server`; plain `codex exec` prints model text on stdout, which never counts), braavo reads a COPY of stdout (the terminal and the relay mirror are unchanged) and adopts `thread/started` `params.thread.id`, `turn/started` `params.threadId` and `params.turn.id`, and the `thread` / `turn` ids in responses to `thread/start` / `turn/start`, with sources `codex-app-server-thread-id` and `codex-app-server-turn-id` (field names checked against `codex app-server generate-json-schema`, codex-cli 0.169.0). Only ids are kept, never text; a line that is not that shape or carries an id outside `[A-Za-z0-9._:-]{1,128}` is ignored; the run keeps to the FIRST thread it sees (turns and thread ids of another thread are ignored) and each Turn id is reported once; a new Turn id of that thread opens a new turn. The policy still decides: another program cannot report these sources. Any other `codex` run adopts nothing and braavo keeps minting.
+- **Claude Code hook**, opt-in: `braavo spawn hook claude install|uninstall|status [--settings <file>]` (default `$CLAUDE_CONFIG_DIR/settings.json` when set, else `~/.claude/settings.json`) adds or removes one `SessionStart` command hook, `braavo spawn hook-report`. Inside a `spawn --bridge` run (the child has `BRAAVO_RUN_ID` and `BRAAVO_RUN_CONTROL`) the hook reports the payload's `session_id` with source `claude-hook-session_id`; elsewhere it does nothing, prints nothing and always exits 0. Claude Code exposes no turn id, so turns stay minted. The settings file is the user's: non-JSON or oddly shaped content (`hooks` or `SessionStart` of the wrong type) is refused and left byte for byte unchanged, other keys and hooks are kept, a symlinked file is written through, the mode is kept, uninstall removes only the entry this installer wrote. The read-modify-write is not locked against another program editing the file at the same moment.
+
+## Stale runs and pruning (MOB-07 b)
+
+- `braavo spawn runs`, `stop`, `steer` and `prune` first look at every run recorded as running or stopping: if its control socket refuses or is gone, the braavo that owned it was killed (SIGKILL cannot be caught). The run is rewritten as `ended`, `lost: true`, `exitCode: null`, its open turn `aborted`, an `exit` line says so, the stale socket is removed, and `runs` prints `lost=true`. A slow answer is not proof: only a refused or missing socket counts. A run with no control address yet gets 30 s and counts as lost only if its program's pid is gone too. The control address is always derived from the run id, never taken from the record file. The program itself (the vendor CLI) may still be running after a lost braavo; this is not checked.
+- Pruning: `braavo spawn prune [--days <n>]` and, in passing, every `spawn --bridge` start remove ENDED runs (snapshot, operation record, leftover socket and temp file) older than 14 days (default; `--days`) and any beyond the newest 200 ended runs (counted over all records, not one page). A running run, the run being started, unreadable snapshots, other files and links are never removed.
+
 ## Not done here
 
 - Relay v2 (turn id and command id on phone commands, durable queue, receipts) is a platform contract that is not on main; phone Stop/steer stay implicit-current.
-- Codex app-server adapter (official turn ids) and a shipped Claude hook installer.
-- Device-level H check on a real vendor program (needs the user's own login).
+- A braavo that spawns `codex app-server` itself and drives `turn/steer` / `turn/interrupt` with the official ids (today the adapter only READS ids from the program's output); the piped stdin steer stays a wrapper turn.
+- Device-level H check on a real vendor program (needs the user's own login): the Codex adapter and the Claude hook are tested against fake programs and the checked schema only.

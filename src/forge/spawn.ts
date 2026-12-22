@@ -36,7 +36,8 @@ import { SpawnOutput } from "./spawn-output";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "./locale";
 import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
-import { controlAddress, serveRunControl, RunTurns } from "./spawn-turns";
+import { controlAddress, serveRunControl, pruneRuns, RunTurns } from "./spawn-turns";
+import { CodexAppServerAdapter } from "./spawn-codex-adapter";
 
 export const SPAWN_VENDORS = ["claude", "codex"] as const;
 export type SpawnVendor = (typeof SPAWN_VENDORS)[number];
@@ -476,6 +477,8 @@ export function spawnVendorBridged(
       turns.setPid(child.pid);
       turns.launch();
       // The record and the control channel are best effort: they never block or end the user's session.
+      // old ended run records are pruned in passing (never this run, never a running one); best effort
+      if (runsDir) { try { pruneRuns(runsDir, { keepRunId: turns.runId }); } catch { /* best effort */ } }
       if (runsDir) void serveRunControl(turns, runsDir).then((c) => { if (turns.state === "ended") c.close(); else control = c; }, () => undefined);
     }
     const input = child.stdin && watchInput(child.stdin);
@@ -510,7 +513,13 @@ export function spawnVendorBridged(
     // bytes until the rest arrives) — the relay mirror and its redaction always
     // see complete text. The terminal gets the RAW chunk (perfect fidelity,
     // byte-for-byte the same as the default passthrough).
-    const tee = (input: BridgedStream, out: NodeJS.WritableStream) => {
+    // MOB-07 b: for `codex app-server` the official thread and Turn ids are read from a COPY of stdout (the terminal and relay
+    // mirror are unchanged); only ids are kept. RunTurns accepts them for program `codex` only, with the documented source.
+    const idReader = turns && turns.program === "codex" && args[0] === "app-server" && args[0] === "app-server"
+      ? new CodexAppServerAdapter((r) => { turns.report({ kind: r.kind, id: r.id, source: r.source }); })
+      : undefined;
+    const tee = (input: BridgedStream, out: NodeJS.WritableStream, ids?: CodexAppServerAdapter) => {
+      const idDecoder = new StringDecoder("utf8");
       const decoder = new StringDecoder("utf8");
       const mirror = new SpawnOutput();
       let owner: string | null = null;
@@ -535,13 +544,14 @@ export function spawnVendorBridged(
       };
       input.on("data", (chunk) => {
         out.write(chunk);
+        if (ids) { try { ids.feed(typeof chunk === "string" ? chunk : idDecoder.write(chunk)); } catch { /* never affects the output */ } }
         forward(chunk);
       });
       // Exit can precede EOF. Only a real stream end proves a trailing word
       // complete. Never flush ambiguous partial output on a timer or exit.
       input.once?.("end", () => forward());
     };
-    tee(child.stdout, process.stdout);
+    tee(child.stdout, process.stdout, idReader);
     tee(child.stderr, process.stderr);
 
     void (async () => {
