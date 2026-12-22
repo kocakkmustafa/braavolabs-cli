@@ -1263,12 +1263,42 @@ async function main(): Promise<void> {
           emit(flags, { rotated: true }, () => "Registry key rotated to the standby key.");
           return;
         }
+        const resultLines = (p: { run: { resultStatus: string | null } }) => p.run.resultStatus === "UNVERIFIED"
+          ? [t("Note: no code change, test or pull request confirmed the result. It rests on this review alone.")] : [];
+        const statementLines = (d: { platformCheck: "verified" | "unchecked" | "none"; reviewerSetUpAgents: boolean | null; jobCreatorUnknown: boolean | null }) => [
+          d.platformCheck === "verified" ? t("The platform signed a statement about this run, and its signature verifies.")
+            : d.platformCheck === "unchecked" ? t("The platform signed a statement about this run. Its signature was not checked: there is no key for it here.")
+            : t("The platform signed no statement about this run."),
+          ...(d.platformCheck === "none" ? [] : [t("That statement is about the run. It does not cover the text of SKILL.md.")]),
+          ...(d.reviewerSetUpAgents ? [t("Note: the reviewer also set up an agent that worked in this run.")] : []),
+          ...(d.platformCheck !== "none" && d.reviewerSetUpAgents === null ? [t("Note: the platform has no record of who set up an agent that worked in this run.")] : []),
+          ...(d.jobCreatorUnknown ? [t("Note: the platform has no record of who created this job.")] : []),
+        ];
+        if (action === "check-draft") {
+          // MAL-12: does a draft folder still agree with itself and with what the platform signed? Reads files only: no login, no network.
+          const platformKey = flag(flags, "platform-key");
+          if (positionals.length !== 2 || !positionals[1] || Object.keys(flags).some(k => !["platform-key", "json"].includes(k)) || flags["platform-key"] === true || flags["platform-key"] === "") {
+            return usage("usage: braavo skills check-draft <folder> [--platform-key <base64>] [--json]");
+          }
+          const { checkDraft } = await import("./skill-market/from-run");
+          const { platformCheck, publicKey, ...checked } = checkDraft(positionals[1], platformKey, market.builtinPin());
+          const trusted = !!publicKey && publicKey === market.builtinPin();
+          emit(flags, { ...checked, platformStatement: platformCheck, signed: !!publicKey, trusted, ...(publicKey ? { publicKey } : {}) }, () => [
+            t("Draft {0}: its files, permissions and provenance agree.", `${checked.name}@${checked.version}`),
+            permissionLine(checked.permissions),
+            t("Reviewed by {0} on {1}.", checked.provenance.review.reviewer, dateText(checked.provenance.review.reviewedAt)),
+            ...resultLines(checked.provenance),
+            ...statementLines({ ...checked, platformCheck }),
+            !publicKey ? t("The package is not signed.") : trusted ? t("Signed with this build's registry key.") : t("Signed with a key that this build does not trust."),
+          ].join("\n"));
+          return;
+        }
         if (action === "from-run") {
           // MAL-12: a reviewed, successful run becomes a skill draft in a new folder. Installs nothing; signs only with the key file named here.
           const options = ["name", "out", "playbook", "version", "description", "sign-key", "publisher"];
           const [name, out, playbook, version, description, signKey, publisher] = options.map(o => flag(flags, o));
-          if (positionals.length !== 2 || !name || !out || Object.keys(flags).some(k => ![...options, "json"].includes(k)) ||
-              options.some(o => flags[o] === true || flags[o] === "") || !signKey !== !publisher) {
+          if (positionals.length !== 2 || !name || !out || Object.keys(flags).some(k => ![...options, "json", "api", "allow-custom-host"].includes(k)) ||
+              [...options, "api"].some(o => flags[o] === true || flags[o] === "") || !signKey !== !publisher) {
             return usage("usage: braavo skills from-run <runId> --name <name> --out <new-folder> [--playbook <id>] [--version <v>] [--description <text>] [--sign-key <file> --publisher <handle>] [--json]");
           }
           const draft = await import("./skill-market/from-run");
@@ -1282,7 +1312,7 @@ async function main(): Promise<void> {
               if (e instanceof RequestTimeoutError) die(e.message, EXIT.API);
               throw e;
             }),
-            cfg.apiUrl, positionals[1], playbook).catch(e => {
+            cfg.apiUrl, positionals[1], playbook, market.builtinPin()).catch(e => {
             if (!(e instanceof draft.PlatformError)) throw e;
             if (e.status === 401) die(t("Not logged in. Run: braavo login"), EXIT.AUTH);
             die(e.message, e.status === 404 ? EXIT.NOT_FOUND : EXIT.API);
@@ -1291,16 +1321,17 @@ async function main(): Promise<void> {
           const signed = signKey && publisher ? draft.signDraft(built, draft.readSigningKey(signKey), publisher, cfg.apiUrl) : undefined;
           const live = [skillsDir, ...draft.skillFolders(registry.config().projects)];
           const dir = draft.writeDraft(out, live, built, signed);
-          // Trust comes from this build's pin only; a signature by any other key does not make the skill installable.
-          const trusted = !!signed && signed.publicKey === market.builtinPin();
-          emit(flags, { dir, name: built.name, version: built.version, sha256: built.sha256, permissions: built.permissions, signed: !!signed, trusted, notes: built.notes, provenance: source.provenance }, () => [
+          // Never trusted: signDraft refuses the registry's keys, and a signature by any other key does not make the skill installable.
+          emit(flags, { dir, name: built.name, version: built.version, sha256: built.sha256, permissions: built.permissions, signed: !!signed, trusted: false, platformStatement: source.platformCheck, reviewerSetUpAgents: source.reviewerSetUpAgents, jobCreatorUnknown: source.jobCreatorUnknown, notes: built.notes, provenance: source.provenance }, () => [
             t("Skill draft written to {0}. Nothing was installed.", dir),
             permissionLine(built.permissions),
             t("Reviewed by {0} on {1}.", source.provenance.review.reviewer, dateText(source.provenance.review.reviewedAt)),
-            !signed ? t("Unsigned: no key was given.") : trusted ? t("Signed with this build's registry key.") : t("Signed with your key. This build does not trust that key, so the signature does not allow an install."),
+            ...resultLines(source.provenance),
+            ...statementLines(source),
+            !signed ? t("Unsigned: no key was given.") : t("Signed with your key. This build does not trust that key, so the signature does not allow an install."),
             ...(built.omitted.length ? [t("Note: step settings not copied: {0}", built.omitted.join(", "))] : []),
             ...(built.masked ? [t("Note: text that looks like a secret was masked")] : []),
-            t("Read SKILL.md and provenance.json before you share them."),
+            t("Read SKILL.md.draft and provenance.json before you share them."),
           ].join("\n"));
           return;
         }

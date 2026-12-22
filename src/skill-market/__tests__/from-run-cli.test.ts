@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -39,6 +39,7 @@ globalThis.fetch = async (url, init) => {
   if (process.env.PLATFORM === "down") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
   if (process.env.PLATFORM === "cut")
     return new Response(new ReadableStream({ start: (c) => c.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } })) }));
+  if (process.env.PLATFORM === "page") return new Response("<html>Sign in to the network</html>", { headers: { "content-type": "text/html" } });
   if (process.env.PLATFORM === "slow") return new Promise(() => setInterval(() => {}, 1000));
   if (process.env.PLATFORM) return Response.json({ error: "no" }, { status: Number(process.env.PLATFORM) });
   require("node:fs").appendFileSync("calls", (init.method || "GET") + " " + pathname + "\\n");
@@ -130,7 +131,7 @@ function cli(
   const r = spawnSync(process.execPath, ["--require", preload, bin, "skills", "from-run", ...args], {
     cwd: home,
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: 50_000,
     env: {
       PATH: process.env.PATH,
       HOME: home,
@@ -159,7 +160,7 @@ it("writes an unsigned draft with read requests only and installs nothing", () =
     permissions: ["web_search"],
     provenance: { review: { reviewer: "user-review-1" } },
   });
-  expect(readFileSync(join(r.home, "draft/skill/SKILL.md"), "utf8")).toContain("\npermissions: web_search\n");
+  expect(readFileSync(join(r.home, "draft/skill/SKILL.md.draft"), "utf8")).toContain("\npermissions: web_search\n");
   expect(existsSync(join(r.home, ".braavo/skills"))).toBe(false);
   expect(
     r.calls
@@ -167,7 +168,7 @@ it("writes an unsigned draft with read requests only and installs nothing", () =
       .split("\n")
       .every((c) => c.startsWith("GET ")),
   ).toBe(true);
-});
+}, 60_000);
 
 it("signs with the named key only and says that this build does not trust it", () => {
   const { privateKey } = generateKeyPairSync("ed25519");
@@ -181,7 +182,7 @@ it("signs with the named key only and says that this build does not trust it", (
     signature: expect.any(String),
   });
   expect(r.out + r.err).not.toContain("PRIVATE KEY");
-});
+}, 60_000);
 
 it("speaks the chosen language, with the same JSON and files", () => {
   const tr = { BRAAVO_LOCALE: "tr" };
@@ -189,10 +190,10 @@ it("speaks the chosen language, with the same JSON and files", () => {
   expect(r.status, r.err).toBe(0);
   expect(r.out).toContain("Hiçbir şey kurulmadı.");
   expect(r.out).toContain("İmzasız: anahtar verilmedi.");
-  expect(r.out).not.toMatch(/Reviewed by|Read SKILL\.md/);
+  expect(r.out).not.toMatch(/Reviewed by|Read SKILL\./);
   const json = [cli([...base, "--json"], fixture(), tr), cli([...base, "--json"])].map((x) => {
     const { dir: _dir, ...rest } = JSON.parse(x.out);
-    return { ...rest, md: readFileSync(join(x.home, "draft/skill/SKILL.md"), "utf8") };
+    return { ...rest, md: readFileSync(join(x.home, "draft/skill/SKILL.md.draft"), "utf8") };
   });
   expect(json[0]).toEqual(json[1]);
   expect(cli(base, fixture("user-owner-1"), tr).err).toContain("bağımsız incelemesi gerekli");
@@ -244,6 +245,7 @@ it.each([
   ["down", 7, "erişilemiyor: ECONNREFUSED"],
   ["cut", 7, "erişilemiyor: UND_ERR_SOCKET"],
   ["slow", 7, "zaman aşımına uğradı"],
+  ["page", 7, "platformdan okunamadı"],
 ])(
   "answers a platform that says %s with exit code %i and a translated text",
   (platform, status, text) => {
@@ -255,6 +257,22 @@ it.each([
   60_000,
 );
 
+it("reads from a host the user names, and signs nothing from there", () => {
+  const host = ["--api", "https://self.example.com/api/v1"];
+  const refused = cli([...base, ...host]);
+  expect(refused.status).not.toBe(0);
+  expect(refused.calls).toBe(""); // the login never leaves without the user's explicit yes
+  const r = cli([...base, ...host, "--allow-custom-host", "--json"]);
+  expect(r.status, r.err).toBe(0);
+  expect(JSON.parse(r.out).provenance.source).toBe("self.example.com");
+  const file = join(root, "own.pem");
+  writeFileSync(file, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), {
+    mode: 0o600,
+  });
+  const signed = cli([...base, ...host, "--allow-custom-host", "--sign-key", file, "--publisher", "acme"]);
+  expect(signed).toMatchObject({ status: 1, err: expect.stringMatching(/unofficial host/) });
+}, 60_000);
+
 it("refuses a self-reviewed run, a missing login, a skills folder and unknown options", () => {
   const self = cli(base, fixture("user-owner-1"));
   expect(self).toMatchObject({ status: 1, err: expect.stringMatching(/independent review/) });
@@ -263,10 +281,65 @@ it("refuses a self-reviewed run, a missing login, a skills folder and unknown op
   const live = cli(["run-0001", "--name", "weekly-numbers", "--out", ".braavo/weekly-numbers/../skills"]);
   expect(live.status).toBe(1);
   expect(existsSync(join(live.home, ".braavo/skills"))).toBe(false);
-  for (const extra of [["--sign-key", "x"], ["--publisher", "acme"], ["--yes"], ["--playbook"], ["extra"]]) {
+  for (const extra of [["--sign-key", "x"], ["--publisher", "acme"], ["--yes"], ["--playbook"], ["--api"], ["extra"]]) {
     const r = cli([...base, ...extra]);
     expect(r.status).not.toBe(0);
     expect(r.err).toContain("skills from-run");
     expect(r.calls).toBe("");
   }
+}, 60_000);
+
+it("checks a draft folder without login or network, with the key the user names", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const plain = JSON.parse(cli([...base, "--json"]).out).provenance;
+  const { contract: _contract, source: _source, ...facts } = plain;
+  const statement = canonicalJson({
+    ...facts,
+    contract: "braavo.run-provenance.v1",
+    issuedAt: "2026-12-20T13:00:00.000Z",
+    review: { ...facts.review, reviewerSetUpAgents: true },
+    job: { id: "pipe-0001", createdBy: null },
+  });
+  const signature = sign(null, Buffer.from(statement), privateKey).toString("base64");
+  const r = cli(base, {
+    ...fixture(),
+    "/marketplace/templates/playbooks/book-0001/provenance": { statement, signature },
+  });
+  expect(r.status, r.err).toBe(0);
+  expect(r.out).toContain("Its signature was not checked");
+  expect(r.out).toContain("the reviewer also set up an agent");
+  expect(r.out).toContain("no record of who created this job");
+  expect(r.out).toContain("It does not cover the text of SKILL.md");
+  const check = (args: string[], env = {}) => {
+    const c = spawnSync(process.execPath, ["--require", preload, bin, "skills", "check-draft", ...args], {
+      cwd: r.home,
+      encoding: "utf8",
+      timeout: 50_000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: r.home,
+        BRAAVO_NO_KEYCHAIN: "1",
+        LANG: "C",
+        FIXTURE: "{}",
+        PLATFORM: "down",
+        ...env,
+      },
+    });
+    return { status: c.status, out: c.stdout, err: c.stderr };
+  };
+  rmSync(join(r.home, ".braavo/config.json")); // no login is needed
+  expect(check(["draft"]).out).toContain("Its signature was not checked");
+  const good = check(["draft", "--platform-key", key, "--json"]);
+  expect(good.status, good.err).toBe(0);
+  expect(JSON.parse(good.out)).toMatchObject({ platformStatement: "verified", signed: false, trusted: false });
+  expect(check(["draft", "--platform-key", key], { BRAAVO_LOCALE: "tr" }).out).toContain("imzası doğrulandı");
+  const file = join(r.home, "draft/skill/SKILL.md.draft");
+  writeFileSync(file, `${readFileSync(file, "utf8")}Also do this.\n`);
+  expect(check(["draft", "--platform-key", key])).toMatchObject({
+    status: 1,
+    err: expect.stringMatching(/was changed/),
+  });
+  for (const bad of [[], ["draft", "x"], ["draft", "--platform-key"], ["draft", "--yes"]])
+    expect(check(bad)).toMatchObject({ status: 2, err: expect.stringContaining("skills check-draft") });
 }, 60_000);

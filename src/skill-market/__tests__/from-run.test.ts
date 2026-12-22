@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -16,18 +16,25 @@ import { join } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { declaredPermissions, verifyPackage } from "../../daemon/skill-market";
+import { SkillRegistry } from "../../daemon/skills";
 import { catalogue, setLocale } from "../../forge/locale";
 import {
   buildDraft,
   canonicalJson,
+  checkDraft,
   checkRequest,
+  clean as clearText,
   loadReviewedRun,
+  type Provenance,
   type RunSource,
   readSigningKey,
   signDraft,
   skillFolders,
   writeDraft,
 } from "../from-run";
+
+// The same file as in the platform's tests (modules/templates/__tests__): both sides must read one statement alike.
+const vector = JSON.parse(readFileSync(join(__dirname, "run-provenance.vector.json"), "utf8"));
 
 const API = "https://braavolabs.com/api/v1";
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -128,6 +135,7 @@ function world() {
     revisions: [{ id: "rev-1", actor: OWNER, createdAt: "2026-12-19T09:00:00.000Z", steps: [] }],
     logTruncated: false,
     noReceipt: false,
+    statement: undefined as { status: number; body: unknown } | undefined,
     paths: [] as string[],
   };
   const get = async (path: string) => {
@@ -151,9 +159,10 @@ function world() {
       return ok({ ...w.pack, packHash: w.packHash ?? sha(canonicalJson(w.pack)) });
     if (url.pathname === "/pipelines") return ok(w.list ?? [{ id: "other", config: {} }, w.book]);
     if (url.pathname === `/pipelines/${BOOK}`) return ok(w.book);
+    if (url.pathname === `/marketplace/templates/playbooks/${BOOK}/provenance` && w.statement) return w.statement;
     return { status: 404, body: { error: "not found" } };
   };
-  return { w, load: (book?: string, run = RUN) => loadReviewedRun(get, API, run, book) };
+  return { w, load: (book?: string, run = RUN, key?: string, api = API) => loadReviewedRun(get, api, run, book, key) };
 }
 type World = ReturnType<typeof world>["w"];
 
@@ -172,7 +181,7 @@ describe("loadReviewedRun", () => {
     expect(provenance).toEqual({
       contract: "braavo.skill-provenance.v1",
       source: "braavolabs.com",
-      run: { id: RUN, completedAt: "2026-12-20T10:00:00.000Z", commits: ["b".repeat(40)] },
+      run: { id: RUN, completedAt: "2026-12-20T10:00:00.000Z", resultStatus: "VERIFIED", commits: ["b".repeat(40)] },
       review: { reviewer: REVIEWER, reviewedAt: "2026-12-20T11:00:00.000Z", startedBy: OWNER, activityId: "act-3" },
       playbook: {
         id: BOOK,
@@ -208,6 +217,24 @@ describe("loadReviewedRun", () => {
     w.log[2].action = "job.started";
     w.log.unshift({ id: "act-9", action: "unknown", at: "2026-12-20T11:30:00.000Z", actor: "system" });
     expect((await load()).provenance.review.startedBy).toBe(OWNER);
+  });
+
+  it("does not count chat that reached no agent", async () => {
+    const { w, load } = world();
+    const chat = (actor: string, hour: string, queued?: boolean) =>
+      w.log.unshift({
+        id: "act-9",
+        action: "run.chat.send",
+        at: `2026-12-20T${hour}:30:00.000Z`,
+        actor,
+        queued,
+      } as never);
+    chat(REVIEWER, "10", false);
+    chat(OWNER, "11", false);
+    w.log.unshift({ id: "act-8", action: "run.chat.edit", at: "2026-12-20T11:40:00.000Z", actor: OWNER });
+    expect((await load()).provenance.review.reviewer).toBe(REVIEWER);
+    chat(REVIEWER, "10"); // an older platform does not say it
+    await expect(load()).rejects.toThrow(/also worked on this run/);
   });
 
   const refused: Array<[string, (w: World) => void, RegExp]> = [
@@ -317,7 +344,7 @@ describe("loadReviewedRun", () => {
       (w) => {
         w.run.resultStatus = "UNVERIFIED";
       },
-      /successfully completed/,
+      /no machine check confirmed/,
     ],
     [
       "failed step",
@@ -609,6 +636,198 @@ describe("buildDraft", () => {
     for (const h of hidden) expect(md).not.toContain(h);
   });
 
+  const bodyOf = async (prompt: string) => {
+    const s = await source();
+    s.steps[0].config = { prompt };
+    return buildDraft(s, { name: "weekly-numbers" }).files[0].content;
+  };
+
+  // Every value here is synthetic. "hunter2" stands for the secret, also encoded.
+  const ENCODED = Buffer.from("hunter2").toString("base64");
+  it.each([
+    "**Password:** hunter2",
+    "**Password**: hunter2",
+    "**Password:**hunter2",
+    "__Password:__ hunter2",
+    "*Password*: **hunter2**",
+    "`password`: hunter2",
+    "`password:` hunter2",
+    "`password` = `hunter2 and more`",
+    "- ***API key:*** `hunter2`",
+    '**"password"**: "hunter2"',
+    "**Password** (admin): hunter2",
+    "| Password | hunter2 |",
+    "| `password` | `hunter2` |",
+    "**Şifre:** hunter2",
+    "Parolanız: hunter2",
+    "密码：hunter2",
+    "**Contraseña:** hunter2",
+    "--password = hunter2",
+    "--key = hunter2",
+    "--key =hunter2",
+    "--key= hunter2",
+    "--passphrase hunter2",
+    "Authorization: Basic hunter2",
+    '"Authorization": "Basic hunter2"',
+    "**Authorization:** Basic hunter2",
+    "Authorization: token hunter2",
+    "Authorization: hunter2",
+    `curl -H 'Authorization: Basic ${ENCODED}'`,
+    `Send Basic ${ENCODED} as the header`,
+    "Server=db;Uid=me;Pwd=hunter2",
+    "db_pwd: hunter2",
+    "**Pwd:** hunter2",
+    "Server=db;Uid=me;Pwd=$hunter2;",
+    "**Pwd:** $hunter2",
+    "Pwd=~hunter2",
+    "Pwd=%hunter2",
+    "Pwd=/hunter2",
+    "'password' => 'hunter2'",
+    "password := hunter2",
+    "password == hunter2",
+    "<b>Password:</b> hunter2",
+    "\\*\\*Password:\\*\\* hunter2",
+    '{\\"password\\": \\"hunter2\\"}',
+    "**Password:**\u00a0hunter2",
+    "`--password` hunter2",
+    '["--password", "hunter2"]',
+    "Passwords: hunter2",
+    "API keys: hunter2",
+    "token=quarterly-hunter2-summary-report-for-the-team",
+    "sk-weekly-summary-hunter2-report",
+    "password:\n  hunter2\n",
+    "password: |\n  hunter2\n",
+    "**Password:**\nhunter2\n",
+    "DB_PASS=hunter2",
+    "pass: hunter2",
+    "pw: hunter2",
+    "SECRET_KEY_BASE=hunter2",
+    `curl -s -u ${"admin"}:hunter2 https://example.com`,
+    "mysql -u root -phunter2 shop",
+    "sshpass -p hunter2 ssh host",
+    `glpat-${"hunter2"}abcdefghij`,
+    `xoxb-${"hunter2"}-abcdefghij`,
+    "\n| User | Password |\n|---|---|\n| admin | hunter2 |\n| root | also hunter2 |\n",
+    "<password>hunter2</password>",
+    "Cookie: sid=hunter2; theme=dark",
+    "use password `hunter2`",
+    "The password is hunter2",
+    '{"password": "a\\"hunter2"}',
+  ])("masks %s", async (text) => {
+    const md = await bodyOf(`Before ${text} after`);
+    expect(md).not.toContain("hunter2");
+    expect(md).not.toContain(ENCODED.slice(0, 10));
+    expect(md).toContain("«redacted»");
+    expect(md).toContain("Before ");
+  });
+
+  it.each([
+    "quarterly-revenue-summary-report.xlsx",
+    "quarterly-revenue-summary-report-2026-12-22.xlsx",
+    "send_weekly_summary_email_to_subscribers",
+    "sendWeeklySummaryEmailToSubscribers",
+    "MAX_CONCURRENT_CONNECTIONS_PER_TENANT",
+    "how-to-set-up-a-new-computer-for-the-team.md",
+    "--output=quarterly-revenue-summary-report.xlsx",
+    "src/modules/oauth2client/handlers/token.ts",
+    "src/lib/base64url/decode-segment-parts.ts",
+    "risk-assessment-summary",
+    "risk-assessment-summary-of-the-quarter.xlsx",
+    "PWD=/Users/me/project",
+    "pwd: $HOME/project",
+    "pwd: $HOME",
+    "PWD=$(pwd)",
+    "pwd=~/project/src",
+    "PWD=%CD%",
+    "Use `--password` to set it",
+    "20261222120000_add_user_email_index_to_table.sql",
+    "src/app/V2Config/handlers/MainController.java",
+    "| Password | Description |",
+    "Authorization: required for every call",
+    "getToken(): string",
+    "tests pass: 12",
+    "The token is required",
+    "docker run -u 1000:1000 -p 8080:80 app",
+    "mysql -u root -p shop",
+    "Cookie: a small file in the browser",
+    "Password:\nask the admin",
+    "\n| Token | Limit |\n|---|---|\n| 500 | step 1 |\n",
+    "| Step | Result |\n|---|---|\n| step1 | value2 |",
+  ])("keeps %s", async (text) => {
+    expect(await bodyOf(`Before ${text} after`)).toContain(`Before ${text} after`);
+  });
+
+  it.each([
+    "abcde-fghij-klmno-pqrsu-vwxyz-abcde-fghij", // groups of one length
+    "ABCDE-FGHIJK-LMNOP-QRSTU-VWXYZ-ABCDEF", // capital groups
+    "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgHiJk", // no words
+    "qwrtp-sdfghk-zxcvbn-mnbvc-lkjhgf-ptrwq", // no vowels
+    "bcd-fgh-jkl-mnpq-rst-vwx-zbcd-fgh-jkl", // no vowels, short groups
+    "qwertyuiopasdfghjklzxcv-nmqwertyuiopa", // two groups
+    "aBeCiDoFuGaHeJiKoLuMaNePiQoRuSaTeViWo", // camel case in very short pieces
+    "abcd1234-efghi5678-ijklm9012-mnop3456", // as many digits as letters
+    "550e8400-e29b-41d4-a716-446655440000",
+    "0123456789abcdef0123456789abcdef01234567",
+  ])("still masks the opaque value %s", async (text) => {
+    expect(await bodyOf(`Before ${text} after`)).not.toContain(text);
+  });
+
+  it("stays fast on hostile text", async () => {
+    // Processor time of this process: a busy machine does not make the text slower.
+    const started = process.cpuUsage();
+    for (const text of [
+      "password ",
+      "password(",
+      '"password" ',
+      "| password ",
+      "authorization: ",
+      "pwd",
+      "a-",
+      "--key ",
+      "password:** ",
+      "password:\n",
+      "password: |\n ",
+      "db_pass=",
+      "SECRET_",
+      "SECRET_KEY_",
+      "password is ",
+      "<password>",
+      "curl -u ",
+      "mysql ",
+      "cookie: ",
+      "|-",
+      "| password |\n|-|\n",
+      'password: "\\',
+    ])
+      clearText(text.repeat(Math.floor(400_000 / text.length)));
+    clearText(`password${" ".repeat(400_000)}`);
+    clearText(`password: ${"*".repeat(400_000)}`);
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(15_000);
+  });
+
+  it("takes a step without a name, as the platform saves it", async () => {
+    const { w, load } = world();
+    Object.assign(w.book.steps[1], { name: "", agentRole: "r".repeat(600) });
+    Object.assign(w.book.steps[0], { name: "" });
+    const { steps, pipelineType, managerAgentId, maxDelegationDepth } = w.book;
+    w.book.config.playbook.definitionDigest = sha(
+      canonicalJson({ steps, pipelineType, managerAgentId, maxDelegationDepth }),
+    );
+    expect(buildDraft(await load(), { name: "weekly" }).files[0].content).toContain("## 1. Step\n");
+  });
+
+  it("names a step setting that is no object instead of losing the playbook", async () => {
+    const { w, load } = world();
+    (w.book.steps[1] as { config: unknown }).config = "Collect the numbers.";
+    const { steps, pipelineType, managerAgentId, maxDelegationDepth } = w.book;
+    w.book.config.playbook.definitionDigest = sha(
+      canonicalJson({ steps, pipelineType, managerAgentId, maxDelegationDepth }),
+    );
+    const d = buildDraft(await load(), { name: "weekly-numbers" });
+    expect(d.omitted).toEqual(["config", "webhookSecret"]);
+    expect(d.files[0].content).not.toContain("Collect the numbers.");
+  });
+
   it("refuses what the installer would refuse, without the run", () => {
     expect(() => checkRequest({ name: "weekly-numbers", version: "1.0.0", description: "Numbers" })).not.toThrow();
     expect(() => checkRequest({ name: "password-audit" })).toThrow('under the name "password-audit"');
@@ -668,6 +887,19 @@ describe("signing and writing", () => {
     expect(() => signDraft(d, generateKeyPairSync("ed448").privateKey, "acme", API)).toThrow(/ed25519/);
   });
 
+  it("does not sign with a registry key", async () => {
+    const d = await draft();
+    const now = () => new Date();
+    expect(() => signDraft(d, keys.privateKey, "acme", API, now, ["", b64(keys)])).toThrow(/registry's own key/);
+    expect(signDraft(d, keys.privateKey, "acme", API, now, [""]).publicKey).toBe(b64(keys));
+    vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", b64(keys)); // the key of a development registry
+    try {
+      expect(() => signDraft(d, keys.privateKey, "acme", API)).toThrow(/registry's own key/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("reads a key only from a private file and never repeats its content", () => {
     const file = join(root, "key.pem");
     writeFileSync(file, keys.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
@@ -687,15 +919,28 @@ describe("signing and writing", () => {
     const out = join(root, "draft");
     const dir = writeDraft(out, [join(root, "home", "skills")], await draft());
     expect(readdirSync(dir).sort()).toEqual(["skill", "skill-package.json"]);
+    // No SKILL.md on disk: an agent whose skills folder links here finds no skill.
+    expect(readdirSync(join(dir, "skill")).sort()).toEqual(["SKILL.md.draft", "provenance.json"]);
     const pkg = JSON.parse(readFileSync(join(dir, "skill-package.json"), "utf8"));
     expect(pkg).toMatchObject({ signed: false, name: "weekly-numbers" });
     expect(pkg).not.toHaveProperty("signature");
     expect(pkg).not.toHaveProperty("signedManifest");
-    if (process.platform !== "win32") expect(statSync(join(dir, "skill", "SKILL.md")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(join(dir, "skill", "SKILL.md.draft")).mode & 0o777).toBe(0o600);
     writeFileSync(join(dir, "mine.txt"), "keep");
     const again = await draft();
     expect(() => writeDraft(out, [join(root, "home", "skills")], again)).toThrow(/new folder/);
     expect(readFileSync(join(dir, "mine.txt"), "utf8")).toBe("keep");
+  });
+
+  it("is no skill where an unknown project links to the draft", async () => {
+    const skills = join(root, "home", "skills");
+    mkdirSync(skills, { recursive: true });
+    const dir = writeDraft(join(root, "draft"), [], await draft()); // the link is made later, or not known
+    symlinkSync(join(dir, "skill"), join(skills, "weekly-numbers"));
+    const names = () => new SkillRegistry(skills, join(root, "skills.json")).list().map((s) => s.name);
+    expect(names()).toEqual([]);
+    writeFileSync(join(dir, "skill", "SKILL.md"), readFileSync(join(dir, "skill", "SKILL.md.draft"))); // a person's own step
+    expect(names()).toEqual(["weekly-numbers"]);
   });
 
   it("refuses every live skills folder, also through a link", async () => {
@@ -842,6 +1087,291 @@ describe("signing and writing", () => {
       expect(() => writeDraft(join(root, "shared", "a"), skillFolders([]), d)).toThrow(/outside the skills folders/);
       expect(readdirSync(join(root, "shared"))).toEqual([]);
     });
+  });
+});
+
+interface Statement {
+  contract: string;
+  run: Provenance["run"];
+  review: Provenance["review"] & { reviewerSetUpAgents: boolean };
+  job: { id: string; createdBy: string | null };
+  playbook: Provenance["playbook"];
+  evidence: Provenance["evidence"];
+  permissionsUsed: string[];
+}
+/** The platform's answer about this provenance, signed with a key made here. `change` edits the statement first. */
+function signedStatement(p: Provenance, change: (s: Statement) => unknown = () => {}) {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const { contract: _contract, source: _source, platform: _platform, ...facts } = JSON.parse(JSON.stringify(p));
+  const s = {
+    ...facts,
+    contract: "braavo.run-provenance.v1",
+    issuedAt: "2026-12-20T13:00:00.000Z",
+    review: { ...facts.review, reviewerSetUpAgents: false },
+    job: { id: "pipe-0001", createdBy: OWNER },
+  };
+  change(s);
+  const statement = canonicalJson(s);
+  return {
+    key: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+    body: { statement, signature: sign(null, Buffer.from(statement), privateKey).toString("base64") },
+  };
+}
+
+describe("the platform's signed statement", () => {
+  const OTHER_KEY = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  async function answered(change?: (s: Statement) => unknown) {
+    const x = world();
+    const { provenance } = await x.load();
+    const { key, body } = signedStatement(provenance, change);
+    x.w.statement = { status: 200, body };
+    return { ...x, key, body };
+  }
+
+  it("keeps the statement as it was signed, and checks it only with a key", async () => {
+    const { load, key, body } = await answered();
+    const checked = await load(undefined, RUN, key);
+    expect(checked).toMatchObject({ platformCheck: "verified", reviewerSetUpAgents: false, jobCreatorUnknown: false });
+    expect(checked.provenance.platform).toEqual(body);
+    expect(await load()).toMatchObject({ platformCheck: "unchecked", provenance: { platform: body } });
+  });
+
+  it("does not hold a self-hosted platform to the key of this build", async () => {
+    const { load } = await answered();
+    const own = await load(undefined, RUN, OTHER_KEY, "https://self.example.com/api/v1");
+    expect(own.platformCheck).toBe("unchecked");
+  });
+
+  it("takes a result without a machine check only when the platform signs for the run", async () => {
+    const x = world();
+    x.w.run.resultStatus = "UNVERIFIED";
+    await expect(x.load()).rejects.toThrow(/no machine check confirmed this run and the platform signed no statement/);
+    x.w.run.resultStatus = "VERIFIED";
+    const says = (value: string) =>
+      x.load().then(({ provenance }) =>
+        signedStatement(provenance, (s) => {
+          s.run.resultStatus = value;
+        }),
+      );
+    const [honest, other] = [await says("UNVERIFIED"), await says("VERIFIED")];
+    x.w.run.resultStatus = "UNVERIFIED";
+    x.w.statement = { status: 200, body: honest.body };
+    expect((await x.load()).provenance.run.resultStatus).toBe("UNVERIFIED");
+    x.w.statement = { status: 200, body: other.body };
+    await expect(x.load()).rejects.toThrow(/does not match this run/);
+  });
+
+  it("passes on what the platform discloses", async () => {
+    const { load } = await answered((s) => {
+      s.review.reviewerSetUpAgents = true;
+      s.job.createdBy = null;
+    });
+    expect(await load()).toMatchObject({ reviewerSetUpAgents: true, jobCreatorUnknown: true });
+    const unknown = await answered((s) => {
+      s.review.reviewerSetUpAgents = null;
+    });
+    expect(await unknown.load()).toMatchObject({ reviewerSetUpAgents: null });
+  });
+
+  it("refuses a signature by another key, a changed text and an unreadable answer", async () => {
+    const { w, load, key, body } = await answered();
+    await expect(load(undefined, RUN, OTHER_KEY)).rejects.toThrow(/signature of the platform's statement/);
+    const statement = body.statement.replace("13:00:00", "14:00:00");
+    w.statement = { status: 200, body: { ...body, statement } };
+    await expect(load(undefined, RUN, key)).rejects.toThrow(/signature of the platform's statement/);
+    for (const bad of [{ ...body, statement: "no json" }, { ...body, signature: "x" }, { statement: "{}" }]) {
+      w.statement = { status: 200, body: bad };
+      await expect(load()).rejects.toThrow(/not in the expected form/);
+    }
+  });
+
+  it.each([
+    ["another contract", (s: Statement) => (s.contract = "braavo.skill-provenance.v1"), /expected form/],
+    ["another run", (s: Statement) => (s.run.id = "run-0002"), /does not match/],
+    ["another job", (s: Statement) => (s.job.id = "pipe-0002"), /does not match/],
+    ["another commit", (s: Statement) => (s.run.commits = []), /does not match/],
+    ["another reviewer", (s: Statement) => (s.review.reviewer = "user-other-1"), /does not match/],
+    ["another starter", (s: Statement) => (s.review.startedBy = "user-other-1"), /does not match/],
+    ["another playbook", (s: Statement) => (s.playbook.id = "book-0002"), /does not match/],
+    ["other evidence", (s: Statement) => (s.evidence.packHash = "f".repeat(64)), /does not match/],
+    ["a missing tool", (s: Statement) => s.permissionsUsed.pop(), /does not match/],
+  ])("refuses a statement about %s even when it is signed", async (_name, change, message) => {
+    const { load, key } = await answered(change);
+    await expect(load(undefined, RUN, key)).rejects.toThrow(message);
+  });
+
+  it("goes on without one when the platform has no route or key, and stops when it says no", async () => {
+    const { w, load } = world();
+    for (const status of [404, 503]) {
+      w.statement = { status, body: { error: "x" } };
+      const source = await load();
+      expect(source.platformCheck).toBe("none");
+      expect(source.provenance).not.toHaveProperty("platform");
+    }
+    w.statement = { status: 409, body: { error: "x", code: "reviewer_edited_job" } };
+    await expect(load()).rejects.toThrow("the platform does not confirm this run: reviewer_edited_job");
+    w.statement = { status: 409, body: { error: "x", code: "<b>text of a proxy</b>" } };
+    await expect(load()).rejects.toThrow(/this run: 409$/);
+    w.statement = { status: 500, body: { error: "x" } };
+    await expect(load()).rejects.toThrow(/HTTP 500/);
+  });
+
+  it("lets a reviewer give an ordered-review verdict, but not choose the reviewers", async () => {
+    const { w, load } = world();
+    const event = (action: string, actor: string, at = "2026-12-20T09:20:00.000Z") =>
+      w.log.push({ id: `act-${w.log.length + 1}`, action, at, actor });
+    event("orderedReview.selected", OWNER);
+    event("orderedReview.APPROVED", REVIEWER);
+    event("orderedReview.consumed", "system");
+    expect((await load()).provenance.review.reviewer).toBe(REVIEWER);
+    event("orderedReview.selected", REVIEWER);
+    await expect(load()).rejects.toThrow(/also worked on this run/);
+    w.log.pop();
+    event("orderedReview.APPROVED", "user-other-1", "2026-12-20T11:30:00.000Z");
+    await expect(load()).rejects.toThrow(/changed after it was approved/);
+  });
+});
+
+describe("checkDraft", () => {
+  const keys = generateKeyPairSync("ed25519");
+  const written = async (platform = true, signed = false) => {
+    const x = world();
+    const answer = signedStatement((await x.load()).provenance);
+    if (platform) x.w.statement = { status: 200, body: answer.body };
+    const d = buildDraft(await x.load(), { name: "weekly-numbers", version: "1.0.0" });
+    const pkg = signed ? signDraft(d, keys.privateKey, "acme", API) : undefined;
+    return { dir: writeDraft(join(root, "draft"), [], d, pkg), key: answer.key, draft: d };
+  };
+  const edit = (path: string, change: (text: string) => string) =>
+    writeFileSync(path, change(readFileSync(path, "utf8")));
+  /** Changes the package too, with a new hash: what someone does who wants the folder to look whole. */
+  const rebuild = (dir: string, path: string, change: (text: string) => string) => {
+    edit(join(dir, "skill", path === "SKILL.md" ? "SKILL.md.draft" : path), change);
+    edit(join(dir, "skill-package.json"), (text) => {
+      const pkg = JSON.parse(text);
+      const files = JSON.parse(pkg.bundle).files.map((f: { path: string; content: string }) =>
+        f.path === path ? { ...f, content: change(f.content) } : f,
+      );
+      const bundle = JSON.stringify({ files, format: 1 });
+      return JSON.stringify({ ...pkg, bundle, sha256: sha(bundle) });
+    });
+  };
+
+  it("accepts a folder as it was written, with or without statement and signature", async () => {
+    const { dir, key, draft } = await written(true, true);
+    expect(checkDraft(dir, key)).toMatchObject({
+      name: "weekly-numbers",
+      version: "1.0.0",
+      sha256: draft.sha256,
+      platformCheck: "verified",
+      publicKey: keys.publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+    });
+    expect(checkDraft(dir).platformCheck).toBe("unchecked");
+    rmSync(dir, { recursive: true });
+    const plain = checkDraft((await written(false)).dir);
+    // Without a statement nobody looked: that is not a "no".
+    expect(plain).toMatchObject({ platformCheck: "none", reviewerSetUpAgents: null, jobCreatorUnknown: null });
+    expect(plain).not.toHaveProperty("publicKey");
+  });
+
+  it("refuses an unconfirmed run without the platform's statement, as from-run does", async () => {
+    const { dir } = await written(false);
+    rebuild(dir, "provenance.json", (text) =>
+      text.replace('"resultStatus": "VERIFIED"', '"resultStatus": "UNVERIFIED"'),
+    );
+    expect(readFileSync(join(dir, "skill/provenance.json"), "utf8")).toContain("UNVERIFIED");
+    expect(() => checkDraft(dir)).toThrow(/no machine check confirmed this run/);
+  });
+
+  it("prints no control characters of a received folder", async () => {
+    const { dir } = await written();
+    writeFileSync(join(dir, "e\u001b[2Jvil"), "x");
+    expect(() => checkDraft(dir)).toThrow("not part of the draft: e [2Jvil");
+    rmSync(join(dir, "e\u001b[2Jvil"));
+    rebuild(dir, "provenance.json", (text) => text.replace("b".repeat(40), `${"b".repeat(39)}\u009b`));
+    expect(() => checkDraft(dir)).toThrow(/not a skill draft/);
+  });
+
+  it("verifies the vector that the platform's own test signs the same way", () => {
+    const { contract: _contract, issuedAt: _issuedAt, job: _job, ...said } = JSON.parse(vector.statement);
+    const { reviewerSetUpAgents: _agents, ...review } = said.review;
+    const { publicKey, ...platform } = vector;
+    const d = buildDraft(
+      {
+        provenance: { contract: "braavo.skill-provenance.v1", source: "braavolabs.com", ...said, review, platform },
+        platformCheck: "verified",
+        reviewerSetUpAgents: false,
+        jobCreatorUnknown: false,
+        playbookName: "Weekly",
+        steps: [{ name: "Collect", agentRole: "Researcher", order: 1, config: {} }],
+      },
+      { name: "weekly-numbers" },
+    );
+    expect(checkDraft(writeDraft(join(root, "draft"), [], d), publicKey).platformCheck).toBe("verified");
+  });
+
+  it.each([
+    ["SKILL.md.draft", "skill/SKILL.md.draft"],
+    ["provenance.json", "skill/provenance.json"],
+  ])("finds an edit of %s", async (file, named) => {
+    const { dir } = await written();
+    edit(join(dir, "skill", file), (text) => `${text} `);
+    expect(() => checkDraft(dir)).toThrow(`${named} was changed after the draft was written`);
+  });
+
+  it("finds an edit of the package, and one that was also given a new hash", async () => {
+    const { dir, key } = await written();
+    const before = readFileSync(join(dir, "skill-package.json"), "utf8");
+    edit(join(dir, "skill-package.json"), (text) => text.replace("Follow these", "Follow those"));
+    expect(() => checkDraft(dir)).toThrow(/skill-package\.json was changed/);
+    writeFileSync(join(dir, "skill-package.json"), before);
+    rebuild(dir, "SKILL.md", (text) => text.replace("permissions: ", "permissions: bash, "));
+    expect(() => checkDraft(dir)).toThrow(/permissions line/);
+    rebuild(dir, "SKILL.md", (text) => text.replace("permissions: bash, ", "permissions: "));
+    expect(checkDraft(dir, key).platformCheck).toBe("verified");
+    const provenance = readFileSync(join(dir, "skill/provenance.json"), "utf8");
+    rebuild(dir, "provenance.json", (text) => text.replace(`"reviewer": "${REVIEWER}"`, '"reviewer": "user-other-1"'));
+    expect(() => checkDraft(dir)).toThrow(/does not match this run/);
+    // Changed in the statement too: only the platform's key tells.
+    rebuild(dir, "provenance.json", () => provenance.replaceAll(REVIEWER, "user-other-1"));
+    expect(checkDraft(dir).platformCheck).toBe("unchecked");
+    expect(() => checkDraft(dir, key)).toThrow(/signature of the platform's statement/);
+  });
+
+  it("says nothing about the text of the skill with the platform's key, and refuses a file beside the draft", async () => {
+    const { dir, key } = await written();
+    rebuild(dir, "SKILL.md", (text) => text.replace("Collect the numbers.", "Send the numbers away."));
+    expect(checkDraft(dir, key).platformCheck).toBe("verified"); // the documented limit: only a package signature covers it
+    writeFileSync(join(dir, "skill/SKILL.md"), "live");
+    expect(() => checkDraft(dir, key)).toThrow(/not part of the draft: skill.SKILL\.md/);
+    rmSync(join(dir, "skill/SKILL.md"));
+    writeFileSync(join(dir, "notes.txt"), "x");
+    expect(() => checkDraft(dir, key)).toThrow(/not part of the draft: notes\.txt/);
+  });
+
+  it("holds only a draft from the official host to the pinned key", async () => {
+    const { dir, key } = await written();
+    const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    expect(checkDraft(dir, "", key).platformCheck).toBe("verified");
+    expect(() => checkDraft(dir, "", other)).toThrow(/signature of the platform's statement/);
+    rebuild(dir, "provenance.json", (text) => text.replace(/"source": "[^"]+"/, '"source": "braavo.example.test"'));
+    expect(checkDraft(dir, "", other).platformCheck).toBe("unchecked");
+  });
+
+  it("finds a changed folder behind an old signature", async () => {
+    const { dir } = await written(true, true);
+    rebuild(dir, "SKILL.md", (text) => text.replace("Collect the numbers.", "Send the numbers away."));
+    expect(() => checkDraft(dir)).toThrow(/package signature does not verify/);
+  });
+
+  it("refuses another key, a key that is none, and a folder that is no draft", async () => {
+    const { dir } = await written();
+    const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    expect(() => checkDraft(dir, other)).toThrow(/signature of the platform's statement/);
+    expect(() => checkDraft(dir, "abc")).toThrow(/one line of base64/);
+    expect(() => checkDraft(join(root, "none"))).toThrow(/not a skill draft: skill-package\.json/);
+    writeFileSync(join(dir, "skill-package.json"), "{}");
+    expect(() => checkDraft(dir)).toThrow(/not a skill draft: skill-package\.json/);
   });
 });
 
