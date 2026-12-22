@@ -243,7 +243,8 @@ function permissionsUsed(run: z.infer<typeof runSchema>): string[] {
     );
   for (const tool of used.values()) {
     const probe = `---\nname: x\npermissions: ${tool}\n---\n`;
-    if (declaredPermissions(probe, "x", "0.1.0")?.join() !== tool)
+    const parsed = declaredPermissions(probe, "x", "0.1.0");
+    if (parsed?.length !== 1 || parsed[0] !== tool)
       refuse(
         `the run used the tool "${tool.replace(/[^\w.:-]/g, "?").slice(0, 100)}", which cannot be written as a skill permission`,
       );
@@ -396,8 +397,12 @@ const clean = (text: string) =>
       .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
   )
     .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK)
+    .replace(/\b[sr]k_(?:live|test)_[A-Za-z0-9]+/g, MASK)
     .replace(/(:\/\/)[^\s/@]+@/g, `$1${MASK}@`)
-    .replace(/(password|passwd|secret|token|api[_-]?key)(["']?[ \t]*[=:][ \t]*)(?!«)\S+/gi, `$1$2${MASK}`);
+    .replace(
+      /(password|passwd|secret|token|(?:api|access|secret|private)[_-]?key)(["']?[ \t]*[=:][ \t]*)(?!«)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
+      `$1$2${MASK}`,
+    );
 const line = (text: string) => clean(text).replace(/\s+/g, " ").trim();
 
 export interface Draft {

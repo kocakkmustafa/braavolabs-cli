@@ -271,6 +271,13 @@ describe("loadReviewedRun", () => {
       /no receipt/,
     ],
     [
+      "tool name that would read as two permissions",
+      (w) => {
+        w.run.steps[0].toolCalls[0].toolName = "a,b";
+      },
+      /the run used the tool "a\?b"/,
+    ],
+    [
       "connector tool that cannot be a permission",
       (w) => {
         w.run.steps[0].toolCalls[0].toolName = `mcp_p_${"c".repeat(25)}_${"x".repeat(40)}`;
@@ -525,9 +532,17 @@ describe("buildDraft", () => {
 
   it("masks short secrets that the relay patterns miss", async () => {
     const s = await source();
-    const hidden = [`AKIA${"Q7".repeat(8)}`, "hunter2pw", "pw-in-url", "short-tok"]; // synthetic
+    const hidden = [
+      `AKIA${"Q7".repeat(8)}`,
+      "hunter2pw",
+      "pw-in-url",
+      "short-tok",
+      "abc123",
+      "pass phrase",
+      `sk_${"live"}_a1b2c3`,
+    ]; // synthetic
     s.steps[0].config = {
-      prompt: `Use ${hidden[0]}, password=${hidden[1]}, https://me:${hidden[2]}@db.test/x and "token": "${hidden[3]}".`,
+      prompt: `Use ${hidden[0]}, password=${hidden[1]}, https://me:${hidden[2]}@db.test/x and "token": "${hidden[3]}", secret_key=${hidden[4]}, password = "my ${hidden[5]}", ${hidden[6]}.`,
     };
     const d = buildDraft(s, { name: "weekly-numbers" });
     for (const h of hidden) expect(JSON.stringify(d)).not.toContain(h);

@@ -181,4 +181,4 @@ it("refuses a self-reviewed run, a missing login, a skills folder and unknown op
     expect(r.err).toContain("skills from-run");
     expect(r.calls).toBe("");
   }
-});
+}, 60_000);

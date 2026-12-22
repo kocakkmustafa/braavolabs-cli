@@ -25,7 +25,8 @@ A workspace with one person cannot pass rule 2. That is intended.
 - The platform must have `JOB_STATE_DUAL_WRITE` (receipts) and `PLAYBOOK_CAPTURE` on. Both are OFF by default, and without
   them every run is refused.
 - The edit history has only the last 10 edits and does not say who created the job. A reviewer who created it, or edited it
-  earlier, is not detected. One person with two accounts is not detected either.
+  earlier, is not detected. An edit by the reviewer after the run also refuses it: the check does not compare times.
+  Changes to an agent (its prompt, model or tools) are not checked at all. One person with two accounts is not detected either.
 - The platform shows some action names as `unknown` (for example an ordered-review verdict). One by `system` is ignored; one
   by the reviewer, or by anyone after the approval, refuses the run, because it cannot be told what was done.
 - A tool name that cannot be a skill permission (many `mcp_p_…` connector tools, or a name that is too long) refuses the run
