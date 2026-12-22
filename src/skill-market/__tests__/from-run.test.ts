@@ -595,11 +595,13 @@ describe("buildDraft", () => {
       "short-k2",
       "short-k3",
       "12345/pw6",
+      "short-k7",
+      "short-k8",
     ];
     s.steps[0].config = {
       prompt: [
         ...kept,
-        `Use ${hidden[0]}, password: «x»${hidden[1]} --token «a»${hidden[2]} token=sk-${"abcdefghij"}klmnop!${hidden[3]} --key ${hidden[4]} --ssh-key ${hidden[5]} --account-key=${hidden[6]} postgres://john.doe:${hidden[7]}@db.example.com/x`,
+        `Use ${hidden[0]}, password: «x»${hidden[1]} --token «a»${hidden[2]} token=sk-${"abcdefghij"}klmnop!${hidden[3]} --key ${hidden[4]} --ssh-key ${hidden[5]} --account-key=${hidden[6]} postgres://john.doe:${hidden[7]}@db.example.com/x --primary-key-password ${hidden[8]} --storage-key=${hidden[9]}`,
       ].join("\n"),
     };
     const md = buildDraft(s, { name: "weekly-numbers" }).files[0].content;
