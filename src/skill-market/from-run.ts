@@ -581,12 +581,18 @@ const ordinaryName = (text: string): boolean => {
   );
 };
 /**
- * The path after a home's name. Without the name it can be shorter than the relay patterns ask, so a key in it is looked
- * for here: a long piece that is no word.
+ * The path after a home's name. Without the name a run of signs can be shorter than the 32 that the relay pattern asks, so
+ * a key in it is looked for here: a folder or file name that is not made of words. A run of 32 is left whole for that pattern.
  */
 const homeRest = (path: string) =>
-  path.replace(/[A-Za-z0-9+=]{12,}/g, (piece) =>
-    piece.length <= 24 && (PATH_WORD.test(piece) || (piece.length < 20 && !/\d/.test(piece))) ? piece : MASK,
+  path.replace(/[A-Za-z0-9+/=._-]+/g, (run) =>
+    run.length >= 32
+      ? run
+      : run.replace(/[^/]{8,}/g, (name) =>
+          name.split(/[._-]/).every((w) => !w || PATH_WORD.test(w)) || (name.length < 20 && !/\d/.test(name))
+            ? name
+            : MASK,
+        ),
   );
 /** "risk-assessment" holds "sk-", but it is a word and not a provider key. */
 const insideWord = (found: string, at: number, text: string) =>

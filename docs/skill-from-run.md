@@ -50,8 +50,10 @@ A workspace with one person cannot pass rule 2. That is intended.
   ordinary text, for example a word after `--token` or `Password:`.
   The user's name in a home path (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, also inside a longer path) is replaced
   and the rest of the path stays, except a long piece in it that looks like a key. These stay as they are: `/users/` in small
-  letters, a relative path or a web address (`src/home/...`), a second home further down in the same path, a name with
-  spaces outside a Windows path, and a name that stands anywhere else in the text.
+  letters, a relative path or a web address (`src/home/...`), a second home further down in the same path, the further words
+  of a name with spaces (known only in a Windows path, and there only with a capital: `Mina Kaya`), and a name that stands
+  anywhere else in the text. In a path from the root, the folder after `home` is taken for a name also when it is none
+  (`/workspace/src/home/parts`).
 - `skill/provenance.json`: host, run, commits (empty when the run made none), reviewer, starter, playbook, digests,
   permissions, and the platform's statement with its signature when there is one. It contains internal user ids, no names or
   e-mail addresses.

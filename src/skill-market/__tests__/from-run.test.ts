@@ -797,6 +797,10 @@ describe("buildDraft", () => {
     ["curl -d @/home/mina.k/body.json", "curl -d @/home/@/body.json"],
     ['{"out":"a\\n/home/mina.k/b\\n/home/mina.k"}', '{"out":"a\\n/home/@/b\\n/home/@"}'],
     ["ssh://host.test/home/mina.k/repo.git", "ssh://host.test/home/@/repo.git"],
+    ["sqlite:////Users/mina.k/app.db, sqlite:////home/mina.k/a", "sqlite:////Users/@/app.db, sqlite:////home/@/a"],
+    ["vscode://file/Users/mina.k/a.ts", "vscode://file/Users/@/a.ts"],
+    ["C:\\Users\\mina.k\\src\\CustomerOrderRepositoryTests.cs", "C:\\Users\\@\\src\\CustomerOrderRepositoryTests.cs"],
+    ["/home/mina.k/wt-claude-mal-12-a/2026-12-22-notes", "/home/@/wt-claude-mal-12-a/2026-12-22-notes"],
     [
       "$ROOT/home/mina.k/a and /Volumes/Macintosh HD/Users/mina.k/a",
       "$ROOT/home/@/a and /Volumes/Macintosh HD/Users/@/a",
@@ -828,6 +832,16 @@ describe("buildDraft", () => {
       `password=/home/mina.k/${key}`,
     ])
       for (const part of ["wJalr", "K7MDENG", "CYEXAMPLE", "mina"]) expect(await bodyOf(text)).not.toContain(part);
+    // Synthetic values that are long enough only together with the name, or only when they are not cut into pieces.
+    for (const value of [
+      "550e8400-e29b-41d4-a716-446655440000",
+      `wJalrXUtnFEMI/K7MDENGbPx9Rf/i${"CYEXAMPLE"}KEY`,
+      `aB3dE6gH-9jK2mN5p_${"Q8rS1tU4"}`,
+      "shop/aB3dE6gH9j",
+    ]) {
+      const md = await bodyOf(`cat /home/mina.k/${value}`);
+      for (const part of value.split(/[/_-]/).filter((p) => p !== "shop")) expect(md).not.toContain(part);
+    }
     const md = await bodyOf("cat /home/mina.k/.vault/9f8a7b6c5d4e3f2a and C:\\Users\\mina.k\\9f8a7b6c5d4e3f2a");
     expect(md).toContain("cat /home/«redacted»/.vault/«redacted» and C:\\Users\\«redacted»\\«redacted»");
   });

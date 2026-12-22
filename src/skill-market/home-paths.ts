@@ -25,7 +25,7 @@ const REST = String.raw`((?:\\?/(?:\\[ /]|[^\\${END}])*)?)`;
  * Where a path from the root starts: not in a relative path ("src/home/hero"), a web address or a route ("#/home/x").
  * Also behind an option (-I/home/x), curl's " @", "\n" as two signs, a variable, a remote address and a macOS volume.
  */
-const START = String.raw`(?:^|[^\w.@/#»)\]}-]|(?<![\w-])-[A-Za-z]|[ \t]@|\\[nrt]|\$\w{1,40}|\$\{\w{1,40}\}|(?:file|ssh|sftp|scp|rsync|nfs|smb)://[\w.@:-]{0,100}|/Volumes/[^/\n]{1,64})`;
+const START = String.raw`(?:^|[^\w.@/#»)\]}-]|(?<![\w-])-[A-Za-z]|[ \t]@|\\[nrt]|\$\w{1,40}|\$\{\w{1,40}\}|(?<![\w+.-])(?!https?:)[A-Za-z][\w+.-]{1,20}:///?[\w.@:-]{0,100}|/Volumes/[^/\n]{1,64})`;
 
 /** Groups: what stands before the name, and the rest of the path. */
 const HOMES: RegExp[] = [
