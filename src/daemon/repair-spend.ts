@@ -68,8 +68,18 @@ export function checkSpendPolicy(policy: RepairSpendPolicy) {
 /** Worst case of the next turn, or null when unpriced. A malformed quote is unpriced, never free. */
 export function turnHold(policy: RepairSpendPolicy, request: RepairRequest): number | null {
   if (policy.route !== "customer") return 0;
-  const hold = policy.quoteMicroUsd ? policy.quoteMicroUsd(request) : policy.turnHoldMicroUsd;
-  return micro(hold) && hold > 0 ? hold : null;
+  try {
+    const hold = policy.quoteMicroUsd ? policy.quoteMicroUsd(request) : policy.turnHoldMicroUsd;
+    return micro(hold) && hold > 0 ? hold : null;
+  } catch { return null; }
+}
+
+/** Cost of a finished turn from its usage report; null when it cannot be known. */
+export function settledCost(policy: RepairSpendPolicy, inputTokens: number, outputTokens: number): number | null {
+  try {
+    const actual = policy.settleMicroUsd?.(inputTokens, outputTokens);
+    return micro(actual) ? actual : null;
+  } catch { return null; }
 }
 
 /** What one more turn is charged (null: unpriced, recorded as such), or why it must not run. */

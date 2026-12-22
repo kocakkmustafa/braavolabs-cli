@@ -1,5 +1,5 @@
 import { repairStore } from "./repair-state";
-import { checkCompanyBudget, checkSpendPolicy, micro, turnHold, type CompanyBudget, type RepairRequest, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
+import { checkCompanyBudget, checkSpendPolicy, settledCost, turnHold, type CompanyBudget, type RepairRequest, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
 import { repairLedger } from "./repair-ledger";
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "../core/providers";
@@ -83,7 +83,7 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
     let handoff: "resolve_conflict" | "review_comment" | "refresh_status" | undefined;
     let spendStop: SpendStop | undefined;
     let callFailed = false;
-    const stop = () => spendStop ? report(spendStop) : handoff ? { ...report("handoff"), handoff, retainedEdits } : report("stopped");
+    const stop = () => handoff ? { ...report("handoff"), handoff, retainedEdits } : report(spendStop ?? "stopped");
     const inspect = (s: PullSnapshot) => {
       // Never copy comment text or conflict paths into prompts or reports.
       if (s.merge === "conflict") handoff = "resolve_conflict";
@@ -204,9 +204,9 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
           } finally {
             // No usage report: the hold stays as the charge. An unpriced turn is already counted as unknown.
             if (last && ledger && spend.settleMicroUsd && next.hold !== null) {
-              const actual = spend.settleMicroUsd(last.inputTokens, last.outputTokens);
-              try { ledger.settle(micro(actual) ? actual - next.hold : null, next.company); }
-              catch { spendStop = "spend_unrecorded"; controller.abort(); }
+              const actual = settledCost(spend, last.inputTokens, last.outputTokens);
+              try { ledger.settle(actual === null ? null : actual - next.hold, next.company); }
+              catch { spendStop = "spend_unrecorded"; refresh(); controller.abort(); }
             }
           }
         } },

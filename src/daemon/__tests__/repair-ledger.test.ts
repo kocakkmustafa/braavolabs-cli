@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { chmodSync, linkSync, truncateSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, readdirSync, truncateSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { repairLedger } from "../repair-ledger";
@@ -94,6 +94,8 @@ it("refuses a deleted, swapped or emptied counter in a later session", () => {
   const open = (dir: string) => () => repairLedger(dir, root, "org/one#1").turn(customer, 1, null, true);
   const kept = used();
   expect(open(kept)).not.toThrow();
+  expect(readdirSync(kept).sort()).toEqual(["repair-spend-v1.identity", FILE]);
+  expect(readFileSync(join(kept, "repair-spend-v1.identity"), "utf8")).toBe(String(statSync(join(kept, FILE)).ino));
   const deleted = used();
   rmSync(join(deleted, FILE));
   expect(open(deleted)).toThrow("Repair spend changed");

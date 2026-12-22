@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { decideTurn, type CompanyBudget, type RepairSpendPolicy, type SpendLimit } from "./repair-spend";
 import { pullKey } from "./repair-state";
@@ -38,6 +38,18 @@ export function repairLedger(folder: string, root: string, pull: string) {
     return stat.dev + "/" + stat.ino;
   };
   const pinned = identity();
+  // Across sessions only the file number: a device number can change with a restart.
+  const mark = pinned.split("/")[1];
+  /** Appears complete or not at all, so a crash cannot leave an empty marker. */
+  const writeMarker = () => {
+    const draft = `${marker}.${randomUUID()}`;
+    try {
+      writeFileSync(draft, mark, { flag: "wx", mode: 0o600 });
+      linkSync(draft, marker);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(marker, "utf8") !== mark) throw e;
+    } finally { rmSync(draft, { force: true }); }
+  };
 
   const transact = <T>(work: (db: DatabaseSync) => T): T => {
     if (identity() !== pinned) throw new Error("Repair spend changed");
@@ -46,7 +58,7 @@ export function repairLedger(folder: string, root: string, pull: string) {
       db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
       try {
         const known = existsSync(marker);
-        if (known && readFileSync(marker, "utf8") !== pinned) throw new Error("Repair spend changed");
+        if (known && readFileSync(marker, "utf8") !== mark) throw new Error("Repair spend changed");
         if (known && !db.prepare("SELECT 1 FROM sqlite_master WHERE name='spend'").get()) throw new Error("Repair spend changed");
         db.exec(`CREATE TABLE IF NOT EXISTS spend (
           scope TEXT PRIMARY KEY, budget INTEGER, micro INTEGER NOT NULL DEFAULT 0 CHECK(micro>=0),
@@ -55,8 +67,7 @@ export function repairLedger(folder: string, root: string, pull: string) {
         if (!known) {
           if (db.prepare("SELECT 1 FROM spend").get()) throw new Error("Repair spend changed");
           db.exec("COMMIT; BEGIN IMMEDIATE");
-          try { writeFileSync(marker, pinned, { flag: "wx", mode: 0o600 }); }
-          catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(marker, "utf8") !== pinned) throw e; }
+          writeMarker();
         }
         const result = work(db);
         db.exec("COMMIT");

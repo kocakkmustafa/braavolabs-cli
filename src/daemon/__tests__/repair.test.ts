@@ -488,11 +488,12 @@ it.each(["budget", "raise"])("a PR that changes during the %s question stops bef
   await run([[done]]);
   nextHead(state, "b");
   const close = () => { state.open = false; };
+  if (mode === "budget") state.pull = "synthetic/two#1"; // nothing spent there: only the changed PR can stop it
   const result = await restart(state.pull, 5, 20, customer(900), {
     companyBudget: async () => { if (mode === "budget") close(); return company(null); },
-    approveRaise: async () => { close(); return true; },
+    ...(mode === "raise" ? { approveRaise: async () => { close(); return true; } } : {}),
   })([[done]]);
-  expect(result).toMatchObject({ reason: "stopped", turns: 1 });
+  expect(result).toMatchObject({ reason: "stopped", turns: mode === "budget" ? 0 : 1 });
 });
 
 it("stop interrupts an unanswered raise question", async () => {
@@ -531,4 +532,20 @@ it("a provider that throws at once and a lost counter end with a fixed reason", 
   const policy = customer(null, { settleMicroUsd: () => 900, async *stream() { rmSync(join(lost.spendDir, "repair-spend-v1.sqlite")); yield usage(); yield done; } });
   expect(await lost.restart(lost.state.pull, 5, 20, policy)()).toMatchObject({ reason: "spend_unrecorded", turns: 1 });
   expect(() => lost.restart(lost.state.pull, 5, 20, policy)).toThrow("Repair spend changed");
+});
+
+it("a pricing function that throws means an unknown price, and its message stays inside", async () => {
+  const boom = () => { throw new Error("private"); };
+  expect((await setup(5, 20, customer(1000, { quoteMicroUsd: boom })).run([[done]])).reason).toBe("price_unknown");
+  const { run, state } = setup(5, 20, customer(1000, { settleMicroUsd: boom }));
+  expect((await run([[usage(), done]])).reason).toBe("unverified");
+  nextHead(state, "b");
+  expect((await run([[done]])).reason).toBe("price_unknown");
+});
+
+it("a lost counter does not hide a conflict handoff", async () => {
+  const t = setup(5, 20);
+  const policy = customer(null, { settleMicroUsd: () => 900, async *stream() {
+    yield usage(); t.state.merge = "conflict"; rmSync(join(t.spendDir, "repair-spend-v1.sqlite")); yield done; } });
+  expect(await t.restart(t.state.pull, 5, 20, policy)()).toMatchObject({ reason: "handoff", handoff: "resolve_conflict", retainedEdits: 0 });
 });
