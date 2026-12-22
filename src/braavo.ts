@@ -1263,8 +1263,8 @@ async function main(): Promise<void> {
           // MAL-12: a reviewed, successful run becomes a skill draft in a new folder. Installs nothing; signs only with the key file named here.
           const options = ["name", "out", "playbook", "version", "description", "sign-key", "publisher"];
           const [name, out, playbook, version, description, signKey, publisher] = options.map(o => flag(flags, o));
-          if (positionals.length !== 2 || !name || !out || Object.keys(flags).some(k => ![...options, "json"].includes(k)) ||
-              options.some(o => flags[o] === true || flags[o] === "") || !signKey !== !publisher) {
+          if (positionals.length !== 2 || !name || !out || Object.keys(flags).some(k => ![...options, "json", "api", "allow-custom-host"].includes(k)) ||
+              [...options, "api"].some(o => flags[o] === true || flags[o] === "") || !signKey !== !publisher) {
             return usage("usage: braavo skills from-run <runId> --name <name> --out <new-folder> [--playbook <id>] [--version <v>] [--description <text>] [--sign-key <file> --publisher <handle>] [--json]");
           }
           const draft = await import("./skill-market/from-run");

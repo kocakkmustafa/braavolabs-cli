@@ -39,6 +39,7 @@ globalThis.fetch = async (url, init) => {
   if (process.env.PLATFORM === "down") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
   if (process.env.PLATFORM === "cut")
     return new Response(new ReadableStream({ start: (c) => c.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } })) }));
+  if (process.env.PLATFORM === "page") return new Response("<html>Sign in to the network</html>", { headers: { "content-type": "text/html" } });
   if (process.env.PLATFORM === "slow") return new Promise(() => setInterval(() => {}, 1000));
   if (process.env.PLATFORM) return Response.json({ error: "no" }, { status: Number(process.env.PLATFORM) });
   require("node:fs").appendFileSync("calls", (init.method || "GET") + " " + pathname + "\\n");
@@ -244,6 +245,7 @@ it.each([
   ["down", 7, "erişilemiyor: ECONNREFUSED"],
   ["cut", 7, "erişilemiyor: UND_ERR_SOCKET"],
   ["slow", 7, "zaman aşımına uğradı"],
+  ["page", 7, "platformdan okunamadı"],
 ])(
   "answers a platform that says %s with exit code %i and a translated text",
   (platform, status, text) => {
@@ -255,6 +257,22 @@ it.each([
   60_000,
 );
 
+it("reads from a host the user names, and signs nothing from there", () => {
+  const host = ["--api", "https://self.example.com/api/v1"];
+  const refused = cli([...base, ...host]);
+  expect(refused.status).not.toBe(0);
+  expect(refused.calls).toBe(""); // the login never leaves without the user's explicit yes
+  const r = cli([...base, ...host, "--allow-custom-host", "--json"]);
+  expect(r.status, r.err).toBe(0);
+  expect(JSON.parse(r.out).provenance.source).toBe("self.example.com");
+  const file = join(root, "own.pem");
+  writeFileSync(file, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), {
+    mode: 0o600,
+  });
+  const signed = cli([...base, ...host, "--allow-custom-host", "--sign-key", file, "--publisher", "acme"]);
+  expect(signed).toMatchObject({ status: 1, err: expect.stringMatching(/unofficial host/) });
+}, 60_000);
+
 it("refuses a self-reviewed run, a missing login, a skills folder and unknown options", () => {
   const self = cli(base, fixture("user-owner-1"));
   expect(self).toMatchObject({ status: 1, err: expect.stringMatching(/independent review/) });
@@ -263,7 +281,7 @@ it("refuses a self-reviewed run, a missing login, a skills folder and unknown op
   const live = cli(["run-0001", "--name", "weekly-numbers", "--out", ".braavo/weekly-numbers/../skills"]);
   expect(live.status).toBe(1);
   expect(existsSync(join(live.home, ".braavo/skills"))).toBe(false);
-  for (const extra of [["--sign-key", "x"], ["--publisher", "acme"], ["--yes"], ["--playbook"], ["extra"]]) {
+  for (const extra of [["--sign-key", "x"], ["--publisher", "acme"], ["--yes"], ["--playbook"], ["--api"], ["extra"]]) {
     const r = cli([...base, ...extra]);
     expect(r.status).not.toBe(0);
     expect(r.err).toContain("skills from-run");

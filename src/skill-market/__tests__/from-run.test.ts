@@ -21,6 +21,7 @@ import {
   buildDraft,
   canonicalJson,
   checkRequest,
+  clean as clearText,
   loadReviewedRun,
   type RunSource,
   readSigningKey,
@@ -607,6 +608,119 @@ describe("buildDraft", () => {
     const md = buildDraft(s, { name: "weekly-numbers" }).files[0].content;
     for (const text of kept) expect(md).toContain(text);
     for (const h of hidden) expect(md).not.toContain(h);
+  });
+
+  const bodyOf = async (prompt: string) => {
+    const s = await source();
+    s.steps[0].config = { prompt };
+    return buildDraft(s, { name: "weekly-numbers" }).files[0].content;
+  };
+
+  // Every value here is synthetic. "hunter2" stands for the secret.
+  it.each([
+    "**Password:** hunter2",
+    "**Password**: hunter2",
+    "**Password:**hunter2",
+    "__Password:__ hunter2",
+    "*Password*: **hunter2**",
+    "`password`: hunter2",
+    "`password:` hunter2",
+    "`password` = `hunter2 and more`",
+    "- ***API key:*** `hunter2`",
+    '**"password"**: "hunter2"',
+    "**Password** (admin): hunter2",
+    "| Password | hunter2 |",
+    "| `password` | `hunter2` |",
+    "**Şifre:** hunter2",
+    "Parolanız: hunter2",
+    "密码：hunter2",
+    "**Contraseña:** hunter2",
+    "--password = hunter2",
+    "--key = hunter2",
+    "--key =hunter2",
+    "--key= hunter2",
+    "--passphrase hunter2",
+    "Authorization: Basic hunter2",
+    '"Authorization": "Basic hunter2"',
+    "**Authorization:** Basic hunter2",
+    "Authorization: token hunter2",
+    "Authorization: hunter2",
+    "curl -H 'Authorization: Basic aHVudGVyMg=='",
+    "Send Basic aHVudGVyMg== as the header",
+    "Server=db;Uid=me;Pwd=hunter2",
+    "db_pwd: hunter2",
+    "**Pwd:** hunter2",
+    "token=quarterly-hunter2-summary-report-for-the-team",
+    "sk-weekly-summary-hunter2-report",
+  ])("masks %s", async (text) => {
+    const md = await bodyOf(`Before ${text} after`);
+    expect(md).not.toMatch(/hunter2|aHVudGVyMg/);
+    expect(md).toContain("«redacted»");
+    expect(md).toContain("Before ");
+  });
+
+  it.each([
+    "quarterly-revenue-summary-report.xlsx",
+    "quarterly-revenue-summary-report-2026-12-22.xlsx",
+    "send_weekly_summary_email_to_subscribers",
+    "sendWeeklySummaryEmailToSubscribers",
+    "MAX_CONCURRENT_CONNECTIONS_PER_TENANT",
+    "how-to-set-up-a-new-computer-for-the-team.md",
+    "--output=quarterly-revenue-summary-report.xlsx",
+    "src/modules/oauth2client/handlers/token.ts",
+    "src/lib/base64url/decode-segment-parts.ts",
+    "risk-assessment-summary",
+    "risk-assessment-summary-of-the-quarter.xlsx",
+    "PWD=/Users/me/project",
+    "pwd: $HOME/project",
+    "| Password | Description |",
+    "Authorization: required for every call",
+    "getToken(): string",
+  ])("keeps %s", async (text) => {
+    expect(await bodyOf(`Before ${text} after`)).toContain(`Before ${text} after`);
+  });
+
+  it.each([
+    "abcde-fghij-klmno-pqrsu-vwxyz-abcde-fghij", // groups of one length
+    "ABCDE-FGHIJK-LMNOP-QRSTU-VWXYZ-ABCDEF", // capital groups
+    "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgHiJk", // no words
+    "qwrtp-sdfghk-zxcvbn-mnbvc-lkjhgf-ptrwq", // no vowels
+    "abcd1234-efghi5678-ijklm9012-mnop3456", // as many digits as letters
+    "550e8400-e29b-41d4-a716-446655440000",
+    "0123456789abcdef0123456789abcdef01234567",
+  ])("still masks the opaque value %s", async (text) => {
+    expect(await bodyOf(`Before ${text} after`)).not.toContain(text);
+  });
+
+  it("stays fast on hostile text", async () => {
+    const started = Date.now();
+    for (const text of [
+      "password ",
+      "password(",
+      '"password" ',
+      "| password ",
+      "authorization: ",
+      "pwd",
+      "a-",
+      "--key ",
+      "password:** ",
+    ])
+      clearText(text.repeat(Math.floor(400_000 / text.length)));
+    clearText(`password${" ".repeat(400_000)}`);
+    clearText(`password: ${"*".repeat(400_000)}`);
+    expect(Date.now() - started).toBeLessThan(20_000);
+  });
+
+  it("names a step setting that is no object instead of losing the playbook", async () => {
+    const { w, load } = world();
+    (w.book.steps[1] as { config: unknown }).config = "Collect the numbers.";
+    const { steps, pipelineType, managerAgentId, maxDelegationDepth } = w.book;
+    w.book.config.playbook.definitionDigest = sha(
+      canonicalJson({ steps, pipelineType, managerAgentId, maxDelegationDepth }),
+    );
+    const d = buildDraft(await load(), { name: "weekly-numbers" });
+    expect(d.omitted).toEqual(["config", "webhookSecret"]);
+    expect(d.files[0].content).not.toContain("Collect the numbers.");
   });
 
   it("refuses what the installer would refuse, without the run", () => {

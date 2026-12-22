@@ -82,7 +82,8 @@ const steps = z.array(
     name: z.string().min(1).max(500),
     agentRole: z.string().max(500),
     order: z.number().optional(),
-    config: z.record(z.string(), z.unknown()).nullish(),
+    // Usually an object. Another value is part of the digest too, but has no text fields to copy.
+    config: z.unknown(),
   }),
 );
 
@@ -170,6 +171,9 @@ async function read<T>(
   const { status, body } = await get(path);
   if (explain[status]) return refuse(explain[status]);
   if (status !== 200)
+    throw new PlatformError(t("cannot read from the platform: {0} (HTTP {1})", t(what), status), status);
+  // apiFetch gives {} for a body that is no JSON, such as a proxy's own page: that is no answer of the platform.
+  if (body && typeof body === "object" && !Array.isArray(body) && !Object.keys(body).length)
     throw new PlatformError(t("cannot read from the platform: {0} (HTTP {1})", t(what), status), status);
   const parsed = schema.safeParse(body);
   return parsed.success ? parsed.data : refuse("missing or not in the expected form: {0}", t(what));
@@ -416,17 +420,65 @@ function verifiedSteps(p: z.infer<typeof playbookSchema>): z.infer<typeof steps>
 // ── the draft ───────────────────────────────────────────────────────────────
 
 const MASK = "«redacted»";
-/** A path or link made of ordinary words ("--file=src/i18n/summary-table.tsx"): long, but no secret. */
-const wordPath = (text: string) =>
-  text.includes("/") &&
-  text
-    .replace(/^-{0,2}[a-z-]{1,24}=/, "")
-    .split(/[/._-]/)
-    .every((w) => w.length <= 24 && /^(?:(?:[a-z]+|[A-Z]+)?(?:[A-Z][a-z]+)*\d{0,4}|[a-z]\d{1,2}[a-z])$/.test(w));
+/** One part of a path: a word, camel case, a short number at the end, or letters around a number ("i18n", "oauth2client"). */
+const PATH_WORD = /^(?:(?:[a-z]+|[A-Z]+)?(?:[A-Z][a-z]+)*\d{0,4}|[a-z]\d{1,2}[a-z]|[a-z]{3,}\d{1,3}[a-z]{3,})$/;
+/**
+ * A long file, function or path name made of ordinary words: long, but no secret. Without a slash the rule is stricter,
+ * because grouped keys look alike: at least three words, not all of one length, most of them with a vowel.
+ */
+const ordinaryName = (text: string): boolean => {
+  const name = text.replace(/^-{0,2}[a-z-]{1,24}=/, "");
+  const parts = name.split(/[/._-]/).filter(Boolean);
+  if (!parts.every((w) => PATH_WORD.test(w))) return false;
+  if (name.includes("/")) return parts.every((w) => w.length <= 24);
+  const words = name.match(/[A-Z]?[a-z]+|[A-Z]+/g) ?? [];
+  const letters = words.join("").length;
+  const spoken = words.filter((w) => /[aeiouy]/i.test(w)).length;
+  return (
+    words.length >= 3 &&
+    new Set(words.map((w) => w.length)).size > 1 &&
+    spoken * 2 >= words.length &&
+    words.every((w) => w.length <= 24 && (w.length < 5 || /[aeiouy]/i.test(w))) &&
+    // Camel case alone: random letters fall into very short pieces.
+    (parts.length >= 3 || letters >= words.length * 4) &&
+    letters > name.replace(/\D/g, "").length * 2 &&
+    !(name.includes("-") && /[A-Z]{4}/.test(name))
+  );
+};
+/** "risk-assessment" holds "sk-", but it is a word and not a provider key. */
+const insideWord = (found: string, at: number, text: string) =>
+  /[A-Za-z]/.test(text[at - 1] ?? "") && /^sk(?:-(?:[a-z]+|\d{1,4}))+-?$/.test(found);
+
+// A secret's name, in the languages of the CLI.
+const SECRET_NAME =
+  "(?:password|passwd|passphrase|secret|token|(?:api|access|secret|private|signing|encryption|ssh|client|account|master|license)[_ -]?key" +
+  "|(?:şifre|parola)[a-zıöüşçğ]{0,8}|contraseña|senha|passwort|kennwort|mot de passe|hasło|kata sandi|パスワード|비밀번호|密码|كلمة المرور|पासवर्ड)";
+const MARKS = "[\"'*_~`]{0,3}";
+/** ":" or "=" after a name, with Markdown marks around it: `**Password:** x`, "`password`: x", `Password (admin): x`. */
+const SEPARATOR = `(${MARKS}(?:[ \\t]+\\([^()\\n]{1,40}\\))?${MARKS}[ \\t]*[=:：][ \\t]*(?:[*_~\`]{1,3}[ \\t]+)?)`;
+/** A value, quoted or up to the next space; never only the marks that close the name. */
+const VALUE = "(?![*_~`]{1,3}(?:\\s|$))[*_~]{0,3}(?:\"[^\"\\n]*\"|'[^'\\n]*'|`[^`\\n]+`|\\S+)";
+const NAMED = new RegExp(`(${SECRET_NAME})${SEPARATOR}${VALUE}`, "gi");
+// "pwd" is also the current folder: a path or a variable after it stays.
+const PWD = new RegExp(`(?<![A-Za-z])(\\w{0,20}pwd)${SEPARATOR}(?!["'\`]?[/~$.%])${VALUE}`, "gi");
+const AUTHORIZATION = new RegExp(
+  `(authorization)${SEPARATOR}["'\`]?(?:(?:basic|bearer|digest|token|negotiate|api-?key|key|bot)[ \\t]+[^\\s"'\`]+|(?=[^\\s"'\`]{0,512}\\d)[^\\s"'\`]+)`,
+  "gi",
+);
+/** `| Password | x |`: only one word that is not a plain word, so that a table's head stays. */
+const CELL = new RegExp(
+  `(\\|[ \\t]*${MARKS}${SECRET_NAME}${MARKS}[ \\t]*\\|[ \\t]*)(?!${MARKS}[A-Za-z]?[a-z]+${MARKS}[ \\t]*\\|)[^|\\s]+(?=[ \\t]*\\|)`,
+  "gi",
+);
+
 /** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns, and the short forms they miss). */
-const clean = (text: string) =>
+export const clean = (text: string) =>
   SECRET_PATTERNS.reduce(
-    (out, pattern) => out.replace(pattern, (found) => (wordPath(found) ? found : MASK)),
+    (out, pattern) =>
+      out.replace(pattern, (found: string, at: number, all: string) =>
+        // The provider key and Bearer patterns have a prefix of their own: there a name of words is no excuse.
+        (/^(?:sk-|bearer\s)/i.test(found) ? insideWord(found, at, all) : ordinaryName(found)) ? found : MASK,
+      ),
     stripZeroWidth(text)
       .replace(/\r\n?/g, "\n")
       .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
@@ -439,13 +491,14 @@ const clean = (text: string) =>
       `$1${MASK}@`,
     )
     .replace(
-      /(?<![\w-])(?!--?(?:primary|foreign|sort|partition)[_-]?key(?![\w-]))(--?[\w-]{0,40}(?:password|passwd|secret|token|key)(?:[ \t]+|[ \t]*=[ \t]*))(?!--)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
+      /(?<![\w-])(?!--?(?:primary|foreign|sort|partition)[_-]?key(?![\w-]))(--?[\w-]{0,40}(?:password|passwd|passphrase|pwd|secret|token|key)(?:[ \t]*=[ \t]*|[ \t]+))(?!--)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
       `$1${MASK}`,
     )
-    .replace(
-      /(password|passwd|secret|token|(?:api|access|secret|private|signing|encryption|ssh|client|account|master|license)[_-]?key)(["']?[ \t]*[=:][ \t]*)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
-      `$1$2${MASK}`,
-    );
+    .replace(AUTHORIZATION, `$1$2${MASK}`)
+    .replace(/\b(Basic[ \t]+)[A-Za-z0-9+/]{6,}={1,2}(?![\w=])/g, `$1${MASK}`)
+    .replace(NAMED, `$1$2${MASK}`)
+    .replace(PWD, `$1$2${MASK}`)
+    .replace(CELL, `$1${MASK}`);
 const line = (text: string) => clean(text).replace(/\s+/g, " ").trim();
 
 export interface Draft {
@@ -509,7 +562,9 @@ export function buildDraft(source: RunSource, want: DraftRequest): Draft {
   source.steps.forEach((step, i) => {
     body.push(`## ${i + 1}. ${line(step.name)}`, "");
     if (step.agentRole.trim()) body.push(`Role: ${line(step.agentRole)}`, "");
-    for (const [key, value] of Object.entries(step.config ?? {})) {
+    const settings = step.config && typeof step.config === "object" && !Array.isArray(step.config) ? step.config : null;
+    if (step.config != null && !settings) omitted.add("config");
+    for (const [key, value] of Object.entries(settings ?? {})) {
       if (TEXT_KEYS.includes(key) && typeof value === "string") {
         if (value.trim()) body.push(clean(value).trim(), "");
       } else omitted.add(line(key).slice(0, 64));
