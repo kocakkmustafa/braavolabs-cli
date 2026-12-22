@@ -439,7 +439,7 @@ const clean = (text: string) =>
       `$1${MASK}@`,
     )
     .replace(
-      /(?<![\w-])(?!--?(?:primary|foreign|sort|partition)[_-]?key\b)(--?[\w-]{0,40}(?:password|passwd|secret|token|key)[ \t]+)(?!--)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
+      /(?<![\w-])(?!--?(?:primary|foreign|sort|partition)[_-]?key(?![\w-]))(--?[\w-]{0,40}(?:password|passwd|secret|token|key)(?:[ \t]+|[ \t]*=[ \t]*))(?!--)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
       `$1${MASK}`,
     )
     .replace(
