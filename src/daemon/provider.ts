@@ -51,10 +51,14 @@ async function defaultAnthropicClient(apiKey: string, maxRetries?: number): Prom
   return new Anthropic({ apiKey, ...(maxRetries === undefined ? {} : { maxRetries }) }) as unknown as AnthropicStreamingClient;
 }
 
-/** The SDK can end a broken stream like a finished one; only `message_stop` proves the final counts arrived. */
-function watchStop(client: AnthropicStreamingClient, onStop: () => void): AnthropicStreamingClient {
+/**
+ * The SDK can end a broken stream like a finished one; only `message_stop` proves the final counts arrived.
+ * `onEvent` marks the call as accepted at the first raw SDK event: `message_start` already bills the input,
+ * although the mapped stream yields nothing for it.
+ */
+function watchStop(client: AnthropicStreamingClient, onStop: () => void, onEvent: () => void): AnthropicStreamingClient {
   return { messages: { async *stream(params, options) {
-    for await (const ev of client.messages.stream(params, options)) { if (ev?.type === "message_stop") onStop(); yield ev; }
+    for await (const ev of client.messages.stream(params, options)) { onEvent(); if (ev?.type === "message_stop") onStop(); yield ev; }
   } } };
 }
 
@@ -74,8 +78,19 @@ function notCharged(error: unknown): boolean {
   return typeof status === "number" ? status >= 400 && status < 500 && status !== 408 : neverConnected(error);
 }
 
+const unbilled = new WeakSet<object>();
+/**
+ * KOD-11 c / EK2-02: the error of a call that certainly cost nothing (`notCharged`, before the provider sent
+ * anything). The local ledger books no worst-case estimate for it, the same call the usage report files as
+ * no-charge. Every other failure may have been billed and keeps its estimate.
+ */
+export function refusedUnbilled(error: unknown): boolean {
+  return typeof error === "object" && error !== null && unbilled.has(error);
+}
+
 /** Reports one call to the sink: known usage only from a stream that ended normally with input and output counts. */
-async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, target: { provider: string; model: string }, complete: () => boolean): AsyncGenerator<StreamEvent> {
+async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, target: { provider: string; model: string }, complete: () => boolean,
+    began: () => boolean = () => false): AsyncGenerator<StreamEvent> {
   let end: ((outcome: CallOutcome) => void) | undefined;
   try { end = sink.begin(target); } catch { /* the call goes on; the sink keeps its own record of what it lost */ }
   const settle = (outcome: CallOutcome) => {
@@ -92,7 +107,7 @@ async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, tar
       yield event;
     }
   } catch (error) {
-    if (!started && notCharged(error)) settle({ kind: "no-charge" });
+    if (!started && !began() && notCharged(error)) settle({ kind: "no-charge" });
     throw error;
   } finally { settle({ kind: "unknown" }); }
 }
@@ -119,24 +134,28 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
   return {
     ok: true, mask: credentials.mask, effort,
     async *stream(request, signal) {
+      let started = false;
       try {
         const full = credentials.protect({ ...request, maxTokens: deps.maxTokens ?? DEFAULT_MAX_TOKENS, ...extra }, target.model);
         let complete = false; // set only by a stream that proved its counts are final
         // A reported call is one request: a hidden SDK retry could bill twice and show only its last answer.
         const client = async () => {
           const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, deps.usage ? 0 : undefined));
-          return deps.usage ? watchStop(c, () => { complete = true; }) : c;
+          return watchStop(c, () => { if (deps.usage) complete = true; }, () => { started = true; });
         };
         const source = provider === "ANTHROPIC"
           ? streamAnthropic(await client(), target.model, full, { signal })
           : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal, requireFinish: deps.requireFinish, onFinalUsage: () => { complete = true; } });
         // Local models cost nothing: only calls on the customer's own key are reported.
-        yield* credentials.filter(deps.usage && apiKey ? metered(source, deps.usage, { provider, model: target.model }, () => complete) : source);
+        // Same line as the usage report: an error is unbilled only when the provider sent nothing at all before it.
+        const watched = (async function* () { for await (const event of source) { started = true; yield event; } })();
+        yield* credentials.filter(deps.usage && apiKey ? metered(watched, deps.usage, { provider, model: target.model }, () => complete, () => started) : watched);
       } catch (error) {
         // Provider bodies can be truncated mid-secret before reaching us.
         // Preserve status for diagnosis, never forward the body or SDK cause.
-        if (error instanceof ProviderHttpError) throw new ProviderHttpError(error.status, provider, "[redacted]");
-        throw new Error("Provider request failed [redacted]");
+        const redacted = error instanceof ProviderHttpError ? new ProviderHttpError(error.status, provider, "[redacted]") : new Error("Provider request failed [redacted]");
+        if (!started && notCharged(error)) unbilled.add(redacted);
+        throw redacted;
       }
     },
   };
