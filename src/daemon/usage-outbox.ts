@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
-import { DEFAULT_MAX_TOKENS, type CallOutcome, type UsageSink } from "./provider";
+import { DEFAULT_MAX_TOKENS, neverConnected, type CallOutcome, type UsageSink } from "./provider";
 
 /**
  * Usage reports to the platform (EK2-02 d; docs/usage-reports.md), off unless
@@ -36,13 +36,15 @@ const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as numb
 const BATCH = 100;
 const FIRST_DELAY_MS = 30_000;
 const MAX_DELAY_MS = 3_600_000;
+/** A cost row is written right after its call ends. */
+const COST_WINDOW_MS = 60_000;
 
 export interface UsageLink { platformCompanyId: string; apiUrl: string; owner: string }
 export interface Row {
   call_id: string; company_id: string; provider: string; model: string; state: "open" | "pending" | "reported" | "refused" | "no-charge";
   input_tokens: number | null; output_tokens: number | null; started_at: string; finished_at: string | null;
   body: string | null; attempts: number; next_at: string | null; reason: string | null; cost_micros: string | null;
-  /** 1 = a send may have been stored although nobody confirmed it. */
+  /** 1 = the server has this report, or may have it although nobody confirmed it. */
   uncertain: number;
 }
 /** The signed-in platform account. */
@@ -133,7 +135,7 @@ export class UsageOutbox {
   setLink(companyId: string, link: UsageLink): boolean {
     const old = this.getLink(companyId);
     if (old && old.platformCompanyId === link.platformCompanyId && old.apiUrl === link.apiUrl && old.owner === link.owner) return true;
-    if (this.sending || this.db.prepare("SELECT 1 FROM report WHERE company_id = ? AND (state = 'reported' OR uncertain = 1 OR reason = 'http 409') LIMIT 1").get(companyId)) return false;
+    if (this.db.prepare("SELECT 1 FROM report WHERE company_id = ? AND uncertain = 1 LIMIT 1").get(companyId)) return false;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare("UPDATE report SET body = NULL, next_at = NULL WHERE company_id = ? AND (state = 'pending' OR reason = 'http 404')").run(companyId);
@@ -180,11 +182,12 @@ export class UsageOutbox {
         const body = this.freeze(row, this.getLink(row.company_id)!);
         // Written first: a crash during the send leaves a report that may be stored.
         this.db.prepare("UPDATE report SET uncertain = 1 WHERE call_id = ?").run(row.call_id);
-        let status = 0; let reply = null as { status?: unknown; costMicros?: unknown } | null;
-        try { const r = await current.send(JSON.parse(body)); status = r.status; reply = r.body as typeof reply; } catch { /* no answer: may or may not be stored, so the same body goes again */ }
+        let status = 0; let sent = true; let reply = null as { status?: unknown; costMicros?: unknown } | null;
+        try { const r = await current.send(JSON.parse(body)); status = r.status; reply = r.body as typeof reply; }
+        catch (error) { sent = !neverConnected(error); /* no answer: may or may not be stored, so the same body goes again */ }
         const cost = reply?.costMicros;
-        // Turned away before anything was written. Every other answer leaves it open whether the report is stored.
-        if ([400, 401, 403, 404, 429].includes(status)) this.db.prepare("UPDATE report SET uncertain = ? WHERE call_id = ?").run(row.uncertain, row.call_id);
+        // Never sent, or turned away before anything was written. Every other answer leaves it open whether the report is stored.
+        if (!sent || [400, 401, 403, 404, 429].includes(status)) this.db.prepare("UPDATE report SET uncertain = ? WHERE call_id = ?").run(row.uncertain, row.call_id);
         const stored = (status === 201 && reply?.status === "recorded") || (status === 200 && reply?.status === "duplicate");
         if (stored && (cost === null || (typeof cost === "string" && /^(0|[1-9][0-9]{0,17})$/.test(cost)))) {
           this.db.prepare("UPDATE report SET state = 'reported', cost_micros = ?, reason = NULL, next_at = NULL WHERE call_id = ? AND state = 'pending'").run(cost, row.call_id);
@@ -225,34 +228,41 @@ export class UsageOutbox {
   /**
    * What a goal review may state about this company's reports, or null while any
    * call is unreported or a metered cost of this month has no report behind it.
-   * `costs` are the daemon's own customer-key cost rows since `since`.
+   * `costs` are the daemon's own customer-key cost rows since `since`, oldest first.
    */
-  evidence(companyId: string, since: string, costs: Array<{ provider: string; model: string; input_tokens: number; output_tokens: number }>) {
+  evidence(companyId: string, since: string, costs: Array<{ provider: string; model: string; input_tokens: number; output_tokens: number; at: string }>) {
     const link = this.getLink(companyId);
     if (!link || this.lost.some(l => l.companyId === companyId)) return null;
     // A call ends just before its cost row is written, so the month edge gets an hour of room. Extra reports do no harm.
     const from = new Date(Date.parse(since) - 3_600_000).toISOString();
     // Waiting reports always block; a refused one blocks the month it belongs to.
     if (this.db.prepare(`SELECT 1 FROM report WHERE company_id = ? AND (state IN ('open', 'pending') OR (state = 'refused' AND finished_at >= ?)) LIMIT 1`)
-      .get(companyId, from)) return null;
-    const known = new Map<string, number>(); const unknown = new Map<string, number>(); const unbilled = new Map<string, number>();
-    const add = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
-    const take = (m: Map<string, number>, k: string) => { const n = m.get(k) ?? 0; if (n) m.set(k, n - 1); return n > 0; };
-    const rows = this.db.prepare("SELECT provider, model, state, input_tokens, output_tokens FROM report WHERE company_id = ? AND state IN ('reported', 'no-charge') AND finished_at >= ?")
-      .all(companyId, from) as unknown as Array<Pick<Row, "provider" | "model" | "state" | "input_tokens" | "output_tokens">>;
+      .get(companyId, since)) return null;
+    // Calls by kind and target, as end times, oldest first. One call explains one cost row written next to it, so a
+    // call never stands for spend from before reports were turned on.
+    type Ends = Map<string, number[]>;
+    const known: Ends = new Map(); const unknown: Ends = new Map(); const unbilled: Ends = new Map();
+    const add = (m: Ends, k: string, at: string) => { const ends = m.get(k); if (ends) ends.push(Date.parse(at)); else m.set(k, [Date.parse(at)]); };
+    const take = (m: Ends, k: string, at: string) => {
+      const ends = m.get(k) ?? []; const i = ends.findIndex(end => Math.abs(end - Date.parse(at)) <= COST_WINDOW_MS);
+      if (i >= 0) ends.splice(i, 1);
+      return i >= 0;
+    };
+    const rows = this.db.prepare("SELECT provider, model, state, input_tokens, output_tokens, finished_at FROM report WHERE company_id = ? AND state IN ('reported', 'no-charge') AND finished_at >= ? ORDER BY finished_at")
+      .all(companyId, from) as unknown as Array<Pick<Row, "provider" | "model" | "state" | "input_tokens" | "output_tokens" | "finished_at">>;
     const target = (r: { provider: string; model: string }) => JSON.stringify([r.provider, r.model]);
     for (const r of rows) {
-      if (r.state === "no-charge") add(unbilled, target(r));
-      else if (r.input_tokens === null) add(unknown, target(r));
-      else add(known, `${target(r)}${r.input_tokens}/${r.output_tokens}`);
+      if (r.state === "no-charge") add(unbilled, target(r), r.finished_at!);
+      else if (r.input_tokens === null) add(unknown, target(r), r.finished_at!);
+      else add(known, `${target(r)}${r.input_tokens}/${r.output_tokens}`, r.finished_at!);
     }
     // A cost row without tokens is a call that never ran or was refused unbilled. A call refused unbilled can only
     // explain a worst-case estimate (goal-spend.ts unknownUsage), never a row with counts the provider gave.
     for (const c of costs) {
       if (!c.input_tokens && !c.output_tokens) continue;
-      if (take(known, `${target(c)}${c.input_tokens}/${c.output_tokens}`)) continue;
-      if (c.output_tokens === DEFAULT_MAX_TOKENS && take(unbilled, target(c))) continue;
-      if (!take(unknown, target(c))) return null;
+      if (take(known, `${target(c)}${c.input_tokens}/${c.output_tokens}`, c.at)) continue;
+      if (c.output_tokens === DEFAULT_MAX_TOKENS && take(unbilled, target(c), c.at)) continue;
+      if (!take(unknown, target(c), c.at)) return null;
     }
     let calls = 0; let unknownCostCalls = 0; let costMicros = 0n;
     for (const r of this.db.prepare("SELECT cost_micros FROM report WHERE company_id = ? AND state = 'reported'").all(companyId) as Array<{ cost_micros: string | null }>) {

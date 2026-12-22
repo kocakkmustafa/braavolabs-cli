@@ -58,16 +58,20 @@ function watchStop(client: AnthropicStreamingClient, onStop: () => void): Anthro
   } } };
 }
 
-/** Only what certainly was not billed: refused before any output, or never connected. Everything else may have been. */
-function notCharged(error: unknown): boolean {
-  const status = (error as { status?: unknown } | null)?.status;
-  if (typeof status === "number") return status >= 400 && status < 500 && status !== 408;
+/** The request never left this machine. */
+export function neverConnected(error: unknown): boolean {
   let cause: unknown = error;
   for (let i = 0; i < 4 && cause && typeof cause === "object"; i++) {
     if (["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(String((cause as { code?: unknown }).code))) return true;
     cause = (cause as { cause?: unknown }).cause;
   }
   return false;
+}
+
+/** Only what certainly was not billed: refused before any output, or never connected. Everything else may have been. */
+function notCharged(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status >= 400 && status < 500 && status !== 408 : neverConnected(error);
 }
 
 /** Reports one call to the sink: known usage only from a stream that ended normally with input and output counts. */

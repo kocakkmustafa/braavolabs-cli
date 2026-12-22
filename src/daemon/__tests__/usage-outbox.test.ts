@@ -205,6 +205,23 @@ it("does not let a report that is always turned away hold up the others", async 
   expect(stub.bodies[1]).not.toBe(stub.bodies[0]);
 });
 
+it.each(["ECONNREFUSED", "ENOTFOUND"])("can still move the link when the server was never reached (%s)", async code => {
+  link(outbox, "wrong"); done();
+  await outbox.flush(() => ({ ...accountOf(cfg)!, send: async () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code } }); } }));
+  expect(link()).toBe(true);
+  expect(await flush()).toBe(1);
+});
+
+it("resends the stored body itself, not one built again", async () => {
+  link(); done(); stub.next.push({ status: 503 }); await flush();
+  // As if a newer version built bodies differently: what was sent once stays what is sent.
+  const db = (outbox as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db;
+  db.prepare("UPDATE report SET finished_at = ?").run("2026-12-22T09:00:00.000Z");
+  later(60_000);
+  expect(await flush()).toBe(1);
+  expect(stub.bodies[1]).toBe(stub.bodies[0]);
+});
+
 it("runs one pass at a time", async () => {
   link(); done();
   await Promise.all([flush(), flush()]);
@@ -239,7 +256,7 @@ it("shows a call it could not write down, and writes it when it can", () => {
 // ─── evidence for a goal review ───────────────────────────────────────────
 
 const SINCE = "2026-12-01T00:00:00.000Z";
-const cost = (input_tokens = 10, output_tokens = 5, model = "m") => ({ provider: "GROQ", model, input_tokens, output_tokens });
+const cost = (input_tokens = 10, output_tokens = 5, model = "m", at = clock.toISOString()) => ({ provider: "GROQ", model, input_tokens, output_tokens, at });
 
 it("states what was reported only when every metered call has its report", async () => {
   expect(outbox.evidence("co_1", SINCE, [])).toBeNull(); // no link
@@ -263,7 +280,17 @@ it("lets a call refused unbilled explain only a worst-case estimate", async () =
   expect(outbox.evidence("co_1", SINCE, [cost(50, 4096, "other")])).toBeNull();
 });
 
+it("does not let a call stand for spend from another time", async () => {
+  // Spend from before reports were on, then a chat that failed without a cost row of its own.
+  const old = [cost(10_000, 500), cost(10_000, 4096)];
+  later(3_600_000);
+  link(); done({ kind: "unknown" }); done({ kind: "no-charge" }); done(); await flush();
+  expect(outbox.evidence("co_1", SINCE, [])).not.toBeNull();
+  for (const c of [...old, cost(10, 5, "m", old[0].at)]) expect(outbox.evidence("co_1", SINCE, [c])).toBeNull();
+});
+
 it("lets a refused report block its own month only", async () => {
+  clock = new Date("2026-12-31T23:30:00.000Z"); // also in the last hour, which still counts for matching
   link(); done(); stub.next.push({ status: 409 }); await flush();
   expect(outbox.evidence("co_1", SINCE, [])).toBeNull();
   expect(outbox.evidence("co_1", "2027-01-01T00:00:00.000Z", [])).toMatchObject({ reported: { calls: 0 } });

@@ -26,8 +26,8 @@ A link belongs to the signed-in account and API address. Reports are sent only
 while exactly that account is signed in; it is checked again before every report.
 A wrong link can be put right as long as the server only ever turned its reports
 away (401, 403, 404, 429): link again, then `company usage retry` for the 404s.
-Once a report is stored, may be stored (no answer, 5xx, an unclear answer) or met
-a 409, the company cannot be linked elsewhere.
+Once a report is stored, may be stored (no answer after connecting, 5xx, an unclear
+answer) or met a 409, the company cannot be linked elsewhere.
 
 ## How one call becomes one report
 
@@ -61,15 +61,20 @@ text and compares it with its own ledger. The daemon states no posture while
 - the company is not linked, or any of its reports is still waiting;
 - a report of this month was refused or could not be written;
 - a customer-key cost row of this month has no report behind it (same provider,
-  model and token counts; a row that differs needs a call of unknown usage; a
-  call refused unbilled explains only a worst-case estimate). Turning reports on in the middle of a month with earlier
-  spend therefore gives no posture until the next month.
+  model and token counts, written within a minute of the call; a row that differs
+  needs a call of unknown usage; a call refused unbilled explains only a worst-case
+  estimate). Turning reports on in the middle of a month with earlier spend
+  therefore gives no posture until the next month.
 
 `company budget` must be equal on both sides. With the flag off the old v1 hash is
 used, which a platform with this check refuses.
 
 ## Limits
 
+- A goal task or manager call that was refused unbilled (401, 429) is still charged
+  its worst-case estimate in the daemon's own ledger, but has no report. While that
+  is the company's only customer-key spend of the month, the platform answers
+  `reports-mismatch`. The next billed call clears it.
 - The daemon's dollar figures and per-agent budgets are its own word; the
   platform judges budgets on its own totals.
 - With reports on, the Anthropic SDK's hidden retries are off, so one report is one
