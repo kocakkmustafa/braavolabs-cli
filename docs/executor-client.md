@@ -30,7 +30,8 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
 5. The user named the target on this computer, and `RemoteExecGate` allows the
    command once.
 6. The effect was recorded in the journal (`~/.braavo/executor/<computer>/`,
-   exclusive create, synced). The journal holds ids and hashes, no command.
+   exclusive create, synced). The journal holds ids and hashes, no command. A
+   linked journal folder or record is refused or not believed.
 
 Otherwise nothing runs and nothing is settled.
 
@@ -75,5 +76,5 @@ computer (enrolling needs `BRAAVO_EXECUTOR=1` once). The flag must be the same w
 - The dispatch proof does not cover the `grant` fields.
 - The key is in the credential store, not in a hardware key store: it is
   exportable by software running as the user.
-- Texts are English only until the feature is turned on.
+- The translations were not read by a native speaker.
 - No real SSH host, Docker daemon, device or live server was used.

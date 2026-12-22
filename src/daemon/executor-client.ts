@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { t } from "../forge/locale";
 import type { EffectJournal, BegunEffect, EffectResult } from "./executor-journal";
 import { executorStatement, uuid, type ExecutorActor, type ExecutorIdentity, type ExecutorRequest } from "./executor-key-store";
 
@@ -224,9 +225,9 @@ export function executorClient(o: ExecutorClientOptions) {
   async function offers(runId: string): Promise<Offer[]> {
     const r = await attempt("GET", `/offers?runId=${encodeURIComponent(rowId.parse(runId))}`);
     if (!r) return [];
-    if (r.status === 404) throw new Error("Computer execution is not available on this server.");
+    if (r.status === 404) throw new Error(t("Computer execution is not available on this server."));
     const list = r.status === 200 ? z.strictObject({ offers: z.array(offerSchema).max(1_000) }).safeParse(r.body) : undefined;
-    if (!list?.success) throw new Error("The server's answer could not be read.");
+    if (!list?.success) throw new Error(t("The server's answer could not be read."));
     return list.data.offers.filter(x => x.runId === runId);
   }
 

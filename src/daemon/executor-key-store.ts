@@ -2,6 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, ran
 import { z } from "zod";
 import { apiFetch, type RawResult } from "../forge/client";
 import type { Config } from "../forge/config";
+import { t } from "../forge/locale";
 import { getSecretBackend, type SecretBackend } from "../forge/secret-store";
 
 // EK2-04 b: this computer's enrolled P-256 executor key (platform
@@ -40,7 +41,7 @@ export function apiExecutorRequest(cfg: Config, fetchImpl?: Parameters<typeof ap
 /** Tenant and user of the signed-in session, as the server sees them. */
 export async function sessionActor(cfg: Config, fetchImpl?: Parameters<typeof apiFetch>[1]["fetchImpl"]): Promise<ExecutorActor> {
   const me = z.object({ id: ownerId, tenant: z.object({ id: ownerId }) }).safeParse(await apiFetch("/users/me", { cfg, fetchImpl }));
-  if (!me.success) throw new ExecutorError("The account could not be read.");
+  if (!me.success) throw new ExecutorError(t("The account could not be read."));
   return { tenantId: me.data.tenant.id, userId: me.data.id };
 }
 
@@ -77,7 +78,7 @@ export function executorKeyStore(o: {
 
   function store<T>(use: (backend: SecretBackend) => T): T {
     try { return use(o.backend ?? getSecretBackend()); }
-    catch { throw new ExecutorError("No safe credential store on this computer. The executor key is never kept in a file, so nothing was done."); }
+    catch { throw new ExecutorError(t("No safe credential store on this computer. The executor key is never kept in a file, so nothing was done.")); }
   }
   function load(): { record: KeyRecord; key: KeyObject } | undefined {
     const text = store(b => b.get(EXECUTOR_KEY_SERVICE, account));
@@ -89,13 +90,13 @@ export function executorKeyStore(o: {
           key.asymmetricKeyDetails?.namedCurve === "prime256v1" && rawPublic(key) === record.publicKey &&
           computerIdFor(actor, record.publicKey) === record.computerId) return { record, key };
     } catch { /* never echo the stored text */ }
-    throw new ExecutorError("The stored executor key is not valid for this account. Revoke this computer and enroll again.");
+    throw new ExecutorError(t("The stored executor key is not valid for this account. Revoke this computer and enroll again."));
   }
   function save(record: KeyRecord): void {
     const text = JSON.stringify(record);
     store(b => b.set(EXECUTOR_KEY_SERVICE, account, text));
     if (store(b => b.get(EXECUTOR_KEY_SERVICE, account)) !== text) {
-      throw new ExecutorError("The credential store did not keep the executor key. Nothing was enrolled.");
+      throw new ExecutorError(t("The credential store did not keep the executor key. Nothing was enrolled."));
     }
   }
   const remove = () => { store(b => b.delete(EXECUTOR_KEY_SERVICE, account)); };
@@ -106,7 +107,7 @@ export function executorKeyStore(o: {
   // Permanent on the server. 409 also means "no live credential with this id".
   async function revokeRemote(computerId: string): Promise<void> {
     const r = await request("DELETE", `/computers/${computerId}`);
-    if (r.status !== 200 && r.status !== 409) throw new ExecutorError("The server did not confirm the revocation. Try again.");
+    if (r.status !== 200 && r.status !== 409) throw new ExecutorError(t("The server did not confirm the revocation. Try again."));
   }
 
   return {
@@ -138,13 +139,13 @@ export function executorKeyStore(o: {
       const r = await request("POST", "/enroll", { computerId, keyId, publicKey, issuedAtMs, signature });
       if (r.status >= 400 && r.status < 500 && r.status !== 408) {
         remove(); // a definite refusal: this key was not enrolled
-        throw new ExecutorError(r.status === 404 ? "Computer execution is not available on this server."
-          : "The server refused to enroll this computer. An admin or owner with a verified email is needed.");
+        throw new ExecutorError(r.status === 404 ? t("Computer execution is not available on this server.")
+          : t("The server refused to enroll this computer. An admin or owner with a verified email is needed."));
       }
       if (r.status !== 201 || !z.strictObject({ computerId: z.literal(computerId), keyId: z.literal(keyId) }).safeParse(r.body).success) {
-        throw new ExecutorError("The enrollment result is unknown. Run enroll again.");
+        throw new ExecutorError(t("The enrollment result is unknown. Run enroll again."));
       }
-      if (load()?.record.computerId !== computerId) throw new ExecutorError("Another enrollment ran at the same time. Run enroll again.");
+      if (load()?.record.computerId !== computerId) throw new ExecutorError(t("Another enrollment ran at the same time. Run enroll again."));
       save({ ...record, state: "enrolled" });
       return me;
     },

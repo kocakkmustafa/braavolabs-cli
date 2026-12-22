@@ -1,8 +1,9 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
+import { setLocale } from "../../forge/locale";
 import { canonical, executorClient, type EffectOutcome, type ExecutorClientOptions } from "../executor-client";
 import { effectJournal } from "../executor-journal";
 import { apiExecutorRequest, executorKeyStore, type ExecutorIdentity } from "../executor-key-store";
@@ -179,6 +180,14 @@ describe("executor client", () => {
     expect(stub.calls.slice(0, 3)).toEqual(["claim", "offers", "claim"]);
   });
 
+  it("says in the chosen language when the server lacks this feature or its answer cannot be read", async () => {
+    setLocale("tr");
+    try {
+      await expect(client({ request: async () => ({ status: 404, body: {} }) }).offers("run_1")).rejects.toThrow(/bu sunucuda kullanılamıyor/);
+      await expect(client({ request: async () => ({ status: 200, body: {} }) }).offers("run_1")).rejects.toThrow(/yanıtı okunamadı/);
+    } finally { setLocale("en"); }
+  });
+
   it("does not claim another attempt or a step that is no longer offered", async () => {
     expect(await refused({}, { ...stub.offer, attempt: "2026-12-22T01:00:00.000Z" })).toBe("claim_refused");
     expect(stub.assignment).toBeUndefined();
@@ -327,6 +336,27 @@ describe("executor journal", () => {
     chmodSync(join(dir, "j"), 0o755);
     expect(() => effectJournal(join(dir, "j"))).toThrow(/not private/);
     expect(() => j.begin({ ...effect, effectId: effect.assignmentId })).toThrow(/not private/);
+  });
+  it.skipIf(process.platform === "win32")("refuses a linked journal folder, also when the folder above it is the link", () => {
+    mkdirSync(join(dir, "elsewhere", "j"), { recursive: true, mode: 0o700 });
+    symlinkSync(join(dir, "elsewhere", "j"), join(dir, "j"));
+    expect(() => effectJournal(join(dir, "j"))).toThrow(/not private/);
+    symlinkSync(join(dir, "elsewhere"), join(dir, "executor"));
+    expect(() => effectJournal(join(dir, "executor", "j"))).toThrow(/not private/);
+    expect(() => effectJournal(join(dir, "executor", "new"))).toThrow(/not private/);
+    expect(readdirSync(join(dir, "elsewhere"))).toEqual(["j"]);
+  });
+  it.skipIf(process.platform === "win32")("never follows a linked record: begun stays begun, a result or closing is not believed", () => {
+    const j = effectJournal(join(dir, "j")), at = (kind: string) => join(dir, "j", `${effect.effectId}.${kind}`);
+    symlinkSync(join(dir, "missing"), at("begun"));
+    expect(j.has(effect.effectId)).toBe(true);
+    expect(j.begin(effect)).toBe(false);
+    rmSync(at("begun"));
+    expect(j.begin(effect)).toBe(true);
+    writeFileSync(join(dir, "forged"), JSON.stringify({ outcome: "succeeded", resultHash: HASH }));
+    symlinkSync(join(dir, "forged"), at("done"));
+    symlinkSync(join(dir, "forged"), at("closed"));
+    expect(j.open()).toEqual([{ effectId: effect.effectId, effect, result: undefined }]);
   });
   it("treats a torn record as begun and unknown", () => {
     mkdirSync(join(dir, "j"), { mode: 0o700 });

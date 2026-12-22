@@ -1,8 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
+import { catalogue, LOCALES, setLocale } from "../../forge/locale";
+import { executorRows } from "../../forge/locale-executor";
 import type { SecretBackend } from "../../forge/secret-store";
 import type { Work } from "../executor-client";
 import { executorCommand, localCompletion, type ExecutorCommandOptions } from "../executor-command";
@@ -100,7 +102,7 @@ describe("remote effect", () => {
 describe("executor command, end to end against the stub", () => {
   let stub: ExecutorStub, dir: string, backend: SecretBackend, lines: string[], ran: number;
   beforeEach(async () => { stub = await executorStub(); dir = mkdtempSync(join(tmpdir(), "executor-cmd-")); backend = memorySecrets().backend; lines = []; ran = 0; });
-  afterEach(async () => { await stub.close(); rmSync(dir, { recursive: true, force: true }); });
+  afterEach(async () => { setLocale("en"); await stub.close(); rmSync(dir, { recursive: true, force: true }); });
   const cmd = (args: string[], over: Partial<ExecutorCommandOptions> = {}) => executorCommand({
     cfg: { apiUrl: stub.url, token }, configDir: dir, args, yes: true, print: l => lines.push(l), env: { BRAAVO_EXECUTOR: "1" }, backend,
     pins: stub.pins, run: async () => { ran++; return ok; }, find: () => "/usr/bin/ssh", offerWaitMs: 0, ...over,
@@ -164,5 +166,38 @@ describe("executor command, end to end against the stub", () => {
     expect(first).toMatchObject({ account: "user-synthetic", device: [...stub.computers.keys()][0], run: "local" });
     expect((await localCompletion({ ...o, env }))!.current()).toEqual(first); // stable for a resume
     expect((await localCompletion({ ...o, env, root: dir }))!.current().attempt).not.toBe(first.attempt);
+    if (process.platform !== "win32") {
+      symlinkSync(root, join(dir, "link")); // the same folder under another name is the same attempt
+      expect((await localCompletion({ ...o, env, root: join(dir, "link") }))!.current()).toEqual(first);
+    }
+  });
+
+  it("shows every message in the chosen language and keeps codes, ids and commands as they are", async () => {
+    setLocale("tr");
+    expect(await cmd(["status"])).toBe(0);
+    expect(await cmd([])).toBe(2);
+    await cmd(["enroll"]);
+    expect(await cmd(["run", "run_1", "ssh:other@build.example"])).toBe(1);
+    expect(lines).toEqual([
+      "Bu bilgisayar kayıtlı değil. Çalıştırın: braavo executor enroll --yes",
+      expect.stringMatching(/: braavo executor status \| enroll --yes/),
+      `Bu bilgisayar kayıtlı: ${[...stub.computers.keys()][0]}`,
+      "Adım bekleniyor. Sorulduğunda telefonunuzdan onaylayın.",
+      "Hiçbir şey çalıştırılmadı: adımın hedefi burada belirttiğiniz hedeflerden değil. (target_not_allowed_here)",
+    ]);
+    await expect(cmd(["enroll"], { backend: { ...backend, get: () => { throw new Error("locked"); } } })).rejects.toThrow(/güvenli bir kimlik bilgisi deposu yok/);
+  });
+
+  it("has every message a person reads in all locale tables, and no fixed English beside them", () => {
+    const used = new Set<string>();
+    for (const file of ["executor-command", "executor-client", "executor-key-store", "executor-journal"]) {
+      const source = readFileSync(`src/daemon/${file}.ts`, "utf8");
+      for (const m of source.matchAll(/\bt\("([^"]+)"/g)) used.add(m[1]);
+      expect(source.match(/(?:print\(|ExecutorError\()["`](?!\$\{t\()/g), file).toBeNull();
+    }
+    const keys = executorRows.map(row => row[0] as string);
+    for (const key of used) for (const locale of LOCALES) expect(catalogue[locale][key], `${locale}: ${key}`).toBeTruthy();
+    expect(keys.filter(key => !used.has(key) && !key.startsWith("Local session finished."))).toEqual([]);
+    expect(executorRows.filter(row => row.length !== LOCALES.length)).toEqual([]);
   });
 });

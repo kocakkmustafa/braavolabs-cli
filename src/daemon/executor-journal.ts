@@ -1,6 +1,7 @@
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { z } from "zod";
+import { t } from "../forge/locale";
 import { uuid } from "./executor-key-store";
 
 // EK2-04 b: durable at-most-once record of dispatched effects. Three
@@ -17,11 +18,15 @@ export type EffectResult = z.infer<typeof doneSchema>;
 export type EffectJournal = ReturnType<typeof effectJournal>;
 
 export function effectJournal(dir: string) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // The folder and the one above it: a link in either place could lead to an
+  // empty journal, where an effect that already ran would look new.
   const check = () => {
-    const s = lstatSync(dir);
-    if (!s.isDirectory() || (process.getuid && (s.uid !== process.getuid() || (s.mode & 0o077) !== 0))) {
-      throw new Error("Executor journal directory is not private");
+    for (const d of [dirname(dir), dir]) {
+      mkdirSync(d, { recursive: true, mode: 0o700 });
+      const s = lstatSync(d);
+      if (!s.isDirectory() || (process.getuid && (s.uid !== process.getuid() || (s.mode & 0o077) !== 0))) {
+        throw new Error(t("The folder of the local safety record is not private to you. Nothing was run."));
+      }
     }
   };
   check();
@@ -36,7 +41,11 @@ export function effectJournal(dir: string) {
     try { writeSync(fd, JSON.stringify(value)); fsyncSync(fd); } finally { closeSync(fd); }
   };
   const read = <T>(schema: z.ZodType<T>, path: string): T | undefined => {
-    try { return schema.parse(JSON.parse(readFileSync(path, "utf8"))); } catch { return undefined; }
+    let fd: number | undefined;
+    try {
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      return fstatSync(fd).isFile() ? schema.parse(JSON.parse(readFileSync(fd, "utf8"))) : undefined;
+    } catch { return undefined; } finally { if (fd !== undefined) closeSync(fd); }
   };
   return {
     /** True for the one caller that may start this effect. Throws when it cannot be recorded. */
@@ -50,7 +59,7 @@ export function effectJournal(dir: string) {
       syncDir();
       return true;
     },
-    has: (id: string): boolean => existsSync(file(id, "begun")),
+    has: (id: string): boolean => lstatSync(file(id, "begun"), { throwIfNoEntry: false }) !== undefined, // a link counts as begun
     finish(id: string, result: EffectResult): void {
       const path = file(id, "done");
       const temp = `${path}.${process.pid}.tmp`;
@@ -66,7 +75,7 @@ export function effectJournal(dir: string) {
     open(): { effectId: string; effect?: BegunEffect; result?: EffectResult }[] {
       check();
       return readdirSync(dir).filter(n => n.endsWith(".begun")).map(n => n.slice(0, -6))
-        .filter(id => uuid.safeParse(id).success && !existsSync(file(id, "closed")))
+        .filter(id => uuid.safeParse(id).success && !lstatSync(file(id, "closed"), { throwIfNoEntry: false })?.isFile())
         .map(id => ({ effectId: id, effect: read(begunSchema, file(id, "begun")), result: read(doneSchema, file(id, "done")) }));
     },
   };

@@ -2346,8 +2346,8 @@ async function main(): Promise<void> {
       if (session) {
         completed = Boolean(result && completed && !controller.signal.aborted);
         const notice = await session.finish(completed);
-        if (completed && notice === "delivered") console.error("\nLocal session finished. Work unverified. Completion notice delivered.");
-        else if (completed && notice) console.error("\nLocal session finished. Work unverified. Completion notice unknown; it is not sent again.");
+        if (completed && notice === "delivered") console.error("\n" + t("Local session finished. Work unverified. Completion notice delivered."));
+        else if (completed && notice) console.error("\n" + t("Local session finished. Work unverified. Completion notice unknown; it is not sent again."));
         else if (completed) console.error("\n" + t("Local session finished. Work unverified. No remote notice sent."));
         else {
           process.exitCode ||= EXIT.GENERAL;
