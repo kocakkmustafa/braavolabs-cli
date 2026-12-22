@@ -612,7 +612,7 @@ describe("offline pre-import permissions", () => {
     const withTools = (home: string) => writeFileSync(join(home, "manifest.json"), JSON.stringify({
       ...bundle, connectorRequests: [{ provider: "demo", scopes: ["read"] }] }));
     const policy = ["--company", "c_demo", "--agent", "a_demo", "--installation", "i_demo"];
-    const answer = (effective: string) => ({ snapshot: true, body: { toolName: "mcp_demo_read", effective, previewOnly: true } });
+    const answer = (effective: string) => ({ snapshot: true, body: { toolName: "mcp_demo_read", effective, previewOnly: true, revision: "a".repeat(64) } });
     it("is off without the preview switch and refuses partial targets before HTTP", () => {
       const off = run([...args, ...policy], [answer("deny")], true, withTools);
       expect(off.stderr).toContain("preview is disabled");
@@ -626,7 +626,8 @@ describe("offline pre-import permissions", () => {
       const result = run([...args, ...policy, "--json"], [answer("require-approval")], true, withTools, undefined, undefined, true);
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout).policy).toEqual({ source: "platform", status: "available", authorized: false, unchecked: 0,
-        tools: [{ toolName: "mcp_demo_read", provider: "demo", scope: "read", effective: "require-approval" }] });
+        revision: expect.stringMatching(/^[a-f0-9]{64}$/),
+        tools: [{ toolName: "mcp_demo_read", provider: "demo", scope: "read", effective: "require-approval", revision: "a".repeat(64) }] });
       expect(result.calls).toEqual([{ path: "/api/v1/export/c_demo/micro-app/policy", method: "POST", cache: "no-store",
         authorization: "Bearer synthetic-access",
         body: { manifest: expect.objectContaining({ schemaVersion: "2" }), agentId: "a_demo", installationId: "i_demo", toolName: "mcp_demo_read" } }]);
@@ -634,6 +635,24 @@ describe("offline pre-import permissions", () => {
       expect(human.stdout).toContain("demo · read · Blocked");
       expect(human.stdout).toContain("Grants nothing");
     });
+    it("pins a revision: the same one passes, another one or no answer exits as unverified", () => {
+      const read = (extra: string[], step: Step) => run([...args, ...policy, ...extra, "--json"], [step], true, withTools, undefined, undefined, true);
+      const { revision } = JSON.parse(read([], answer("deny")).stdout).policy;
+      const same = read(["--revision", revision], answer("deny"));
+      expect(same.status, same.stderr).toBe(0);
+      expect(JSON.parse(same.stdout).policy).toMatchObject({ status: "available", revision });
+      const moved = read(["--revision", revision], answer("require-approval"));
+      expect(moved.status).toBe(EXIT.VERIFICATION_FAILED);
+      expect(JSON.parse(moved.stdout).policy).toMatchObject({ status: "changed", tools: [], expected: revision });
+      expect(read(["--revision", revision], { status: 500, body: {} }).status).toBe(EXIT.VERIFICATION_FAILED);
+      for (const bad of [["--revision", "abc"], ["--revision"]]) {
+        const refused = read(bad, answer("deny"));
+        expect(refused.status).toBe(EXIT.USAGE);
+        expect(refused.calls).toEqual([]);
+      }
+      const alone = run([...args, "--revision", revision], [], true, withTools, undefined, undefined, true);
+      expect(alone.status).toBe(EXIT.USAGE);
+    }, 40000);
     it("fails closed when the platform cannot answer", () => {
       const result = run([...args, ...policy], [{ status: 500, body: {} }], true, withTools, undefined, undefined, true);
       expect(result.status).toBe(0);
