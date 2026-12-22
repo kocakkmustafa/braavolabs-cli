@@ -25,7 +25,7 @@ export function reviewPosture(store: DaemonStore, goal: GoalRow, tasks: TaskRow[
   const lines = budgetLines(store, goal, tasks, now);
   if (!lines) return null;
   const since = monthStart(now);
-  const metered = store.costEvents(goal.company_id, since).filter(c => !LOCAL.includes(c.provider) && !c.provider.startsWith("ACP:"));
+  const metered = store.costEventsSince(goal.company_id, since).filter(c => !LOCAL.includes(c.provider) && !c.provider.startsWith("ACP:"));
   const evidence = outbox.evidence(goal.company_id, since, metered);
   if (!evidence) return null;
   const amounts = (line: Line) => { const [budgetUsd, spentUsd, unpricedCalls] = line.slice(-3); return { budgetUsd, spentUsd, unpricedCalls }; };

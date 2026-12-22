@@ -566,9 +566,14 @@ export class DaemonStore {
         FROM cost_event WHERE company_id = ? AND at >= ? AND (? IS NULL OR agent_id = ?)`).get(companyId, sinceIso, agentId ?? null, agentId ?? null) as { usd: number; unpriced: number };
     return { usd: row.usd, unpriced: row.unpriced };
   }
-  costEvents(companyId: string, sinceIso = ""): Array<{ agent_id: string | null; provider: string; model: string; input_tokens: number; output_tokens: number; usd: number; at: string }> {
-    return this.db.prepare("SELECT agent_id, provider, model, input_tokens, output_tokens, usd, at FROM cost_event WHERE company_id = ? AND at >= ? ORDER BY at, rowid")
-      .all(companyId, sinceIso) as unknown as Array<{ agent_id: string | null; provider: string; model: string; input_tokens: number; output_tokens: number; usd: number; at: string }>;
+  costEvents(companyId: string): Array<{ agent_id: string | null; provider: string; model: string; input_tokens: number; output_tokens: number; usd: number }> {
+    return this.db.prepare("SELECT agent_id, provider, model, input_tokens, output_tokens, usd FROM cost_event WHERE company_id = ? ORDER BY at, rowid")
+      .all(companyId) as unknown as Array<{ agent_id: string | null; provider: string; model: string; input_tokens: number; output_tokens: number; usd: number }>;
+  }
+  /** Provider calls with their time, oldest first (usage reports, EK2-02 d). */
+  costEventsSince(companyId: string, sinceIso: string): Array<{ provider: string; model: string; input_tokens: number; output_tokens: number; at: string }> {
+    return this.db.prepare("SELECT provider, model, input_tokens, output_tokens, at FROM cost_event WHERE company_id = ? AND at >= ? ORDER BY at, rowid")
+      .all(companyId, sinceIso) as unknown as Array<{ provider: string; model: string; input_tokens: number; output_tokens: number; at: string }>;
   }
 
   // ─── Tasks (plan 2.3) ──────────────────────────────────────────────────
