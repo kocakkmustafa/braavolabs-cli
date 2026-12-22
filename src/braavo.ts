@@ -1259,6 +1259,47 @@ async function main(): Promise<void> {
           emit(flags, { rotated: true }, () => "Registry key rotated to the standby key.");
           return;
         }
+        if (action === "from-run") {
+          // MAL-12: a reviewed, successful run becomes a skill draft in a new folder. Installs nothing; signs only with the key file named here.
+          const options = ["name", "out", "playbook", "version", "description", "sign-key", "publisher"];
+          const [name, out, playbook, version, description, signKey, publisher] = options.map(o => flag(flags, o));
+          if (positionals.length !== 2 || !name || !out || Object.keys(flags).some(k => ![...options, "json"].includes(k)) ||
+              options.some(o => flags[o] === true || flags[o] === "") || !signKey !== !publisher) {
+            return usage("usage: braavo skills from-run <runId> --name <name> --out <new-folder> [--playbook <id>] [--version <v>] [--description <text>] [--sign-key <file> --publisher <handle>] [--json]");
+          }
+          const draft = await import("./skill-market/from-run");
+          const { RequestTimeoutError } = await import("./forge/request-scope");
+          draft.checkRequest({ name, version, description });
+          requireAuth(cfg);
+          const source = await draft.loadReviewedRun(
+            path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }).catch(e => {
+              // No connection, or one lost while the answer was read; a time limit has its own translated text.
+              if (e instanceof TypeError) die(t("{0} unreachable: {1}", new URL(cfg.apiUrl).host, (e.cause as { code?: string } | undefined)?.code ?? "?"), EXIT.API);
+              if (e instanceof RequestTimeoutError) die(e.message, EXIT.API);
+              throw e;
+            }),
+            cfg.apiUrl, positionals[1], playbook).catch(e => {
+            if (!(e instanceof draft.PlatformError)) throw e;
+            if (e.status === 401) die(t("Not logged in. Run: braavo login"), EXIT.AUTH);
+            die(e.message, e.status === 404 ? EXIT.NOT_FOUND : EXIT.API);
+          });
+          const built = draft.buildDraft(source, { name, version, description });
+          const signed = signKey && publisher ? draft.signDraft(built, draft.readSigningKey(signKey), publisher, cfg.apiUrl) : undefined;
+          const live = [skillsDir, ...draft.skillFolders(registry.config().projects)];
+          const dir = draft.writeDraft(out, live, built, signed);
+          // Trust comes from this build's pin only; a signature by any other key does not make the skill installable.
+          const trusted = !!signed && signed.publicKey === market.builtinPin();
+          emit(flags, { dir, name: built.name, version: built.version, sha256: built.sha256, permissions: built.permissions, signed: !!signed, trusted, notes: built.notes, provenance: source.provenance }, () => [
+            t("Skill draft written to {0}. Nothing was installed.", dir),
+            permissionLine(built.permissions),
+            t("Reviewed by {0} on {1}.", source.provenance.review.reviewer, dateText(source.provenance.review.reviewedAt)),
+            !signed ? t("Unsigned: no key was given.") : trusted ? t("Signed with this build's registry key.") : t("Signed with your key. This build does not trust that key, so the signature does not allow an install."),
+            ...(built.omitted.length ? [t("Note: step settings not copied: {0}", built.omitted.join(", "))] : []),
+            ...(built.masked ? [t("Note: text that looks like a secret was masked")] : []),
+            t("Read SKILL.md and provenance.json before you share them."),
+          ].join("\n"));
+          return;
+        }
         // Registry commands stop here, before any network request, while this build has no registry key.
         market.gateSkillsAction(action);
         if (action === "search") {

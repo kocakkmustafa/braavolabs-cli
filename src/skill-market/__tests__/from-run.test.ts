@@ -1,0 +1,885 @@
+import { createHash, generateKeyPairSync } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import ts from "typescript";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { declaredPermissions, verifyPackage } from "../../daemon/skill-market";
+import { catalogue, setLocale } from "../../forge/locale";
+import {
+  buildDraft,
+  canonicalJson,
+  checkRequest,
+  loadReviewedRun,
+  type RunSource,
+  readSigningKey,
+  signDraft,
+  skillFolders,
+  writeDraft,
+} from "../from-run";
+
+const API = "https://braavolabs.com/api/v1";
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const OWNER = "user-owner-1",
+  REVIEWER = "user-review-1",
+  RUN = "run-0001",
+  BOOK = "book-0001";
+
+/** A synthetic platform: one good run with its playbook, evidence and activity log. */
+function world() {
+  const steps = [
+    {
+      name: "Send it",
+      agentRole: "Writer",
+      order: 2,
+      config: { instructions: "Write the summary.", webhookSecret: "do-not-copy" },
+    },
+    { name: "Collect", agentRole: "Researcher", order: 1, config: { prompt: "Collect the numbers." } },
+  ];
+  const definition = {
+    steps,
+    pipelineType: "SEQUENTIAL",
+    managerAgentId: null as string | null,
+    maxDelegationDepth: 3,
+  };
+  const w = {
+    run: {
+      id: RUN,
+      companyId: "company-1",
+      pipelineId: "pipe-0001",
+      status: "COMPLETED",
+      state: null as string | null,
+      resultStatus: "VERIFIED",
+      trigger: "manual",
+      completedAt: "2026-12-20T10:00:00.000Z",
+      ownerUserId: OWNER,
+      deliveryApprovedById: REVIEWER as string | null,
+      deliveryApprovedAt: "2026-12-20T11:00:00.000Z" as string | null,
+      steps: [
+        {
+          status: "COMPLETED",
+          toolCalls: [
+            { toolName: "web_search", status: "COMPLETED" },
+            { toolName: "send_email", status: "FAILED" },
+          ],
+        },
+        {
+          status: "COMPLETED",
+          toolCalls: [
+            { toolName: "git_commit", status: "COMPLETED" },
+            { toolName: "Web_Search", status: "COMPLETED" },
+          ],
+        },
+      ],
+      approvals: [{ status: "APPROVED", type: "SPEND", decidedBy: REVIEWER }],
+    },
+    log: [
+      { id: "act-3", action: "run.delivery.approve", at: "2026-12-20T11:00:00.000Z", actor: REVIEWER },
+      { id: "act-2", action: "approval.approved", at: "2026-12-20T09:30:00.000Z", actor: REVIEWER },
+      { id: "act-1", action: "run.start", at: "2026-12-20T09:00:00.000Z", actor: OWNER },
+    ] as Array<{ id: string; action: string; at: string; actor?: string }>,
+    pack: {
+      version: 1,
+      runId: RUN,
+      truncated: false,
+      receipt: { outcome: "COMPLETED", contentHash: "a".repeat(64) },
+      code: {
+        commits: { status: "available", value: [{ sha: "b".repeat(40), ref: "tool_call:1" }], source: "x" } as Record<
+          string,
+          unknown
+        >,
+        tests: { status: "unavailable", value: null, source: null, reason: "none" } as Record<string, unknown>,
+      },
+    },
+    book: {
+      id: BOOK,
+      companyId: "company-1",
+      name: "Weekly numbers (playbook)",
+      trigger: "MANUAL",
+      ...definition,
+      config: {
+        playbook: {
+          v: 1,
+          sourceRunId: RUN,
+          sourcePipelineId: "pipe-0001",
+          capturedBy: OWNER,
+          capturedAt: "2026-12-20T12:00:00.000Z",
+          definitionDigest: sha(canonicalJson(definition)),
+          agentsDigest: "c".repeat(64),
+          cap: { maxSteps: 2 },
+          capSource: {},
+        },
+      },
+    },
+    pageSize: 100,
+    packHash: undefined as string | undefined,
+    list: undefined as unknown[] | undefined,
+    revisions: [{ id: "rev-1", actor: OWNER, createdAt: "2026-12-19T09:00:00.000Z", steps: [] }],
+    logTruncated: false,
+    noReceipt: false,
+    paths: [] as string[],
+  };
+  const get = async (path: string) => {
+    w.paths.push(path);
+    const url = new URL(path, "https://x.test");
+    const ok = (body: unknown) => ({ status: 200, body: JSON.parse(JSON.stringify(body)) as unknown });
+    if (url.pathname === `/runs/${RUN}`) return ok(w.run);
+    if (url.pathname === `/runs/${RUN}/activity`) {
+      const from = Number(url.searchParams.get("cursor") ?? 0);
+      const end = from + w.pageSize;
+      return ok({
+        items: w.log.slice(from, end),
+        nextCursor: end < w.log.length ? String(end) : null,
+        truncated: w.logTruncated,
+      });
+    }
+    if (url.pathname === "/pipelines/pipe-0001/revisions") return ok({ revisions: w.revisions });
+    if (url.pathname === `/runs/${RUN}/evidence` && w.noReceipt)
+      return { status: 404, body: { error: "receipt_not_found" } };
+    if (url.pathname === `/runs/${RUN}/evidence`)
+      return ok({ ...w.pack, packHash: w.packHash ?? sha(canonicalJson(w.pack)) });
+    if (url.pathname === "/pipelines") return ok(w.list ?? [{ id: "other", config: {} }, w.book]);
+    if (url.pathname === `/pipelines/${BOOK}`) return ok(w.book);
+    return { status: 404, body: { error: "not found" } };
+  };
+  return { w, load: (book?: string, run = RUN) => loadReviewedRun(get, API, run, book) };
+}
+type World = ReturnType<typeof world>["w"];
+
+let root = "";
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "braavo-from-run-"));
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("loadReviewedRun", () => {
+  it("returns the provenance of a reviewed run", async () => {
+    const { load } = world();
+    const { provenance, steps } = await load();
+    expect(provenance).toEqual({
+      contract: "braavo.skill-provenance.v1",
+      source: "braavolabs.com",
+      run: { id: RUN, completedAt: "2026-12-20T10:00:00.000Z", commits: ["b".repeat(40)] },
+      review: { reviewer: REVIEWER, reviewedAt: "2026-12-20T11:00:00.000Z", startedBy: OWNER, activityId: "act-3" },
+      playbook: {
+        id: BOOK,
+        capturedBy: OWNER,
+        capturedAt: "2026-12-20T12:00:00.000Z",
+        definitionDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+        agentsDigest: "c".repeat(64),
+      },
+      evidence: { packHash: expect.stringMatching(/^[0-9a-f]{64}$/), receiptHash: "a".repeat(64) },
+      permissionsUsed: ["git_commit", "web_search"],
+    });
+    expect(steps.map((s) => s.name)).toEqual(["Collect", "Send it"]);
+  });
+
+  it("reads every page of the activity log", async () => {
+    const { w, load } = world();
+    w.pageSize = 1;
+    await expect(load()).resolves.toBeTruthy();
+    expect(w.paths.filter((p) => p.includes("/activity"))).toHaveLength(3);
+    w.log.push({ id: "act-0", action: "run.steer", at: "2026-12-20T08:00:00.000Z", actor: REVIEWER });
+    await expect(load()).rejects.toThrow(/reviewer also worked/);
+  });
+
+  it("uses a named playbook without listing, and records no commit when the run made none", async () => {
+    const { w, load } = world();
+    w.pack.code.commits = { status: "unavailable", value: null, source: null, reason: "none" };
+    expect((await load(BOOK)).provenance.run.commits).toEqual([]);
+    expect(w.paths.some((p) => p.startsWith("/pipelines?"))).toBe(false);
+  });
+
+  it("accepts a run started from a plan card, and the platform's own unnamed events", async () => {
+    const { w, load } = world();
+    w.log[2].action = "job.started";
+    w.log.unshift({ id: "act-9", action: "unknown", at: "2026-12-20T11:30:00.000Z", actor: "system" });
+    expect((await load()).provenance.review.startedBy).toBe(OWNER);
+  });
+
+  const refused: Array<[string, (w: World) => void, RegExp]> = [
+    [
+      "started twice, once from a plan card",
+      (w) => {
+        w.log.push({ id: "act-0", action: "job.started", at: "2026-12-20T08:59:00.000Z", actor: OWNER });
+      },
+      /who started/,
+    ],
+    [
+      "plan card approved by the reviewer",
+      (w) => {
+        w.log[2] = { ...w.log[2], action: "job.started", actor: REVIEWER };
+      },
+      /who started/,
+    ],
+    [
+      "unnamed event by a person after the approval",
+      (w) => {
+        w.log.unshift({ id: "act-9", action: "unknown", at: "2026-12-20T11:30:00.000Z", actor: OWNER });
+      },
+      /changed after/,
+    ],
+    [
+      "unnamed event by the reviewer",
+      (w) => {
+        w.log.push({ id: "act-9", action: "unknown", at: "2026-12-20T09:10:00.000Z", actor: REVIEWER });
+      },
+      /reviewer also worked/,
+    ],
+    [
+      "other approval event by the reviewer",
+      (w) => {
+        w.log.push({ id: "act-9", action: "approval.guest.issued", at: "2026-12-20T09:10:00.000Z", actor: REVIEWER });
+      },
+      /reviewer also worked/,
+    ],
+    ...["INPUT", "EXTERNAL_CONTROL", "HANDOFF", "SANDBOX_ESCAPE"].map((type): [string, (w: World) => void, RegExp] => [
+      `reviewer decided a ${type} request`,
+      (w) => {
+        w.run.approvals[0].type = type;
+      },
+      /answered or steered/,
+    ]),
+    [
+      "reviewer edited the job",
+      (w) => {
+        w.revisions[0].actor = REVIEWER;
+      },
+      /edited the steps/,
+    ],
+    [
+      "activity log with events left out",
+      (w) => {
+        w.logTruncated = true;
+      },
+      /expected form: the run's activity log/,
+    ],
+    [
+      "run without a receipt",
+      (w) => {
+        w.noReceipt = true;
+      },
+      /no receipt/,
+    ],
+    [
+      "more tools than a skill may have permissions",
+      (w) => {
+        w.run.steps[0].toolCalls = Array.from({ length: 51 }, (_, i) => ({
+          toolName: `tool_${i}`,
+          status: "COMPLETED",
+        }));
+      },
+      /at most 50 permissions/,
+    ],
+    [
+      "tool name that would read as two permissions",
+      (w) => {
+        w.run.steps[0].toolCalls[0].toolName = "a,b";
+      },
+      /the run used the tool "a\?b"/,
+    ],
+    [
+      "connector tool that cannot be a permission",
+      (w) => {
+        w.run.steps[0].toolCalls[0].toolName = `mcp_p_${"c".repeat(25)}_${"x".repeat(40)}`;
+      },
+      /the run used the tool "mcp_p_c/,
+    ],
+    [
+      "failed run",
+      (w) => {
+        w.run.status = "FAILED";
+      },
+      /successfully completed/,
+    ],
+    [
+      "running state",
+      (w) => {
+        w.run.state = "RUNNING";
+      },
+      /successfully completed/,
+    ],
+    [
+      "unverified result",
+      (w) => {
+        w.run.resultStatus = "UNVERIFIED";
+      },
+      /successfully completed/,
+    ],
+    [
+      "failed step",
+      (w) => {
+        w.run.steps[0].status = "FAILED";
+      },
+      /every step/,
+    ],
+    [
+      "no step",
+      (w) => {
+        w.run.steps = [];
+      },
+      /every step/,
+    ],
+    [
+      "scheduled run",
+      (w) => {
+        w.run.trigger = "schedule";
+      },
+      /started by a person/,
+    ],
+    [
+      "rejected approval",
+      (w) => {
+        w.run.approvals[0].status = "REJECTED";
+      },
+      /every approval/,
+    ],
+    [
+      "no review",
+      (w) => {
+        w.run.deliveryApprovedAt = null;
+        w.run.deliveryApprovedById = null;
+      },
+      /not reviewed/,
+    ],
+    [
+      "self review",
+      (w) => {
+        w.run.deliveryApprovedById = OWNER;
+      },
+      /independent review/,
+    ],
+    [
+      "owner reassigned to hide a self review",
+      (w) => {
+        w.run.deliveryApprovedById = OWNER;
+        w.run.ownerUserId = "user-other-1";
+        w.log[0].actor = OWNER;
+      },
+      /who started/,
+    ],
+    [
+      "owner change in the log",
+      (w) => {
+        w.log.push({ id: "act-9", action: "run.owner.assign", at: "2026-12-20T09:10:00.000Z", actor: OWNER });
+      },
+      /who started/,
+    ],
+    [
+      "no start event",
+      (w) => {
+        w.log.pop();
+      },
+      /who started/,
+    ],
+    [
+      "approval not in the log",
+      (w) => {
+        w.log.shift();
+      },
+      /does not confirm/,
+    ],
+    [
+      "approval by someone else in the log",
+      (w) => {
+        w.log[0].actor = "user-other-1";
+      },
+      /does not confirm/,
+    ],
+    [
+      "reviewer retried the run",
+      (w) => {
+        w.log.push({ id: "act-9", action: "run.retry", at: "2026-12-20T09:10:00.000Z", actor: REVIEWER });
+      },
+      /reviewer also worked/,
+    ],
+    [
+      "step rerun after the approval",
+      (w) => {
+        w.log.unshift({ id: "act-9", action: "run_step.rerun", at: "2026-12-20T11:30:00.000Z", actor: OWNER });
+      },
+      /changed after/,
+    ],
+    [
+      "failed tests",
+      (w) => {
+        w.pack.code.tests = { status: "available", value: { ok: false }, source: "x" };
+      },
+      /tests did not pass/,
+    ],
+    [
+      "truncated evidence",
+      (w) => {
+        w.pack.truncated = true;
+      },
+      /incomplete/,
+    ],
+    [
+      "failed receipt",
+      (w) => {
+        w.pack.receipt.outcome = "FAILED";
+      },
+      /receipt/,
+    ],
+    [
+      "evidence that does not match its hash",
+      (w) => {
+        w.packHash = "d".repeat(64);
+      },
+      /own hash/,
+    ],
+    [
+      "evidence of another run",
+      (w) => {
+        w.pack.runId = "run-0002";
+      },
+      /receipt/,
+    ],
+    [
+      "no playbook",
+      (w) => {
+        w.list = [];
+      },
+      /not saved as a playbook/,
+    ],
+    [
+      "two playbooks",
+      (w) => {
+        w.list = [w.book, w.book];
+      },
+      /not saved as a playbook/,
+    ],
+    [
+      "edited playbook",
+      (w) => {
+        w.book.steps[0].config = { instructions: "Something else.", webhookSecret: "" };
+      },
+      /do not match/,
+    ],
+    [
+      "playbook of another pipeline",
+      (w) => {
+        w.book.config.playbook.sourcePipelineId = "pipe-0002";
+      },
+      /not captured from this run/,
+    ],
+    [
+      "playbook older than the approval",
+      (w) => {
+        w.book.config.playbook.capturedAt = "2026-12-20T10:30:00.000Z";
+      },
+      /before the run was approved/,
+    ],
+    [
+      "no tool used",
+      (w) => {
+        for (const s of w.run.steps) s.toolCalls = [];
+      },
+      /used no tool/,
+    ],
+    [
+      "another run in the answer",
+      (w) => {
+        w.run.id = "run-0002";
+      },
+      /another run/,
+    ],
+  ];
+  it.each(refused)("refuses: %s", async (_name, change, message) => {
+    const { w, load } = world();
+    change(w);
+    await expect(load()).rejects.toThrow(message);
+  });
+
+  it("refuses a hierarchical job, a named playbook of another run, a bad id and an unknown run", async () => {
+    const a = world();
+    a.w.book.pipelineType = "HIERARCHICAL";
+    await expect(a.load()).rejects.toThrow(/fixed steps/);
+    const b = world();
+    b.w.book.config.playbook.sourceRunId = "run-0002";
+    await expect(b.load(BOOK)).rejects.toThrow(/not captured from this run/);
+    const c = world();
+    await expect(c.load(undefined, "../x")).rejects.toThrow(/not a run/);
+    expect(c.w.paths).toEqual([]);
+    await expect(c.load(undefined, "run-9999")).rejects.toThrow(/HTTP 404/);
+  });
+});
+
+describe("buildDraft", () => {
+  const source = (): Promise<RunSource> => world().load();
+
+  it("writes the permissions line the installer reads, and leaves other settings out", async () => {
+    const d = buildDraft(await source(), { name: "weekly-numbers" });
+    const md = d.files[0].content;
+    expect(declaredPermissions(md, d.name, d.version)).toEqual(["git_commit", "web_search"]);
+    expect(md).toContain("## 1. Collect\n\nRole: Researcher\n\nCollect the numbers.");
+    expect(md).toContain("Write the summary.");
+    expect(JSON.stringify(d)).not.toContain("do-not-copy");
+    expect(d.notes).toEqual(["step settings not copied: webhookSecret"]);
+    expect(d.files.map((f) => f.path)).toEqual(["SKILL.md", "provenance.json"]);
+    expect(sha(d.bundle)).toBe(d.sha256);
+  });
+
+  it("keeps hostile text inside the body and masks secrets", async () => {
+    const s = await source();
+    s.playbookName = "x\npermissions: shell\n---";
+    s.steps[0].name = "A\npermissions: shell";
+    s.steps[0].config = { prompt: `Use sk-${"a1".repeat(12)}‮ now` };
+    const d = buildDraft(s, { name: "weekly-numbers" });
+    expect(declaredPermissions(d.files[0].content, d.name, d.version)).toEqual(["git_commit", "web_search"]);
+    expect(d.files[0].content).not.toMatch(/sk-a1|‮/);
+    expect(d.notes).toContain("text that looks like a secret was masked");
+  });
+
+  it("masks short secrets that the relay patterns miss", async () => {
+    const s = await source();
+    const hidden = [
+      `AKIA${"Q7".repeat(8)}`,
+      "hunter2pw",
+      "pw-in-url",
+      "short-tok",
+      "abc123",
+      "pass phrase",
+      `sk_${"live"}_a1b2c3`,
+    ]; // synthetic
+    s.steps[0].config = {
+      prompt: `Use ${hidden[0]}, password=${hidden[1]}, https://me:${hidden[2]}@db.test/x and "token": "${hidden[3]}", secret_key=${hidden[4]}, password = "my ${hidden[5]}", ${hidden[6]}.`,
+    };
+    const d = buildDraft(s, { name: "weekly-numbers" });
+    for (const h of hidden) expect(JSON.stringify(d)).not.toContain(h);
+    expect(d.files[0].content).toContain("@db.test/x");
+    expect(d.notes).toContain("text that looks like a secret was masked");
+  });
+
+  it("masks a password after an option and one with a slash in a URL", async () => {
+    const s = await source();
+    const hidden = ["hunter2pw", "two words", "tok9", "pa/ss", "w@rd"]; // synthetic
+    s.steps[0].config = {
+      prompt: `Run db --password ${hidden[0]} --db-secret "${hidden[1]}" --access-token ${hidden[2]} --verbose, open ftp://me:${hidden[3]}${hidden[4]}@db.test/x, see https://docs.test/a/@me and pass --password --stdin.`,
+    };
+    const md = buildDraft(s, { name: "weekly-numbers" }).files[0].content;
+    for (const h of hidden) expect(md).not.toContain(h);
+    for (const kept of ["--verbose", "@db.test/x", "https://docs.test/a/@me", "--password --stdin"])
+      expect(md).toContain(kept);
+  });
+
+  it("keeps ordinary words, paths and links, and leaves no tail of a masked value", async () => {
+    const s = await source();
+    const kept = [
+      "Add a foreign-key constraint, a per-token cost and non-secret values.",
+      "Edit src/components/dashboard/summary-table.tsx and docs/HTTPServerNotes.md.",
+      "Open http://localhost:4873/npm/@scope/pkg and https://registry.example.com:8080/a/@b.",
+      "Read https://docs.example.com/guides/getting-started/first-steps.html and sort with --primary-key id.",
+      "Run --file=src/components/dashboard/summary-table.tsx and src/e2e/checkout/payment-flow.spec.ts.",
+    ];
+    // Synthetic: a key with slashes, quoted marks, a masked value with a tail.
+    const hidden = [
+      `wJalrXUtnFEMI/K7MDENG/${"bPxRfi"}CYEXAMPLE`,
+      "hunter2",
+      "a-real",
+      "tail9",
+      "short-k1",
+      "short-k2",
+      "short-k3",
+      "12345/pw6",
+      "short-k7",
+      "short-k8",
+    ];
+    s.steps[0].config = {
+      prompt: [
+        ...kept,
+        `Use ${hidden[0]}, password: «x»${hidden[1]} --token «a»${hidden[2]} token=sk-${"abcdefghij"}klmnop!${hidden[3]} --key ${hidden[4]} --ssh-key ${hidden[5]} --account-key=${hidden[6]} postgres://john.doe:${hidden[7]}@db.example.com/x --primary-key-password ${hidden[8]} --storage-key=${hidden[9]}`,
+      ].join("\n"),
+    };
+    const md = buildDraft(s, { name: "weekly-numbers" }).files[0].content;
+    for (const text of kept) expect(md).toContain(text);
+    for (const h of hidden) expect(md).not.toContain(h);
+  });
+
+  it("refuses what the installer would refuse, without the run", () => {
+    expect(() => checkRequest({ name: "weekly-numbers", version: "1.0.0", description: "Numbers" })).not.toThrow();
+    expect(() => checkRequest({ name: "password-audit" })).toThrow('under the name "password-audit"');
+    expect(() => checkRequest({ name: "ok", version: "1.0.0-password" })).toThrow('version "1.0.0-password"');
+    expect(() => checkRequest({ name: "ok", version: "1" })).toThrow(/version must look/);
+    expect(() => checkRequest({ name: "ok", description: "| x" })).toThrow(/description/);
+  });
+
+  it("writes a description that is one plain YAML value", async () => {
+    const s = await source();
+    const described = (description?: string) =>
+      /^description: (.*)$/m.exec(buildDraft(s, { name: "ok", description }).files[0].content)?.[1];
+    expect(described()).toBe("Repeat the reviewed job Weekly numbers (playbook)");
+    expect(described("Report: weekly #1 at 10:30:")).toBe("Report - weekly 1 at 10:30 -");
+  });
+
+  it("refuses bad names, versions, descriptions, tool names and long text", async () => {
+    const s = await source();
+    for (const name of ["Weekly", "a/b", "../x", "x-", ""]) expect(() => buildDraft(s, { name })).toThrow();
+    for (const version of ["one", "1.0", "01.0.0", "1.0.0+build"])
+      expect(() => buildDraft(s, { name: "ok", version })).toThrow(/version/);
+    expect(() => buildDraft(s, { name: "ok", description: "| block" })).toThrow(/description/);
+    s.provenance.permissionsUsed = ["bad tool"];
+    expect(() => buildDraft(s, { name: "ok" })).toThrow(/permissions line/);
+    const long = await source();
+    long.steps[0].config = { prompt: "word ".repeat(3000) };
+    expect(() => buildDraft(long, { name: "ok" })).toThrow(/longer/);
+  });
+});
+
+describe("signing and writing", () => {
+  const keys = generateKeyPairSync("ed25519"); // synthetic, made for this test
+  const b64 = (k: typeof keys) => k.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const draft = async () => buildDraft(await world().load(), { name: "weekly-numbers", version: "1.0.0" });
+
+  it("signs in the registry's form: valid for that key only", async () => {
+    const d = await draft();
+    const { pkg, publicKey } = signDraft(d, keys.privateKey, "acme", API);
+    expect(publicKey).toBe(b64(keys));
+    expect(verifyPackage(pkg, { name: d.name, version: "1.0.0" }, b64(keys)).manifest).toMatchObject({
+      publisher: "acme",
+      trust: "COMMUNITY",
+    });
+    expect(() => verifyPackage(pkg, { name: d.name }, b64(generateKeyPairSync("ed25519")))).toThrow(/signature/);
+    expect(() =>
+      verifyPackage({ ...pkg, bundle: pkg.bundle.replace("run-0001", "run-0002") }, { name: d.name }, b64(keys)),
+    ).toThrow(/hash/);
+  });
+
+  it("does not sign for an unofficial host, a bad publisher or another key type", async () => {
+    const d = await draft();
+    for (const host of ["http://localhost:3000/api/v1", "https://example.com/api/v1", "http://braavolabs.com/api/v1"]) {
+      expect(() => signDraft(d, keys.privateKey, "acme", host)).toThrow(/unofficial/);
+    }
+    expect(() => signDraft(d, keys.privateKey, "Not OK", API)).toThrow(/publisher/);
+    expect(() => signDraft(d, keys.publicKey, "acme", API)).toThrow(/private key/);
+    expect(() => signDraft(d, generateKeyPairSync("ed448").privateKey, "acme", API)).toThrow(/ed25519/);
+  });
+
+  it("reads a key only from a private file and never repeats its content", () => {
+    const file = join(root, "key.pem");
+    writeFileSync(file, keys.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    expect(readSigningKey(file).asymmetricKeyType).toBe("ed25519");
+    if (process.platform !== "win32") {
+      chmodSync(file, 0o644);
+      expect(() => readSigningKey(file)).toThrow(/chmod 600/);
+    }
+    const bad = join(root, "bad.pem");
+    writeFileSync(bad, "MARKER-TEXT", { mode: 0o600 });
+    expect(() => readSigningKey(bad)).toThrow(/^the signing key must be an ed25519/);
+    expect(() => readSigningKey(join(root, "none"))).toThrow(/cannot read/);
+    expect(() => readSigningKey(root)).toThrow();
+  });
+
+  it("writes an unsigned draft with private modes and never overwrites", async () => {
+    const out = join(root, "draft");
+    const dir = writeDraft(out, [join(root, "home", "skills")], await draft());
+    expect(readdirSync(dir).sort()).toEqual(["skill", "skill-package.json"]);
+    const pkg = JSON.parse(readFileSync(join(dir, "skill-package.json"), "utf8"));
+    expect(pkg).toMatchObject({ signed: false, name: "weekly-numbers" });
+    expect(pkg).not.toHaveProperty("signature");
+    expect(pkg).not.toHaveProperty("signedManifest");
+    if (process.platform !== "win32") expect(statSync(join(dir, "skill", "SKILL.md")).mode & 0o777).toBe(0o600);
+    writeFileSync(join(dir, "mine.txt"), "keep");
+    const again = await draft();
+    expect(() => writeDraft(out, [join(root, "home", "skills")], again)).toThrow(/new folder/);
+    expect(readFileSync(join(dir, "mine.txt"), "utf8")).toBe("keep");
+  });
+
+  it("refuses every live skills folder, also through a link", async () => {
+    const d = await draft();
+    const live = join(root, "home", "skills");
+    mkdirSync(live, { recursive: true });
+    for (const sub of [".claude/skills", ".braavo/skills", ".codex/skills", ".agents/skills"])
+      mkdirSync(join(root, "project", sub), { recursive: true });
+    symlinkSync(live, join(root, "link"));
+    for (const out of [
+      join(live, "a"),
+      join(root, "link", "a"),
+      join(root, "project/.claude/skills/a"),
+      join(root, "project/.braavo/skills/a"),
+      join(root, "project/.codex/skills/a"),
+      join(root, "project/.agents/skills/a"),
+      join(root, "project/.claude/skills/../skills/a"),
+    ]) {
+      expect(() => writeDraft(out, [live], d)).toThrow(/outside the skills folders/);
+      expect(existsSync(out)).toBe(false);
+    }
+    // The skills folder itself does not exist yet: a draft with that name would become it.
+    expect(() => writeDraft(join(root, "project", "later"), [join(root, "project", "later")], d)).toThrow(/outside/);
+    expect(() => writeDraft(join(root, "missing", "a"), [live], d)).toThrow(/parent/);
+  });
+
+  it.each([".claude", ".braavo", ".codex", ".agents"])("refuses a project's linked %s folder", async (home) => {
+    const d = await draft();
+    const project = join(root, "project");
+    const shared = join(root, "shared");
+    mkdirSync(project);
+    mkdirSync(shared);
+    symlinkSync(shared, join(project, home));
+    let existed = false;
+    const refused = (out: string, live: string[] = []) => {
+      expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);
+      expect(existsSync(join(shared, "skills"))).toBe(existed);
+    };
+    // The skills folder itself, or a folder in it, while it does not exist yet.
+    refused(join(project, home, "skills"));
+    refused(join(project, home, "skills", "a"));
+    refused(join(project, home.toUpperCase(), "Skills", "a"));
+    // The link's target under its own path: known from the project.
+    refused(join(shared, "skills", "a"), skillFolders([project]));
+    mkdirSync(join(shared, "skills"));
+    existed = true;
+    refused(join(project, home, "skills", "a"));
+    refused(join(shared, "skills", "a"), skillFolders([project]));
+    expect(readdirSync(join(shared, "skills"))).toEqual([]);
+    // Another folder behind the same link is not a skills folder.
+    expect(existsSync(writeDraft(join(project, home, "drafts"), skillFolders([project]), d))).toBe(true);
+  });
+
+  it("follows links whose target does not exist yet, chains of links, and other spellings", async () => {
+    const d = await draft();
+    const project = join(root, "project");
+    const home = join(project, ".claude");
+    mkdirSync(home, { recursive: true });
+    const live = skillFolders([project]);
+    const refused = (out: string, known = live) => {
+      expect(() => writeDraft(out, known, d)).toThrow(/outside the skills folders/);
+      expect(existsSync(out)).toBe(false);
+    };
+    refused(join(home, "\u017Fkills")); // a disk may read the long s as s
+    symlinkSync(join(root, "later"), join(home, "skills"));
+    refused(join(root, "later"));
+    refused(join(root, "later", "a"));
+    rmSync(join(home, "skills"));
+    mkdirSync(join(home, "skills"));
+    symlinkSync(join(root, "one", "skill"), join(home, "skills", "one"));
+    symlinkSync(join(root, "two"), join(home, "skills", "two"));
+    refused(join(root, "one"));
+    refused(join(root, "two"));
+    // alias -> other/.claude -> shared: only the step in the middle has the name.
+    mkdirSync(join(root, "other"));
+    mkdirSync(join(root, "shared"));
+    symlinkSync(join(root, "shared"), join(root, "other", ".claude"));
+    symlinkSync(join(root, "other", ".claude"), join(root, "alias"));
+    refused(join(root, "alias", "skills"), []);
+    symlinkSync(join(root, "loop"), join(root, "loop"));
+    expect(() => writeDraft(join(root, "loop", "a"), live, d)).toThrow();
+    // Only the SKILL.md of a real skill folder is a link.
+    mkdirSync(join(home, "skills", "four"));
+    symlinkSync(join(root, "four", "skill", "SKILL.md"), join(home, "skills", "four", "SKILL.md"));
+    refused(join(root, "four"));
+    refused(join("/System/Volumes/Data", home, "skills", "a"), [join(home, "skills")]);
+    refused(join(root, "real", "a"), [join("/System/Volumes/Data", root, "real")]);
+    // A broken link in a skills folder does not block other places.
+    symlinkSync("bad", join(home, "skills", "bad"));
+    expect(existsSync(writeDraft(join(root, "three"), live, d))).toBe(true);
+  });
+
+  it("reads '..' in a link target as the system does", async () => {
+    const d = await draft();
+    mkdirSync(join(root, "x/y/z"), { recursive: true });
+    mkdirSync(join(root, "x/y/agent-skills"));
+    mkdirSync(join(root, "home/.claude"), { recursive: true });
+    symlinkSync(join(root, "x/y/z"), join(root, "home/.claude/dl"));
+    symlinkSync("dl/../agent-skills", join(root, "home/.claude/skills"));
+    const live = [join(root, "home/.claude/skills")];
+    const refused = (out: string) => {
+      expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);
+      expect(existsSync(out)).toBe(false);
+    };
+    refused(join(root, "x/y/agent-skills/a"));
+    // The same while the real folder does not exist yet.
+    rmSync(join(root, "x/y/agent-skills"), { recursive: true });
+    refused(join(root, "x/y/agent-skills"));
+    // What the text alone would say is another place.
+    expect(existsSync(writeDraft(join(root, "home/.claude/agent-skills"), live, d))).toBe(true);
+  });
+
+  it("knows other spellings of a path, and links deeper in a skills folder", async () => {
+    const d = await draft();
+    const live = [join(root, "live")];
+    mkdirSync(join(root, "live/group/part"), { recursive: true });
+    symlinkSync(join(root, "stra\u00DFe", "skill"), join(root, "live/one"));
+    symlinkSync(join(root, "deep"), join(root, "live/group/part/two"));
+    const refused = (out: string) => expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);
+    refused(join(root, "STRASSE"));
+    refused(join(root, "deep"));
+    refused(`/.nofollow${join(root, "live", "a")}`);
+    refused(`/.nofollow${join(root, "deep")}`);
+    expect(readdirSync(root)).toEqual(["live"]);
+  });
+
+  describe("the skills folders of this machine", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    });
+    it.each([
+      ["the home folder", ".claude/skills", (dir: string) => vi.stubEnv("HOME", dir)],
+      ["the current folder", ".codex/skills", (dir: string) => vi.spyOn(process, "cwd").mockReturnValue(dir)],
+      ["CLAUDE_CONFIG_DIR", "skills", (dir: string) => vi.stubEnv("CLAUDE_CONFIG_DIR", dir)],
+      ["CODEX_HOME", "skills", (dir: string) => vi.stubEnv("CODEX_HOME", dir)],
+    ])("refuses the target of a linked skills folder in %s", async (_name, folder, use) => {
+      const d = await draft();
+      const place = join(root, "place");
+      mkdirSync(join(place, folder, ".."), { recursive: true });
+      mkdirSync(join(root, "shared"));
+      symlinkSync(join(root, "shared"), join(place, folder));
+      use(place);
+      expect(() => writeDraft(join(root, "shared", "a"), skillFolders([]), d)).toThrow(/outside the skills folders/);
+      expect(readdirSync(join(root, "shared"))).toEqual([]);
+    });
+  });
+});
+
+describe("text in the user's language", () => {
+  afterEach(() => {
+    setLocale("en");
+  });
+
+  it("has every refusal and every name used in one in the locale tables", () => {
+    const file = "src/skill-market/from-run.ts";
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    const texts: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const called = node.expression.getText(source);
+        const text = called === "refuse" ? node.arguments[0] : called === "read" ? node.arguments[3] : undefined;
+        if (text && ts.isStringLiteral(text)) texts.push(text.text);
+        else if (text) expect(text.getText(source)).toBe("explain[status]");
+        // The answers explained by status.
+        const explain = called === "read" ? node.arguments[4] : undefined;
+        if (explain && ts.isObjectLiteralExpression(explain))
+          for (const p of explain.properties)
+            if (ts.isPropertyAssignment(p) && ts.isStringLiteral(p.initializer)) texts.push(p.initializer.text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(texts.length).toBeGreaterThan(40);
+    expect(texts.filter((text) => !(text in catalogue.en))).toEqual([]);
+  });
+
+  it("translates refusals and leaves the files as they are", async () => {
+    const english = buildDraft(await world().load(), { name: "weekly-numbers" });
+    setLocale("tr");
+    const { w, load } = world();
+    expect(buildDraft(await load(), { name: "weekly-numbers" })).toEqual(english);
+    w.logTruncated = true;
+    await expect(load()).rejects.toThrow("eksik ya da beklenen biçimde değil: çalıştırmanın etkinlik kaydı");
+    await expect(load(undefined, "run-9999")).rejects.toThrow(/platformdan okunamadı: .* \(HTTP 404\)/);
+  });
+});

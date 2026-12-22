@@ -66,8 +66,8 @@ export function gateSkillsAction(action: string, key = registryKey()): void {
 /** Usage line for `braavo skills`; the registry commands appear only while the market is open. */
 export function skillsUsage(open = marketAvailable()): string {
   return open
-    ? "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | search <words> | info <name> | install <name>[@version] [--yes] | update [<name>] [--yes] | recover <name> [--yes] | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]"
-    : "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]";
+    ? "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | from-run <runId> --name <name> --out <new-folder> | search <words> | info <name> | install <name>[@version] [--yes] | update [<name>] [--yes] | recover <name> [--yes] | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]"
+    : "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | from-run <runId> --name <name> --out <new-folder> | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]";
 }
 
 export const LOCK_FILE = ".braavo-skill.json";
