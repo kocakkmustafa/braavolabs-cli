@@ -2,10 +2,42 @@ import { createHash } from "node:crypto";
 import { isAIProvider } from "../core/providers";
 import { budgetLine, monthStart } from "./budget";
 import type { DaemonStore, GoalRow, TaskRow } from "./store";
+import type { UsageOutbox } from "./usage-outbox";
+
+type Line = (string | number | null)[];
+const LOCAL = ["OLLAMA", "LMSTUDIO"];
 
 // Budget posture bound per target and version (budget-posture-v1). A local veto only. Never a reservation, execution grant or reviewer credential.
 // Keep this inside goal so the independent goal-v1 publisher hashes it too.
 export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now = new Date().toISOString()) {
+  const lines = budgetLines(store, goal, tasks, now);
+  return lines && createHash("sha256").update(JSON.stringify(["budget-posture-v1", monthStart(now), lines])).digest("hex");
+}
+
+export const postureHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/**
+ * budget-posture-v2 (usage reports on): the same veto as an exact text the
+ * platform can read and check against its own ledger. Null while any call of the
+ * company is unreported, or its month holds customer-key spend without a report.
+ */
+export function reviewPosture(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], outbox: UsageOutbox, now = new Date().toISOString()): string | null {
+  const lines = budgetLines(store, goal, tasks, now);
+  if (!lines) return null;
+  const since = monthStart(now);
+  const metered = store.costEvents(goal.company_id, since).filter(c => !LOCAL.includes(c.provider) && !c.provider.startsWith("ACP:"));
+  const evidence = outbox.evidence(goal.company_id, since, metered);
+  if (!evidence) return null;
+  const amounts = (line: Line) => { const [budgetUsd, spentUsd, unpricedCalls] = line.slice(-3); return { budgetUsd, spentUsd, unpricedCalls }; };
+  return JSON.stringify({
+    version: "budget-posture-v2", monthStart: since, companyId: evidence.companyId, source: evidence.source, company: amounts(lines[lines.length - 1]),
+    participants: lines.slice(0, -1).map(l => ({ agentId: l[0], provider: l[1], model: l[2], route: l[3] === "local" ? "local" : "tenant-key", ...amounts(l) })),
+    reported: evidence.reported,
+  });
+}
+
+/** One line per participant, the company line last; null when the posture cannot be stated. */
+function budgetLines(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now: string): Line[] | null {
   const company = goal.company_id;
   if (goal.status !== "WAITING" || !tasks.length || !goal.manager_agent_id ||
       store.stoppedAt() !== null || store.getCompany(company)?.status !== "ACTIVE") return null;
@@ -41,8 +73,8 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
     if (c.company_id !== company || c.agent_id !== goal.manager_agent_id) return null;
     ran.set(goal.manager_agent_id, [...(ran.get(goal.manager_agent_id) ?? []), [c.provider, c.model]]);
   }
-  const lines: unknown[] = [];
-  const line = (id: string | undefined, head: unknown[]) => {
+  const lines: Line[] = [];
+  const line = (id: string | undefined, head: string[]) => {
     const { budgetUsd, spentUsd, unpricedCalls } = budgetLine(store, company, now, id);
     if (!Number.isFinite(spentUsd) || spentUsd < 0) return false;
     if (budgetUsd !== null && (!Number.isFinite(budgetUsd) || spentUsd >= budgetUsd || unpricedCalls !== 0)) return false;
@@ -60,10 +92,10 @@ export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[]
       if (provider !== agent.provider || model !== agent.model) return null;
     }
     // Ollama "cloud" models are metered upstream and unpriced here: refuse.
-    const local = ["OLLAMA", "LMSTUDIO"].includes(agent.provider);
+    const local = LOCAL.includes(agent.provider);
     if (local && /cloud/i.test(agent.model)) return null;
     if (!line(id, [id, agent.provider, agent.model, local ? "local" : "customer-key"])) return null;
   }
   if (!line(undefined, ["company"])) return null;
-  return createHash("sha256").update(JSON.stringify(["budget-posture-v1", monthStart(now), lines])).digest("hex");
+  return lines;
 }

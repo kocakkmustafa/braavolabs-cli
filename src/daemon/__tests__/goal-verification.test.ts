@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { checkGoal, goalRevision } from "../goal-verification";
 import { apiFetch } from "../../forge/client";
@@ -48,5 +49,32 @@ it.each([null, "b".repeat(64)])("rejects missing or changed budget on re-read (%
 
 it("does not query a legacy daemon without current budget evidence", async () => {
   expect(await checkGoal(cfg, binding, async () => ({ goal: { ...goal, reviewBudgetHash: null }, tasks }))).toBeNull();
+  expect(apiFetch).not.toHaveBeenCalled();
+});
+
+const posture = JSON.stringify({ version: "budget-posture-v2" });
+const budgetSha256 = createHash("sha256").update(posture).digest("hex");
+const bound = async () => ({ goal: { ...goal, reviewBudget: posture, reviewBudgetHash: budgetSha256 }, tasks });
+const answerV2 = (patch = {}) => vi.mocked(apiFetch).mockImplementation(async (_, opts) => {
+  const { budgetPosture: _sent, ...body } = opts.body as Record<string, unknown>;
+  return { result: { ...body, budgetSha256, tenantId: "tenant", userId: "owner", verifierId: "reviewer", verdict: "pass",
+    evidenceSha256: "c".repeat(64), issuedAt: Date.now()-1000, expiresAt: Date.now()+60000, ...patch } };
+});
+
+it("sends the exact posture text with a v2 request and accepts only an answer about it", async () => {
+  answerV2();
+  expect(await checkGoal(cfg, binding, bound)).toMatchObject({ version: "goal-verification.v2", budgetSha256 });
+  expect(vi.mocked(apiFetch).mock.calls[0][1].body).toMatchObject({ version: "goal-verification.v2", budgetPosture: posture });
+  for (const patch of [{ budgetSha256: "d".repeat(64) }, { version: "goal-verification.v1" }, { version: undefined }, { extra: 1 }]) {
+    answerV2(patch);
+    expect(await checkGoal(cfg, binding, bound)).toBeNull();
+  }
+  answer({ version: undefined }); // a v1-shaped answer to a v2 request
+  expect(await checkGoal(cfg, binding, bound)).toBeNull();
+});
+
+it("does not ask about a posture that differs from its hash", async () => {
+  const forged = async () => ({ goal: { ...goal, reviewBudget: `${posture} `, reviewBudgetHash: budgetSha256 }, tasks });
+  expect(await checkGoal(cfg, binding, forged)).toBeNull();
   expect(apiFetch).not.toHaveBeenCalled();
 });

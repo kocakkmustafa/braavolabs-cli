@@ -1,0 +1,73 @@
+# Usage reports to the platform (EK2-02 d, BRA-415)
+
+Off by default. `BRAAVO_USAGE_REPORTS=1` in the daemon's environment turns it on.
+
+## What is reported
+
+One `client-usage-report.v1` per provider call that a **local company** makes on
+the **customer's own key** (tasks, goals, routines, company chats), posted to
+`POST /api/v1/spend/usage-reports`. It holds a random call id, provider, model,
+input and output token counts (both or neither), the time and the platform
+company id. It never holds a prompt, a reply, a key or a cost.
+
+Not reported: local models, personal chats without a company, CLI employees
+(ACP, their own sign-in), `braavo code` outside the daemon.
+
+## Setup
+
+```
+BRAAVO_USAGE_REPORTS=1 braavo daemon start
+braavo company usage link <platform-company-id>   # once, signed in
+braavo company usage                              # reported / not reported
+braavo company usage retry                        # after fixing a 404
+```
+
+A link belongs to the signed-in account and API address. Reports are sent only
+while exactly that account is signed in. Once a report body exists, the company
+cannot be linked elsewhere: a sent body never changes.
+
+## How one call becomes one report
+
+1. Before the request leaves, a row with the call id `<source>.<uuid>` is written
+   to `~/.braavo/daemon/usage-reports.db` (0600). `source` is random per company.
+2. When the stream ends, the row gets its token counts. Counts are known only for
+   a stream that finished with input and output above zero; a cut stream, timeout,
+   5xx or 408 is reported as **unknown** (null). A 4xx before any output or a
+   connection that was never made is not billed and not reported.
+3. A row still open at the next start was cut by a crash: reported as unknown.
+4. Every 30 seconds due reports are sent, one at a time. The body is stored before
+   its first send and repeated byte for byte.
+
+| Answer | Then |
+|---|---|
+| 201 recorded, 200 duplicate, with a readable cost or null | reported |
+| 429, 401, 403, other statuses, no answer, unreadable answer | same body later (30 s, doubling to 1 h) |
+| 400, 409 | not reported, never sent again |
+| 404 | not reported; sent again only after `company usage retry` |
+
+A report problem never stops, delays for a network answer, or repeats the
+provider call. A call whose row could not be written is counted as not reported.
+
+## The goal review posture
+
+With reports on, `GET /goals/:id` carries `goal.reviewBudget`, the exact text of a
+`budget-posture-v2`, and `reviewBudgetHash`, its SHA-256. The platform reads the
+text and compares it with its own ledger. The daemon states no posture while
+
+- the company is not linked, or any of its reports is still waiting;
+- a report of this month was refused or could not be written;
+- a customer-key cost row of this month has no report behind it (same provider,
+  model and token counts; an estimated row needs a call of unknown usage or one
+  refused unbilled). Turning reports on in the middle of a month with earlier
+  spend therefore gives no posture until the next month.
+
+`company budget` must be equal on both sides. With the flag off the old v1 hash is
+used, which a platform with this check refuses.
+
+## Limits
+
+- The daemon's dollar figures and per-agent budgets are its own word; the
+  platform judges budgets on its own totals.
+- The Anthropic SDK may retry a request inside one call; that is one report.
+- If the reports file cannot be written and the daemon then stops before it can
+  be written again, that call is known only from its cost row.

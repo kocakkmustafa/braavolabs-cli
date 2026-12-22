@@ -2371,7 +2371,7 @@ async function main(): Promise<void> {
         catch (error) { if (error instanceof DaemonRequestError) die(error.message); throw error; }
       };
       const sub = positionals[0] ?? "show";
-      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
+      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
       /** Comma list or @file (every http(s) URL in it, e.g. a KAYNAKLAR.md), deduplicated, at most 20. */
       const urlList = async (value: string | undefined): Promise<string[]> => {
         if (!value) return [];
@@ -2741,6 +2741,21 @@ async function main(): Promise<void> {
         emit(flags, company, () => t("Budget set: {0}", v === null ? "—" : `$${v.toFixed(2)}/month`));
         return;
       }
+      if (sub === "usage") {
+        // EK2-02 d: which provider calls the platform has confirmed; the daemon must run with BRAAVO_USAGE_REPORTS=1.
+        const action = positionals[1] ?? "status";
+        if (!["status", "link", "retry"].includes(action) || (action === "link" && !positionals[2])) usage(companyUsage);
+        type Status = ReturnType<InstanceType<typeof import("./daemon/usage-outbox").UsageOutbox>["status"]>;
+        const s = action === "link" ? await call<Status>("POST", `/companies/${companyId}/usage-reports`, { platformCompanyId: positionals[2] })
+          : action === "retry" ? await call<Status>("POST", `/companies/${companyId}/usage-retry`)
+          : await call<Status>("GET", `/companies/${companyId}/usage-reports`);
+        emit(flags, s, () => [
+          t("Usage reports: {0} reported · {1} not reported", s.reported, s.notReported),
+          ...(s.platformCompanyId ? [t("Reports go to platform company {0}", s.platformCompanyId)] : []),
+          ...s.list.map(r => `${r.startedAt}  ${r.provider}/${r.model} · ${r.reason}`),
+        ].join("\n"));
+        return;
+      }
       if (sub === "task") {
         // Plan 2.3: one-off work for one agent; the daemon runs open tasks one at a time.
         const action = positionals[1] ?? "list";
@@ -3061,7 +3076,14 @@ async function main(): Promise<void> {
         // BRA-231: hard Stop. Runs register here; the persistent gate (store.stoppedAt) is checked at the same moment they register.
         const { RunRegistry, stopAuditText } = await import("./daemon/runs");
         const runs = new RunRegistry(() => store.stoppedAt() !== null);
-        const chat = new ChatService(store, { runs, keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
+        // EK2-02 d: one usage report per customer-key call, only with BRAAVO_USAGE_REPORTS=1 (docs/usage-reports.md).
+        const { UsageOutbox, accountOf, usageReportsEnabled } = await import("./daemon/usage-outbox");
+        let outbox: InstanceType<typeof UsageOutbox> | undefined;
+        // An unusable reports file must not stop the daemon's work; `company usage` then answers that reports are off.
+        try { if (usageReportsEnabled()) outbox = new UsageOutbox(`${paths.dir}/usage-reports.db`); }
+        catch { console.error("usage reports: file cannot be opened; calls are NOT reported"); }
+        const usageFor = (companyId: string | null | undefined) => (companyId ? outbox?.forCompany(companyId) : undefined);
+        const chat = new ChatService(store, { runs, usageFor, keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
           conversationId => daemon?.emit({ type: "conversation.changed", conversationId }));
         // Findings reach the user as a macOS notification (osascript, argv only — no shell) and over the relay.
         let relayAudit: ((text: string) => void) | undefined;
@@ -3091,9 +3113,9 @@ async function main(): Promise<void> {
         };
         // Plan 4.5: goals run through the manager's ledger; steps go through the same task runner.
         const { runGoal } = await import("./daemon/ledger");
-        const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs, checkGoal });
+        const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs, checkGoal });
         const goals = (goalId: string) => runGoal(store, goalId, {
-          keys, memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
+          keys, usage: usageFor(store.getGoal(goalId)?.company_id), memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
           onChange: id => { const g = store.getGoal(id); if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id }); },
         });
         // Plan 5.4: rss / web-change / folder triggers open tasks (staggered polls, folder watches).
@@ -3128,11 +3150,12 @@ async function main(): Promise<void> {
         daemon = new Daemon({
           interactiveGithub: { keys, config: cfg },
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
+          ...(outbox ? { usage: { outbox, account: () => accountOf(loadConfig()) } } : {}),
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
           onStop: r => relayAudit?.(stopAuditText(r)),
-          runRoutine: routineId => runRoutine(store, routineId, { keys, notify, memory, skills, runs }),
+          runRoutine: routineId => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }),
           runTask: async taskId => {
-            const result = await runTask(store, taskId, { keys, notify, memory, skills, browser, worker, runs });
+            const result = await runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs });
             void replyToSlack(taskId).catch(() => undefined);
             return result;
           },
@@ -3143,6 +3166,15 @@ async function main(): Promise<void> {
         const { ensureConsolidationRoutine } = await import("./daemon/compaction");
         for (const company of store.listCompanies()) ensureConsolidationRoutine(store, company.id);
         triggers.start();
+        if (outbox) {
+          const reports = outbox;
+          // The sign-in is read again for every pass, so a login or logout counts at once. `raw` keeps the HTTP status.
+          const sendReports = async () => {
+            const current = loadConfig();
+            await reports.flush(accountOf(current), body => apiFetch("/spend/usage-reports", { cfg: current, method: "POST", body, raw: true, signal: AbortSignal.timeout(10_000) }));
+          };
+          setInterval(() => { void sendReports().catch(() => undefined); }, 30_000).unref();
+        }
         // Community skills: check the registry's signed revocation list a minute after start, then daily.
         const skillMarket = await import("./daemon/skill-market");
         skillMarket.loadKeyRotation(`${CONFIG_DIR}/skills`);
@@ -3244,7 +3276,7 @@ async function main(): Promise<void> {
           process.once("SIGTERM", stop); process.once("SIGINT", stop);
         });
         await relayStop?.();
-        await daemon.close(); store.close(); clearState(paths);
+        await daemon.close(); outbox?.close(); store.close(); clearState(paths);
         return;
       }
       if (sub === "start") {
