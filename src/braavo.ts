@@ -23,9 +23,9 @@ import { t, getLocale, setLocale, localeArgs, numberText, moneyText, dateText, s
 import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
-import { writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
-import { forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { codexOwnKeyEnv, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
@@ -1500,7 +1500,19 @@ async function main(): Promise<void> {
       }
       // MAL-10: the own key must be the login the program uses, so the API login is forced at the start.
       if (overridesLoginMethod(passthrough)) usage("usage: the login method is fixed by Braavolabs for this program and cannot be set in its arguments");
-      passthrough.push(...forcedLoginArgs(vendor));
+      if (vendor === "codex") {
+        // The forced API login makes codex log out a saved ChatGPT login of its home: the person's own codex home is
+        // never used. The program gets its own private home and the key (CODEX_API_KEY) in the environment only.
+        const ownHome = join(CONFIG_DIR, "codex-home");
+        const own = codexOwnKeyEnv(process.env, ownHome);
+        if (!own) die(t("No own API key is set for codex (set OPENAI_API_KEY or CODEX_API_KEY)."), EXIT.AUTH);
+        mkdirSync(ownHome, { recursive: true, mode: 0o700 });
+        chmodSync(ownHome, 0o700);
+        process.env.CODEX_HOME = own.CODEX_HOME;
+        process.env.CODEX_API_KEY = own.CODEX_API_KEY;
+        passthrough.unshift(...forcedLoginArgs(vendor));
+        if (!quiet) console.error(errorUi.dim(t("codex starts with your own API key in a Braavolabs settings folder; your own codex settings and saved login do not apply here and are not touched.")));
+      }
       const binPath = findBinary(vendor);
       if (!binPath) {
         for (const line of spawnFallbackLines(errorUi, vendor, bridged)) console.error(line);

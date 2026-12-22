@@ -274,13 +274,25 @@ export function acpLaunchGate(
       ),
     };
   }
-  return subscriptionGate(acpSurface(engine), env);
+  const gate = subscriptionGate(acpSurface(engine), env);
+  // MAL-10: the codex-acp adapter is not installed where this was written, so that it takes the forced API login and
+  // its own home cannot be proven. Until it is proven the route is refused, whatever keys are set (fail closed).
+  if (gate.ok && engine === "codex")
+    return {
+      ok: false,
+      surface: acpSurface(engine),
+      provider: "openai",
+      message: t("The codex employee route is not available yet: it has not been proven that it uses your own API key without touching your saved ChatGPT login. Use `braavo spawn codex` with your own key or a local model (braavo local)."),
+    };
+  return gate;
 }
 
 /**
- * MAL-10: the program's own setting that forces the API-key login (`forced_login_method = "api"`, present in codex
- * 0.169.0 and passed as `-c` at the start; the person's config file is not written). Without it a codex started with the
- * real HOME may take a saved ChatGPT login instead of the customer's key.
+ * MAL-10: how `braavo spawn codex` is started on the customer's own key. The program gets (1) the forced API login
+ * (`-c forced_login_method="api"`, a config key of codex 0.169.0) put BEFORE the caller's arguments, (2) its own
+ * `CODEX_HOME` (a Braavolabs folder), because with that setting codex logs out a saved ChatGPT login it finds in its
+ * home, and (3) the key as `CODEX_API_KEY` in this process's environment only. Nothing of the person's own codex
+ * home is read, copied, changed or deleted, and the key is never written to disk by Braavolabs.
  */
 export const CODEX_FORCED_API_LOGIN: readonly string[] = Object.freeze(["-c", 'forced_login_method="api"']);
 
@@ -290,3 +302,12 @@ export const forcedLoginArgs = (vendor: "claude" | "codex"): readonly string[] =
 /** True when the caller's own arguments set the login method (they could undo the force). */
 export const overridesLoginMethod = (args: readonly string[]): boolean =>
   args.some((a) => a.toLowerCase().includes("forced_login_method"));
+
+/** The environment additions for the own-key codex start, or undefined when no own key is set. CODEX_API_KEY wins. */
+export function codexOwnKeyEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  ownHome: string,
+): { CODEX_HOME: string; CODEX_API_KEY: string } | undefined {
+  const key = [env.CODEX_API_KEY, env.OPENAI_API_KEY].find(isSet);
+  return key ? { CODEX_HOME: ownHome, CODEX_API_KEY: key } : undefined;
+}
