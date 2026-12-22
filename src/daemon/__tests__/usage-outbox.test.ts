@@ -187,6 +187,30 @@ it("keeps the link while a report is on its way, and after a crash in that momen
   expect(link(outbox, "other")).toBe(true);
 });
 
+it.each<[string, string, string[]]>([
+  ["another platform company", "tenant:owner", ["cmp_new"]], ["another account", "tenant:other", []],
+])("sends nothing under the old link when a company is linked to %s while an earlier send waits", async (_name, owner, expected) => {
+  const other = { platformCompanyId: "cmp_other", apiUrl: cfg.apiUrl, owner: "tenant:owner" };
+  outbox.setLink("co_2", other); link(outbox, "cmp_old");
+  done(); // co_1: its body gets frozen for cmp_old by a first try that is turned away
+  await outbox.flush(() => ({ ...accountOf(cfg)!, send: async () => ({ status: 429, body: {} }) }));
+  // co_2 has a new call, sent first; co_1 is due again behind it.
+  outbox.forCompany("co_2").begin({ provider: "GROQ", model: "m" })!({ kind: "usage", inputTokens: 1, outputTokens: 1 });
+  later(60_000);
+  const sent: string[] = [];
+  let release!: () => void; const gate = new Promise<void>(r => { release = r; });
+  const pass = outbox.flush(() => ({ ...accountOf(cfg)!, send: async b => {
+    sent.push((b as { scope: { companyId: string } }).scope.companyId);
+    if (sent.length === 1) await gate;
+    return { status: 201, body: { status: "recorded", costMicros: null } };
+  } }));
+  expect(sent).toEqual(["cmp_other"]);
+  expect(outbox.setLink("co_1", { platformCompanyId: "cmp_new", apiUrl: cfg.apiUrl, owner })).toBe(true);
+  release(); await pass;
+  expect(sent).toEqual(["cmp_other", ...expected]);
+  expect(status()).toMatchObject({ reported: expected.length, notReported: 1 - expected.length });
+});
+
 it("ends the pass when the account changes or signs out between two reports", async () => {
   link(); done(); done(); done();
   for (const next of [null, session({ ...cfg, token: jwt({ tenantId: "tenant", userId: "other" }) } as Config), session({ ...cfg, apiUrl: `${cfg.apiUrl}/x` } as Config)]) {

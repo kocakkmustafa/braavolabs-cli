@@ -160,8 +160,9 @@ export class UsageOutbox {
 
   /**
    * Sends what is due, one at a time, least tried first so that one report the
-   * server keeps turning away never holds up the others. `session` is read again
-   * before every report: a login, logout or switch ends the pass. Answers: 201/200 =
+   * server keeps turning away never holds up the others. Session, report and link
+   * are read again before every send: a login, logout or switch ends the pass, and a
+   * company linked anew meanwhile never gets its old body sent. Answers: 201/200 =
    * reported; 400, 404 and 409 = refused, never sent again by itself; everything
    * else (429, 401, 403, 5xx, no connection, an unreadable answer) = the same
    * body again later. Returns the number of reports the server confirmed.
@@ -173,12 +174,16 @@ export class UsageOutbox {
     let confirmed = 0;
     try {
       this.saveLost();
-      const due = this.db.prepare(`SELECT r.* FROM report r JOIN link l ON l.company_id = r.company_id AND l.api_url = ? AND l.owner = ?
-          WHERE r.state = 'pending' AND (r.next_at IS NULL OR r.next_at <= ?) ORDER BY r.attempts, r.finished_at, r.rowid LIMIT ?`)
-        .all(account.apiUrl, account.owner, this.now().toISOString(), BATCH) as unknown as Row[];
-      for (const row of due) {
+      const from = `FROM report r JOIN link l ON l.company_id = r.company_id AND l.api_url = ? AND l.owner = ?
+          WHERE r.state = 'pending' AND (r.next_at IS NULL OR r.next_at <= ?)`;
+      const due = this.db.prepare(`SELECT r.call_id ${from} ORDER BY r.attempts, r.finished_at, r.rowid LIMIT ?`)
+        .all(account.apiUrl, account.owner, this.now().toISOString(), BATCH) as unknown as Array<Pick<Row, "call_id">>;
+      for (const { call_id } of due) {
         const current = session();
         if (!current || current.apiUrl !== account.apiUrl || current.owner !== account.owner) break;
+        const row = this.db.prepare(`SELECT r.* ${from} AND r.call_id = ?`)
+          .get(account.apiUrl, account.owner, this.now().toISOString(), call_id) as unknown as Row | undefined;
+        if (!row) continue; // linked to another account since the pass began
         const body = this.freeze(row, this.getLink(row.company_id)!);
         // Written first: a crash during the send leaves a report that may be stored.
         this.db.prepare("UPDATE report SET uncertain = 1 WHERE call_id = ?").run(row.call_id);
