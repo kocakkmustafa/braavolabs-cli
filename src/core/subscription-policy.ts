@@ -243,6 +243,12 @@ export function signInLine(vendor: "claude" | "codex"): string {
   );
 }
 
+/** Why there is no codex employee (acpLaunchGate says why). Said when hiring and, for one hired before, at each task. */
+export const codexEmployeeUnavailable = (): string =>
+  t(
+    "The codex employee route is not available yet: it has not been proven that it uses your own API key without touching your saved ChatGPT login. Use `braavo spawn codex` with your own key or a local model (braavo local).",
+  );
+
 export interface LauncherLike {
   command: string;
   args: readonly string[];
@@ -270,9 +276,7 @@ export function acpLaunchGate(
       surface: acpSurface(engine),
       provider: "openai",
       unavailable: true,
-      message: t(
-        "The codex employee route is not available yet: it has not been proven that it uses your own API key without touching your saved ChatGPT login. Use `braavo spawn codex` with your own key or a local model (braavo local).",
-      ),
+      message: codexEmployeeUnavailable(),
     };
   const d = defaults[engine];
   const same =

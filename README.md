@@ -673,7 +673,7 @@ Notes:
 
 ### spawn
 
-Run the official vendor CLI (`claude` or `codex`) as a child process. `braavo` is a thin, opaque passthrough — it does **not** re-implement the vendor, and it does **not** perform any vendor OAuth. For `claude`, log in with the official binary beforehand. `codex` needs your own API key (`OPENAI_API_KEY` or `CODEX_API_KEY`): it runs in a settings folder of its own (`~/.braavo/codex-home`), and your saved ChatGPT login and your own codex settings are neither used nor touched.
+Run the official vendor CLI (`claude` or `codex`) as a child process. `braavo` is a thin, opaque passthrough — it does **not** re-implement the vendor, and it does **not** perform any vendor OAuth. For `claude`, log in with the official binary beforehand. `codex` needs your own API key (`OPENAI_API_KEY` or `CODEX_API_KEY`): it runs in a settings folder of its own (`~/.braavo/codex-home`), and your saved ChatGPT login and your own codex settings are neither used nor touched. The interactive screen asks for the key once and codex keeps it in that folder; to use a new key, delete its auth.json file.
 
 ```bash
 braavo spawn claude "refactor this module"      # anything after the vendor is passed verbatim

@@ -11,6 +11,8 @@ import { t } from "../forge/locale";
  * places are looked at.
  */
 export const CODEX_OWN_HOME = join(CONFIG_DIR, "codex-home");
+/** Where codex itself keeps the key its interactive screen asked for. Only named to the person; never opened or deleted. */
+export const CODEX_KEPT_KEY = join(CODEX_OWN_HOME, "auth.json");
 
 type Env = Readonly<Record<string, string | undefined>>;
 

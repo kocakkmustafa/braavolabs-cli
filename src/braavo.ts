@@ -25,8 +25,8 @@ import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
-import { codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
-import { CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
+import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
@@ -1550,7 +1550,8 @@ async function main(): Promise<void> {
         if (own.problem !== undefined) die(own.problem);
         Object.assign(process.env, codexHomeEnv(own.home), { CODEX_API_KEY: key });
         passthrough.unshift(...forcedLoginArgs(vendor));
-        if (!quiet) console.error(errorUi.dim(t("codex starts with your own API key in a Braavolabs settings folder; your own codex settings and saved login do not apply here and are not touched. The interactive screen may ask for the key once; codex then keeps it in that folder.")));
+        if (!quiet) console.error(errorUi.dim(t("codex starts with your own API key in a Braavolabs settings folder; your own codex settings and saved login do not apply here and are not touched.")));
+        if (!quiet) console.error(errorUi.dim(t("The interactive screen may ask for the key once. codex then keeps it in a Braavolabs settings folder and goes on using it, even after you change the key in your environment. To use a new key, delete the file {0} before the start.", CODEX_KEPT_KEY)));
       }
       // Once more right before each start: the folder may have been replaced since the first look.
       const lastLook = () => {
@@ -2477,6 +2478,8 @@ async function main(): Promise<void> {
     case "company": {
       // Local company on the daemon (Şirket / Company, founder decisions K1–K3): hire the starter
       // agents, show the org panel, tune agents, add watch routines. Cloud companies stay under `agent`/`use`.
+      // MAL-10: said before the daemon is asked: in the person's language, and also when an older daemon is running.
+      if (positionals[0] === "hire-cli" && positionals[1] === "codex") die(codexEmployeeUnavailable());
       const paths = daemonPaths();
       const live = runningDaemon(paths);
       if (!live) die(t("The daemon is not running. Start it: braavo daemon start"));
@@ -2487,7 +2490,7 @@ async function main(): Promise<void> {
         catch (error) { if (error instanceof DaemonRequestError) die(error.message); throw error; }
       };
       const sub = positionals[0] ?? "show";
-      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
+      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
       /** Comma list or @file (every http(s) URL in it, e.g. a KAYNAKLAR.md), deduplicated, at most 20. */
       const urlList = async (value: string | undefined): Promise<string[]> => {
         if (!value) return [];
@@ -2590,7 +2593,7 @@ async function main(): Promise<void> {
         return;
       }
       if (sub === "hire-cli") {
-        // Plan 3.1: your own Claude Code, Codex or Gemini CLI as an employee, over ACP.
+        // Plan 3.1: your own Claude Code or Gemini CLI as an employee, over ACP (Codex: not available yet).
         const engine = positionals[1];
         const workdir = flag(flags, "workdir");
         if (!engine || !workdir) usage(companyUsage);

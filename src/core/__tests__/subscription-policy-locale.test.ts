@@ -57,6 +57,12 @@ describe("sign-in text in every language (EK4-03)", () => {
   it("has all 14 texts of the codex start and its refusals, with the same placeholders", () => {
     const rows = Object.keys(catalogue.en).filter((k) => /^codex (starts with|is not started)/.test(k));
     expect(rows).toHaveLength(6);
+    // the kept key: said before the start, with the file to delete
+    rows.push(
+      ...Object.keys(catalogue.en).filter((k) => k.startsWith("The interactive screen may ask for the key once.")),
+    );
+    expect(rows).toHaveLength(7);
+    expect(rows[6]).toContain("{0}");
     for (const k of rows)
       for (const l of others) {
         expect(catalogue[l][k], `${l}: ${k}`).toBeTruthy();

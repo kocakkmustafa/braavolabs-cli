@@ -257,4 +257,74 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
     expect(new Set(texts).size).toBe(14);
     expect(existsSync(marker)).toBe(false);
   }, 120000);
+
+  it("says before the start that codex keeps the key, in which file, and how to change it, in every language", () => {
+    freshHomes();
+    const file = join(root, "home", ".braavo", "codex-home", "auth.json");
+    const en = run(["spawn", "codex"], KEY).stderr;
+    expect(en).toContain("goes on using it, even after you change the key in your environment");
+    expect(en).toContain(`delete the file ${file} before the start`);
+    const texts = LOCALES.map((l) => {
+      const r = run(["--lang", l, "spawn", "codex"], KEY);
+      expect(r.status, l).toBe(0);
+      const line = r.stderr.split("\n").find((x) => x.includes(file));
+      expect(line, l).toBeTruthy();
+      return line;
+    });
+    expect(new Set(texts).size).toBe(14);
+  }, 120000);
+
+  it("looks at the own home once more right before each start, plain and --bridge: a link put there in between is refused", () => {
+    // Loaded into the built CLI: swaps the own home for a link to the person's when the text before the start is
+    // written, which is after the first look and before the last one.
+    const swap = join(root, "swap.cjs");
+    const swapped = join(root, "swapped");
+    writeFileSync(
+      swap,
+      `const fs = require("node:fs");
+const write = process.stderr.write;
+let done = false;
+process.stderr.write = function (text, ...rest) {
+  if (!done && String(text).includes("codex starts with your own API key")) {
+    done = true;
+    fs.rmSync(process.env.OWN, { recursive: true });
+    fs.symlinkSync(process.env.PERSON, process.env.OWN);
+    fs.writeFileSync(process.env.SWAPPED, "");
+  }
+  return write.call(this, text, ...rest);
+};
+`,
+    );
+    const env = {
+      ...KEY,
+      NODE_OPTIONS: `--require "${swap}"`,
+      OWN: ownHome(),
+      PERSON: personHome(),
+      SWAPPED: swapped,
+    };
+    const config = join(root, "home", ".braavo", "config.json");
+    for (const args of [["hello"], ["--bridge", "hello"]]) {
+      freshHomes();
+      rmSync(marker, { force: true });
+      rmSync(swapped, { force: true });
+      writeFileSync(config, JSON.stringify({ apiUrl: "http://127.0.0.1:9/api/v1", token: "made-up", companyId: "c" }));
+      const r = run(["spawn", "codex", ...args], env);
+      rmSync(config);
+      expect(existsSync(swapped), "the swap took place").toBe(true);
+      expect(started(), args.join(" ")).toBe("");
+      expect(r.status).toBe(EXIT.GENERAL);
+      expect(r.stderr).toContain("is a link or not a folder");
+      expect(readFileSync(join(personHome(), "auth.json"), "utf8")).toBe(SAVED);
+      rmSync(ownHome());
+    }
+  });
+
+  it("company hire-cli codex is refused at once, in the person's language, without a daemon", () => {
+    const hire = (...lang: string[]) =>
+      run([...lang, "company", "hire-cli", "codex", "--workdir", root, "--company", "made-up"]);
+    const en = hire();
+    expect(en.stderr).toContain("The codex employee route is not available yet");
+    expect(en.status).toBe(EXIT.GENERAL);
+    expect(hire("--lang", "tr").stderr).toContain("codex çalışan yolu henüz kullanılamıyor");
+  });
 });

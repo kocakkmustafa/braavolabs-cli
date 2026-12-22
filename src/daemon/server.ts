@@ -24,6 +24,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { CompanyError, hire, panel, updateAgent } from "./company";
 import { AGENT_TEMPLATES } from "../core/templates";
+import { codexEmployeeUnavailable } from "../core/subscription-policy";
 /**
  * Local daemon API (platform docs/ai-company/TASARIM.tr.md §9). Loopback only,
  * bearer token from ~/.braavo/daemon/token (0600), JSON in/out, one SSE event
@@ -341,6 +342,8 @@ export class Daemon {
           if (!store.getCompany(id)) throw new HttpError(404, "company not found");
           const body = await readJson(req);
           if (!isWorkerEngine(body.engine)) throw new HttpError(400, "engine must be claude-code, codex or gemini");
+          // MAL-10: refused first, before anything about the folder is asked; every task would only wait.
+          if (body.engine === "codex") throw new HttpError(409, codexEmployeeUnavailable(), "ENGINE_UNAVAILABLE");
           if (typeof body.workdir !== "string" || !isAbsolute(body.workdir) || !existsSync(body.workdir)) throw new HttpError(400, "workdir must be an existing absolute folder");
           const policy = body.approvalPolicy ?? "ask";
           if (!(APPROVAL_POLICIES as readonly unknown[]).includes(policy)) throw new HttpError(400, "approvalPolicy must be ask, edits or readonly");
