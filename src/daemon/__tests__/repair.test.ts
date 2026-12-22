@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, renameSync, readFileSync, rmSync, writeFileSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { repairSession, type PullSnapshot } from "../repair";
-import type { RepairSpendPolicy } from "../repair-spend";
+import type { CompanyBudget, RepairSpendPolicy } from "../repair-spend";
 import type { StreamEvent } from "../../core/providers";
 
 const dirs: string[] = [];
@@ -21,11 +21,12 @@ function setup(maxRounds = 2, maxTurns = 4, spend?: RepairSpendPolicy) {
   const approve = vi.fn(async () => true);
   const stop = new AbortController();
   const checkpointDir = temp();
+  const spendDir = temp();
   const listeners = new Set<() => void>();
-  const restart = (pull = state.pull, rounds = maxRounds, turns = maxTurns, over = spend) => repairSession({ root, checkpointDir, pull, read: () => state,
+  const restart = (pull = state.pull, rounds = maxRounds, turns = maxTurns, over = spend, extra: Partial<Parameters<typeof repairSession>[0]> = {}) => repairSession({ root, checkpointDir, spendDir, companyBudget: null, pull, read: () => state,
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    approve, signal: stop.signal, maxRounds: rounds, maxTurns: turns, spend: over, sandbox: { platform: "darwin" } });
-  return { run: restart(), listeners, restart, checkpointDir, state, approve, stop, contents: () => readFileSync(file, "utf8") };
+    approve, signal: stop.signal, maxRounds: rounds, maxTurns: turns, spend: over, sandbox: { platform: "darwin" }, ...extra });
+  return { run: restart(), listeners, restart, temp, spendDir, checkpointDir, state, approve, stop, contents: () => readFileSync(file, "utf8") };
 }
 
 it("limits real edits across simulated PR heads, rejects duplicate delivery and never certifies a fix", async () => {
@@ -299,4 +300,252 @@ it("keeps the live watcher and conflict handoff independent of spend", async () 
 it.each([-1, 0.5, Infinity, NaN])("rejects a malformed budget %s", bad => {
   expect(() => setup(1, 1, customer(bad))).toThrow();
   expect(() => setup(1, 1, customer(10, { turnHoldMicroUsd: bad }))).toThrow();
+});
+
+const nextHead = (state: PullSnapshot, head: string) => { state.head = state.checkedHead = head; };
+const company = (limitMicroUsd: number | null, spentMicroUsd = 0, month = "2026-12"): CompanyBudget => ({ companyId: "c1", month, limitMicroUsd, spentMicroUsd });
+
+it("refuses a customer route without a spend folder or a word on the company budget, before any state is written", () => {
+  const { restart, checkpointDir } = setup();
+  expect(() => restart("synthetic/one#1", 2, 4, customer(100), { spendDir: undefined })).toThrow("Invalid repair scope");
+  expect(() => restart("synthetic/one#1", 2, 4, customer(100), { companyBudget: undefined })).toThrow("Invalid repair scope");
+  expect(readdirSync(checkpointDir)).toEqual([]);
+});
+
+it("writes no spend record for local models", async () => {
+  const { run, spendDir } = setup();
+  await run([[done]]);
+  expect(readdirSync(spendDir)).toEqual([]);
+});
+
+it("continues one pull request's spend across checkpoint folders and keeps others apart", async () => {
+  const { run, restart, temp, state } = setup(5, 20, customer(250));
+  expect((await run([[edit("one")], [done]])).reason).toBe("unverified"); // 200 of 250
+  nextHead(state, "b");
+  expect(await restart(state.pull, 5, 20, customer(250), { checkpointDir: temp() })([[done]])).toMatchObject({ reason: "budget_used", turns: 0 });
+  state.pull = "synthetic/one#2";
+  expect((await restart()([[done]])).reason).toBe("unverified");
+});
+
+it("counts spend made before a budget was set", async () => {
+  const { run, restart, state } = setup(5, 20, customer(null));
+  expect((await run([[edit("one")], [done]])).reason).toBe("unverified"); // 200 counted, no limit
+  nextHead(state, "b");
+  expect((await restart(state.pull, 5, 20, customer(250))([[done]])).reason).toBe("budget_used");
+});
+
+it("an unpriced turn before a budget was set stops the repair once there is one", async () => {
+  const { run, restart, state } = setup(5, 20, customer(null, { turnHoldMicroUsd: null }));
+  await run([[done]]);
+  nextHead(state, "b");
+  expect((await restart(state.pull, 5, 20, customer(1_000_000))([[done]])).reason).toBe("price_unknown");
+});
+
+it("a turn whose reported usage has no price is unknown spend, not zero", async () => {
+  const policy = customer(1_000_000, { settleMicroUsd: () => null });
+  const { run, state } = setup(5, 20, policy);
+  await run([[usage(1), done]]);
+  nextHead(state, "b");
+  expect((await run([[done]])).reason).toBe("price_unknown");
+});
+
+it("enforces the platform budget read before every turn", async () => {
+  const { restart, state, contents } = setup(5, 20);
+  const reads: CompanyBudget[] = [company(1000), company(0)];
+  const companyBudget = vi.fn(async () => reads.shift() ?? company(0));
+  const run = restart(state.pull, 5, 20, customer(null), { companyBudget });
+  expect(await run([[edit("one")], [edit("two")]])).toMatchObject({ reason: "budget_used", rounds: 1, turns: 1 });
+  expect(contents()).toBe("one");
+  expect(companyBudget).toHaveBeenCalledTimes(2);
+  nextHead(state, "b");
+  expect(await run([[edit("late")]])).toMatchObject({ reason: "budget_used", rounds: 1 });
+});
+
+it("adds this computer's repair spend of the month, over all pull requests, to the platform total", async () => {
+  const { restart, state } = setup(5, 20);
+  let budget = company(null, 0);
+  const start = () => restart(state.pull, 5, 20, customer(null), { companyBudget: async () => budget });
+  await start()([[done]]); // 100 counted while the company had no budget
+  budget = company(350, 200);
+  state.pull = "synthetic/two#1";
+  expect((await start()([[done]])).reason).toBe("budget_used"); // 200 + 100 + 100 > 350
+  budget = company(350, 200, "2027-01");
+  expect((await start()([[done]])).reason).toBe("unverified"); // a new month starts at the platform total
+});
+
+it("an admin's raise on the platform counts for the next round without a local approval", async () => {
+  const { restart, state } = setup(5, 20);
+  let budget = company(50);
+  const approveRaise = vi.fn(async () => true);
+  const run = restart(state.pull, 5, 20, customer(null), { companyBudget: async () => budget, approveRaise });
+  expect(await run([[done]])).toMatchObject({ reason: "budget_used", rounds: 0 });
+  budget = company(500);
+  expect((await run([[done]])).reason).toBe("unverified");
+  expect(approveRaise).not.toHaveBeenCalled();
+});
+
+it("stops when the platform budget cannot be read, and never reads it for local models", async () => {
+  const { restart, state, contents } = setup(5, 20);
+  const companyBudget = vi.fn(async (): Promise<CompanyBudget> => { throw new Error("offline"); });
+  expect(await restart(state.pull, 5, 20, customer(null), { companyBudget })([[edit("x")]])).toMatchObject({ reason: "budget_unreadable", rounds: 0, turns: 0 });
+  expect(contents()).toBe("start");
+  expect((await restart(state.pull, 5, 20, { route: "local" }, { companyBudget })([[done]])).reason).toBe("unverified");
+  expect(companyBudget).toHaveBeenCalledTimes(1);
+});
+
+it("stop interrupts a hanging budget read", async () => {
+  const { restart, state, stop } = setup();
+  const pending = restart(state.pull, 2, 4, customer(null), { companyBudget: () => new Promise(() => {}) })([[done]]);
+  setTimeout(() => stop.abort(), 10);
+  expect(await pending).toMatchObject({ reason: "stopped", rounds: 0 });
+});
+
+it("raises the pull request budget only after an explicit yes, to exactly the asked amount", async () => {
+  const { run, restart, state } = setup(9, 20, customer(100));
+  await run([[done]]);
+  nextHead(state, "b");
+  for (const answer of [async () => false, async () => { throw new Error("private"); }, async () => "yes" as unknown as boolean]) {
+    expect((await restart(state.pull, 9, 20, customer(300), { approveRaise: answer })([[done]])).reason).toBe("budget_used");
+  }
+  const approveRaise = vi.fn(async () => true);
+  expect((await restart(state.pull, 9, 20, customer(300), { approveRaise })([[done]])).reason).toBe("unverified");
+  expect(approveRaise).toHaveBeenCalledTimes(1);
+  expect(approveRaise).toHaveBeenCalledWith({ pull: state.pull, fromMicroUsd: 100, toMicroUsd: 300, spentMicroUsd: 100 }, expect.any(AbortSignal));
+  nextHead(state, "c");
+  expect((await restart(state.pull, 9, 20, customer(300))([[done]])).reason).toBe("unverified"); // stored: 300 of 300 used
+  nextHead(state, "d");
+  expect((await restart(state.pull, 9, 20, customer(300))([[done]])).reason).toBe("budget_used");
+});
+
+it("does not ask for a raise that could not help", async () => {
+  const { run, restart, state } = setup(9, 20, customer(100));
+  await run([[done]]);
+  nextHead(state, "b");
+  const approveRaise = vi.fn(async () => true);
+  expect((await restart(state.pull, 9, 20, customer(150), { approveRaise })([[done]])).reason).toBe("budget_used");
+  expect((await restart(state.pull, 9, 20, customer(900), { approveRaise, companyBudget: async () => company(100, 100) })([[done]])).reason).toBe("budget_used");
+  expect(approveRaise).not.toHaveBeenCalled();
+});
+
+it("uses the policy's model call, holds the quote of the real request and hides provider errors", async () => {
+  const seen: number[] = [];
+  const policy = customer(null, {
+    quoteMicroUsd: request => { seen.push(request.messages.length); return 10; },
+    async *stream() { yield usage(); throw new Error("private body"); },
+  });
+  const { run, state, restart } = setup(5, 20, policy);
+  const result = await run();
+  expect(result).toMatchObject({ reason: "provider_error", turns: 1 });
+  expect(JSON.stringify(result)).not.toContain("private");
+  expect(seen).toEqual([1]);
+  nextHead(state, "b");
+  expect((await restart(state.pull, 5, 20, customer(10))([[done]])).reason).toBe("budget_used"); // the failed call stays charged
+});
+
+it("a budget stop or a failed read before the first turn does not use up the head", async () => {
+  const { restart, state } = setup(5, 20);
+  const answers = [async () => { throw new Error("offline"); }, async () => company(1), async () => company(1000)];
+  const run = restart(state.pull, 5, 20, customer(null), { companyBudget: () => answers.shift()!() });
+  expect(await run([[done]])).toMatchObject({ reason: "budget_unreadable", rounds: 0, turns: 0 });
+  expect(await run([[done]])).toMatchObject({ reason: "budget_used", rounds: 0, turns: 0 });
+  expect(await run([[done]])).toMatchObject({ reason: "unverified", rounds: 1, turns: 1 });
+});
+
+it("a duplicate head neither reads the budget nor asks for a raise", async () => {
+  const { run, restart, state } = setup(5, 20, customer(100));
+  await run([[done]]);
+  const approveRaise = vi.fn(async () => true), companyBudget = vi.fn(async () => company(null));
+  expect((await restart(state.pull, 5, 20, customer(300), { approveRaise, companyBudget })([[done]])).reason).toBe("duplicate");
+  expect(approveRaise).not.toHaveBeenCalled();
+  expect(companyBudget).not.toHaveBeenCalled();
+});
+
+it.each([{ limitMicroUsd: NaN }, { limitMicroUsd: undefined }, { spentMicroUsd: NaN }, { month: "" }])("refuses a malformed company budget %o", async bad => {
+  const { restart, state } = setup();
+  const companyBudget = async () => ({ ...company(1000), ...bad }) as CompanyBudget;
+  expect((await restart(state.pull, 2, 4, customer(null), { companyBudget })([[done]])).reason).toBe("budget_unreadable");
+});
+
+it("cost above the hold reaches the company month", async () => {
+  const { restart, state } = setup(5, 20);
+  const start = () => restart(state.pull, 5, 20, customer(null, { settleMicroUsd: () => 900 }), { companyBudget: async () => company(950) });
+  await start()([[usage(), done]]);
+  state.pull = "synthetic/two#1";
+  expect((await start()([[done]])).reason).toBe("budget_used");
+});
+
+it("reads the company budget again after a raise was approved", async () => {
+  const { run, restart, state } = setup(5, 20, customer(100));
+  await run([[done]]);
+  nextHead(state, "b");
+  let budget = company(1000);
+  const approveRaise = async () => { budget = company(0); return true; };
+  expect((await restart(state.pull, 5, 20, customer(900), { approveRaise, companyBudget: async () => budget })([[done]])).reason).toBe("budget_used");
+});
+
+it.each(["budget", "raise"])("a PR that changes during the %s question stops before the turn", async mode => {
+  const { run, restart, state } = setup(5, 20, customer(100));
+  await run([[done]]);
+  nextHead(state, "b");
+  const close = () => { state.open = false; };
+  if (mode === "budget") state.pull = "synthetic/two#1"; // nothing spent there: only the changed PR can stop it
+  const result = await restart(state.pull, 5, 20, customer(900), {
+    companyBudget: async () => { if (mode === "budget") close(); return company(null); },
+    ...(mode === "raise" ? { approveRaise: async () => { close(); return true; } } : {}),
+  })([[done]]);
+  expect(result).toMatchObject({ reason: "stopped", turns: mode === "budget" ? 0 : 1 });
+});
+
+it("stop interrupts an unanswered raise question", async () => {
+  const { run, restart, state, stop } = setup(5, 20, customer(100));
+  await run([[done]]);
+  nextHead(state, "b");
+  const pending = restart(state.pull, 5, 20, customer(900), { approveRaise: () => { setTimeout(() => stop.abort(), 10); return new Promise(() => {}); } })([[done]]);
+  expect((await pending).reason).toBe("stopped");
+});
+
+it("gives the model call the stop signal and masks file text sent to it", async () => {
+  const { restart, state, stop } = setup(5, 20);
+  let aborted = false, sent = "";
+  const read: StreamEvent = { type: "tool_call", call: { id: "1", name: "read_file", argumentsJson: JSON.stringify({ path: "note" }) } };
+  let turn = 0;
+  const policy = customer(null, {
+    mask: text => text.replaceAll("start", "[masked]"),
+    async *stream(request, signal) {
+      if (turn++ === 0) { yield read; return; }
+      sent = JSON.stringify(request.messages);
+      signal.addEventListener("abort", () => { aborted = true; });
+      stop.abort();
+      yield done;
+    },
+  });
+  expect((await restart(state.pull, 5, 20, policy)()).reason).toBe("stopped");
+  expect(aborted).toBe(true);
+  expect(sent).toContain("[masked]");
+  expect(sent).not.toContain("start");
+});
+
+it("a provider that throws at once and a lost counter end with a fixed reason", async () => {
+  const thrown = setup(5, 20, customer(null, { stream: () => { throw new Error("private"); } }));
+  expect(await thrown.run()).toMatchObject({ reason: "provider_error", turns: 1 });
+  const lost = setup(5, 20);
+  const policy = customer(null, { settleMicroUsd: () => 900, async *stream() { rmSync(join(lost.spendDir, "repair-spend-v1.sqlite")); yield usage(); yield done; } });
+  expect(await lost.restart(lost.state.pull, 5, 20, policy)()).toMatchObject({ reason: "spend_unrecorded", turns: 1 });
+  expect(() => lost.restart(lost.state.pull, 5, 20, policy)).toThrow("Repair spend changed");
+});
+
+it("a pricing function that throws means an unknown price, and its message stays inside", async () => {
+  const boom = () => { throw new Error("private"); };
+  expect((await setup(5, 20, customer(1000, { quoteMicroUsd: boom })).run([[done]])).reason).toBe("price_unknown");
+  const { run, state } = setup(5, 20, customer(1000, { settleMicroUsd: boom }));
+  expect((await run([[usage(), done]])).reason).toBe("unverified");
+  nextHead(state, "b");
+  expect((await run([[done]])).reason).toBe("price_unknown");
+});
+
+it("a lost counter does not hide a conflict handoff", async () => {
+  const t = setup(5, 20);
+  const policy = customer(null, { settleMicroUsd: () => 900, async *stream() {
+    yield usage(); t.state.merge = "conflict"; rmSync(join(t.spendDir, "repair-spend-v1.sqlite")); yield done; } });
+  expect(await t.restart(t.state.pull, 5, 20, policy)()).toMatchObject({ reason: "handoff", handoff: "resolve_conflict", retainedEdits: 0 });
 });

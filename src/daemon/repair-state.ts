@@ -80,28 +80,8 @@ export function repairStore(folder: string, root: string, pull: string) {
         writeFileSync(marker, expected, { flag: "wx", mode: 0o600 });
       }
       pin();
-      state.exec(`CREATE TABLE IF NOT EXISTS spend (
-        scope TEXT PRIMARY KEY, budget INTEGER, micro INTEGER NOT NULL DEFAULT 0 CHECK(micro>=0)
-      ) STRICT`);
       return {
         close, pin,
-        /** Customer budget only ever narrows; spent is never refunded. */
-        spend(budget: number | null) {
-          state.prepare(`INSERT INTO spend(scope, budget) VALUES (?, ?)
-            ON CONFLICT(scope) DO UPDATE SET budget=CASE WHEN excluded.budget IS NULL THEN budget
-              WHEN budget IS NULL THEN excluded.budget ELSE min(budget, excluded.budget) END`).run(scope, budget);
-          const row = state.prepare("SELECT budget, micro FROM spend WHERE scope=?").get(scope) as { budget: number | null; micro: number };
-          return { budget: row.budget, spent: row.micro };
-        },
-        /** Atomic: add the hold only while it fits the budget (null budget: always). */
-        hold(amount: number, budget: number | null) {
-          return state.prepare("UPDATE spend SET micro=micro+$a WHERE scope=$s AND ($b IS NULL OR micro+$a<=$b)")
-            .run({ a: amount, s: scope, b: budget }).changes === 1;
-        },
-        /** Actual cost above the hold is added; a cheaper turn is not refunded. */
-        overrun(amount: number) {
-          if (amount > 0) state.prepare("UPDATE spend SET micro=micro+? WHERE scope=?").run(amount, scope);
-        },
         counts() {
           return state.prepare(`SELECT used, (SELECT count(*) FROM attempts WHERE scope=?) AS attempts
             FROM limits WHERE scope=?`).get(scope, scope) as { used: number; attempts: number } | undefined;
@@ -113,6 +93,11 @@ export function repairStore(folder: string, root: string, pull: string) {
           return state.prepare(`SELECT rounds, turns, used,
             (SELECT count(*) FROM attempts WHERE scope=?) AS attempts FROM limits WHERE scope=?`)
             .get(scope, scope) as { rounds: number; turns: number; used: number; attempts: number };
+        },
+        /** The head or the delivery was already attempted; the lock keeps this true until close. */
+        claimed(head: string, event?: string) {
+          return state.prepare("SELECT 1 FROM attempts WHERE scope=? AND (head=? OR event=?)")
+            .get(scope, digest(head), digest(event === undefined ? "head:" + head : "event:" + event)) !== undefined;
         },
         claim(head: string, event?: string) {
           return state.prepare("INSERT INTO attempts VALUES (?,?,?) ON CONFLICT DO NOTHING")

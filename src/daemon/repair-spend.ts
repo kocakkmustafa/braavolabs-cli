@@ -4,11 +4,16 @@
 // - platform: paid calls on our own keys are OFF (0 means off, never unlimited).
 // - local: local models are unlimited.
 // - customer: the customer's own key or permitted subscription. A budget is
-//   optional; when the customer set one it is enforced before every turn from
-//   an exact worst-case hold. An unknown price is never treated as zero.
+//   optional; a budget that is set (for this pull request, or the company's
+//   monthly one read from the platform) is enforced before every turn from a
+//   worst-case hold. Spend is counted even while no budget is set. An unknown
+//   price is never treated as zero.
 // The live watcher and conflict handoff live in repair.ts and never read this.
+import type { StreamEvent } from "../core/providers";
+import type { StreamRequest } from "../core/stream";
 
 export type RepairRoute = "local" | "customer" | "platform";
+export type RepairRequest = Omit<StreamRequest, "maxTokens" | "extraBody">;
 
 export interface RepairSpendPolicy {
   route: RepairRoute;
@@ -16,13 +21,42 @@ export interface RepairSpendPolicy {
   budgetMicroUsd?: number | null;
   /** Worst-case cost of one turn in micro-USD, from an exact price entry. Null or unset: unpriced. */
   turnHoldMicroUsd?: number | null;
+  /** Worst case of this exact request; replaces turnHoldMicroUsd when present. Null: unpriced. */
+  quoteMicroUsd?(request: RepairRequest): number | null;
   /** Actual cost of a finished turn from its reported usage; null when unpriced. */
   settleMicroUsd?(inputTokens: number, outputTokens: number): number | null;
+  /** Real model call (repair-provider.ts). Absent: the scripted simulation. */
+  stream?(request: RepairRequest, signal: AbortSignal): AsyncIterable<StreamEvent>;
+  mask?(value: string): string;
 }
 
-export type SpendStop = "platform_spend_off" | "budget_used" | "price_unknown";
+export type SpendStop = "platform_spend_off" | "budget_used" | "price_unknown" | "budget_unreadable" | "spend_unrecorded";
+
+/** One limit and what already counts against it. A null limit is not enforced. */
+export interface SpendLimit {
+  limit: number | null;
+  spent: number;
+  /** Earlier turns whose cost is unknown. */
+  unpriced: number;
+}
+
+/** The customer's monthly budget as the platform reports it now. */
+export interface CompanyBudget {
+  companyId: string;
+  /** UTC month, YYYY-MM. */
+  month: string;
+  limitMicroUsd: number | null;
+  spentMicroUsd: number;
+}
 
 export const micro = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
+/** A malformed answer from any reader is refused, never compared. */
+export function checkCompanyBudget(company: CompanyBudget): CompanyBudget {
+  const { companyId, month, limitMicroUsd, spentMicroUsd } = company;
+  if (!companyId || !month || !(limitMicroUsd === null || micro(limitMicroUsd)) || !micro(spentMicroUsd)) throw new Error("Invalid company budget");
+  return company;
+}
 
 export function checkSpendPolicy(policy: RepairSpendPolicy) {
   if (!["local", "customer", "platform"].includes(policy.route)) throw new Error("Invalid repair spend");
@@ -31,18 +65,33 @@ export function checkSpendPolicy(policy: RepairSpendPolicy) {
   if (h != null && !(micro(h) && h > 0)) throw new Error("Invalid repair spend");
 }
 
-/** Budget in force for this route: only a customer route with a budget is limited. */
-export function enforcedBudget(policy: RepairSpendPolicy): number | null {
-  return policy.route === "customer" && policy.budgetMicroUsd != null ? policy.budgetMicroUsd : null;
+/** Worst case of the next turn, or null when unpriced. A malformed quote is unpriced, never free. */
+export function turnHold(policy: RepairSpendPolicy, request: RepairRequest): number | null {
+  if (policy.route !== "customer") return 0;
+  try {
+    const hold = policy.quoteMicroUsd ? policy.quoteMicroUsd(request) : policy.turnHoldMicroUsd;
+    return micro(hold) && hold > 0 ? hold : null;
+  } catch { return null; }
 }
 
-/** What one more turn would hold (0 when unmetered), or why it must not run. */
-export function decideTurn(policy: RepairSpendPolicy, budget: number | null, spent: number):
-  { ok: true; hold: number } | { ok: false; reason: SpendStop } {
+/** Cost of a finished turn from its usage report; null when it cannot be known. */
+export function settledCost(policy: RepairSpendPolicy, inputTokens: number, outputTokens: number): number | null {
+  try {
+    const actual = policy.settleMicroUsd?.(inputTokens, outputTokens);
+    return micro(actual) ? actual : null;
+  } catch { return null; }
+}
+
+/** What one more turn is charged (null: unpriced, recorded as such), or why it must not run. */
+export function decideTurn(policy: RepairSpendPolicy, hold: number | null, limits: readonly SpendLimit[]):
+  { ok: true; hold: number | null } | { ok: false; reason: SpendStop } {
   if (policy.route === "platform") return { ok: false, reason: "platform_spend_off" };
-  if (policy.route === "local" || budget === null) return { ok: true, hold: 0 };
-  const hold = policy.turnHoldMicroUsd;
-  if (hold == null) return { ok: false, reason: "price_unknown" };
-  if (spent + hold > budget) return { ok: false, reason: "budget_used" };
+  if (policy.route === "local") return { ok: true, hold: 0 };
+  for (const { limit, spent, unpriced } of limits) {
+    if (limit === null) continue;
+    if (spent >= limit) return { ok: false, reason: "budget_used" };
+    if (hold === null || unpriced > 0) return { ok: false, reason: "price_unknown" };
+    if (spent + hold > limit) return { ok: false, reason: "budget_used" };
+  }
   return { ok: true, hold };
 }

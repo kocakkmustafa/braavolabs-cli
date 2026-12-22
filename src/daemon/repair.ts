@@ -1,9 +1,11 @@
 import { repairStore } from "./repair-state";
-import { checkSpendPolicy, decideTurn, enforcedBudget, micro, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
+import { checkCompanyBudget, checkSpendPolicy, settledCost, turnHold, type CompanyBudget, type RepairRequest, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
+import { repairLedger } from "./repair-ledger";
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "../core/providers";
 import { runCoder, type CoderOptions, type FileChange } from "./coder";
 import { pinDirectory } from "./turn-rewind";
+import { waitWithAbort } from "../forge/request-scope";
 import { realpathSync } from "node:fs";
 
 export interface PullSnapshot {
@@ -28,31 +30,46 @@ interface Options extends Pick<CoderOptions, "root" | "checkpointDir" | "sandbox
   maxTurns: number;
   /** Absent means local models: no provider is reached and nothing is metered. */
   spend?: RepairSpendPolicy;
+  /** Shared folder of the spend counter, the same for every checkpoint folder. Required for a customer route. */
+  spendDir?: string;
+  /**
+   * The customer's budget on the platform (repair-budget.ts), read again before every turn. A failure
+   * stops the repair. A customer route must pass it, or null to say that no company is involved.
+   */
+  companyBudget?: ((signal: AbortSignal) => Promise<CompanyBudget>) | null;
+  /**
+   * Asked only when a larger pull request budget was passed and the stored one
+   * stops the next turn. Only `true` raises it, to exactly this amount. The
+   * company budget is raised by an admin on the platform, never here.
+   */
+  approveRaise?(raise: { pull: string; fromMicroUsd: number; toMicroUsd: number; spentMicroUsd: number }, signal: AbortSignal): Promise<boolean>;
 }
 
-// Internal simulation only. The actual coder, approvals and undo journal run
-// in one designated checkout. No provider, shell, web, GitHub or spend grant.
-export function repairSession({ root, checkpointDir, sandbox, pull, read, subscribe, approve, signal, maxRounds, maxTurns, spend = { route: "local" } }: Options) {
+// The actual coder, approvals and undo journal run in one designated checkout.
+// Scripted simulation unless the policy carries a model call; no command passes
+// one yet. No shell, web or GitHub grant.
+export function repairSession({ root, checkpointDir, sandbox, pull, read, subscribe, approve, signal, maxRounds, maxTurns, spend = { route: "local" }, spendDir, companyBudget, approveRaise }: Options) {
   checkSpendPolicy(spend);
   spend = Object.freeze({ ...spend });
-  const budget = enforcedBudget(spend);
   for (const n of [maxRounds, maxTurns]) {
     if (!Number.isSafeInteger(n) || n < 1 || n > 100) throw new Error("Invalid repair limit");
   }
   if (!pull.trim() || !signal || typeof approve !== "function") throw new Error("Invalid repair scope");
   // Platform-key spend is OFF: nothing below (directories, state) may be touched.
-  if (spend.route === "platform") return async (_script: readonly (readonly StreamEvent[])[]) =>
+  if (spend.route === "platform") return async (_script?: readonly (readonly StreamEvent[])[]) =>
     ({ reason: "platform_spend_off", rounds: 0, turns: 0, verification: "unverified" as const });
+  if (spend.route === "customer" && (!spendDir || companyBudget === undefined)) throw new Error("Invalid repair scope");
   root = realpathSync(root);
   const checkRoot = pinDirectory(root);
   const acquire = repairStore(checkpointDir, root, pull);
   checkpointDir = realpathSync(checkpointDir);
+  const ledger = spend.route === "customer" ? repairLedger(spendDir!, root, pull) : undefined;
   let rounds = 0;
   let turns = 0;
   let busy = false;
   const report = (reason: string) => ({ reason, rounds, turns, verification: "unverified" as const });
 
-  return async (script: readonly (readonly StreamEvent[])[]) => {
+  return async (script: readonly (readonly StreamEvent[])[] = []) => {
     // Platform-key spend is OFF: refuse before touching state, a claim or a turn.
     if (spend.route === "platform") return report("platform_spend_off");
     if (busy) return report("busy");
@@ -65,7 +82,8 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
     let retainedEdits = 0;
     let handoff: "resolve_conflict" | "review_comment" | "refresh_status" | undefined;
     let spendStop: SpendStop | undefined;
-    const stop = () => spendStop ? report(spendStop) : handoff ? { ...report("handoff"), handoff, retainedEdits } : report("stopped");
+    let callFailed = false;
+    const stop = () => handoff ? { ...report("handoff"), handoff, retainedEdits } : report(spendStop ?? "stopped");
     const inspect = (s: PullSnapshot) => {
       // Never copy comment text or conflict paths into prompts or reports.
       if (s.merge === "conflict") handoff = "resolve_conflict";
@@ -119,40 +137,76 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
       turns = limits.used;
       if (rounds >= limits.rounds) return report("repair_limit");
       if (turns >= limits.turns) return report("turn_limit");
-      // Budget before the attempt is claimed: a round that cannot afford one turn does not start.
-      const ledger = store.spend(budget);
-      const first = decideTurn(spend, ledger.budget, ledger.spent);
-      if (!first.ok) return report(first.reason);
-      if (!store.claim(head, eventId)) return report("duplicate");
-      rounds++;
+      if (store.claimed(head, eventId)) return report("duplicate");
+      // Decide and hold the next turn. Local models have no ledger and no limit.
+      const afford = async (request: RepairRequest) => {
+        if (!ledger) return { ok: true as const, hold: 0, company: null };
+        for (;;) {
+          let company: CompanyBudget | null = null;
+          if (companyBudget) {
+            try { company = checkCompanyBudget(await waitWithAbort(companyBudget(abort), abort)); }
+            catch { check(); return { ok: false as const, reason: "budget_unreadable" as const }; }
+            check();
+          }
+          const hold = turnHold(spend, request);
+          const wanted = spend.budgetMicroUsd;
+          let turn: ReturnType<typeof ledger.turn>;
+          let helps = false;
+          try {
+            turn = ledger.turn(spend, hold, company, true);
+            // A raise that would not let this turn run (company budget used, still too small) is not asked for.
+            if (!turn.ok && turn.reason === "budget_used" && approveRaise && wanted != null && turn.budget !== null && wanted > turn.budget)
+              helps = ledger.turn(spend, hold, company, false, wanted).ok;
+          } catch { return { ok: false as const, reason: "spend_unrecorded" as const }; }
+          if (!helps) return { ...turn, company };
+          let accepted: unknown;
+          try { accepted = await waitWithAbort(approveRaise!({ pull, fromMicroUsd: turn.budget!, toMicroUsd: wanted!, spentMicroUsd: turn.spent }, abort), abort); }
+          catch { accepted = false; }
+          check();
+          try { if (accepted !== true || !ledger.raise(turn.budget!, wanted!)) return { ...turn, company }; }
+          catch { return { ok: false as const, reason: "spend_unrecorded" as const }; }
+          // Decide again from a fresh read: the company budget may have moved while the user was asked.
+        }
+      };
+      let claimed = false;
       let index = 0;
       const result = await runCoder({
         root, checkpointDir, sandbox, sessionId: randomUUID(), signal: abort,
         task: "Propose a local repair for the failed checks.", maxTurns: limits.turns - turns,
-        call: { ok: true, async *stream() {
+        call: { ok: true, mask: spend.mask, async *stream(request, coderSignal) {
           check();
-          const now = store.spend(budget);
-          const next = decideTurn(spend, now.budget, now.spent);
-          if (!next.ok || (next.hold > 0 && !store.hold(next.hold, now.budget))) {
-            spendStop = next.ok ? "budget_used" : next.reason;
+          const next = await afford(request);
+          if (!next.ok) {
+            spendStop = next.reason;
             controller.abort();
             return;
           }
+          // The head is claimed with the first turn that may run, so a budget stop or a failed read before it can be retried.
+          if (!claimed) {
+            if (!store.claim(head, eventId)) throw new Error("Repair attempt unavailable");
+            claimed = true;
+            rounds++;
+          }
           store.debit();
           turns++;
-          const events = script[index++];
-          if (!events) { controller.abort(); return; }
           // One turn is settled once, from its last usage report (never per event).
           let last: Extract<StreamEvent, { type: "usage" }> | undefined;
           try {
-            for (const event of events) {
+            const events = spend.stream ? spend.stream(request, coderSignal) : script[index++];
+            if (!events) { controller.abort(); return; }
+            for await (const event of events) {
               if (event.type === "usage") last = event;
               yield event;
             }
+          } catch (error) {
+            callFailed = true;
+            throw error;
           } finally {
-            if (last && spend.route === "customer" && spend.settleMicroUsd && now.budget !== null) {
-              const actual = spend.settleMicroUsd(last.inputTokens, last.outputTokens);
-              if (actual !== null && micro(actual)) store.overrun(actual - next.hold);
+            // No usage report: the hold stays as the charge. An unpriced turn is already counted as unknown.
+            if (last && ledger && spend.settleMicroUsd && next.hold !== null) {
+              const actual = settledCost(spend, last.inputTokens, last.outputTokens);
+              try { ledger.settle(actual === null ? null : actual - next.hold, next.company); }
+              catch { spendStop = "spend_unrecorded"; refresh(); controller.abort(); }
             }
           }
         } },
@@ -184,6 +238,7 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
       return report(turns >= limits.turns ? "turn_limit" : "unverified");
     } catch (error) {
       if (abort.aborted) return stop();
+      if (callFailed) return report("provider_error");
       throw error;
     } finally {
       try { unsubscribe?.(); }
