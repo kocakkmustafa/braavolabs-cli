@@ -861,6 +861,15 @@ and is never upgraded. Invalid or unsafe bundles fail as a whole.
 This read-only mode never saves a catalog, fetches packages, verifies
 signatures, installs software or grants access.
 
+With `BRAAVO_MCP_AUTHORITY_PREVIEW=1` (off by default) add `--company <id>
+--agent <id> --installation <id>` to read the platform's shared policy for the
+requested connector tools. The answer ends with one policy revision. Pass it
+back as `--revision <sha256>` to require exactly that state: if the policy
+changed or cannot be read, no restriction is shown and the exit code is 8.
+A revision moves whenever the authority is issued again, also when the
+restrictions stay the same. A tool without any readable authority is shown as
+blocked and has no authority revision of its own.
+
 #### External catalog inventory
 
 Use `braavo skills catalog --import-from claude --dir <root> --yes` to save
