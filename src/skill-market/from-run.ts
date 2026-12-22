@@ -1,7 +1,18 @@
 import { createHash, createPrivateKey, createPublicKey, type KeyObject, sign } from "node:crypto";
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, parse, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
   declaredPermissions,
@@ -561,22 +572,46 @@ const SKILL_HOMES = [".braavo", ".claude", ".codex", ".agents"];
 export const skillFolders = (projects: string[]): string[] =>
   [homedir(), process.cwd(), ...projects].flatMap((base) => SKILL_HOMES.map((home) => join(base, home, "skills")));
 
+/** A path as typed, then again after each link in it is replaced by its target. A target may be missing: links are read, not opened. */
+function linkSteps(path: string): string[] {
+  const steps = [resolve(path)];
+  for (let from = steps[0]; steps.length <= 64; from = steps[steps.length - 1]) {
+    const { root } = parse(from);
+    const parts = from.slice(root.length).split(sep);
+    let at = root;
+    let next: string | undefined;
+    for (let i = 0; i < parts.length && next === undefined; i++) {
+      const entry = join(at, parts[i]);
+      try {
+        next = resolve(at, readlinkSync(entry), ...parts.slice(i + 1));
+      } catch {
+        at = entry; // not a link, or not there
+      }
+    }
+    if (next === undefined) return steps;
+    steps.push(next);
+  }
+  return refuse("choose a folder outside the skills folders: a draft is not an installed skill"); // links in a circle
+}
+
 /**
  * A draft inside a skills folder would be live at once, without signature or authority. A folder can be reached under
- * more than one path, so the path as typed and the path without links are both checked, against each known skills
- * folder in both forms and against the usual folder names.
+ * more than one path, so every step of the way is checked, against each known skills folder, each skill linked from
+ * one, and the usual folder names.
  */
 function outsideSkills(out: string, live: string[]): void {
-  // The folder may not exist yet: resolve links in the part that does.
-  const real = (p: string): string => {
+  // Names that a disk may treat as equal compare as equal.
+  const forms = (p: string) => linkSteps(p).map((x) => x.normalize("NFKC").toLowerCase());
+  const linkedSkills = (folder: string): string[] => {
     try {
-      return realpathSync.native(p);
+      return readdirSync(folder, { withFileTypes: true })
+        .filter((e) => e.isSymbolicLink())
+        .map((e) => join(folder, e.name));
     } catch {
-      return dirname(p) === p ? p : join(real(dirname(p)), basename(p));
+      return [];
     }
   };
-  const forms = (p: string) => [resolve(p), real(resolve(p))].map((x) => x.toLowerCase());
-  const folders = live.flatMap(forms);
+  const folders = live.flatMap((f) => [f, ...linkedSkills(f)]).flatMap(forms);
   const isLive = (path: string) => {
     const parts = path.split(sep);
     return (
@@ -584,7 +619,9 @@ function outsideSkills(out: string, live: string[]): void {
       parts.some((p, i) => p === "skills" && SKILL_HOMES.includes(parts[i - 1]))
     );
   };
-  if (forms(out).some(isLive)) refuse("choose a folder outside the skills folders: a draft is not an installed skill");
+  // The draft's own skill folder is one level down.
+  if ([out, join(out, "skill")].flatMap(forms).some(isLive))
+    refuse("choose a folder outside the skills folders: a draft is not an installed skill");
 }
 
 /**
@@ -601,6 +638,7 @@ export function writeDraft(out: string, live: string[], draft: Draft, signed?: S
     return refuse("the output folder's parent does not exist");
   }
   const target = join(parent, basename(resolve(out)));
+  outsideSkills(target, live); // the system's own answer, once more
   try {
     mkdirSync(target, { mode: 0o700 });
   } catch {

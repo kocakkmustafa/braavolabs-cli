@@ -684,6 +684,37 @@ describe("signing and writing", () => {
     // Another folder behind the same link is not a skills folder.
     expect(existsSync(writeDraft(join(project, home, "drafts"), skillFolders([project]), d))).toBe(true);
   });
+
+  it("follows links whose target does not exist yet, chains of links, and other spellings", async () => {
+    const d = await draft();
+    const project = join(root, "project");
+    const home = join(project, ".claude");
+    mkdirSync(home, { recursive: true });
+    const live = skillFolders([project]);
+    const refused = (out: string, known = live) => {
+      expect(() => writeDraft(out, known, d)).toThrow(/outside the skills folders/);
+      expect(existsSync(out)).toBe(false);
+    };
+    refused(join(home, "\u017Fkills")); // a disk may read the long s as s
+    symlinkSync(join(root, "later"), join(home, "skills"));
+    refused(join(root, "later"));
+    refused(join(root, "later", "a"));
+    rmSync(join(home, "skills"));
+    mkdirSync(join(home, "skills"));
+    symlinkSync(join(root, "one", "skill"), join(home, "skills", "one"));
+    symlinkSync(join(root, "two"), join(home, "skills", "two"));
+    refused(join(root, "one"));
+    refused(join(root, "two"));
+    // alias -> other/.claude -> shared: only the step in the middle has the name.
+    mkdirSync(join(root, "other"));
+    mkdirSync(join(root, "shared"));
+    symlinkSync(join(root, "shared"), join(root, "other", ".claude"));
+    symlinkSync(join(root, "other", ".claude"), join(root, "alias"));
+    refused(join(root, "alias", "skills"), []);
+    symlinkSync(join(root, "loop"), join(root, "loop"));
+    refused(join(root, "loop", "a"));
+    expect(existsSync(writeDraft(join(root, "three"), live, d))).toBe(true);
+  });
 });
 
 describe("text in the user's language", () => {
