@@ -8,7 +8,7 @@ import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
+  declaredPermissions, registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -28,7 +28,7 @@ const canonical = (v: unknown): string => Array.isArray(v) ? `[${v.map(canonical
   : v && typeof v === "object" ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(",")}}` : JSON.stringify(v);
 const signed = (v: unknown) => { const text = canonical(v); return { text, signature: sign(null, Buffer.from(text), privateKey).toString("base64") }; };
 
-function pkg(name = "weekly-report", version = "1.0.0", files = [{ path: "SKILL.md", content: `---\nname: ${name}\ndescription: Weekly report.\n---\n\nSummarise the week.\n` }, { path: "refs/template.md", content: "- item\n" }]): RegistryPackage {
+function pkg(name = "weekly-report", version = "1.0.0", files = [{ path: "SKILL.md", content: `---\nname: ${name}\ndescription: Weekly report.\npermissions: files.read\n---\n\nSummarise the week.\n` }, { path: "refs/template.md", content: "- item\n" }]): RegistryPackage {
   const bundle = JSON.stringify({ files, format: 1 });
   const m = signed({ name, version, sha256: sha(bundle), publisher: "acme", trust: "COMMUNITY", approvedAt: "2026-11-02T10:00:00.000Z", files: files.map(f => ({ path: f.path, size: Buffer.byteLength(f.content), sha256: sha(f.content) })) });
   return { name, version, sha256: sha(bundle), bundle, signedManifest: m.text, signature: m.signature };
@@ -38,21 +38,21 @@ const revocationList = (entries: Array<{ name: string; version: string; sha256: 
   return { issuedAt, entries, signedList: s.text, signature: s.signature };
 };
 
-function synthetic({ operation, target, version, sha256, manifestHash }: InstallTarget, revocations = revocationList([])) {
+function synthetic({ operation, target, version, sha256, manifestHash, permissions }: InstallTarget, revocations = revocationList([])) {
   const current = {
-    contract: "g28.v1", scope: { kind: "skill", target, version, permissions: ["files.read"] },
+    contract: "g28.v1", scope: { kind: "skill", target, version, permissions },
     principal: "alice", policyRevision: "1", operation, sha256, manifestHash,
     scan: "clean", scanRevision: "1", granted: true, revocationsHash: sha(revocations.signedList),
   };
   const approval = { id: "once", approved: true, expiresAt: Date.now() + 60000, decision: structuredClone(current) };
-  const consume = vi.fn((_id: string) => false).mockReturnValueOnce(true);
+  const consume = vi.fn(async (_id: string) => false).mockResolvedValueOnce(true);
   return { current, approval, revocations, consume };
 }
 
 function trustedFixture() {
   beforeEach(() => {
     pinKey = KEY;
-    vi.mocked(installAuthority).mockImplementation(synthetic);
+    vi.mocked(installAuthority).mockImplementation(async request => synthetic(request));
   });
   afterEach(() => {
     pinKey = "";
@@ -65,7 +65,7 @@ describe("installation authority", () => {
   const p = pkg();
   const verified = verifyPackage(p, p, KEY);
   const request = { operation: "install" as const, target: p.name, version: p.version,
-    sha256: p.sha256, manifestHash: sha(p.signedManifest) };
+    sha256: p.sha256, manifestHash: sha(p.signedManifest), permissions: ["files.read"] };
   let dir: string;
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "braavo-grant-")); });
   const write = () => installPackage(dir, verified, p);
@@ -75,53 +75,105 @@ describe("installation authority", () => {
     { principal: "bob" }, { policyRevision: "2" }, { scan: "blocked" }, { scanRevision: "2" },
     { granted: false }, { operation: "recover" }, { sha256: sha("other") }, { manifestHash: sha("other") },
     { revocationsHash: sha("older") },
-  ])("rejects changed current state %j", change => {
+  ])("rejects changed current state %j", async change => {
     const issuer = synthetic(request);
     Object.assign(issuer.current, change);
-    vi.mocked(installAuthority).mockReturnValue(issuer);
-    expect(write).toThrow(/authorization/);
+    vi.mocked(installAuthority).mockResolvedValue(issuer);
+    await expect(write()).rejects.toThrow(/authorization/);
     expect(issuer.consume).not.toHaveBeenCalled();
     expect(readdirSync(dir)).toEqual([]);
   });
 
   it.each([{ version: "2.0.0" }, { target: "other" }, { permissions: ["files.write"] }, { permissions: [] }])(
-    "rejects scope drift %j", change => {
+    "rejects scope drift %j", async change => {
       const issuer = synthetic(request);
       Object.assign(issuer.current.scope, change);
-      vi.mocked(installAuthority).mockReturnValue(issuer);
-      expect(write).toThrow(/authorization/);
+      vi.mocked(installAuthority).mockResolvedValue(issuer);
+      await expect(write()).rejects.toThrow(/authorization/);
       expect(readdirSync(dir)).toEqual([]);
     });
 
-  it("requires an issuer, explicit live approval and a valid signature even after preview", () => {
-    vi.mocked(installAuthority).mockReturnValue(undefined);
-    expect(write).toThrow(/authorization/);
+  it("requires an issuer, explicit live approval and a valid signature even after preview", async () => {
+    vi.mocked(installAuthority).mockResolvedValue(undefined);
+    await expect(write()).rejects.toThrow(/authorization/);
     for (const change of [{ expiresAt: Date.now() }, { approved: false }, { id: "" }]) {
       const issuer = synthetic(request);
       Object.assign(issuer.approval, change);
-      vi.mocked(installAuthority).mockReturnValue(issuer);
-      expect(write).toThrow(/authorization/);
+      vi.mocked(installAuthority).mockResolvedValue(issuer);
+      await expect(write()).rejects.toThrow(/authorization/);
     }
     for (const change of [{ signature: "" }, { bundle: p.bundle + " " }])
-      expect(() => installPackage(dir, verified, { ...p, ...change })).toThrow(/signature|hash/);
+      await expect(installPackage(dir, verified, { ...p, ...change })).rejects.toThrow(/signature|hash/);
     expect(readdirSync(dir)).toEqual([]);
   });
 
-  it("checks signed revocations at write time and never spends a revoked approval", () => {
+  it("checks signed revocations at write time and never spends a revoked approval", async () => {
     const issuer = synthetic(request, revocationList([{ name: p.name, version: p.version, sha256: p.sha256,
       reason: "withdrawn", revokedAt: new Date().toISOString() }]));
-    vi.mocked(installAuthority).mockReturnValue(issuer);
-    expect(write).toThrow(/revoked/);
+    vi.mocked(installAuthority).mockResolvedValue(issuer);
+    await expect(write()).rejects.toThrow(/revoked/);
     expect(issuer.consume).not.toHaveBeenCalled();
     expect(readdirSync(dir)).toEqual([]);
   });
 
-  it("spends the exact approval once even if the installation disappears", () => {
+  it("sends the signed permission line and refuses any other approved set, order included", async () => {
+    const two = pkg(p.name, p.version, [{ path: "SKILL.md", content: `---\nname: ${p.name}\ndescription: x\npermissions: web.read, files.write\n---\nBody\n` }]);
+    const put = () => installPackage(dir, verifyPackage(two, two, KEY), two);
+    for (const permissions of [["web.read"], ["files.write", "web.read"], ["web.read", "files.write", "files.read"]]) {
+      const consume = vi.fn(async () => true);
+      vi.mocked(installAuthority).mockImplementation(async request => ({ ...synthetic({ ...request, permissions }), consume }));
+      await expect(put()).rejects.toThrow(/authorization/);
+      expect(consume).not.toHaveBeenCalled();
+    }
+    expect(readdirSync(dir)).toEqual([]);
+    vi.mocked(installAuthority).mockImplementation(async request => synthetic(request));
+    await put();
+    expect(vi.mocked(installAuthority).mock.lastCall![0]).toEqual({ operation: "install", target: two.name, version: two.version,
+      sha256: two.sha256, manifestHash: sha(two.signedManifest), permissions: ["web.read", "files.write"] });
+  });
+
+  it("never asks the issuer for a package without a permission line", async () => {
+    vi.mocked(installAuthority).mockClear();
+    const none = pkg(p.name, p.version, [{ path: "SKILL.md", content: `---\nname: ${p.name}\ndescription: x\n---\n` }]);
+    await expect(installPackage(dir, verifyPackage(none, none, KEY), none)).rejects.toThrow(/permissions/);
+    expect(installAuthority).not.toHaveBeenCalled();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("writes nothing when the issuer or the consume call fails on the network", async () => {
+    vi.mocked(installAuthority).mockRejectedValue(new TypeError("fetch failed"));
+    await expect(write()).rejects.toThrow(/authorization/);
+    vi.mocked(installAuthority).mockImplementation(async request => ({ ...synthetic(request), consume: async () => { throw new TypeError("closed"); } }));
+    await expect(write()).rejects.toThrow(/authorization/);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("refuses when the installed copy is marked revoked while the issuer answers", async () => {
+    await write();
+    const lock = join(dir, p.name, LOCK_FILE);
+    vi.mocked(installAuthority).mockImplementation(async request => ({ ...synthetic(request), consume: async () => {
+      writeFileSync(lock, JSON.stringify({ ...JSON.parse(readFileSync(lock, "utf8")), revoked: { reason: "x", at: "y" } }));
+      return true;
+    } }));
+    await expect(write()).rejects.toThrow(/revoked/);
+    expect(installed(dir).get(p.name)?.revoked).toBeTruthy();
+  });
+
+  it.each([
+    ["web.read, files.write", ["web.read", "files.write"]], ['"web.read"', ["web.read"]],
+    ["", null], ["web.read,", null], ["web.read, WEB.READ", null], ["web read", null], [">\n  web.read", null],
+    ["web.read\npermissions: files.write", null], ["web.read\npermissions : files.write", null], ["'web.read", null],
+    ["web.read\n---x\npermissions: files.write", null], ["api_key.read", null],
+  ])("reads permissions %j like the platform", (line, expected) => {
+    expect(declaredPermissions(`---\nname: a\ndescription: b\npermissions: ${line}\n---\nBody\n`, "a", "1.0.0")).toEqual(expected);
+  });
+
+  it("spends the exact approval once even if the installation disappears", async () => {
     const issuer = synthetic(request);
-    vi.mocked(installAuthority).mockReturnValue(issuer);
-    expect(existsSync(write())).toBe(true);
+    vi.mocked(installAuthority).mockResolvedValue(issuer);
+    expect(existsSync(await write())).toBe(true);
     rmSync(join(dir, p.name), { recursive: true });
-    expect(write).toThrow(/authorization/);
+    await expect(write()).rejects.toThrow(/authorization/);
     expect(issuer.consume.mock.calls).toEqual([["once"], ["once"]]);
     expect(readdirSync(dir)).toEqual([]);
   });
@@ -149,19 +201,19 @@ describe("verifying a registry package", () => {
 
 describe("installing", () => {
   trustedFixture();
-  it("writes the files with a lock, replaces an earlier registry install and never a hand-made skill", () => {
+  it("writes the files with a lock, replaces an earlier registry install and never a hand-made skill", async () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-market-"));
     const p1 = pkg();
-    const target = installPackage(dir, verifyPackage(p1, { name: "weekly-report" }, KEY), p1);
+    const target = await installPackage(dir, verifyPackage(p1, { name: "weekly-report" }, KEY), p1);
     expect(readFileSync(join(target, "refs", "template.md"), "utf8")).toBe("- item\n");
     expect(installed(dir).get("weekly-report")).toMatchObject({ version: "1.0.0", sha256: p1.sha256, publisher: "acme" });
     const p2 = pkg("weekly-report", "1.1.0");
-    installPackage(dir, verifyPackage(p2, { name: "weekly-report" }, KEY), p2, undefined, undefined, KEY);
+    await installPackage(dir, verifyPackage(p2, { name: "weekly-report" }, KEY), p2, undefined, undefined, KEY);
     expect(installed(dir).get("weekly-report")?.version).toBe("1.1.0");
     expect(readdirSync(dir)).toEqual(["weekly-report"]);
     mkdirSync(join(dir, "mine")); writeFileSync(join(dir, "mine", "SKILL.md"), "---\nname: mine\ndescription: x\n---\n");
     const p3 = pkg("mine");
-    expect(() => installPackage(dir, verifyPackage(p3, { name: "mine" }, KEY), p3)).toThrow(/your own skill/);
+    await expect(installPackage(dir, verifyPackage(p3, { name: "mine" }, KEY), p3)).rejects.toThrow(/your own skill/);
     expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.name)).toEqual(["mine", "weekly-report"]);
   });
 });
@@ -191,45 +243,45 @@ describe("interrupted skill updates", () => {
     return { dir, target: join(dir, "weekly-report"), install };
   }
 
-  function interrupted(owner = "2147483647-") {
+  async function interrupted(owner = "2147483647-") {
     const f = fixture();
-    f.install("1.0.0");
+    await f.install("1.0.0");
     const work = mkdtempSync(join(f.dir, ".install-" + owner));
     const old = join(work, "previous");
     renameSync(f.target, old);
-    f.install("2.0.0");
+    await f.install("2.0.0");
     renameSync(f.target, join(work, "next"));
     return { ...f, old, work };
   }
 
-  it("preserves the current version when update authority is absent", () => {
+  it("preserves the current version when update authority is absent", async () => {
     const { dir, install } = fixture();
-    install("1.0.0");
-    vi.mocked(installAuthority).mockReturnValue(undefined);
-    expect(() => install("2.0.0")).toThrow(/authorization/);
+    await install("1.0.0");
+    vi.mocked(installAuthority).mockResolvedValue(undefined);
+    await expect(install("2.0.0")).rejects.toThrow(/authorization/);
     expect(installed(dir).get("weekly-report")?.version).toBe("1.0.0");
   });
 
   it("rechecks backup contents after spending recovery approval", async () => {
-    const { dir, target, old } = interrupted();
-    vi.mocked(installAuthority).mockImplementation(request => ({
+    const { dir, target, old } = await interrupted();
+    vi.mocked(installAuthority).mockImplementation(async request => ({
       ...synthetic(request),
-      consume() { writeFileSync(join(old, "SKILL.md"), "changed"); return true; },
+      async consume() { writeFileSync(join(old, "SKILL.md"), "changed"); return true; },
     }));
     await expect(recoverInterrupted(dir, "weekly-report", async () => [], async () => true, KEY)).rejects.toThrow(/previous/);
     expect(existsSync(target)).toBe(false);
   });
 
   it("leaves the backup in place without fresh recovery authority", async () => {
-    const { dir, target, old } = interrupted();
-    vi.mocked(installAuthority).mockReturnValue(undefined);
+    const { dir, target, old } = await interrupted();
+    vi.mocked(installAuthority).mockResolvedValue(undefined);
     await expect(recoverInterrupted(dir, "weekly-report", async () => [], async () => true, KEY)).rejects.toThrow(/authorization/);
     expect(existsSync(target)).toBe(false);
     expect(existsSync(old)).toBe(true);
   });
 
   it("recovers only the signed previous installation once, never the staged version", async () => {
-    const { dir, target, old, work } = interrupted();
+    const { dir, target, old, work } = await interrupted();
     const before = readFileSync(join(old, LOCK_FILE));
     expect(await recoverInterrupted(dir, "weekly-report", async () => [], async () => true, KEY)).toBe(target);
     expect(readFileSync(join(target, LOCK_FILE))).toEqual(before);
@@ -238,9 +290,23 @@ describe("interrupted skill updates", () => {
     expect(interruptedSkills(dir).size).toBe(0);
   });
 
+  it("shows the signed permissions before recovery and refuses a backup swapped after the answer", async () => {
+    const { dir, target, old, work } = await interrupted();
+    const confirm = vi.fn(async () => {
+      rmSync(join(old, "SKILL.md")); rmSync(join(old, "refs"), { recursive: true });
+      cpSync(join(work, "next"), old, { recursive: true });
+      return true;
+    });
+    vi.mocked(installAuthority).mockClear();
+    await expect(recoverInterrupted(dir, "weekly-report", async () => [], confirm, KEY)).rejects.toThrow(/previous/);
+    expect(confirm).toHaveBeenCalledWith("weekly-report", ["files.read"]);
+    expect(installAuthority).not.toHaveBeenCalled();
+    expect(existsSync(target)).toBe(false);
+  });
+
   it("does not resurrect a removed skill during discovery or after declined recovery", async () => {
-    const { dir, target, install } = interrupted();
-    install("3.0.0");
+    const { dir, target, install } = await interrupted();
+    await install("3.0.0");
     expect(interruptedSkills(dir).size).toBe(0);
     rmSync(target, { recursive: true });
     expect([...interruptedSkills(dir).keys()]).toEqual(["weekly-report"]);
@@ -251,7 +317,7 @@ describe("interrupted skill updates", () => {
   });
 
   it.each(["extra", "edited", "revoked", "signature", "metadata", "duplicate", "linked", "alive", "legacy"])("leaves %s backups untouched", async kind => {
-    const { dir, target, old, work } = interrupted(kind === "alive" ? process.pid + "-" : kind === "legacy" ? "" : undefined);
+    const { dir, target, old, work } = await interrupted(kind === "alive" ? process.pid + "-" : kind === "legacy" ? "" : undefined);
     const lock = join(old, LOCK_FILE);
     if (kind === "extra") writeFileSync(join(old, "mine"), "keep");
     if (kind === "edited") writeFileSync(join(old, "SKILL.md"), "mine");
@@ -274,7 +340,7 @@ describe("interrupted skill updates", () => {
   });
 
   it("never replaces an intervening user folder or touches unrelated names", async () => {
-    const { dir, target, old } = interrupted();
+    const { dir, target, old } = await interrupted();
     const check = vi.fn(async () => { mkdirSync(target); writeFileSync(join(target, "mine"), "keep"); return []; });
     expect(interruptedSkills(dir, "other").size).toBe(0);
     expect(check).not.toHaveBeenCalled();
@@ -284,13 +350,13 @@ describe("interrupted skill updates", () => {
     expect(interruptedSkills(dir).size).toBe(0);
   });
 
-  it.each(["notes.txt", "refs/template.md", ".hidden"])("reports and keeps local changes to %s on successful retry", file => {
+  it.each(["notes.txt", "refs/template.md", ".hidden"])("reports and keeps local changes to %s on successful retry", async file => {
     const { dir, target, install } = fixture();
-    install("1.0.0");
+    await install("1.0.0");
     writeFileSync(join(target, file), "keep me");
     const warn = vi.fn();
     const p = pkg("weekly-report", "2.0.0");
-    installPackage(dir, verifyPackage(p, { name: p.name }, KEY), p, undefined, warn, KEY);
+    await installPackage(dir, verifyPackage(p, { name: p.name }, KEY), p, undefined, warn, KEY);
     expect(installed(dir).get(p.name)?.version).toBe("2.0.0");
     expect(warn).toHaveBeenCalledOnce();
     const backup = warn.mock.calls[0][0];
@@ -298,15 +364,15 @@ describe("interrupted skill updates", () => {
     expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.dir)).toEqual([target]);
   });
 
-  it("reports the saved location in the active locale", () => {
+  it("reports the saved location in the active locale", async () => {
     const { target, install } = fixture();
-    install("1.0.0");
+    await install("1.0.0");
     writeFileSync(join(target, "notes.txt"), "keep");
     const locale = getLocale();
     const warning = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       setLocale("tr");
-      install("2.0.0");
+      await install("2.0.0");
       expect(warning).toHaveBeenCalledWith(expect.stringContaining("Yedek konumu"));
       const path = warning.mock.calls[0][0].split("Yedek konumu: ")[1];
       expect(readFileSync(join(path, "notes.txt"), "utf8")).toBe("keep");
@@ -318,23 +384,23 @@ describe("interrupted skill updates", () => {
 
   it("restores the original files and lock after a failed activation and allows retry", async () => {
     const { dir, target, install } = fixture();
-    install("1.0.0");
+    await install("1.0.0");
     const lock = readFileSync(join(target, LOCK_FILE), "utf8");
     writeFileSync(join(target, "local.txt"), "keep");
     const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
     vi.mocked(renameSync).mockImplementationOnce(fs.renameSync).mockImplementationOnce(() => { throw Error("activation failed"); });
-    expect(() => install("2.0.0")).toThrow("activation failed");
+    await expect(install("2.0.0")).rejects.toThrow("activation failed");
     expect(readdirSync(dir)).toEqual(["weekly-report"]);
     expect(readFileSync(join(target, LOCK_FILE), "utf8")).toBe(lock);
     expect(readFileSync(join(target, "local.txt"), "utf8")).toBe("keep");
     expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.name)).toEqual(["weekly-report"]);
-    install("2.0.0");
+    await install("2.0.0");
     expect(installed(dir).get("weekly-report")?.version).toBe("2.0.0");
   });
 
   it.each(["restore failure", "concurrent install"])("keeps a recoverable backup on %s", async failure => {
     const { dir, target, install } = fixture();
-    install("1.0.0");
+    await install("1.0.0");
     const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
     const swap = vi.mocked(renameSync).mockClear().mockImplementationOnce(fs.renameSync).mockImplementationOnce(() => {
       if (failure === "concurrent install") {
@@ -344,43 +410,43 @@ describe("interrupted skill updates", () => {
       throw Error("activation failed");
     });
     if (failure === "restore failure") swap.mockImplementationOnce(() => { throw Error("restore failed"); });
-    const error = vi.fn(() => install("2.0.0"));
-    expect(error).toThrow(MarketError);
+    const error = await install("2.0.0").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(MarketError);
     const backup = String(swap.mock.calls[0][1]);
-    expect(String(error.mock.results[0].value)).toContain(backup);
+    expect(String(error)).toContain(backup);
     expect(JSON.parse(readFileSync(join(backup, LOCK_FILE), "utf8")).version).toBe("1.0.0");
     expect(new SkillRegistry(dir, join(dir, "skills.json")).list()).toEqual([]);
     if (failure === "concurrent install") expect(readFileSync(join(target, "other"), "utf8")).toBe("keep");
   });
 
-  it("cleans only its own incomplete staging files and leaves pre-existing folders intact", () => {
+  it("cleans only its own incomplete staging files and leaves pre-existing folders intact", async () => {
     const { dir, install } = fixture();
     const folders = ["installing", "previous"].map(kind => join(dir, `.weekly-report.${kind}-${process.pid}`));
     for (const folder of folders) {
       mkdirSync(folder);
       writeFileSync(join(folder, "marker"), "keep");
     }
-    expect(() => install("1.0.0", () => { throw Error("staging failed"); })).toThrow("staging failed");
+    await expect(install("1.0.0", () => { throw Error("staging failed"); })).rejects.toThrow("staging failed");
     expect(readdirSync(dir)).toHaveLength(2);
-    install("1.0.0");
+    await install("1.0.0");
     for (const folder of folders) expect(readFileSync(join(folder, "marker"), "utf8")).toBe("keep");
   });
 
-  it("leaves a new hand-made skill alone if it appears while staging", () => {
+  it("leaves a new hand-made skill alone if it appears while staging", async () => {
     const { target, install } = fixture();
-    expect(() => install("1.0.0", () => {
+    await expect(install("1.0.0", () => {
       mkdirSync(target);
       writeFileSync(join(target, "mine"), "keep");
       return new Date();
-    })).toThrow(MarketError);
+    })).rejects.toThrow(MarketError);
     expect(readFileSync(join(target, "mine"), "utf8")).toBe("keep");
   });
 
-  it("does not report a committed update as failed when cleanup fails", () => {
+  it("does not report a committed update as failed when cleanup fails", async () => {
     const { dir, target, install } = fixture();
-    install("1.0.0");
+    await install("1.0.0");
     vi.mocked(rmSync).mockImplementationOnce(() => { throw Error("cleanup failed"); });
-    expect(install("2.0.0")).toBe(target);
+    expect(await install("2.0.0")).toBe(target);
     expect(installed(dir).get("weekly-report")?.version).toBe("2.0.0");
     expect(new SkillRegistry(dir, join(dir, "skills.json")).list().map(s => s.dir)).toEqual([target]);
   });
@@ -445,14 +511,14 @@ describe("revocations", () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-replay-"));
     const p = pkg();
     const verified = verifyPackage(p, { name: p.name }, KEY);
-    installPackage(dir, verified, p);
+    await installPackage(dir, verified, p);
     const now = Date.now();
     const current = revocationList([{ name: p.name, version: p.version, sha256: p.sha256, reason: "withdrawn", revokedAt: new Date(now).toISOString() }]);
     const old = revocationList([], new Date(now - 1000).toISOString());
     applyRevocations(dir, saveRevocations(dir, current, now, KEY));
     expect(() => saveRevocations(dir, old, now, KEY)).toThrow(/older/);
     expect(cachedRevocations(dir, 60000, now, KEY)?.entries).toEqual(current.entries);
-    expect(() => installPackage(dir, verified, p)).toThrow(/revoked/);
+    await expect(installPackage(dir, verified, p)).rejects.toThrow(/revoked/);
     const store = { listCompanies: () => [{ id: "c" }], listAgents: () => [{ id: "a", name: "A" }],
       agentSkills: () => [p.name, "other"], setAgentSkills: vi.fn() };
     const notify = vi.fn();
@@ -464,7 +530,7 @@ describe("revocations", () => {
   it("marks a revoked install, hides it from agents' prompts and takes it off every agent", async () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-revoke-"));
     const p = pkg();
-    installPackage(dir, verifyPackage(p, { name: "weekly-report" }, KEY), p);
+    await installPackage(dir, verifyPackage(p, { name: "weekly-report" }, KEY), p);
     const skills = new Map([["a1", ["weekly-report", "other"]], ["a2", ["other"]]]);
     const store = {
       listCompanies: () => [{ id: "c1" }],
@@ -572,21 +638,35 @@ it("verifies installs through the packed CLI with isolated registry responses", 
     writeFileSync(preload, `
 require("node:os").homedir = () => process.cwd();
 const { pkg, list } = JSON.parse(process.env.FIXTURE);
-globalThis.fetch = async url => {
+const sha = s => require("node:crypto").createHash("sha256").update(s).digest("hex");
+globalThis.fetch = async (url, init) => {
   const path = new URL(url).pathname;
   require("node:fs").appendFileSync("calls", path + "\\n");
+  if (path.includes("/skill-install/")) {
+    const body = JSON.parse(init.body);
+    if (process.env.ISSUER === "404" || init.headers.Authorization !== "Bearer access") return Response.json({}, { status: 404 });
+    if (path.endsWith("/consume")) return process.env.ISSUER === "replay" ? Response.json({ error: "refused" }, { status: 409 }) : Response.json({ consumed: true });
+    const { operation, target, version, permissions, sha256, manifestHash } = body;
+    const decision = { contract: "g28.v1", scope: { kind: "skill", target, version, permissions }, principal: "t/u", policyRevision: "1",
+      operation, sha256, manifestHash, scan: "clean", scanRevision: "1", granted: true, revocationsHash: sha(list.signedList) };
+    return Response.json({ current: decision, approval: { id: "one", approved: true, expiresAt: Date.now() + 60000, decision }, revocations: list }, { status: 201 });
+  }
   return Response.json(path.endsWith("/revocations") ? list :
     path.includes("/versions/") ? pkg : { latest: { version: pkg.version } });
 };
 `);
     const p = pkg();
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
-    function install(key: string, list = revocationList([])) {
+    function install(key: string, list = revocationList([]), issuer = "") {
       const home = mkdtempSync(join(root, "home-"));
+      if (issuer) {
+        mkdirSync(join(home, ".braavo"), { mode: 0o700 });
+        writeFileSync(join(home, ".braavo/config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token: "access" }), { mode: 0o600 });
+      }
       const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", "install", p.name, "--yes"], {
         cwd: home, encoding: "utf8", timeout: 10000,
         env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C",
-          BRAAVO_SKILL_REGISTRY_KEY: key, FIXTURE: JSON.stringify({ pkg: p, list }) },
+          BRAAVO_SKILL_REGISTRY_KEY: key, ISSUER: issuer, FIXTURE: JSON.stringify({ pkg: p, list }) },
       });
       expect(result.error).toBeUndefined();
       expect([0, 1]).toContain(result.status);
@@ -609,6 +689,9 @@ globalThis.fetch = async url => {
     expect(install(KEY)).toMatchObject({ status: 1, error: expect.stringMatching(/signature/) });
     setPin(KEY);
     expect(install(other)).toMatchObject({ status: 1, error: expect.stringMatching(/authorization/) });
+    for (const issuer of ["404", "replay"])
+      expect(install(other, undefined, issuer)).toMatchObject({ status: 1, error: expect.stringMatching(/authorization/) });
+    expect(install(other, undefined, "ok")).toMatchObject({ status: 0 });
     expect(install(other, { ...revocationList([]), signature: "broken" })).toMatchObject({ status: 1, error: expect.stringMatching(/revocation list signature/) });
     const revoked = revocationList([{ name: p.name, version: p.version, sha256: p.sha256,
       reason: "withdrawn", revokedAt: new Date().toISOString() }]);

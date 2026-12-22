@@ -1196,6 +1196,7 @@ async function main(): Promise<void> {
         if (!process.stdin.isTTY) die(t("Confirmation needed: run in a terminal or pass --yes."));
         return /^(y|yes|e|evet)$/i.test(await prompt(`${question} [y/N] `));
       };
+      const permissionLine = (list: string[] | null) => `${t("Skill permissions ({0})", list?.length ?? 0)}: ${list?.join(", ") || "–"}`;
       const installFromRegistry = async (name: string, version?: string, previous?: string) => {
         const info = await pub(`/skills/${encodeURIComponent(name)}`);
         const v = version ?? info.latest?.version;
@@ -1205,19 +1206,22 @@ async function main(): Promise<void> {
         const { manifest, files } = verified;
         const display = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "�");
         const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? String(n) : "?";
-        const skillMd = display(files.find(f => f.path === "SKILL.md")!.content);
+        const skillSource = files.find(f => f.path === "SKILL.md")!.content;
+        const skillMd = display(skillSource);
+        // The platform approves exactly this declared set, so the user sees it before agreeing.
+        const requested = permissionLine(market.declaredPermissions(skillSource, manifest.name, manifest.version));
         if (!has(flags, "json")) {
           console.log([`${manifest.name}@${v} · ${manifest.trust} · ${manifest.publisher} · ${t("downloads: {0}", count(info.downloads))} · ${t("open reports: {0}", count(info.openReports))}`,
-            `files: ${files.map(f => display(f.path)).join(", ")}`, "", skillMd].join("\n"));
+            `files: ${files.map(f => display(f.path)).join(", ")}`, requested, "", skillMd].join("\n"));
           if (previous !== undefined) {
             const { diffLines } = await import("./forge/monitor");
             const d = diffLines(display(previous), skillMd);
             console.log(["", t("Changes in SKILL.md:"), ...d.removed.map(l => `- ${l}`), ...d.added.map(l => `+ ${l}`)].join("\n"));
           }
         }
-        if (!(await confirmed(t("Install {0}? Its instructions go into the prompts of agents you give it to.", `${name}@${v}`)))) die(t("Not installed."));
+        if (!(await confirmed(`${requested}\n${t("Install {0}? Its instructions go into the prompts of agents you give it to.", `${name}@${v}`)}`))) die(t("Not installed."));
         if (market.isRevoked(await freshRevocations(), verified.manifest)) die(t("{0} was revoked by the registry; not installed.", `${name}@${v}`));
-        return { dir: market.installPackage(skillsDir, verified, pkg), version: v };
+        return { dir: await market.installPackage(skillsDir, verified, pkg, undefined, undefined, undefined, { cfg }), version: v };
       };
       try {
         if (action === "list") {
@@ -1268,7 +1272,8 @@ async function main(): Promise<void> {
           const name = positionals[1];
           if (!name || positionals.length !== 2) usage(skillsUsage);
           const dir = await market.recoverInterrupted(skillsDir, name, freshRevocations,
-            skill => confirmed(t("Restore {0} from an older backup? Confirm only if no installation is running.", skill)));
+            (skill, permissions) => confirmed(`${permissionLine(permissions)}\n${t("Restore {0} from an older backup? Confirm only if no installation is running.", skill)}`),
+            undefined, { cfg });
           emit(flags, { restored: name, dir }, () => t("Restored {0}. Run update again to check for upgrades.", name));
           return;
         }
