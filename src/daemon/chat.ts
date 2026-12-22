@@ -33,6 +33,8 @@ export type ChatEvent =
 
 export interface ChatDeps extends ProviderDeps {
   runs?: import("./runs").RunRegistry;
+  /** Usage reports per company (EK2-02 d); a chat without a company is never reported. */
+  usageFor?: (companyId: string) => ProviderDeps["usage"];
   /** Providers the user stored a key for (names only, never values). */
   keyProviders: () => string[];
   timeoutMs?: number;
@@ -228,7 +230,8 @@ export class ChatService {
       const blocked = budgetBlock(this.store, c.company_id, agent.id, new Date().toISOString());
       if (blocked) throw new ChatError(402, "budget", `${blocked}; raise the budget to spend again`);
     }
-    const call = prepareCall({ provider: c.provider, model: c.model, effort: c.effort }, this.deps);
+    const call = prepareCall({ provider: c.provider, model: c.model, effort: c.effort },
+      c.company_id && this.deps.usageFor ? { ...this.deps, usage: this.deps.usageFor(c.company_id) } : this.deps);
     if (!call.ok) throw new ChatError(400, call.code, call.message);
 
     const controller = new AbortController();

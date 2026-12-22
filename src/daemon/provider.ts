@@ -11,7 +11,14 @@ import { planAgentEffort, type AgentEffortPlan } from "../core/effort";
  * client; it is never stored, logged, put in a note, or echoed back in an error.
  */
 
+/** How one provider call ended, for the usage report (docs/usage-reports.md). */
+export type CallOutcome = { kind: "usage"; inputTokens: number; outputTokens: number } | { kind: "unknown" } | { kind: "no-charge" };
+/** Told before a customer-key call goes out and once when it ends. Nothing it does can stop or repeat the call. */
+export interface UsageSink { begin(target: { provider: string; model: string }): ((outcome: CallOutcome) => void) | undefined }
+
 export interface ProviderDeps {
+  /** Usage reports of the company this call belongs to (EK2-02 d); absent = not reported. */
+  usage?: UsageSink;
   /** Local BYOK store; account names are lower-case provider ids ("anthropic", "groq"). */
   credentials?: ReturnType<typeof credentialScope>;
   keys: { get(provider: string): string | undefined };
@@ -39,9 +46,55 @@ type ProtectedCall = PreparedCall & ({ ok: false } | { ok: true; mask: Mask });
 
 export const DEFAULT_MAX_TOKENS = 4096;
 
-async function defaultAnthropicClient(apiKey: string): Promise<AnthropicStreamingClient> {
+async function defaultAnthropicClient(apiKey: string, maxRetries?: number): Promise<AnthropicStreamingClient> {
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
-  return new Anthropic({ apiKey }) as unknown as AnthropicStreamingClient;
+  return new Anthropic({ apiKey, ...(maxRetries === undefined ? {} : { maxRetries }) }) as unknown as AnthropicStreamingClient;
+}
+
+/** The SDK can end a broken stream like a finished one; only `message_stop` proves the final counts arrived. */
+function watchStop(client: AnthropicStreamingClient, onStop: () => void): AnthropicStreamingClient {
+  return { messages: { async *stream(params, options) {
+    for await (const ev of client.messages.stream(params, options)) { if (ev?.type === "message_stop") onStop(); yield ev; }
+  } } };
+}
+
+/** The request never left this machine. */
+export function neverConnected(error: unknown): boolean {
+  let cause: unknown = error;
+  for (let i = 0; i < 4 && cause && typeof cause === "object"; i++) {
+    if (["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(String((cause as { code?: unknown }).code))) return true;
+    cause = (cause as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/** Only what certainly was not billed: refused before any output, or never connected. Everything else may have been. */
+function notCharged(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status >= 400 && status < 500 && status !== 408 : neverConnected(error);
+}
+
+/** Reports one call to the sink: known usage only from a stream that ended normally with input and output counts. */
+async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, target: { provider: string; model: string }, complete: () => boolean): AsyncGenerator<StreamEvent> {
+  let end: ((outcome: CallOutcome) => void) | undefined;
+  try { end = sink.begin(target); } catch { /* the call goes on; the sink keeps its own record of what it lost */ }
+  const settle = (outcome: CallOutcome) => {
+    const report = end; end = undefined;
+    try { report?.(outcome); } catch { /* same */ }
+  };
+  let usage: CallOutcome = { kind: "unknown" }; let started = false;
+  try {
+    for await (const event of source) {
+      started = true;
+      if (event.type === "usage") {
+        usage = event.inputTokens > 0 && event.outputTokens > 0 ? { kind: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens } : { kind: "unknown" };
+      } else if (event.type === "done") settle(complete() ? usage : { kind: "unknown" });
+      yield event;
+    }
+  } catch (error) {
+    if (!started && notCharged(error)) settle({ kind: "no-charge" });
+    throw error;
+  } finally { settle({ kind: "unknown" }); }
 }
 
 /** Some providers echo the rejected credential in error text; never let it reach a note or a client. */
@@ -68,10 +121,17 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
     async *stream(request, signal) {
       try {
         const full = credentials.protect({ ...request, maxTokens: deps.maxTokens ?? DEFAULT_MAX_TOKENS, ...extra }, target.model);
+        let complete = false; // set only by a stream that proved its counts are final
+        // A reported call is one request: a hidden SDK retry could bill twice and show only its last answer.
+        const client = async () => {
+          const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, deps.usage ? 0 : undefined));
+          return deps.usage ? watchStop(c, () => { complete = true; }) : c;
+        };
         const source = provider === "ANTHROPIC"
-          ? streamAnthropic(await (deps.anthropicClient ?? defaultAnthropicClient)(apiKey!), target.model, full, { signal })
-          : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal, requireFinish: deps.requireFinish });
-        yield* credentials.filter(source);
+          ? streamAnthropic(await client(), target.model, full, { signal })
+          : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal, requireFinish: deps.requireFinish, onFinalUsage: () => { complete = true; } });
+        // Local models cost nothing: only calls on the customer's own key are reported.
+        yield* credentials.filter(deps.usage && apiKey ? metered(source, deps.usage, { provider, model: target.model }, () => complete) : source);
       } catch (error) {
         // Provider bodies can be truncated mid-secret before reaching us.
         // Preserve status for diagnosis, never forward the body or SDK cause.
