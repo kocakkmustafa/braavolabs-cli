@@ -1202,6 +1202,10 @@ describe("watch cost attribution", () => {
     const sources = [{ ...source, keySource: "member", payer: "member" }];
     const result = run(["watch", "r"], [{ body: { ...body, costAttribution: { ...attribution, sources } } }]);
     expect(result.stdout).toContain("deepseek-chat · Key source: Member's own key · Payer: Member");
+    for (const half of [{ keySource: "member" }, { payer: "member" }, { keySource: "other", payer: "member" }]) {
+      const odd = run(["watch", "r"], [{ body: { ...body, costAttribution: { ...attribution, sources: [{ ...source, ...half }] } } }]);
+      expect(odd.stdout).toContain("deepseek-chat · Key source: unknown · Payer: unknown");
+    }
   });
 
   it("handles each field separately and never echoes unknown values", () => {
