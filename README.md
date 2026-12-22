@@ -867,7 +867,8 @@ requested connector tools. The answer ends with one policy revision. Pass it
 back as `--revision <sha256>` to require exactly that state: if the policy
 changed or cannot be read, no restriction is shown and the exit code is 8.
 A revision moves whenever the authority is issued again, also when the
-restrictions stay the same.
+restrictions stay the same. A tool without any readable authority is shown as
+blocked and has no authority revision of its own.
 
 #### External catalog inventory
 

@@ -28,7 +28,7 @@ export const bundlePolicyRows = [
     "La policy condivisa è cambiata. Revisione attesa {0}, revisione attuale {1}. Rileggila prima di farci affidamento.",
     "Kebijakan bersama telah berubah. Revisi yang diharapkan {0}, revisi saat ini {1}. Baca lagi sebelum mengandalkannya.",
     "공유 정책이 변경되었습니다. 예상 리비전 {0}, 현재 리비전 {1}. 신뢰하기 전에 다시 읽으세요.",
-    "Wspólne zasady uległy zmianie. Oczekiwana rewizja {0}, bieżąca rewizja {1}. Odczytaj je ponownie, zanim na nich polegniesz.",
+    "Wspólne zasady uległy zmianie. Oczekiwana rewizja {0}, bieżąca rewizja {1}. Odczytaj je ponownie, zanim zaczniesz na nich polegać.",
     "साझा नीति बदल गई है। अपेक्षित संशोधन {0}, वर्तमान संशोधन {1}। इस पर भरोसा करने से पहले इसे फिर से पढ़ें।",
     "共享策略已更改。预期修订版 {0}，当前修订版 {1}。请重新读取后再依赖它。",
   ],
