@@ -736,6 +736,8 @@ describe("buildDraft", () => {
     "risk-assessment-summary",
     "risk-assessment-summary-of-the-quarter.xlsx",
     "Read src/home/hero/index.tsx, /app/home/page.tsx and src/Users/UserList.tsx",
+    "src/Application/Users/Commands/CreateUser.cs, App\\Users\\Commands and src/app/(main)/home/parts/a.tsx",
+    "https://app.example.com/#/home/dashboard and import x from '@/home/parts'",
     "GET /users/octocat/repos and https://example.com/home/products/list",
     "/Users/Shared/data, C:\\Users\\Public\\data, /home/$USER/x, /Users/<name>/x and C:\\Users\\%USERNAME%\\x",
     "the /home page and the /Users/ folder",
@@ -777,8 +779,8 @@ describe("buildDraft", () => {
     ["cd C:\\Users\\mina.k\\work", "cd C:\\Users\\@\\work"],
     ["c:/users/mina.k/work", "c:/users/@/work"],
     ['{"dir":"C:\\\\Users\\\\mina.k\\\\work"}', '{"dir":"C:\\\\Users\\\\@\\\\work"}'],
-    ["C:\\Users\\Mina mina.k\\My work\\a.txt", "C:\\Users\\@\\My work\\a.txt"],
-    ['cd "C:\\Users\\Mina mina.k"', 'cd "C:\\Users\\@"'],
+    ["C:\\Users\\Mina Mínaoglu\\My work\\a.txt", "C:\\Users\\@\\My work\\a.txt"],
+    ['cd "C:\\Users\\Mina Mínaoglu"', 'cd "C:\\Users\\@"'],
     ["/Users/mina\\ mina.k/work", "/Users/@/work"],
     ["file:///Users/mina.k/a.html and file:///home/mina.k/a.html", "file:///Users/@/a.html and file:///home/@/a.html"],
     ["scp host:/home/mina.k/a.txt .", "scp host:/home/@/a.txt ."],
@@ -791,11 +793,43 @@ describe("buildDraft", () => {
       "/Users/@/Developer/quarterly-reports/src/components/dashboard/summary-table.tsx",
     ],
     ["/home/mína.k/work and /Users/mi\u200bna.k/work", "/home/@/work and /Users/@/work"],
-    ["/Users/mina.k/Users/mina.k/a", "/Users/@/Users/@/a"],
+    ["cc -I/home/mina.k/include -L/Users/mina.k/lib", "cc -I/home/@/include -L/Users/@/lib"],
+    ["curl -d @/home/mina.k/body.json", "curl -d @/home/@/body.json"],
+    ['{"out":"a\\n/home/mina.k/b\\n/home/mina.k"}', '{"out":"a\\n/home/@/b\\n/home/@"}'],
+    ["ssh://host.test/home/mina.k/repo.git", "ssh://host.test/home/@/repo.git"],
+    [
+      "$ROOT/home/mina.k/a and /Volumes/Macintosh HD/Users/mina.k/a",
+      "$ROOT/home/@/a and /Volumes/Macintosh HD/Users/@/a",
+    ],
+    [
+      "\\\\wsl.localhost\\Ubuntu\\home\\mina.k\\a, \\\\srv\\c$\\Users\\mina.k\\a",
+      "\\\\wsl.localhost\\Ubuntu\\home\\@\\a, \\\\srv\\c$\\Users\\@\\a",
+    ],
+    ["projects/-home-mina-work and projects/C--Users-mina-work", "projects/-home-@-work and projects/C--Users-@-work"],
+    // From the first home on, "Users" and "home" are folders of a project.
+    ["/Users/mina.k/shop/src/home/components/Hero.tsx", "/Users/@/shop/src/home/components/Hero.tsx"],
+    ["/home/mina.k/shop/src/Users/Commands/Create.cs", "/home/@/shop/src/Users/Commands/Create.cs"],
+    // The text after a path is no part of the name.
+    ["C:\\Users\\mina.k with src/app and lib\\x", "C:\\Users\\@ with src/app and lib\\x"],
+    ["C:\\Users\\mina.k --dir a/b", "C:\\Users\\@ --dir a/b"],
   ])("replaces the person in %s", async (text, want) => {
     const md = await bodyOf(`Before ${text} after`);
-    expect(md).toContain(`Before ${want.replaceAll("@", "«redacted»")} after`);
+    expect(md).toContain(`Before ${want.replace(/(?<=[\\/-])@/g, "«redacted»")} after`);
     expect(md).not.toMatch(/m[ií]na/i);
+  });
+
+  it("masks a secret beside or in a home path as before", async () => {
+    const key = `wJalrXUtnFEMI/K7MDENG/${"bPxRfi"}CYEXAMPLEKEY`; // synthetic
+    for (const text of [
+      `tool --dir C:\\Users\\mina.k --secret-key ${key}`,
+      `tool --dir C:/Users/mina.k --secret-key ${key}`,
+      `C:/Users/mina.k ${key}`,
+      `/home/mina.k/${key}`,
+      `password=/home/mina.k/${key}`,
+    ])
+      for (const part of ["wJalr", "K7MDENG", "CYEXAMPLE", "mina"]) expect(await bodyOf(text)).not.toContain(part);
+    const md = await bodyOf("cat /home/mina.k/.vault/9f8a7b6c5d4e3f2a and C:\\Users\\mina.k\\9f8a7b6c5d4e3f2a");
+    expect(md).toContain("cat /home/«redacted»/.vault/«redacted» and C:\\Users\\«redacted»\\«redacted»");
   });
 
   it("replaces the person in names, roles and the description too", async () => {
@@ -851,6 +885,13 @@ describe("buildDraft", () => {
       "C:\\Users\\a b c ",
       '"C:/Users/a ',
       "-Users-",
+      "\\\\a",
+      "\\\\a\\b\\",
+      "/a",
+      "$a",
+      "/Volumes/a",
+      "ssh://a",
+      "/Users/a/",
       "curl -u ",
       "mysql ",
       "cookie: ",
@@ -1426,6 +1467,11 @@ describe("checkDraft", () => {
     writeFileSync(join(dir, "skill/SKILL.md"), "live");
     expect(() => checkDraft(dir, key)).toThrow(/not part of the draft: skill.SKILL\.md/);
     rmSync(join(dir, "skill/SKILL.md"));
+    writeFileSync(join(dir, ".DS_Store"), "x"); // the Finder's own file
+    expect(checkDraft(dir, key).platformCheck).toBe("verified");
+    mkdirSync(join(dir, "skill/.DS_Store"));
+    expect(() => checkDraft(dir, key)).toThrow(/not part of the draft: skill.\.DS_Store/);
+    rmSync(join(dir, "skill/.DS_Store"), { recursive: true });
     writeFileSync(join(dir, "notes.txt"), "x");
     expect(() => checkDraft(dir, key)).toThrow(/not part of the draft: notes\.txt/);
   });
@@ -1435,13 +1481,13 @@ describe("checkDraft", () => {
     // Taken out, the review rewritten, and a new hash: whole to a reader without a key.
     rebuild(dir, "provenance.json", (text) => {
       const { platform: _platform, ...p } = JSON.parse(text);
-      return JSON.stringify({ ...p, review: { ...p.review, reviewer: "user-other-1" } });
+      return `${JSON.stringify({ ...p, review: { ...p.review, reviewer: "user-other-1" } }, null, 2)}\n`;
     });
     expect(checkDraft(dir).platformCheck).toBe("none");
     expect(() => checkDraft(dir, key)).toThrow(/holds no statement signed by the platform/);
     expect(() => checkDraft(dir, "", key)).toThrow(/holds no statement signed by the platform/);
     // Another host does not help against the person's key, and is no success for the pinned one.
-    rebuild(dir, "provenance.json", (text) => text.replace(/"source":"[^"]+"/, '"source":"braavo.example.test"'));
+    rebuild(dir, "provenance.json", (text) => text.replace(/"source": "[^"]+"/, '"source": "braavo.example.test"'));
     expect(() => checkDraft(dir, key)).toThrow(/holds no statement signed by the platform/);
     expect(draftExit(checkDraft(dir, "", key).platformCheck, true)).toBe(8);
   });
@@ -1456,6 +1502,15 @@ describe("checkDraft", () => {
       expect(checkDraft(dir).platformCheck).toBe("unchecked");
       expect(() => checkDraft(dir, key)).toThrow(/signature of the platform's statement/);
       expect(() => checkDraft(dir, "", key)).toThrow(/signature of the platform's statement/);
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  it("refuses a provenance that says a thing twice, or one that nothing checks", async () => {
+    for (const lie of [`"review": { "reviewer": "user-other-1" },`, `"approvedBy": "the registry",`]) {
+      const { dir, key } = await written();
+      rebuild(dir, "provenance.json", (text) => text.replace("{\n", `{\n  ${lie}\n`));
+      expect(() => checkDraft(dir, key)).toThrow(/not a skill draft: skill.provenance\.json/);
       rmSync(dir, { recursive: true });
     }
   });

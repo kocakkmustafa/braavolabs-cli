@@ -580,6 +580,14 @@ const ordinaryName = (text: string): boolean => {
     !(name.includes("-") && /[A-Z]{4}/.test(name))
   );
 };
+/**
+ * The path after a home's name. Without the name it can be shorter than the relay patterns ask, so a key in it is looked
+ * for here: a long piece that is no word.
+ */
+const homeRest = (path: string) =>
+  path.replace(/[A-Za-z0-9+=]{12,}/g, (piece) =>
+    piece.length <= 24 && (PATH_WORD.test(piece) || (piece.length < 20 && !/\d/.test(piece))) ? piece : MASK,
+  );
 /** "risk-assessment" holds "sk-", but it is a word and not a provider key. */
 const insideWord = (found: string, at: number, text: string) =>
   /[A-Za-z]/.test(text[at - 1] ?? "") && /^sk(?:-(?:[a-z]+|\d{1,4}))+-?$/.test(found);
@@ -678,6 +686,7 @@ export const clean = (text: string) =>
           .replace(/\r\n?/g, "\n")
           .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u00a0\u2007\u202f]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
         MASK,
+        homeRest,
       ),
     )
       .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK)
@@ -768,6 +777,8 @@ export function checkRequest({ name, version = "0.1.0", description }: DraftRequ
   if (description !== undefined) describe(description);
 }
 
+const provenanceText = (p: unknown) => `${JSON.stringify(p, null, 2)}\n`;
+
 export function buildDraft(source: RunSource, want: DraftRequest): Draft {
   checkRequest(want);
   const { name, version = "0.1.0" } = want;
@@ -804,7 +815,7 @@ export function buildDraft(source: RunSource, want: DraftRequest): Draft {
   if (declared?.join() !== permissions.join()) refuse("the permissions line does not match the tools the run used");
   const files = [
     { path: "SKILL.md", content: skillMd },
-    { path: "provenance.json", content: `${JSON.stringify(source.provenance, null, 2)}\n` },
+    { path: "provenance.json", content: provenanceText(source.provenance) },
   ];
   const bundle = JSON.stringify({ files, format: 1 }); // the registry's bundleBytes key order
   return {
@@ -1139,11 +1150,15 @@ export function checkDraft(dir: string, platformKey = "", pinnedKey = ""): Check
   }
   // A file beside them, such as a real SKILL.md, would be covered by no hash and no signature.
   const known = ["skill", "skill-package.json", ...files.map((f) => onDisk(f.path))];
-  const extra = [...readdirSync(dir), ...readdirSync(join(dir, "skill")).map((f) => join("skill", f))].find(
-    (f) => !known.includes(f) && basename(f) !== ".DS_Store",
-  );
+  const extra = [".", "skill"]
+    .flatMap((sub) => readdirSync(join(dir, sub), { withFileTypes: true }).map((f) => ({ f, path: join(sub, f.name) })))
+    .find(({ f, path }) => !known.includes(path) && !(f.name === ".DS_Store" && f.isFile()))?.path;
   if (extra) refuse("the draft folder holds a file that is not part of the draft: {0}", line(extra));
   const provenance = parse(files[1].content, provenanceSchema, "skill/provenance.json");
+  // As writeDraft wrote it: no fact twice (a reader sees the first, a parser the last) and none that nothing checks.
+  const raw = JSON.parse(files[1].content);
+  if (files[1].content !== provenanceText(raw) || canonicalJson(raw) !== canonicalJson(provenance))
+    refuse("that folder is not a skill draft: {0}", "skill/provenance.json");
   if (!provenance.platform && provenance.run.resultStatus === "UNVERIFIED")
     refuse("no machine check confirmed this run and the platform signed no statement about it");
   const official = fromOfficialHost(provenance);

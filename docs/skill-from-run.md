@@ -49,8 +49,9 @@ A workspace with one person cannot pass rule 2. That is intended.
   secret that looks like such a path is not masked, nor are all words of a password with spaces. Masking can also hide some
   ordinary text, for example a word after `--token` or `Password:`.
   The user's name in a home path (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, also inside a longer path) is replaced
-  and the rest of the path stays. `/users/` in small letters, `/home/` in a web address or in a relative path, and a name
-  that stands anywhere else in the text stay as they are.
+  and the rest of the path stays, except a long piece in it that looks like a key. These stay as they are: `/users/` in small
+  letters, a relative path or a web address (`src/home/...`), a second home further down in the same path, a name with
+  spaces outside a Windows path, and a name that stands anywhere else in the text.
 - `skill/provenance.json`: host, run, commits (empty when the run made none), reviewer, starter, playbook, digests,
   permissions, and the platform's statement with its signature when there is one. It contains internal user ids, no names or
   e-mail addresses.
@@ -105,6 +106,8 @@ Without `--platform-key` and without a pinned key nothing is checked with a key:
 the folder agrees with itself. That is no proof of who reviewed the run. A build with a pinned key uses it for every draft.
 A draft that names Braavolabs as its host is then refused like above. The host is not signed, so a draft that names another
 host is not trusted for it: when the pinned key does not verify its statement, the command says NOT CHECKED and ends with 8.
+The same happens when the pinned key cannot be used because its rotation file is broken. After a key rotation the old key
+no longer counts: check an older draft with `--platform-key <old key>`.
 
 The platform's signature is about the run: who started and reviewed it, which steps (as a digest) and which tools. It does not
 cover the text of `SKILL.md`, the skill's name or the host in `provenance.json`. Someone who rewrites those and the hash is not

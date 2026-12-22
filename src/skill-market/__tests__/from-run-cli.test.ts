@@ -337,11 +337,12 @@ it("checks a draft folder without login or network, with the key the user names"
   // The same draft without the statement and with a new hash: a script that trusts the exit code must see it.
   const bare = JSON.parse(readFileSync(join(r.home, "draft/skill/provenance.json"), "utf8"));
   delete bare.platform;
+  const bareText = `${JSON.stringify(bare, null, 2)}\n`;
   cpSync(join(r.home, "draft"), join(r.home, "bare"), { recursive: true });
-  writeFileSync(join(r.home, "bare/skill/provenance.json"), JSON.stringify(bare));
+  writeFileSync(join(r.home, "bare/skill/provenance.json"), bareText);
   const pkg = JSON.parse(readFileSync(join(r.home, "bare/skill-package.json"), "utf8"));
   const files = JSON.parse(pkg.bundle).files.map((f: { path: string; content: string }) =>
-    f.path === "provenance.json" ? { ...f, content: JSON.stringify(bare) } : f,
+    f.path === "provenance.json" ? { ...f, content: bareText } : f,
   );
   const bundle = JSON.stringify({ files, format: 1 });
   const digest = sha(bundle);
