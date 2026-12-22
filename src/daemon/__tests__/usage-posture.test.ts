@@ -31,7 +31,7 @@ beforeEach(async () => {
 afterEach(async () => { await daemon?.close(); daemon = undefined; outbox.close(); store.close(); });
 
 const link = () => outbox.setLink(companyId, { platformCompanyId: "cmp_platform", ...ACCOUNT });
-const confirm = () => outbox.flush(ACCOUNT, async () => ({ status: 201, body: { status: "recorded", costMicros: "24" } }));
+const confirm = () => outbox.flush(() => ({ ...ACCOUNT, send: async () => ({ status: 201, body: { status: "recorded", costMicros: "24" } }) }));
 const posture = () => reviewPosture(store, store.getGoal(GOAL)!, store.goalTasks(GOAL), outbox);
 
 it("binds a review only when every customer-key call is confirmed", async () => {
@@ -86,7 +86,7 @@ it("serves link, status and retry, and the posture with its own hash", async () 
   expect((await call("POST", path, { platformCompanyId: "../x" })).status).toBe(400);
   expect((await call("POST", path, { platformCompanyId: "cmp_platform" })).body).toMatchObject({ platformCompanyId: "cmp_platform" });
   expect((await call("GET", `/goals/${GOAL}`)).body.goal).toMatchObject({ reviewBudget: null, reviewBudgetHash: null });
-  await outbox.flush(ACCOUNT, async () => ({ status: 404, body: { status: "unknown-scope" } }));
+  await outbox.flush(() => ({ ...ACCOUNT, send: async () => ({ status: 404, body: { status: "unknown-scope" } }) }));
   expect((await call("GET", path)).body).toMatchObject({ reported: 0, notReported: 1, refused: 1 });
   expect((await call("POST", `/companies/${companyId}/usage-retry`)).body).toMatchObject({ refused: 0, notReported: 1 });
   await confirm();

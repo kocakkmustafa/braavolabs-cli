@@ -47,7 +47,11 @@ class Stub {
 
 let stub: Stub; let dir: string; let file: string; let clock: Date; let outbox: UsageOutbox; let cfg: Config;
 const open = () => new UsageOutbox(file, () => clock);
-const flush = (box = outbox, config = cfg) => box.flush(accountOf(config), body => apiFetch("/spend/usage-reports", { cfg: config, method: "POST", body, raw: true }));
+const session = (config = cfg) => {
+  const account = accountOf(config);
+  return account && { ...account, send: (body: unknown) => apiFetch("/spend/usage-reports", { cfg: config, method: "POST", body, raw: true }) };
+};
+const flush = (box = outbox, config = cfg) => box.flush(() => session(config));
 const link = (box = outbox, platformCompanyId = "cmp_platform") => box.setLink("co_1", { platformCompanyId, apiUrl: cfg.apiUrl, owner: "tenant:owner" });
 const later = (ms: number) => { clock = new Date(clock.getTime() + ms); };
 const done = (outcome: CallOutcome = { kind: "usage", inputTokens: 10, outputTokens: 5 }, box = outbox) => box.forCompany("co_1").begin({ provider: "GROQ", model: "m" })!(outcome);
@@ -141,12 +145,64 @@ it("sends nothing without a link, without a sign-in, or signed in as someone els
   expect(await flush()).toBe(1);
 });
 
-it("never moves reports to another platform company once a body exists", async () => {
+it("never moves reports to another platform company once one is stored", async () => {
   link(outbox, "wrong"); done();
   expect(link()).toBe(true);
   expect(await flush()).toBe(1);
   expect(link()).toBe(true);
   expect(link(outbox, "other")).toBe(false);
+});
+
+it.each([404, 429, 401, 403])("puts a wrong link right after %i: same call id, new company", async code => {
+  // The stub answers 400 to a foreign company, so the wrong link is played by a session of its own.
+  link(outbox, "wrong"); done();
+  const sent: Array<{ callId: string; scope: { companyId: string } }> = [];
+  await outbox.flush(() => ({ ...accountOf(cfg)!, send: async b => { sent.push(b as never); return { status: code, body: {} }; } }));
+  expect(sent).toMatchObject([{ scope: { companyId: "wrong" } }]);
+  expect(link()).toBe(true);
+  outbox.retry("co_1");
+  expect(await flush()).toBe(1);
+  expect(JSON.parse(stub.bodies[0])).toMatchObject({ callId: sent[0].callId, scope: { companyId: "cmp_platform" } });
+});
+
+it.each<[string, () => Promise<{ status: number; body: unknown }>]>([
+  ["no answer", async () => { throw new Error("reset"); }], ["500", async () => ({ status: 500, body: {} })],
+  ["409", async () => ({ status: 409, body: {} })], ["an unreadable 201", async () => ({ status: 201, body: null })],
+])("keeps the link after %s, also when a later try is turned away", async (_name, send) => {
+  link(); done();
+  await outbox.flush(() => ({ ...accountOf(cfg)!, send }));
+  expect(link(outbox, "other")).toBe(false);
+  later(60_000); stub.next.push({ status: 404 }); await flush();
+  expect(link(outbox, "other")).toBe(false);
+});
+
+it("keeps the link while a report is on its way, and after a crash in that moment", async () => {
+  link(); done();
+  let release!: () => void; const gate = new Promise<void>(r => { release = r; });
+  const pass = outbox.flush(() => ({ ...accountOf(cfg)!, send: async () => { await gate; return { status: 429, body: {} }; } }));
+  expect(link(outbox, "other")).toBe(false);
+  const second = open(); // what a new daemon finds on disk
+  expect(link(second, "other")).toBe(false);
+  second.close(); release(); await pass;
+  expect(link(outbox, "other")).toBe(true);
+});
+
+it("ends the pass when the account changes or signs out between two reports", async () => {
+  link(); done(); done(); done();
+  for (const next of [null, session({ ...cfg, token: jwt({ tenantId: "tenant", userId: "other" }) } as Config), session({ ...cfg, apiUrl: `${cfg.apiUrl}/x` } as Config)]) {
+    const before = stub.bodies.length;
+    let reads = 0;
+    expect(await outbox.flush(() => reads++ < 2 ? session() : next)).toBe(1); // once for the pass, once per report
+    expect(stub.bodies).toHaveLength(before + 1);
+  }
+});
+
+it("does not let a report that is always turned away hold up the others", async () => {
+  link(); done(); later(1); done(); stub.next.push({ status: 429 });
+  expect(await flush()).toBe(0);
+  later(60_000); // both are due; the untried one goes first
+  expect(await flush()).toBe(2);
+  expect(stub.bodies[1]).not.toBe(stub.bodies[0]);
 });
 
 it("runs one pass at a time", async () => {
@@ -199,6 +255,14 @@ it("states what was reported only when every metered call has its report", async
   expect(outbox.evidence("co_1", SINCE, [cost(10, 5, "other")])).toBeNull();
 });
 
+it("lets a call refused unbilled explain only a worst-case estimate", async () => {
+  link(); done({ kind: "no-charge" });
+  expect(outbox.evidence("co_1", SINCE, [cost()])).toBeNull(); // real counts: a billed call without a report
+  expect(outbox.evidence("co_1", SINCE, [cost(50, 4096)])).not.toBeNull();
+  expect(outbox.evidence("co_1", SINCE, [cost(50, 4096), cost(50, 4096)])).toBeNull();
+  expect(outbox.evidence("co_1", SINCE, [cost(50, 4096, "other")])).toBeNull();
+});
+
 it("lets a refused report block its own month only", async () => {
   link(); done(); stub.next.push({ status: 409 }); await flush();
   expect(outbox.evidence("co_1", SINCE, [])).toBeNull();
@@ -249,6 +313,34 @@ it.each<[string, () => Response, string]>([
   await call(fetchImpl as never, { begin: () => o => { outcomes.push(o); } }).catch(() => undefined);
   expect(outcomes).toEqual([{ kind }]);
   expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
+// The mirrored stream code ends normally when the SDK's stream just stops, so only `message_stop` proves the counts.
+const begun = [{ type: "message_start", message: { usage: { input_tokens: 9, output_tokens: 1 } } }, { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } }];
+const ended = [{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 7 } }];
+it.each<[string, object[], CallOutcome]>([
+  ["finished", [...begun, ...ended, { type: "message_stop" }], { kind: "usage", inputTokens: 9, outputTokens: 7 }],
+  ["cut before its final counts", begun, { kind: "unknown" }], ["cut before message_stop", [...begun, ...ended], { kind: "unknown" }],
+])("ends an Anthropic stream %s correctly", async (_name, events, outcome) => {
+  const outcomes: CallOutcome[] = [];
+  const client = { messages: { async *stream() { yield* events; } } };
+  const c = prepareCall({ provider: "ANTHROPIC", model: "claude-x" }, { keys: { get: () => "sk-key-value" }, anthropicClient: async () => client as never, usage: { begin: () => o => { outcomes.push(o); } } });
+  if (!c.ok) throw new Error(c.message);
+  for await (const _ of c.stream({ messages: [{ role: "user", content: "x" }] }, new AbortController().signal)) { /* read to the end */ }
+  expect(outcomes).toEqual([outcome]);
+});
+
+it.each([[true, 1], [false, 3]])("with reports %s sends an Anthropic request %i time(s) on 500", async (metered, times) => {
+  const fetchImpl = vi.fn(async () => new Response("{}", { status: 500, headers: { "retry-after-ms": "1" } }));
+  vi.stubGlobal("fetch", fetchImpl);
+  try {
+    const outcomes: CallOutcome[] = [];
+    const c = prepareCall({ provider: "ANTHROPIC", model: "claude-x" }, { keys: { get: () => "sk-key-value" }, ...(metered ? { usage: { begin: () => (o: CallOutcome) => { outcomes.push(o); } } } : {}) });
+    if (!c.ok) throw new Error(c.message);
+    await expect((async () => { for await (const _ of c.stream({ messages: [{ role: "user", content: "x" }] }, new AbortController().signal)) { /* read */ } })()).rejects.toThrow();
+    expect(fetchImpl).toHaveBeenCalledTimes(times);
+    expect(outcomes).toEqual(metered ? [{ kind: "unknown" }] : []);
+  } finally { vi.unstubAllGlobals(); }
 });
 
 it("never lets a broken report stop, change or repeat the call", async () => {

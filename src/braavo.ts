@@ -3168,12 +3168,13 @@ async function main(): Promise<void> {
         triggers.start();
         if (outbox) {
           const reports = outbox;
-          // The sign-in is read again for every pass, so a login or logout counts at once. `raw` keeps the HTTP status.
-          const sendReports = async () => {
+          // The sign-in is read again for every report, so a login or logout counts at once. `raw` keeps the HTTP status.
+          const session = () => {
             const current = loadConfig();
-            await reports.flush(accountOf(current), body => apiFetch("/spend/usage-reports", { cfg: current, method: "POST", body, raw: true, signal: AbortSignal.timeout(10_000) }));
+            const account = accountOf(current);
+            return account && { ...account, send: (body: unknown) => apiFetch("/spend/usage-reports", { cfg: current, method: "POST", body, raw: true, signal: AbortSignal.timeout(10_000) }) };
           };
-          setInterval(() => { void sendReports().catch(() => undefined); }, 30_000).unref();
+          setInterval(() => { void reports.flush(session).catch(() => undefined); }, 30_000).unref();
         }
         // Community skills: check the registry's signed revocation list a minute after start, then daily.
         const skillMarket = await import("./daemon/skill-market");

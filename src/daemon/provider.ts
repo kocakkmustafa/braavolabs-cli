@@ -46,9 +46,16 @@ type ProtectedCall = PreparedCall & ({ ok: false } | { ok: true; mask: Mask });
 
 export const DEFAULT_MAX_TOKENS = 4096;
 
-async function defaultAnthropicClient(apiKey: string): Promise<AnthropicStreamingClient> {
+async function defaultAnthropicClient(apiKey: string, maxRetries?: number): Promise<AnthropicStreamingClient> {
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
-  return new Anthropic({ apiKey }) as unknown as AnthropicStreamingClient;
+  return new Anthropic({ apiKey, ...(maxRetries === undefined ? {} : { maxRetries }) }) as unknown as AnthropicStreamingClient;
+}
+
+/** The SDK can end a broken stream like a finished one; only `message_stop` proves the final counts arrived. */
+function watchStop(client: AnthropicStreamingClient, onStop: () => void): AnthropicStreamingClient {
+  return { messages: { async *stream(params, options) {
+    for await (const ev of client.messages.stream(params, options)) { if (ev?.type === "message_stop") onStop(); yield ev; }
+  } } };
 }
 
 /** Only what certainly was not billed: refused before any output, or never connected. Everything else may have been. */
@@ -64,7 +71,7 @@ function notCharged(error: unknown): boolean {
 }
 
 /** Reports one call to the sink: known usage only from a stream that ended normally with input and output counts. */
-async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, target: { provider: string; model: string }): AsyncGenerator<StreamEvent> {
+async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, target: { provider: string; model: string }, complete: () => boolean): AsyncGenerator<StreamEvent> {
   let end: ((outcome: CallOutcome) => void) | undefined;
   try { end = sink.begin(target); } catch { /* the call goes on; the sink keeps its own record of what it lost */ }
   const settle = (outcome: CallOutcome) => {
@@ -77,7 +84,7 @@ async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, tar
       started = true;
       if (event.type === "usage") {
         usage = event.inputTokens > 0 && event.outputTokens > 0 ? { kind: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens } : { kind: "unknown" };
-      } else if (event.type === "done") settle(usage);
+      } else if (event.type === "done") settle(complete() ? usage : { kind: "unknown" });
       yield event;
     }
   } catch (error) {
@@ -110,11 +117,17 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
     async *stream(request, signal) {
       try {
         const full = credentials.protect({ ...request, maxTokens: deps.maxTokens ?? DEFAULT_MAX_TOKENS, ...extra }, target.model);
+        let complete = provider !== "ANTHROPIC";
+        // A reported call is one request: a hidden SDK retry could bill twice and show only its last answer.
+        const client = async () => {
+          const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, deps.usage ? 0 : undefined));
+          return deps.usage ? watchStop(c, () => { complete = true; }) : c;
+        };
         const source = provider === "ANTHROPIC"
-          ? streamAnthropic(await (deps.anthropicClient ?? defaultAnthropicClient)(apiKey!), target.model, full, { signal })
+          ? streamAnthropic(await client(), target.model, full, { signal })
           : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal, requireFinish: deps.requireFinish });
         // Local models cost nothing: only calls on the customer's own key are reported.
-        yield* credentials.filter(deps.usage && apiKey ? metered(source, deps.usage, { provider, model: target.model }) : source);
+        yield* credentials.filter(deps.usage && apiKey ? metered(source, deps.usage, { provider, model: target.model }, () => complete) : source);
       } catch (error) {
         // Provider bodies can be truncated mid-secret before reaching us.
         // Preserve status for diagnosis, never forward the body or SDK cause.

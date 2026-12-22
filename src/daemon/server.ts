@@ -483,7 +483,7 @@ export class Daemon {
             if (!/^[A-Za-z0-9_-]+$/.test(platformCompanyId)) throw new HttpError(400, "platformCompanyId is not a company id");
             const account = usage.account();
             if (!account) throw new HttpError(409, "not signed in; run: braavo login");
-            if (!usage.outbox.setLink(id, { platformCompanyId, ...account })) throw new HttpError(409, "reports were already made for another platform company or account");
+            if (!usage.outbox.setLink(id, { platformCompanyId, ...account })) throw new HttpError(409, "reports may already be stored for another platform company or account, or are being sent now");
           }
           return this.json(res, 200, usage.outbox.status(id));
         }

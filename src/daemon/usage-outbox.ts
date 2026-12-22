@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
-import type { CallOutcome, UsageSink } from "./provider";
+import { DEFAULT_MAX_TOKENS, type CallOutcome, type UsageSink } from "./provider";
 
 /**
  * Usage reports to the platform (EK2-02 d; docs/usage-reports.md), off unless
@@ -24,7 +24,8 @@ const SCHEMA = `
     call_id TEXT PRIMARY KEY, company_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('open', 'pending', 'reported', 'refused', 'no-charge')),
     input_tokens INTEGER, output_tokens INTEGER, started_at TEXT NOT NULL, finished_at TEXT,
-    body TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT, reason TEXT, cost_micros TEXT);
+    body TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT, reason TEXT, cost_micros TEXT,
+    uncertain INTEGER NOT NULL DEFAULT 0);
   CREATE INDEX IF NOT EXISTS report_state ON report(state, next_at);
   CREATE INDEX IF NOT EXISTS report_company ON report(company_id, state);`;
 
@@ -41,10 +42,12 @@ export interface Row {
   call_id: string; company_id: string; provider: string; model: string; state: "open" | "pending" | "reported" | "refused" | "no-charge";
   input_tokens: number | null; output_tokens: number | null; started_at: string; finished_at: string | null;
   body: string | null; attempts: number; next_at: string | null; reason: string | null; cost_micros: string | null;
+  /** 1 = a send may have been stored although nobody confirmed it. */
+  uncertain: number;
 }
-/** The signed-in platform account, read when a pass starts. */
+/** The signed-in platform account. */
 export interface Account { apiUrl: string; owner: string }
-export type Send = (body: unknown) => Promise<{ status: number; body: unknown }>;
+export interface Session extends Account { send(body: unknown): Promise<{ status: number; body: unknown }> }
 
 /** Who is signed in, from the access token's own claims (never verified here: the server decides). Null when unreadable. */
 export function accountOf(cfg: { apiUrl: string; token?: string }): Account | null {
@@ -122,14 +125,22 @@ export class UsageOutbox {
       { platform_company_id: string; api_url: string; owner: string } | undefined;
     return r ? { platformCompanyId: r.platform_company_id, apiUrl: r.api_url, owner: r.owner } : null;
   }
-  /** Names the platform company the reports of a local company go to. False once a report was made for another one. */
+  /**
+   * Names the platform company the reports of a local company go to. False while
+   * the server has, or may have, a report under the old link; a wrong link that
+   * was only ever turned away can be put right, and its reports get new bodies.
+   */
   setLink(companyId: string, link: UsageLink): boolean {
     const old = this.getLink(companyId);
     if (old && old.platformCompanyId === link.platformCompanyId && old.apiUrl === link.apiUrl && old.owner === link.owner) return true;
-    // A sent body never changes, so its company cannot change either.
-    if (this.db.prepare("SELECT 1 FROM report WHERE company_id = ? AND body IS NOT NULL LIMIT 1").get(companyId)) return false;
-    this.db.prepare("INSERT OR REPLACE INTO link(company_id, platform_company_id, api_url, owner, linked_at) VALUES (?, ?, ?, ?, ?)")
-      .run(companyId, link.platformCompanyId, link.apiUrl, link.owner, this.now().toISOString());
+    if (this.sending || this.db.prepare("SELECT 1 FROM report WHERE company_id = ? AND (state = 'reported' OR uncertain = 1 OR reason = 'http 409') LIMIT 1").get(companyId)) return false;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("UPDATE report SET body = NULL, next_at = NULL WHERE company_id = ? AND (state = 'pending' OR reason = 'http 404')").run(companyId);
+      this.db.prepare("INSERT OR REPLACE INTO link(company_id, platform_company_id, api_url, owner, linked_at) VALUES (?, ?, ?, ?, ?)")
+        .run(companyId, link.platformCompanyId, link.apiUrl, link.owner, this.now().toISOString());
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     return true;
   }
 
@@ -146,25 +157,34 @@ export class UsageOutbox {
   }
 
   /**
-   * Sends what is due, oldest first, one at a time. Stored answers: 201/200 =
+   * Sends what is due, one at a time, least tried first so that one report the
+   * server keeps turning away never holds up the others. `session` is read again
+   * before every report: a login, logout or switch ends the pass. Answers: 201/200 =
    * reported; 400, 404 and 409 = refused, never sent again by itself; everything
    * else (429, 401, 403, 5xx, no connection, an unreadable answer) = the same
    * body again later. Returns the number of reports the server confirmed.
    */
-  async flush(account: Account | null, send: Send): Promise<number> {
+  async flush(session: () => Session | null): Promise<number> {
+    const account = session();
     if (this.sending || !account) return 0;
     this.sending = true;
     let confirmed = 0;
     try {
       this.saveLost();
       const due = this.db.prepare(`SELECT r.* FROM report r JOIN link l ON l.company_id = r.company_id AND l.api_url = ? AND l.owner = ?
-          WHERE r.state = 'pending' AND (r.next_at IS NULL OR r.next_at <= ?) ORDER BY r.finished_at, r.rowid LIMIT ?`)
+          WHERE r.state = 'pending' AND (r.next_at IS NULL OR r.next_at <= ?) ORDER BY r.attempts, r.finished_at, r.rowid LIMIT ?`)
         .all(account.apiUrl, account.owner, this.now().toISOString(), BATCH) as unknown as Row[];
       for (const row of due) {
+        const current = session();
+        if (!current || current.apiUrl !== account.apiUrl || current.owner !== account.owner) break;
         const body = this.freeze(row, this.getLink(row.company_id)!);
+        // Written first: a crash during the send leaves a report that may be stored.
+        this.db.prepare("UPDATE report SET uncertain = 1 WHERE call_id = ?").run(row.call_id);
         let status = 0; let reply = null as { status?: unknown; costMicros?: unknown } | null;
-        try { const r = await send(JSON.parse(body)); status = r.status; reply = r.body as typeof reply; } catch { /* no answer: may or may not be stored, so the same body goes again */ }
+        try { const r = await current.send(JSON.parse(body)); status = r.status; reply = r.body as typeof reply; } catch { /* no answer: may or may not be stored, so the same body goes again */ }
         const cost = reply?.costMicros;
+        // Turned away before anything was written. Every other answer leaves it open whether the report is stored.
+        if ([400, 401, 403, 404, 429].includes(status)) this.db.prepare("UPDATE report SET uncertain = ? WHERE call_id = ?").run(row.uncertain, row.call_id);
         const stored = (status === 201 && reply?.status === "recorded") || (status === 200 && reply?.status === "duplicate");
         if (stored && (cost === null || (typeof cost === "string" && /^(0|[1-9][0-9]{0,17})$/.test(cost)))) {
           this.db.prepare("UPDATE report SET state = 'reported', cost_micros = ?, reason = NULL, next_at = NULL WHERE call_id = ? AND state = 'pending'").run(cost, row.call_id);
@@ -215,20 +235,24 @@ export class UsageOutbox {
     // Waiting reports always block; a refused one blocks the month it belongs to.
     if (this.db.prepare(`SELECT 1 FROM report WHERE company_id = ? AND (state IN ('open', 'pending') OR (state = 'refused' AND finished_at >= ?)) LIMIT 1`)
       .get(companyId, from)) return null;
-    const known = new Map<string, number>(); const unknown = new Map<string, number>();
+    const known = new Map<string, number>(); const unknown = new Map<string, number>(); const unbilled = new Map<string, number>();
     const add = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
     const take = (m: Map<string, number>, k: string) => { const n = m.get(k) ?? 0; if (n) m.set(k, n - 1); return n > 0; };
-    const rows = this.db.prepare("SELECT provider, model, input_tokens, output_tokens FROM report WHERE company_id = ? AND state IN ('reported', 'no-charge') AND finished_at >= ?")
-      .all(companyId, from) as unknown as Array<Pick<Row, "provider" | "model" | "input_tokens" | "output_tokens">>;
+    const rows = this.db.prepare("SELECT provider, model, state, input_tokens, output_tokens FROM report WHERE company_id = ? AND state IN ('reported', 'no-charge') AND finished_at >= ?")
+      .all(companyId, from) as unknown as Array<Pick<Row, "provider" | "model" | "state" | "input_tokens" | "output_tokens">>;
     const target = (r: { provider: string; model: string }) => JSON.stringify([r.provider, r.model]);
     for (const r of rows) {
-      if (r.input_tokens === null) add(unknown, target(r));
+      if (r.state === "no-charge") add(unbilled, target(r));
+      else if (r.input_tokens === null) add(unknown, target(r));
       else add(known, `${target(r)}${r.input_tokens}/${r.output_tokens}`);
     }
-    // A cost row without tokens is a call that never ran or was refused unbilled. One with an estimate matches a call of unknown usage or one refused unbilled.
+    // A cost row without tokens is a call that never ran or was refused unbilled. A call refused unbilled can only
+    // explain a worst-case estimate (goal-spend.ts unknownUsage), never a row with counts the provider gave.
     for (const c of costs) {
       if (!c.input_tokens && !c.output_tokens) continue;
-      if (!take(known, `${target(c)}${c.input_tokens}/${c.output_tokens}`) && !take(unknown, target(c))) return null;
+      if (take(known, `${target(c)}${c.input_tokens}/${c.output_tokens}`)) continue;
+      if (c.output_tokens === DEFAULT_MAX_TOKENS && take(unbilled, target(c))) continue;
+      if (!take(unknown, target(c))) return null;
     }
     let calls = 0; let unknownCostCalls = 0; let costMicros = 0n;
     for (const r of this.db.prepare("SELECT cost_micros FROM report WHERE company_id = ? AND state = 'reported'").all(companyId) as Array<{ cost_micros: string | null }>) {
