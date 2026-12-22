@@ -8,7 +8,7 @@ import type { RunnerDeps } from "./runner";
 import { withMemory } from "./memory";
 import { UNTRUSTED_NOTE, untrusted, urlsIn } from "./browse";
 import { runWorkerTask } from "./workers";
-import { GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, unknownUsage } from "./goal-spend";
+import { BUDGET_STOP_NOTE, GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, unknownUsage } from "./goal-spend";
 
 /**
  * Tasks (plan 2.3): one-off work for one agent, outside routines and pipelines.
@@ -49,7 +49,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     if (!deps.checkGoal || agent.engine !== "native") return { outcome: "skipped", note: "run this step through its goal" };
     try { deps.checkGoal(); } catch (error) { // closed here: a goal task that never started must not stay OPEN
       const note = (error instanceof Error ? error.message : String(error)).slice(0, 200);
-      store.updateTask(task.id, { status: "CANCELLED", note: `${error instanceof GoalBudgetStop ? "stopped by budget" : "not started"}: ${note}`, endedAt: now() });
+      store.updateTask(task.id, { status: "CANCELLED", note: `${error instanceof GoalBudgetStop ? BUDGET_STOP_NOTE : "not started"}: ${note}`, endedAt: now() });
       if (error instanceof GoalBudgetStop) return { outcome: STOPPED_BUDGET, note };
       throw error;
     }
@@ -59,7 +59,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   if (agent.engine !== "native") return deps.worker ? runWorkerTask(store, task, agent, { ...deps.worker, runs: deps.worker.runs ?? deps.runs }, now) : wait("CLI employees are not enabled on this daemon");
   if (agent.status === "error") return wait(`${agent.name} needs setup: add a key or pull a local model (braavo setup)`);
   const blocked = budgetBlock(store, task.company_id, agent.id, now());
-  if (blocked && task.origin === "goal") { store.updateTask(task.id, { status: "CANCELLED", note: `stopped by budget: ${blocked}`.slice(0, 300), endedAt: now() }); return { outcome: STOPPED_BUDGET, note: blocked }; }
+  if (blocked && task.origin === "goal") { store.updateTask(task.id, { status: "CANCELLED", note: `${BUDGET_STOP_NOTE}: ${blocked}`.slice(0, 300), endedAt: now() }); return { outcome: STOPPED_BUDGET, note: blocked }; }
   if (blocked) return wait(blocked);
   const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, task.origin === "goal" ? goalProvider(deps) : deps);
   if (!call.ok) return wait(call.message);
@@ -155,7 +155,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
       return { outcome: "stopped", note: "stopped by user" };
     }
     if (error instanceof GoalBudgetStop) { // the worker-side budget check stopped the call before it was sent: not a failed step
-      store.updateTask(task.id, { status: "CANCELLED", note: `stopped by budget: ${error.message}`.slice(0, 300), endedAt: now(), lockedByRunId: null });
+      store.updateTask(task.id, { status: "CANCELLED", note: `${BUDGET_STOP_NOTE}: ${error.message}`.slice(0, 300), endedAt: now(), lockedByRunId: null });
       store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
       return { outcome: STOPPED_BUDGET, note: error.message };
     }

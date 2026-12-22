@@ -18,6 +18,8 @@ import type { AgentRow, DaemonStore } from "./store";
  */
 /** Step outcome of a task the spending policy stopped (distinct from "failed"). */
 export const STOPPED_BUDGET = "stopped_budget";
+/** Start of the note of a task the budget stopped; goal review skips such a task only when nothing was sent for it. */
+export const BUDGET_STOP_NOTE = "stopped by budget";
 
 /** A goal step or check may not start now (Stop, agent unavailable, turn cap, or a spend block). */
 export class GoalBlocked extends Error {}

@@ -324,3 +324,25 @@ describe("budget stop is its own state (KOD-11 b)", () => {
     expect(store.goalTasks(goal.id).filter(t => t.status === "OPEN")).toEqual([]);
   });
 });
+
+it("a goal stopped by its budget can be verified after the budget is raised and the goal resumed (KOD-11 b return)", async () => {
+  const { runTask } = await import("../tasks");
+  const { reviewBudget } = await import("../goal-review-budget");
+  const { store, co, goal } = setup();
+  const plain = (f: unknown) => deps(f, (id, checkGoal) => runTask(store, id, { keys: { get: () => undefined }, fetchImpl: f as never, checkGoal }));
+  let calls = 0;
+  const first = answers(plan(["Writer", "draft"]));
+  const stopRun = deps(first, (id, checkGoal) => runTask(store, id, {
+    keys: { get: () => undefined }, fetchImpl: first as never,
+    checkGoal: (n?: number) => { if (++calls === 2) store.setCompanyBudget(co.id, 0); checkGoal(n); },
+  }));
+  expect((await runGoal(store, goal.id, stopRun)).status).toBe("WAITING");
+  expect(store.goalTasks(goal.id).map(t => t.status)).toEqual(["CANCELLED"]);
+  store.setCompanyBudget(co.id, 10);
+  const second = answers("the draft", verdict(true, true, "finish"), "Summary");
+  const out = await runGoal(store, goal.id, plain(second));
+  expect(out).toEqual({ status: "WAITING", note: "independent verification required" });
+  const tasks = store.goalTasks(goal.id);
+  expect(tasks.map(t => t.status)).toEqual(["CANCELLED", "DONE"]);
+  expect(reviewBudget(store, store.getGoal(goal.id)!, tasks)).toMatch(/^[a-f0-9]{64}$/);
+});
