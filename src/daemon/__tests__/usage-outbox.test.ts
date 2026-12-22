@@ -366,6 +366,24 @@ it.each<[string, () => Response, string]>([
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });
 
+// Some OpenAI-compatible providers send running counts, and an ordinary chat still ends normally when the stream just stops.
+const part = { choices: [{ delta: { content: "hi" } }], usage: { prompt_tokens: 9, completion_tokens: 2 } };
+const finalCounts = { usage: usage(9, 7).usage };
+const raw = (...lines: Array<object | string>) => new Response(lines.map(l => `data: ${typeof l === "string" ? l : JSON.stringify(l)}\n\n`).join(""), { status: 200 });
+const known: CallOutcome = { kind: "usage", inputTokens: 9, outputTokens: 7 };
+it.each<[string, Array<object | string>, CallOutcome]>([
+  ["running counts, then nothing", [part], { kind: "unknown" }],
+  ["running counts, a finish marker, then nothing", [part, text], { kind: "unknown" }],
+  ["running counts, then an unreadable chunk and [DONE]", [part, "{broken", "[DONE]"], { kind: "unknown" }],
+  ["counts after the finish marker, without [DONE]", [part, text, usage(9, 7)], known],
+  ["counts with the finish marker, without [DONE]", [part, { ...text, ...finalCounts }], known],
+  ["running counts, then [DONE]", [part, { ...part, ...finalCounts }, "[DONE]"], known],
+])("reads %s correctly", async (_name, lines, outcome) => {
+  const outcomes: CallOutcome[] = [];
+  expect(await call((async () => raw(...lines)) as never, { begin: () => o => { outcomes.push(o); } })).toContain("hi");
+  expect(outcomes).toEqual([outcome]);
+});
+
 // The mirrored stream code ends normally when the SDK's stream just stops, so only `message_stop` proves the counts.
 const begun = [{ type: "message_start", message: { usage: { input_tokens: 9, output_tokens: 1 } } }, { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } }];
 const ended = [{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 7 } }];

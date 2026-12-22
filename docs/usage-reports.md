@@ -34,8 +34,9 @@ answer) or met a 409, the company cannot be linked elsewhere.
 1. Before the request leaves, a row with the call id `<source>.<uuid>` is written
    to `~/.braavo/daemon/usage-reports.db` (0600). `source` is random per company.
 2. When the stream ends, the row gets its token counts. Counts are known only for
-   a stream that finished (for Anthropic: sent `message_stop`) with input and output
-   above zero; a cut stream, timeout,
+   a stream that showed its end, with input and output above zero: Anthropic sent
+   `message_stop`; the others sent the counts with or after a `finish_reason`, or
+   ended with `[DONE]`. A cut stream, also one with running counts, a timeout,
    5xx or 408 is reported as **unknown** (null). A 4xx before any output or a
    connection that was never made is not billed and not reported.
 3. A row still open at the next start was cut by a crash: reported as unknown.

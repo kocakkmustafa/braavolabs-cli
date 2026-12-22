@@ -121,7 +121,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
     async *stream(request, signal) {
       try {
         const full = credentials.protect({ ...request, maxTokens: deps.maxTokens ?? DEFAULT_MAX_TOKENS, ...extra }, target.model);
-        let complete = provider !== "ANTHROPIC";
+        let complete = false; // set only by a stream that proved its counts are final
         // A reported call is one request: a hidden SDK retry could bill twice and show only its last answer.
         const client = async () => {
           const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, deps.usage ? 0 : undefined));
@@ -129,7 +129,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         };
         const source = provider === "ANTHROPIC"
           ? streamAnthropic(await client(), target.model, full, { signal })
-          : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal, requireFinish: deps.requireFinish });
+          : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal, requireFinish: deps.requireFinish, onFinalUsage: () => { complete = true; } });
         // Local models cost nothing: only calls on the customer's own key are reported.
         yield* credentials.filter(deps.usage && apiKey ? metered(source, deps.usage, { provider, model: target.model }, () => complete) : source);
       } catch (error) {

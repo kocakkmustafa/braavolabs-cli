@@ -3,6 +3,7 @@
  * at 00071da). The CLI is a separate repo and cannot import the workspace package, so the
  * file is copied verbatim below this header, the same discipline as forge/relay-protocol.ts.
  * Change it in @braavo/core first, then re-copy.
+ * Only here: the options requireFinish and onFinalUsage of streamOpenAICompatible; keep them on a re-copy.
  */
 import {
   type AIProviderType,
@@ -156,7 +157,8 @@ const OPENAI_STOP: Record<string, ChatStopReason> = {
 export async function* streamOpenAICompatible(
   config: OpenAICompatibleConfig,
   request: StreamRequest,
-  o: { fetchImpl: FetchLike; signal?: AbortSignal; requireFinish?: boolean },
+  /** `onFinalUsage` runs before `done`, only when the stream showed that the last counts are the final ones. */
+  o: { fetchImpl: FetchLike; signal?: AbortSignal; requireFinish?: boolean; onFinalUsage?: () => void },
 ): AsyncGenerator<StreamEvent> {
   const base = (config.baseUrl?.trim() || PROVIDER_BASE_URLS[config.provider]).replace(/\/+$/, "");
   if (!base) throw new ProviderHttpError(0, config.provider, "base URL required");
@@ -193,13 +195,20 @@ export async function* streamOpenAICompatible(
 
   const calls = new Map<number, ChatToolCall>();
   let stop: ChatStopReason | undefined;
+  // Some providers send running counts: final are those with or after the finish marker, or the last ones before [DONE].
+  let finalUsage = false;
+  let unreadable = false;
   for await (const message of parseSse(res.body)) {
-    if (message.data === "[DONE]") break;
+    if (message.data === "[DONE]") {
+      finalUsage ||= !unreadable;
+      break;
+    }
     let chunk: any;
     try {
       chunk = JSON.parse(message.data);
     } catch {
       if (o.requireFinish) throw new Error("Malformed model stream");
+      unreadable = true; // it may have held the final counts
       continue;
     }
     if (
@@ -212,6 +221,7 @@ export async function* streamOpenAICompatible(
     )
       throw new Error("Invalid model stream");
     if (chunk?.usage && typeof chunk.usage.prompt_tokens === "number") {
+      finalUsage = !!(stop || chunk.choices?.[0]?.finish_reason);
       yield { type: "usage", inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens ?? 0 };
     }
     const choice = chunk?.choices?.[0];
@@ -255,6 +265,7 @@ export async function* streamOpenAICompatible(
   }
   if (o.requireFinish && (!stop || (calls.size && stop !== "tool_use"))) throw new Error("Incomplete model turn");
   for (const [, call] of [...calls].sort((a, b) => a[0] - b[0])) yield { type: "tool_call", call };
+  if (finalUsage) o.onFinalUsage?.();
   yield { type: "done", stopReason: stop ?? (calls.size ? "tool_use" : "end_turn") };
 }
 
