@@ -1,4 +1,5 @@
-import { reviewBudget } from "./goal-review-budget";
+import { postureHash, reviewBudget, reviewPosture } from "./goal-review-budget";
+import type { Account, UsageOutbox } from "./usage-outbox";
 import type { Config } from "../forge/config";
 import { bindGithubClient, type InteractiveGithubSession } from "./github-client";
 
@@ -84,6 +85,8 @@ export interface DaemonOptions {
   onStop?: (result: import("./runs").StopResult) => void;
   /** Skills (plan 5.3); skill routes answer 404 without it. */
   skills?: SkillRegistry;
+  /** Usage reports to the platform (EK2-02 d); usage routes answer 404 without it. `account` = who is signed in now. */
+  usage?: { outbox: UsageOutbox; account(): Account | null };
 }
 
 export type DaemonEvent =
@@ -459,8 +462,30 @@ export class Daemon {
           if (!goal) throw new HttpError(404, "goal not found");
           const tasks = store.goalTasks(id);
           const ledger = goal.ledger ? JSON.parse(goal.ledger) : null;
-          const reviewBudgetHash = ledger?.awaitingVerification === true ? reviewBudget(store, goal, tasks) : null;
+          const waiting = ledger?.awaitingVerification === true;
+          // With usage reports on, the review is bound to a posture the platform can check (docs/usage-reports.md).
+          if (this.o.usage) {
+            const text = waiting ? reviewPosture(store, goal, tasks, this.o.usage.outbox) : null;
+            return this.json(res, 200, { goal: { ...goal, ledger, reviewBudget: text, reviewBudgetHash: text && postureHash(text) }, tasks });
+          }
+          const reviewBudgetHash = waiting ? reviewBudget(store, goal, tasks) : null;
           return this.json(res, 200, { goal: { ...goal, ledger, reviewBudgetHash }, tasks });
+        }
+        case "GET /companies/:id/usage-reports":
+        case "POST /companies/:id/usage-reports":
+        case "POST /companies/:id/usage-retry": {
+          if (!store.getCompany(id)) throw new HttpError(404, "company not found");
+          const usage = this.o.usage;
+          if (!usage) throw new HttpError(404, "usage reports are off (the daemon runs without BRAAVO_USAGE_REPORTS=1, or its log says the reports file cannot be opened)");
+          if (route === "POST /companies/:id/usage-retry") usage.outbox.retry(id);
+          else if (req.method === "POST") {
+            const platformCompanyId = str((await readJson(req)).platformCompanyId, "platformCompanyId", 128);
+            if (!/^[A-Za-z0-9_-]+$/.test(platformCompanyId)) throw new HttpError(400, "platformCompanyId is not a company id");
+            const account = usage.account();
+            if (!account) throw new HttpError(409, "not signed in; run: braavo login");
+            if (!usage.outbox.setLink(id, { platformCompanyId, ...account })) throw new HttpError(409, "reports may already be stored for another platform company or account, or are being sent now");
+          }
+          return this.json(res, 200, usage.outbox.status(id));
         }
         case "POST /goals/:id/run": {
           const goal = store.getGoal(id);

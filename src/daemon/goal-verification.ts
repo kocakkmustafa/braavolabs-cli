@@ -5,9 +5,11 @@ import { apiFetch } from "../forge/client";
 const validId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 const digest = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
+const VERSION = "goal-verification.v2";
+
 type Binding = { tenantId: string; companyId: string; goalId: string };
 type Snapshot = {
-  goal: { manager_agent_id: string; reviewBudgetHash: string | null; id: string; company_id: string; status: string; ledger: { awaitingVerification?: boolean } | null };
+  goal: { manager_agent_id: string; reviewBudgetHash: string | null; reviewBudget?: string | null; id: string; company_id: string; status: string; ledger: { awaitingVerification?: boolean } | null };
   tasks: { assignee_agent_id: string; company_id: string; goal_id: string }[];
 };
 
@@ -15,6 +17,8 @@ type Snapshot = {
 // plan and assessment history. Never transmit the raw work to the platform.
 export function goalRevision(binding: Binding, { goal, tasks }: Snapshot) {
   const { tenantId, companyId, goalId } = binding;
+  // A posture text is only worth its hash: never bind or send one that differs.
+  if (goal.reviewBudget != null && createHash("sha256").update(goal.reviewBudget).digest("hex") !== goal.reviewBudgetHash) return null;
   if (!validId(tenantId) || !validId(companyId) || !/^gl_[a-f0-9-]{36}$/.test(goalId) ||
       goal.id !== goalId || goal.company_id !== companyId || goal.status !== "WAITING" ||
       goal.ledger?.awaitingVerification !== true || !digest(goal.reviewBudgetHash) ||
@@ -32,8 +36,10 @@ export async function checkGoal(cfg: Config, binding: Binding, snapshot: () => P
   if (!revision) return null;
   const nonce = randomBytes(32).toString("hex");
   const { companyId, goalId, tenantId } = binding;
+  // v2 lets the platform check the budget posture itself. Without usage reports only the old request exists, which such a platform refuses.
+  const budgetPosture = initial.goal.reviewBudget;
   const response = await apiFetch("/jobs/goal-verification", {
-    cfg, method: "POST", body: { companyId, goalId, revision, nonce }, signal: AbortSignal.timeout(10000),
+    cfg, method: "POST", body: { companyId, goalId, revision, nonce, ...(budgetPosture ? { version: VERSION, budgetPosture } : {}) }, signal: AbortSignal.timeout(10000),
   });
   const row = response?.result;
   if (row?.verdict !== "pass" || row.nonce !== nonce || row.companyId !== companyId ||
@@ -43,7 +49,8 @@ export async function checkGoal(cfg: Config, binding: Binding, snapshot: () => P
       initial.tasks.some(task => task.assignee_agent_id === row.verifierId) ||
       !digest(row.evidenceSha256) || !Number.isSafeInteger(row.issuedAt) ||
       !Number.isSafeInteger(row.expiresAt) || row.expiresAt - row.issuedAt > 300000 ||
-      Object.keys(row).length !== 11) return null;
+      Object.keys(row).length !== (budgetPosture ? 13 : 11) ||
+      (budgetPosture && (row.version !== VERSION || row.budgetSha256 !== initial.goal.reviewBudgetHash))) return null;
   if (goalRevision(binding, await snapshot()) !== revision) return null;
   const checkedAt = Date.now();
   if (row.issuedAt > checkedAt || row.expiresAt <= checkedAt) return null;
