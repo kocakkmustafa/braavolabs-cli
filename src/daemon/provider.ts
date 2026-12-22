@@ -154,7 +154,8 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         // Provider bodies can be truncated mid-secret before reaching us.
         // Preserve status for diagnosis, never forward the body or SDK cause.
         const redacted = error instanceof ProviderHttpError ? new ProviderHttpError(error.status, provider, "[redacted]") : new Error("Provider request failed [redacted]");
-        if (!started && notCharged(error)) unbilled.add(redacted);
+        // The SDK retries on its own unless the reports built it with maxRetries 0: then the last refusal can hide a billed first attempt.
+        if (!started && notCharged(error) && (provider !== "ANTHROPIC" || deps.usage)) unbilled.add(redacted);
         throw redacted;
       }
     },

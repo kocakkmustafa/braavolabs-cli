@@ -96,9 +96,13 @@ describe("refusedUnbilled", () => {
   };
   it("marks an Anthropic refusal before any event, and not a failure after one", async () => {
     const client = (events: object[], status: number) => ({ messages: { async *stream() { yield* events; throw Object.assign(new Error("sdk"), { status }); } } });
-    const before = await read(prepareCall({ provider: "ANTHROPIC", model: "claude-x" }, { keys, anthropicClient: async () => client([], 429) as never }));
+    const quiet = { begin: () => () => undefined };
+    const before = await read(prepareCall({ provider: "ANTHROPIC", model: "claude-x" }, { keys, usage: quiet, anthropicClient: async () => client([], 429) as never }));
     expect(refusedUnbilled(before)).toBe(true);
-    const after = await read(prepareCall({ provider: "ANTHROPIC", model: "claude-x" }, { keys, anthropicClient: async () => client([{ type: "message_start", message: { usage: { input_tokens: 1, output_tokens: 1 } } }], 429) as never }));
+    // Without the reports the SDK client retries on its own: an earlier attempt may have been billed.
+    const retried = await read(prepareCall({ provider: "ANTHROPIC", model: "claude-x" }, { keys, anthropicClient: async () => client([], 429) as never }));
+    expect(refusedUnbilled(retried)).toBe(false);
+    const after = await read(prepareCall({ provider: "ANTHROPIC", model: "claude-x" }, { keys, usage: quiet, anthropicClient: async () => client([{ type: "message_start", message: { usage: { input_tokens: 1, output_tokens: 1 } } }], 429) as never }));
     expect(refusedUnbilled(after)).toBe(false);
     // The usage report draws the same line: message_start already billed the input.
     const outcomes: unknown[] = [];
