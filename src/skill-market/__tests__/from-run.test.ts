@@ -712,7 +712,15 @@ describe("signing and writing", () => {
     symlinkSync(join(root, "other", ".claude"), join(root, "alias"));
     refused(join(root, "alias", "skills"), []);
     symlinkSync(join(root, "loop"), join(root, "loop"));
-    refused(join(root, "loop", "a"));
+    expect(() => writeDraft(join(root, "loop", "a"), live, d)).toThrow();
+    // Only the SKILL.md of a real skill folder is a link.
+    mkdirSync(join(home, "skills", "four"));
+    symlinkSync(join(root, "four", "skill", "SKILL.md"), join(home, "skills", "four", "SKILL.md"));
+    refused(join(root, "four"));
+    refused(join("/System/Volumes/Data", home, "skills", "a"), [join(home, "skills")]);
+    refused(join(root, "real", "a"), [join("/System/Volumes/Data", root, "real")]);
+    // A broken link in a skills folder does not block other places.
+    symlinkSync("bad", join(home, "skills", "bad"));
     expect(existsSync(writeDraft(join(root, "three"), live, d))).toBe(true);
   });
 });

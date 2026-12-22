@@ -572,7 +572,7 @@ const SKILL_HOMES = [".braavo", ".claude", ".codex", ".agents"];
 export const skillFolders = (projects: string[]): string[] =>
   [homedir(), process.cwd(), ...projects].flatMap((base) => SKILL_HOMES.map((home) => join(base, home, "skills")));
 
-/** A path as typed, then again after each link in it is replaced by its target. A target may be missing: links are read, not opened. */
+/** A path as typed, then again after each link in it is replaced by its target. A target may be missing: links are read, not opened. Stops after 64 links; the system follows fewer. */
 function linkSteps(path: string): string[] {
   const steps = [resolve(path)];
   for (let from = steps[0]; steps.length <= 64; from = steps[steps.length - 1]) {
@@ -591,7 +591,7 @@ function linkSteps(path: string): string[] {
     if (next === undefined) return steps;
     steps.push(next);
   }
-  return refuse("choose a folder outside the skills folders: a draft is not an installed skill"); // links in a circle
+  return steps;
 }
 
 /**
@@ -600,18 +600,23 @@ function linkSteps(path: string): string[] {
  * one, and the usual folder names.
  */
 function outsideSkills(out: string, live: string[]): void {
-  // Names that a disk may treat as equal compare as equal.
-  const forms = (p: string) => linkSteps(p).map((x) => x.normalize("NFKC").toLowerCase());
-  const linkedSkills = (folder: string): string[] => {
+  // Names that a disk may treat as equal compare as equal; macOS also shows its data disk under a second path.
+  const forms = (p: string) =>
+    linkSteps(p).map((x) =>
+      x
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/^\/system\/volumes\/data(?=\/)/, ""),
+    );
+  // A skill, or only its SKILL.md, can be a link to a place outside.
+  const skillsIn = (folder: string): string[] => {
     try {
-      return readdirSync(folder, { withFileTypes: true })
-        .filter((e) => e.isSymbolicLink())
-        .map((e) => join(folder, e.name));
+      return readdirSync(folder).flatMap((name) => [join(folder, name), join(folder, name, "SKILL.md")]);
     } catch {
       return [];
     }
   };
-  const folders = live.flatMap((f) => [f, ...linkedSkills(f)]).flatMap(forms);
+  const folders = live.flatMap((f) => [f, ...skillsIn(f)]).flatMap(forms);
   const isLive = (path: string) => {
     const parts = path.split(sep);
     return (
@@ -620,7 +625,7 @@ function outsideSkills(out: string, live: string[]): void {
     );
   };
   // The draft's own skill folder is one level down.
-  if ([out, join(out, "skill")].flatMap(forms).some(isLive))
+  if ([out, join(out, "skill"), join(out, "skill", "SKILL.md")].flatMap(forms).some(isLive))
     refuse("choose a folder outside the skills folders: a draft is not an installed skill");
 }
 
