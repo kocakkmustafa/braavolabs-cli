@@ -320,9 +320,9 @@ const TAKES_CONFIG = /^(?:--config|-[a-z]*c)$/i;
  * is everything behind `--`.
  */
 export const overridesLoginMethod = (args: readonly string[]): boolean =>
-  args.slice(0, args.includes("--") ? args.indexOf("--") : undefined).some(
-    (a, i) => /forced_login_method/i.test(a) && (a.startsWith("-") || (i > 0 && TAKES_CONFIG.test(args[i - 1]))),
-  );
+  args
+    .slice(0, args.includes("--") ? args.indexOf("--") : undefined)
+    .some((a, i) => /forced_login_method/i.test(a) && (a.startsWith("-") || (i > 0 && TAKES_CONFIG.test(args[i - 1]))));
 
 /** The codex subcommand is `app-server`, also behind the settings in front of it (our forced login stands first). */
 export function isCodexAppServer(args: readonly string[]): boolean {
