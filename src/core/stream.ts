@@ -197,10 +197,11 @@ export async function* streamOpenAICompatible(
   let stop: ChatStopReason | undefined;
   // Some providers send running counts: final are those with or after the finish marker, or the last ones before [DONE].
   let finalUsage = false;
-  let unreadable = false;
+  let outdated = false; // output, or a chunk nobody could read, came after the last counts
+  let failed = false;
   for await (const message of parseSse(res.body)) {
     if (message.data === "[DONE]") {
-      finalUsage ||= !unreadable;
+      finalUsage ||= !outdated;
       break;
     }
     let chunk: any;
@@ -208,7 +209,7 @@ export async function* streamOpenAICompatible(
       chunk = JSON.parse(message.data);
     } catch {
       if (o.requireFinish) throw new Error("Malformed model stream");
-      unreadable = true; // it may have held the final counts
+      outdated = true;
       continue;
     }
     if (
@@ -220,10 +221,12 @@ export async function* streamOpenAICompatible(
         (chunk.choices.length ? !chunk.choices[0] : !chunk.usage))
     )
       throw new Error("Invalid model stream");
+    if (chunk?.error != null || chunk?.choices?.[0]?.finish_reason === "error") failed = true;
     if (chunk?.usage && typeof chunk.usage.prompt_tokens === "number") {
       finalUsage = !!(stop || chunk.choices?.[0]?.finish_reason);
+      outdated = false;
       yield { type: "usage", inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens ?? 0 };
-    }
+    } else if (Object.values(chunk?.choices?.[0]?.delta ?? {}).some((v) => v && v !== "assistant")) outdated = true;
     const choice = chunk?.choices?.[0];
     if (!choice) continue;
     if (
@@ -265,7 +268,7 @@ export async function* streamOpenAICompatible(
   }
   if (o.requireFinish && (!stop || (calls.size && stop !== "tool_use"))) throw new Error("Incomplete model turn");
   for (const [, call] of [...calls].sort((a, b) => a[0] - b[0])) yield { type: "tool_call", call };
-  if (finalUsage) o.onFinalUsage?.();
+  if (finalUsage && !failed) o.onFinalUsage?.();
   yield { type: "done", stopReason: stop ?? (calls.size ? "tool_use" : "end_turn") };
 }
 
