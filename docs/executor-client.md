@@ -40,8 +40,8 @@ Otherwise nothing runs and nothing is settled.
 The command never runs a second time. The program has its own process group:
 the first Ctrl-C no longer stops it, a second one ends only `braavo` and leaves
 the result unknown. Exit 0 is success; a normal error exit
-is a failure. A kill, the 9 minute limit, ssh exit 255, docker exit 125 or from
-128 up and docker connection errors are unknown and are not settled. The
+is a failure. A kill, the 9 minute limit, ssh exit 255, docker exit 125, from
+128 up or 1 with any error text, and docker connection errors are unknown and are not settled. The
 server's own 10 minute wait starts before the phone approval, so its step can
 read as failed while a late command still runs; the effect blocks a second
 dispatch until it is settled, and a late success is adopted. A lost settlement reply is resolved by

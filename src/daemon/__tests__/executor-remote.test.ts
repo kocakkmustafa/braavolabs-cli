@@ -96,6 +96,10 @@ describe("remote effect", () => {
     expect(remoteOutcome("ssh", r({ started: false, code: null }))).toBe("failed");
     for (const code of [125, 130, 143, 255]) expect(remoteOutcome("docker", r({ code }))).toBe("unknown");
     expect(remoteOutcome("docker", r({ code: 1, stderr: "error during connect: EOF" }))).toBe("unknown");
+    for (const stderr of ["error from daemon in stream: x", "unrecognized stream: 103", "ls: no such file"]) {
+      expect(remoteOutcome("docker", r({ code: 1, stderr }))).toBe("unknown");
+    }
+    expect(remoteOutcome("docker", r({ code: 1 }))).toBe("failed"); // the client never fails without a message
     expect(remoteOutcome("docker", r({ code: 2, stderr: "ls: no such file" }))).toBe("failed");
   });
 });

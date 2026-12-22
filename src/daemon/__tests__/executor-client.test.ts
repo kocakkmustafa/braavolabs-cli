@@ -196,6 +196,16 @@ describe("executor client", () => {
     expect(stub.calls).toEqual(calls);
   });
 
+  it("does not send the first report again after the user interrupts it", async () => {
+    const request = apiExecutorRequest({ apiUrl: stub.url, token }), stop = new AbortController();
+    let reports = 0;
+    expect(await refused({ signal: stop.signal, request: async (...a) => {
+      if (a[1] !== "/reports") return request(...a);
+      reports++; stop.abort(); throw new Error("stalled");
+    } })).toBe("stopped");
+    expect(reports).toBe(1);
+  });
+
   it("does not claim another attempt or a step that is no longer offered", async () => {
     expect(await refused({}, { ...stub.offer, attempt: "2026-12-22T01:00:00.000Z" })).toBe("claim_refused");
     expect(stub.assignment).toBeUndefined();

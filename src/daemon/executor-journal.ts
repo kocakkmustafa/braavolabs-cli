@@ -33,9 +33,9 @@ export function effectJournal(dir: string) {
         // A new folder must survive a power loss too, or its records are gone with it.
         if (mkdirSync(d, { recursive: true, mode: 0o700 })) syncDir(dirname(d));
         s = lstatSync(d);
-      } catch { /* a file or a dangling link in its place */ }
+      } catch { /* a file or a dangling link in its place, or a disk error */ }
       if (!s?.isDirectory() || (process.getuid && (s.uid !== process.getuid() || (s.mode & 0o077) !== 0))) {
-        throw new Error(t("The folder of the local safety record is not private to you. Nothing was run."));
+        throw new Error(t("The folder of the local safety record cannot be used or is not private to you. Nothing was run."));
       }
     }
   };

@@ -172,7 +172,7 @@ export function executorClient(o: ExecutorClientOptions) {
     return {
       lost: () => lost,
       async start(): Promise<boolean> {
-        for (let tries = 0; tries < 3 && !lost; tries++) {
+        for (let tries = 0; tries < 3 && !lost && !o.signal?.aborted; tries++) {
           await beat();
           if (sequence > 1) break;
           if (!lost) await sleep(500, o.signal);
@@ -275,7 +275,7 @@ export function executorClient(o: ExecutorClientOptions) {
       if (o.signal?.aborted) return no("stopped");
       const beats = heartbeat(assignmentId);
       try {
-        if (!await beats.start()) return no("not_acknowledged");
+        if (!await beats.start()) return no(o.signal?.aborted ? "stopped" : "not_acknowledged");
         const begunWaiting = mono();
         let asked = false, askAt = begunWaiting + 2_000;
         for (;;) {

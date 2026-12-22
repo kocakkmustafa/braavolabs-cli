@@ -98,11 +98,13 @@ export const spawnRemote: RemoteRun = (bin, args, env) => new Promise(resolve =>
 // or never started. A connection error is unknown. `docker run` exits 255 without a
 // word when it loses the daemon and 128+n after a signal.
 const DOCKER_DOUBT = /error during connect|cannot connect to the docker daemon|error response from daemon|unexpected eof|connection (?:refused|reset)|context canceled/i;
+// It also exits 1 with a message for a broken output stream while the container
+// still runs. A command's own exit 1 with a message looks the same.
 export function remoteOutcome(kind: RemoteKind, r: RunResult): "succeeded" | "failed" | "unknown" {
   if (!r.started) return "failed";
   if (r.code === null) return "unknown";
   if (r.code === 0) return "succeeded";
-  if (kind === "ssh" ? r.code === 255 : r.code === 125 || r.code >= 128 || DOCKER_DOUBT.test(r.stderr)) return "unknown";
+  if (kind === "ssh" ? r.code === 255 : r.code === 125 || r.code >= 128 || (r.code === 1 && r.stderr) || DOCKER_DOUBT.test(r.stderr)) return "unknown";
   return "failed";
 }
 
