@@ -16,6 +16,16 @@ import type { AgentRow, DaemonStore } from "./store";
  * Runs before every plan, step and check, so a resumed goal keeps all of it. The
  * persisted turn cap, Stop and the independent-verification rule live in ledger.ts.
  */
+/** Step outcome of a task the spending policy stopped (distinct from "failed"). */
+export const STOPPED_BUDGET = "stopped_budget";
+/** Start of the note of a task the budget stopped; goal review skips such a task only when nothing was sent for it. */
+export const BUDGET_STOP_NOTE = "stopped by budget";
+
+/** A goal step or check may not start now (Stop, agent unavailable, turn cap, or a spend block). */
+export class GoalBlocked extends Error {}
+/** The spending policy (this file) stopped the call: a distinct STOPPED_BUDGET state, never a failed step. */
+export class GoalBudgetStop extends GoalBlocked {}
+
 export const isLocalGoalAgent = (agent: Pick<AgentRow, "provider" | "model">) =>
   (agent.provider === "OLLAMA" || agent.provider === "LMSTUDIO") && !/cloud/i.test(agent.model);
 

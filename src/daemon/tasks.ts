@@ -8,7 +8,7 @@ import type { RunnerDeps } from "./runner";
 import { withMemory } from "./memory";
 import { UNTRUSTED_NOTE, untrusted, urlsIn } from "./browse";
 import { runWorkerTask } from "./workers";
-import { unknownUsage } from "./goal-spend";
+import { BUDGET_STOP_NOTE, GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, unknownUsage } from "./goal-spend";
 
 /**
  * Tasks (plan 2.3): one-off work for one agent, outside routines and pipelines.
@@ -25,7 +25,7 @@ import { unknownUsage } from "./goal-spend";
 
 const MAX_RESULT = 20_000;
 
-export interface TaskRunResult { outcome: "done" | "failed" | "waiting" | "skipped" | "stopped"; note?: string }
+export interface TaskRunResult { outcome: "done" | "failed" | "waiting" | "skipped" | "stopped" | typeof STOPPED_BUDGET; note?: string }
 
 export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDeps & { checkGoal?: (inputChars?: number) => void }, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
   const task = store.getTask(taskId);
@@ -47,13 +47,19 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   if (!agent) return wait("no agent assigned");
   if (task.origin === "goal") {
     if (!deps.checkGoal || agent.engine !== "native") return { outcome: "skipped", note: "run this step through its goal" };
-    deps.checkGoal();
+    try { deps.checkGoal(); } catch (error) { // closed here: a goal task that never started must not stay OPEN
+      const note = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+      store.updateTask(task.id, { status: "CANCELLED", note: `${error instanceof GoalBudgetStop ? BUDGET_STOP_NOTE : "not started"}: ${note}`, endedAt: now() });
+      if (error instanceof GoalBudgetStop) return { outcome: STOPPED_BUDGET, note };
+      throw error;
+    }
   }
   if (agent.status === "paused") return wait(`${agent.name} is paused`);
   // Plan 3.1: a CLI employee works through its own Claude Code / Codex / Gemini CLI over ACP.
   if (agent.engine !== "native") return deps.worker ? runWorkerTask(store, task, agent, { ...deps.worker, runs: deps.worker.runs ?? deps.runs }, now) : wait("CLI employees are not enabled on this daemon");
   if (agent.status === "error") return wait(`${agent.name} needs setup: add a key or pull a local model (braavo setup)`);
   const blocked = budgetBlock(store, task.company_id, agent.id, now());
+  if (blocked && task.origin === "goal") { store.updateTask(task.id, { status: "CANCELLED", note: `${BUDGET_STOP_NOTE}: ${blocked}`.slice(0, 300), endedAt: now() }); return { outcome: STOPPED_BUDGET, note: blocked }; }
   if (blocked) return wait(blocked);
   const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, task.origin === "goal" ? goalProvider(deps) : deps);
   if (!call.ok) return wait(call.message);
@@ -147,6 +153,15 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
       store.updateTask(task.id, { status: "CANCELLED", note: "stopped by user", endedAt: now(), lockedByRunId: null });
       store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
       return { outcome: "stopped", note: "stopped by user" };
+    }
+    if (error instanceof GoalBudgetStop) { // the worker-side budget check stopped the call before it was sent: not a failed step
+      store.updateTask(task.id, { status: "CANCELLED", note: `${BUDGET_STOP_NOTE}: ${error.message}`.slice(0, 300), endedAt: now(), lockedByRunId: null });
+      store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
+      return { outcome: STOPPED_BUDGET, note: error.message };
+    }
+    if (error instanceof GoalBlocked) { // other goal gate stops (company or agent changed after the claim): closed and parked like the pre-claim check, not a failed step
+      store.updateTask(task.id, { status: "CANCELLED", note: `not run: ${error.message}`.slice(0, 300), endedAt: now(), lockedByRunId: null });
+      throw error;
     }
     const note = redact(error instanceof Error ? error.message : String(error), call.mask, 200);
     store.updateTask(task.id, { status: "FAILED", note, endedAt: now(), lockedByRunId: null });
