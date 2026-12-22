@@ -50,7 +50,7 @@ export async function executorStub() {
     tamper: undefined as undefined | ((work: any) => unknown),
     claims: undefined as undefined | ((claims: any) => void),
     /** Per operation: lose the request before it counts, or the reply after it counted. */
-    fault: {} as Record<string, ("before" | "after" | "500")[]>,
+    fault: {} as Record<string, ("ok" | "before" | "after" | "500" | "409")[]>,
     reportStatus: undefined as number | undefined,
     close: async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); },
     url: "",
@@ -150,7 +150,7 @@ export async function executorStub() {
     if (req.headers.authorization !== "Bearer " + token) { res.writeHead(401).end("{}"); return; }
     const fault = s.fault[op]?.shift();
     if (fault === "before") { res.destroy(); return; }
-    if (fault === "500") { res.writeHead(500).end("{}"); return; }
+    if (fault === "500" || fault === "409") { res.writeHead(Number(fault)).end("{}"); return; }
     const [status, body] = handle(op, text ? JSON.parse(text) : {}, url);
     if (fault === "after") { res.destroy(); return; }
     res.writeHead(status, { "Content-Type": "application/json" }).end(body === undefined ? undefined : JSON.stringify(body));

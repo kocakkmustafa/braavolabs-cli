@@ -32,8 +32,8 @@ function client(over: Partial<ExecutorClientOptions> = {}, outcome: () => Promis
   });
 }
 const settles = () => stub.calls.filter(c => c === "settle").length;
-const refused = async (over: Partial<ExecutorClientOptions> = {}) => {
-  const r = await client(over).run(stub.offer);
+const refused = async (over: Partial<ExecutorClientOptions> = {}, offer = stub.offer) => {
+  const r = await client(over).run(offer);
   expect(runs).toEqual([]);
   expect(settles()).toBe(0);
   expect(stub.effect?.settled).toBeUndefined();
@@ -150,6 +150,38 @@ describe("executor client", () => {
     stub.fault.report = ["after", "500"];
     stub.grantAfter = 10;
     expect((await client().run(stub.offer)).status).toBe("succeeded");
+  });
+
+  it("keeps a running lease through lost replies, server errors and one database conflict", async () => {
+    stub.fault.report = ["ok", "after", "500", "409", "ok", "409"];
+    stub.grantAfter = 80;
+    expect((await client().run(stub.offer)).status).toBe("succeeded");
+    expect(stub.fault.report).toEqual([]);
+    expect(stub.assignment!.sequence).toBeGreaterThan(3);
+  });
+
+  it("gives a report a short limit and repeats an unanswered one well inside the lease", async () => {
+    const request = apiExecutorRequest({ apiUrl: stub.url, token });
+    const limits: (number | undefined)[] = [], waits: number[] = [];
+    let n = 0, stalled = false;
+    stub.grantAfter = 40;
+    await client({
+      request: async (...a) => { if (a[1] === "/reports") { limits.push(a[3]); if (++n === 2) { stalled = true; throw new Error("stalled"); } } return request(...a); },
+      sleep: (t, signal) => { if (stalled && t !== 1_000) { waits.push(t); stalled = false; } return quick(t, signal); },
+    }).run(stub.offer);
+    expect(Math.max(...limits.map(x => x ?? Number.POSITIVE_INFINITY)) + 5_000 + 500).toBeLessThan(15_000);
+    expect(waits).toEqual([500]);
+  });
+
+  it("claims again with the current revision when only the session moved on", async () => {
+    const old = { ...stub.offer, revision: stub.offer.revision - 1 };
+    expect((await client().run(old)).status).toBe("succeeded");
+    expect(stub.calls.slice(0, 3)).toEqual(["claim", "offers", "claim"]);
+  });
+
+  it("does not claim another attempt or a step that is no longer offered", async () => {
+    expect(await refused({}, { ...stub.offer, attempt: "2026-12-22T01:00:00.000Z" })).toBe("claim_refused");
+    expect(stub.assignment).toBeUndefined();
   });
 
   it("stops before the start when the user interrupts", async () => {

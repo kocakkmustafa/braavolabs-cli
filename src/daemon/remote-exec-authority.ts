@@ -108,6 +108,8 @@ export function decideRemoteExec(command: string, grant: unknown, ctx: { now: nu
     }
     target = words[i] ?? "";
     if (!target || target.startsWith("-") || target.includes("=")) return deny("unsupported_syntax", kind);
+    // The target is compared as one string: a flag value or host holding a space could spell another target.
+    if (words.slice(1, i + 1).some(w => /\s/.test(w))) return deny("unsupported_syntax", kind);
     const rest = words.slice(i + 1);
     if (rest[0]?.startsWith("-")) return deny("forbidden_option", kind); // OpenSSH reads options after the host too
     if (!rest.length) return deny("no_remote_command", kind); // an interactive login is open-ended execution

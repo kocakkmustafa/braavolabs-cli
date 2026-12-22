@@ -14,7 +14,7 @@ import { textDigest } from "./turn-rewind";
 
 // EK2-04 b: `braavo executor ...`, reachable only with BRAAVO_EXECUTOR=1. The
 // texts are English until the feature is turned on (docs/executor-client.md).
-export const EXECUTOR_USAGE = "usage: braavo executor status | enroll --yes | revoke --yes | recover | run <runId> <ssh:target|docker:target>...";
+export const EXECUTOR_USAGE = "usage: braavo executor status | enroll --yes | revoke --yes | recover | run <runId> <ssh:target|docker-exec:container|docker-run:image>...";
 
 type Fetch = Parameters<typeof apiExecutorRequest>[1];
 export interface ExecutorCommandOptions {
@@ -52,7 +52,7 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   if (!executorEnabled(o.env)) { print("Computer execution is off."); return 1; }
   const [action, runId, ...targets] = o.args;
   if (!["status", "enroll", "revoke", "recover", "run"].includes(action) || (action !== "run" && o.args.length !== 1) ||
-      (action === "run" && (!/^[A-Za-z0-9_-]{1,64}$/.test(runId ?? "") || !targets.length || !targets.every(x => /^(ssh|docker):./.test(x))))) {
+      (action === "run" && (!/^[A-Za-z0-9_-]{1,64}$/.test(runId ?? "") || !targets.length || !targets.every(x => /^(ssh|docker-exec|docker-run):./.test(x))))) {
     print(EXECUTOR_USAGE);
     return 2;
   }
@@ -78,7 +78,9 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   const client = executorClient({
     identity, request, pins, journal, signal: o.signal,
     prepare: remoteEffects({ computerId: identity.computerId, gate: new RemoteExecGate(identity.computerId), targets, run: o.run, find: o.find,
-      onStart: command => print(`Running: ${visible(command)}`), onOutput: text => { if (text) print(visible(text)); } }),
+      onStart: command => print(`Running: ${visible(command)}\nCtrl-C does not stop it any more.`),
+      // Marked line by line, so remote output cannot pass for this command's own verdict.
+      onOutput: text => { if (text) print(visible(text).trimEnd().split("\n").map(l => `| ${l}`).join("\n")); } }),
   });
   const earlier = await client.recover();
   for (const r of earlier) print(`Earlier step: ${describe(r)}`);

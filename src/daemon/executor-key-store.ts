@@ -23,7 +23,7 @@ export interface ExecutorIdentity extends ExecutorActor {
   /** ES256 over the UTF-8 statement: raw r||s, base64url without padding. */
   sign(statement: string): Promise<string>;
 }
-export type ExecutorRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<{ status: number; body: unknown }>;
+export type ExecutorRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown, timeoutMs?: number) => Promise<{ status: number; body: unknown }>;
 
 export class ExecutorError extends Error {
   constructor(message: string) { super(message); this.name = "ExecutorError"; }
@@ -31,8 +31,8 @@ export class ExecutorError extends Error {
 
 /** Credential-gated transport (host gate, no redirects). Network errors throw; every status is returned. */
 export function apiExecutorRequest(cfg: Config, fetchImpl?: Parameters<typeof apiFetch>[1]["fetchImpl"]): ExecutorRequest {
-  return async (method, path, body) => {
-    const r = (await apiFetch(`/executor/v1${path}`, { method, body, cfg, raw: true, timeoutMs: 10_000, fetchImpl })) as RawResult;
+  return async (method, path, body, timeoutMs = 10_000) => {
+    const r = (await apiFetch(`/executor/v1${path}`, { method, body, cfg, raw: true, timeoutMs, fetchImpl })) as RawResult;
     return { status: r.status, body: r.body };
   };
 }

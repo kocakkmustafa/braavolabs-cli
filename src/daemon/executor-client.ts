@@ -122,6 +122,8 @@ export interface ExecutorClientOptions {
 
 const HEARTBEAT_MS = 5_000;
 const LEASE_MS = 15_000;
+const REPORT_LIMIT_MS = 3_000;
+const RETRY_MS = 500;
 const uncertain = (status: number) => status >= 500 || status === 408 || status === 429;
 
 export function executorClient(o: ExecutorClientOptions) {
@@ -149,13 +151,17 @@ export function executorClient(o: ExecutorClientOptions) {
     const stop = new AbortController();
     let sequence = 1, doubt = false, lost = false;
     async function beat(): Promise<void> {
+      let resent = false;
       for (;;) {
+        // Short limit: a stalled report must leave time for another one within the lease.
         const r = await attempt("POST", "/reports", { ...await signed("report", connectionId, [assignmentId, sequence, "running"]),
-          assignmentId, sequence, event: "running" });
+          assignmentId, sequence, event: "running" }, REPORT_LIMIT_MS);
         if (!r) { doubt = true; return; }
         if (r.status === 200) { sequence++; doubt = false; return; }
+        // A lost race in the server's database is the same 409 as a refusal: send once more.
+        if (r.status === 409 && !resent) { resent = true; await sleep(RETRY_MS); continue; }
         // After a lost reply the server may already hold this sequence.
-        if (doubt && r.status === 409) { doubt = false; sequence++; continue; }
+        if (doubt && r.status === 409) { doubt = false; resent = false; sequence++; continue; }
         lost = true;
         return;
       }
@@ -172,7 +178,7 @@ export function executorClient(o: ExecutorClientOptions) {
         if (lost || sequence === 1) return false;
         loop = (async () => {
           while (!stop.signal.aborted && !lost) {
-            await sleep(HEARTBEAT_MS, stop.signal);
+            await sleep(doubt ? RETRY_MS : HEARTBEAT_MS, stop.signal);
             if (!stop.signal.aborted) await beat();
           }
         })().catch(() => { lost = true; });
@@ -215,6 +221,15 @@ export function executorClient(o: ExecutorClientOptions) {
     return { status: "unknown", effectId };
   }
 
+  async function offers(runId: string): Promise<Offer[]> {
+    const r = await attempt("GET", `/offers?runId=${encodeURIComponent(rowId.parse(runId))}`);
+    if (!r) return [];
+    if (r.status === 404) throw new Error("Computer execution is not available on this server.");
+    const list = r.status === 200 ? z.strictObject({ offers: z.array(offerSchema).max(1_000) }).safeParse(r.body) : undefined;
+    if (!list?.success) throw new Error("The server's answer could not be read.");
+    return list.data.offers.filter(x => x.runId === runId);
+  }
+
   return {
     connectionId,
 
@@ -230,22 +245,24 @@ export function executorClient(o: ExecutorClientOptions) {
       return out;
     },
 
-    async offers(runId: string): Promise<Offer[]> {
-      const r = await attempt("GET", `/offers?runId=${encodeURIComponent(rowId.parse(runId))}`);
-      if (!r) return [];
-      if (r.status === 404) throw new Error("Computer execution is not available on this server.");
-      const list = r.status === 200 ? z.strictObject({ offers: z.array(offerSchema).max(1_000) }).safeParse(r.body) : undefined;
-      if (!list?.success) throw new Error("The server's answer could not be read.");
-      return list.data.offers.filter(x => x.runId === runId);
-    },
+    offers,
 
     async run(input: Offer): Promise<ExecutorResult> {
       const no = (reason: string): ExecutorResult => ({ status: "not_run", reason });
-      const offer = offerSchema.parse(input);
+      let offer = offerSchema.parse(input);
       if (!Object.keys(o.pins).length) return no("no_dispatch_key"); // could never verify: do not take the attempt
       if (o.signal?.aborted) return no("stopped");
-      const claim = await attempt("POST", "/claims", { runId: offer.runId, stepId: offer.stepId,
-        ...await signed("claim", connectionId, [offer.runId, offer.stepId, offer.attempt, offer.sessionId, offer.revision]) });
+      const claimOnce = async (x: Offer) => attempt("POST", "/claims", { runId: x.runId, stepId: x.stepId,
+        ...await signed("claim", connectionId, [x.runId, x.stepId, x.attempt, x.sessionId, x.revision]) });
+      let claim = await claimOnce(offer);
+      // 409 claimed nothing. The session may only have moved on since the offer
+      // was read: sign the current values if the same attempt is still offered.
+      for (let tries = 0; tries < 2 && claim?.status === 409; tries++) {
+        const again = (await offers(offer.runId).catch((): Offer[] => [])).find(x => x.stepId === offer.stepId && x.attempt === offer.attempt);
+        if (!again) break;
+        offer = again;
+        claim = await claimOnce(offer);
+      }
       if (!claim) return no("claim_unknown"); // a second claim could only be refused
       const claimed = claim.status === 201 ? z.strictObject({ assignmentId: uuid }).safeParse(claim.body) : undefined;
       if (!claimed?.success) return no("claim_refused");

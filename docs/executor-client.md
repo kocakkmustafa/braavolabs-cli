@@ -10,7 +10,7 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
 |---|---|
 | `braavo executor enroll --yes` | Creates a P-256 key in the OS credential store and enrolls this computer |
 | `braavo executor status` | Shows the computer id |
-| `braavo executor run <runId> <ssh:target\|docker:target>...` | Takes one offered step of that run and runs its command on one of the named targets |
+| `braavo executor run <runId> <ssh:target\|docker-exec:container\|docker-run:image>...` | Takes one offered step of that run and runs its command on one of the named targets |
 | `braavo executor recover` | Finishes the reporting of earlier steps; never runs anything |
 | `braavo executor revoke --yes` | Revokes the computer on the server, then removes the key |
 
@@ -36,9 +36,14 @@ Otherwise nothing runs and nothing is settled.
 
 ## After it started
 
-The command never runs a second time. Exit 0 is success; a normal error exit
-is a failure. A kill, the 9 minute limit, ssh exit 255 and docker connection
-errors are unknown and are not settled. A lost settlement reply is resolved by
+The command never runs a second time. The program has its own process group:
+the first Ctrl-C no longer stops it, a second one ends only `braavo` and leaves
+the result unknown. Exit 0 is success; a normal error exit
+is a failure. A kill, the 9 minute limit, ssh exit 255, docker exit 125 or from
+128 up and docker connection errors are unknown and are not settled. The
+server's own 10 minute wait starts before the phone approval, so its step can
+read as failed while a late command still runs; the effect blocks a second
+dispatch until it is settled, and a late success is adopted. A lost settlement reply is resolved by
 reading the effect back; the same settlement may be sent again.
 
 ## The program
@@ -59,7 +64,7 @@ unread, and its contract document does not describe the format yet.
 
 With `BRAAVO_CODING_COMPLETION=1`, `braavo code --start-code/--resume-code`
 signs its completion with the enrolled key. It then needs a signed-in, enrolled
-computer. The flag must be the same when a session is resumed.
+computer (enrolling needs `BRAAVO_EXECUTOR=1` once). The flag must be the same when a session is resumed.
 
 ## Open
 

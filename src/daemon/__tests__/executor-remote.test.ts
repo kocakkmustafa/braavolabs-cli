@@ -7,7 +7,7 @@ import type { SecretBackend } from "../../forge/secret-store";
 import type { Work } from "../executor-client";
 import { executorCommand, localCompletion, type ExecutorCommandOptions } from "../executor-command";
 import { DISPATCH_PINS } from "../executor-dispatch-pins";
-import { remoteArgs, remoteEffects, remoteEnv, remoteOutcome, type RemoteRun, type RunResult } from "../executor-remote";
+import { remoteArgs, remoteEffects, remoteEnv, remoteOutcome, spawnRemote, type RemoteRun, type RunResult } from "../executor-remote";
 import { RemoteExecGate } from "../remote-exec-authority";
 import { executorStub, token, type ExecutorStub } from "./executor-stub";
 
@@ -22,7 +22,7 @@ describe("remote effect", () => {
   let started: { bin: string; args: readonly string[]; env: Record<string, string> }[];
   const run: RemoteRun = async (bin, args, env) => { started.push({ bin, args, env }); return ok; };
   beforeEach(() => { started = []; });
-  const prepare = (input: unknown, targets = ["ssh:deploy@build.example", "docker:web"], over = {}) =>
+  const prepare = (input: unknown, targets = ["ssh:deploy@build.example", "docker-exec:web"], over = {}) =>
     remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets, run, find: k => "/usr/bin/" + k, ...over })(work(input), { startBefore: Date.now() + 10_000 });
   const reason = (p: ReturnType<typeof prepare>) => (p.ok ? "ALLOW" : p.reason);
 
@@ -50,7 +50,10 @@ describe("remote effect", () => {
 
   it("refuses everything the user, the format or the gate does not allow", () => {
     expect(reason(prepare(ssh, ["ssh:root@build.example"]))).toBe("target_not_allowed_here");
-    expect(reason(prepare(ssh, ["docker:deploy@build.example"]))).toBe("target_not_allowed_here");
+    expect(reason(prepare(ssh, ["docker-exec:deploy@build.example"]))).toBe("target_not_allowed_here");
+    const image = { ...docker, operations: ["docker run web ls"], command: "docker run web ls" };
+    expect(reason(prepare(image))).toBe("target_not_allowed_here"); // named as a container, not as an image
+    expect(reason(prepare(image, ["docker-run:web"]))).toBe("ALLOW");
     expect(reason(prepare({ ...ssh, command: "ssh deploy@build.example reboot" }))).toBe("operation_not_granted");
     expect(reason(prepare({ ...ssh, command: "ssh root@build.example uptime" }))).toBe("target_not_granted");
     expect(reason(prepare({ ...ssh, command: "ssh deploy@build.example uptime; id" }))).toBe("compound");
@@ -64,12 +67,22 @@ describe("remote effect", () => {
   });
 
   it("consumes the gate once per effect", () => {
-    const decide = remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker:web"], run, find: () => "/usr/bin/docker" });
+    const decide = remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker-exec:web"], run, find: () => "/usr/bin/docker" });
     const deadline = { startBefore: Date.now() + 10_000 };
     expect(decide(work(docker), deadline).ok).toBe(true);
     expect(decide(work(docker), deadline)).toEqual({ ok: false, reason: "already_used" });
-    expect(remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker:web"], run, find: () => "/x" })(work(docker), { startBefore: Date.now() - 1 }))
+    expect(remoteEffects({ computerId: COMPUTER, gate: new RemoteExecGate(COMPUTER), targets: ["docker-exec:web"], run, find: () => "/x" })(work(docker), { startBefore: Date.now() - 1 }))
       .toEqual({ ok: false, reason: "expired" });
+  });
+
+  // A harmless local program stands in for ssh and docker.
+  it.skipIf(process.platform === "win32")("starts the program outside the terminal's process group and tells a kill from a missing program", async () => {
+    const group = await spawnRemote(process.execPath, ["-e", "const p=require('child_process').execFileSync('ps',['-o','pgid=','-p',String(process.pid)]);console.log(process.pid+' '+String(p).trim());process.exit(3)"], remoteEnv());
+    const [pid, pgid] = group.output.trim().split(" ");
+    expect(pgid).toBe(pid);
+    expect(group).toMatchObject({ started: true, code: 3 });
+    expect(await spawnRemote(process.execPath, ["-e", "process.kill(process.pid,'SIGKILL')"], remoteEnv())).toMatchObject({ started: true, code: null });
+    expect(await spawnRemote("/nonexistent/ssh", [], remoteEnv())).toMatchObject({ started: false, code: null });
   });
 
   it("calls a lost connection or a kill unknown, never failed", () => {
@@ -78,7 +91,7 @@ describe("remote effect", () => {
     expect(remoteOutcome("ssh", r({ code: null }))).toBe("unknown");
     expect(remoteOutcome("ssh", r({ code: 1 }))).toBe("failed");
     expect(remoteOutcome("ssh", r({ started: false, code: null }))).toBe("failed");
-    expect(remoteOutcome("docker", r({ code: 125 }))).toBe("unknown");
+    for (const code of [125, 130, 143, 255]) expect(remoteOutcome("docker", r({ code }))).toBe("unknown");
     expect(remoteOutcome("docker", r({ code: 1, stderr: "error during connect: EOF" }))).toBe("unknown");
     expect(remoteOutcome("docker", r({ code: 2, stderr: "ls: no such file" }))).toBe("failed");
   });
@@ -113,7 +126,8 @@ describe("executor command, end to end against the stub", () => {
     expect(await cmd(["run", "run_1", target])).toBe(0);
     expect(ran).toBe(1);
     expect(stub.effect!.settled!.outcome).toBe("succeeded");
-    expect(lines).toContain("Running: ssh deploy@build.example uptime");
+    expect(lines.join("\n")).toContain("Running: ssh deploy@build.example uptime");
+    expect(lines).toContain("| up 3 days[31m");
     expect(lines.join("")).not.toContain("\u001b");
     expect(await cmd(["run", "run_1", target])).toBe(1); // nothing offered any more
     expect(ran).toBe(1);

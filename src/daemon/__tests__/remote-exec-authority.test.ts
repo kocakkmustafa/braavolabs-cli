@@ -58,6 +58,7 @@ describe("remote execution authority", () => {
     expect(reason(decideRemoteExec("ssh deploy@other.example uptime", grant(), ctx))).toBe("target_not_granted");
     expect(reason(decideRemoteExec("ssh -p 2222 deploy@build.example uptime", grant(), ctx))).toBe("target_not_granted");
     expect(reason(decideRemoteExec("ssh deploy@build.example reboot", grant(), ctx))).toBe("operation_not_granted");
+    expect(reason(decideRemoteExec('ssh -l "deploy -p 2222" host uptime', grant({ target: "-l deploy -p 2222 host" }), ctx))).toBe("unsupported_syntax");
     expect(reason(decideRemoteExec('ssh deploy@build.example "uptime; reboot"', grant(), ctx))).toBe("operation_not_granted");
     expect(reason(decideRemoteExec("docker exec web rm -rf /app", dgrant(), ctx))).toBe("operation_not_granted");
     expect(reason(decideRemoteExec("docker exec db ls /app", dgrant(), ctx))).toBe("target_not_granted");
