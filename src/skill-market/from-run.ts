@@ -18,7 +18,7 @@ import { declaredPermissions, MarketError, type RegistryPackage, verifyPackage }
 import { isSkillName, SKILL_BODY_MAX } from "../daemon/skills";
 import { classifyApiHost } from "../forge/config";
 import { t } from "../forge/locale";
-import { redact, stripZeroWidth } from "../forge/relay-redaction";
+import { SECRET_PATTERNS, stripZeroWidth } from "../forge/relay-redaction";
 
 /**
  * MAL-12 (BRA-502): turn one reviewed, successful platform run into a skill DRAFT.
@@ -46,6 +46,15 @@ const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]{1,
 const refuse = (message: string, ...values: unknown[]): never => {
   throw new MarketError(t(message, ...values));
 };
+/** The platform did not give the answer; `status` is its HTTP status. */
+export class PlatformError extends MarketError {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 /** Same bytes as the platform's canonicalJson (playbook.ts, evidence-pack.ts, signing.ts): sorted keys, undefined dropped. */
@@ -160,7 +169,8 @@ async function read<T>(
 ): Promise<T> {
   const { status, body } = await get(path);
   if (explain[status]) return refuse(explain[status]);
-  if (status !== 200) return refuse("cannot read from the platform: {0} (HTTP {1})", t(what), status);
+  if (status !== 200)
+    throw new PlatformError(t("cannot read from the platform: {0} (HTTP {1})", t(what), status), status);
   const parsed = schema.safeParse(body);
   return parsed.success ? parsed.data : refuse("missing or not in the expected form: {0}", t(what));
 }
@@ -406,22 +416,31 @@ function verifiedSteps(p: z.infer<typeof playbookSchema>): z.infer<typeof steps>
 // ── the draft ───────────────────────────────────────────────────────────────
 
 const MASK = "«redacted»";
-/** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns, and three short forms they miss). */
+/** A path or link made of ordinary words ("src/components/summary-table.tsx"): long, but no secret. */
+const wordPath = (text: string) =>
+  text.includes("/") &&
+  text.split(/[/._-]/).every((w) => w.length <= 24 && /^(?:[a-z]+|[A-Z]+)?(?:[A-Z][a-z]+)*\d{0,4}$/.test(w));
+/** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns, and the short forms they miss). */
 const clean = (text: string) =>
-  redact(
+  SECRET_PATTERNS.reduce(
+    (out, pattern) => out.replace(pattern, (found) => (wordPath(found) ? found : MASK)),
     stripZeroWidth(text)
       .replace(/\r\n?/g, "\n")
       .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
   )
     .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK)
     .replace(/\b[sr]k_(?:live|test)_[A-Za-z0-9]+/g, MASK)
-    .replace(/(:\/\/)(?:[^\s/@:]{0,256}:\S{0,256}|[^\s/@]+)@/g, `$1${MASK}@`)
+    // user:password@ in a URL; "host:4873/npm/@scope" is a port and a path.
     .replace(
-      /(--?[\w-]{0,40}(?:password|passwd|secret|token|key)[ \t]+)(?!--|«)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
+      /(:\/\/)(?!(?:localhost|[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}):\d{1,5}\/)(?:[^\s/@:]{0,256}:\S{0,256}|[^\s/@]+)@/g,
+      `$1${MASK}@`,
+    )
+    .replace(
+      /(?<![\w-])(--?(?:[\w-]{0,40}(?:password|passwd|secret|token|(?:api|access|secret|private|signing|encryption)[_-]?key)|key)[ \t]+)(?!--)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
       `$1${MASK}`,
     )
     .replace(
-      /(password|passwd|secret|token|(?:api|access|secret|private)[_-]?key)(["']?[ \t]*[=:][ \t]*)(?!«)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
+      /(password|passwd|secret|token|(?:api|access|secret|private)[_-]?key)(["']?[ \t]*[=:][ \t]*)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,
       `$1$2${MASK}`,
     );
 const line = (text: string) => clean(text).replace(/\s+/g, " ").trim();
@@ -645,29 +664,35 @@ function linkSteps(path: string): string[] {
   return steps;
 }
 
+/** Every link in a folder, also in its subfolders: a skill, or a file of it, can be a link to a place outside. */
+function linksIn(folder: string, depth = 4): string[] {
+  try {
+    return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(folder, entry.name);
+      if (entry.isSymbolicLink()) return [path, join(path, "SKILL.md")];
+      return entry.isDirectory() && depth > 1 ? linksIn(path, depth - 1) : [];
+    });
+  } catch {
+    return []; // not there, or not readable
+  }
+}
+
 /**
  * A draft inside a skills folder would be live at once, without signature or authority. A folder can be reached under
- * more than one path, so every step of the way is checked, against each known skills folder, each skill linked from
- * one, and the usual folder names.
+ * more than one path, so every step of the way is checked, against each known skills folder, each link in one, and the
+ * usual folder names. Returns the check for one path.
  */
-function outsideSkills(out: string, live: string[]): void {
-  // Names that a disk may treat as equal compare as equal; macOS also shows its data disk under a second path.
+function outsideSkills(live: string[]): (out: string) => void {
+  // Names that a disk may treat as equal compare as equal; macOS also has two prefixes that lead to the same place.
   const forms = (p: string) =>
     linkSteps(p).map((x) =>
       x
         .normalize("NFKC")
+        .toUpperCase()
         .toLowerCase()
-        .replace(/^\/system\/volumes\/data(?=\/)/, ""),
+        .replace(/^(?:\/\.nofollow|\/system\/volumes\/data)+(?=\/)/, ""),
     );
-  // A skill, or only its SKILL.md, can be a link to a place outside.
-  const skillsIn = (folder: string): string[] => {
-    try {
-      return readdirSync(folder).flatMap((name) => [join(folder, name), join(folder, name, "SKILL.md")]);
-    } catch {
-      return [];
-    }
-  };
-  const folders = live.flatMap((f) => [f, ...skillsIn(f)]).flatMap(forms);
+  const folders = [...new Set(live.flatMap((f) => [f, ...linksIn(f)]).flatMap(forms))];
   const isLive = (path: string) => {
     const parts = path.split(sep);
     return (
@@ -675,9 +700,11 @@ function outsideSkills(out: string, live: string[]): void {
       parts.some((p, i) => p === "skills" && SKILL_HOMES.includes(parts[i - 1]))
     );
   };
-  // The draft's own skill folder is one level down.
-  if ([out, join(out, "skill"), join(out, "skill", "SKILL.md")].flatMap(forms).some(isLive))
-    refuse("choose a folder outside the skills folders: a draft is not an installed skill");
+  return (out) => {
+    // The draft's own skill folder is one level down.
+    if ([out, join(out, "skill"), join(out, "skill", "SKILL.md")].flatMap(forms).some(isLive))
+      refuse("choose a folder outside the skills folders: a draft is not an installed skill");
+  };
 }
 
 /**
@@ -686,7 +713,8 @@ function outsideSkills(out: string, live: string[]): void {
  * `live`: the skills folders that are read on this machine.
  */
 export function writeDraft(out: string, live: string[], draft: Draft, signed?: SignedDraft): string {
-  outsideSkills(out, live);
+  const check = outsideSkills(live);
+  check(out);
   let parent: string;
   try {
     parent = realpathSync.native(dirname(resolve(out)));
@@ -694,7 +722,7 @@ export function writeDraft(out: string, live: string[], draft: Draft, signed?: S
     return refuse("the output folder's parent does not exist");
   }
   const target = join(parent, basename(resolve(out)));
-  outsideSkills(target, live); // the system's own answer, once more
+  check(target); // the system's own answer, once more
   try {
     mkdirSync(target, { mode: 0o700 });
   } catch {

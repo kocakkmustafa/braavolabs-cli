@@ -1271,8 +1271,15 @@ async function main(): Promise<void> {
           draft.checkRequest({ name, version, description });
           requireAuth(cfg);
           const source = await draft.loadReviewedRun(
-            path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }),
-            cfg.apiUrl, positionals[1], playbook);
+            path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }).catch(e => {
+              if (e instanceof TypeError) die(t("{0} unreachable: {1}", new URL(cfg.apiUrl).host, (e.cause as { code?: string } | undefined)?.code ?? "?"), EXIT.API);
+              throw e;
+            }) }),
+            cfg.apiUrl, positionals[1], playbook).catch(e => {
+            if (!(e instanceof draft.PlatformError)) throw e;
+            if (e.status === 401) die(t("Not logged in. Run: braavo login"), EXIT.AUTH);
+            die(e.message, e.status === 404 ? EXIT.NOT_FOUND : EXIT.API);
+          });
           const built = draft.buildDraft(source, { name, version, description });
           const signed = signKey && publisher ? draft.signDraft(built, draft.readSigningKey(signKey), publisher, cfg.apiUrl) : undefined;
           const live = [skillsDir, ...draft.skillFolders(registry.config().projects)];

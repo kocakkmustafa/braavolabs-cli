@@ -576,6 +576,27 @@ describe("buildDraft", () => {
       expect(md).toContain(kept);
   });
 
+  it("keeps ordinary words, paths and links, and leaves no tail of a masked value", async () => {
+    const s = await source();
+    const kept = [
+      "Add a foreign-key constraint, a per-token cost and non-secret values.",
+      "Edit src/components/dashboard/summary-table.tsx and docs/HTTPServerNotes.md.",
+      "Open http://localhost:4873/npm/@scope/pkg and https://registry.example.com:8080/a/@b.",
+      "Read https://docs.example.com/guides/getting-started/first-steps.html and sort with --primary-key id.",
+    ];
+    // Synthetic: a key with slashes, quoted marks, a masked value with a tail.
+    const hidden = [`wJalrXUtnFEMI/K7MDENG/${"bPxRfi"}CYEXAMPLE`, "hunter2", "a-real", "tail9", "short-k1", "short-k2"];
+    s.steps[0].config = {
+      prompt: [
+        ...kept,
+        `Use ${hidden[0]}, password: «x»${hidden[1]} --token «a»${hidden[2]} token=sk-${"abcdefghij"}klmnop!${hidden[3]} --key ${hidden[4]} --signing-key ${hidden[5]}`,
+      ].join("\n"),
+    };
+    const md = buildDraft(s, { name: "weekly-numbers" }).files[0].content;
+    for (const text of kept) expect(md).toContain(text);
+    for (const h of hidden) expect(md).not.toContain(h);
+  });
+
   it("refuses what the installer would refuse, without the run", () => {
     expect(() => checkRequest({ name: "weekly-numbers", version: "1.0.0", description: "Numbers" })).not.toThrow();
     expect(() => checkRequest({ name: "password-audit" })).toThrow('under the name "password-audit"');
@@ -773,6 +794,20 @@ describe("signing and writing", () => {
     refused(join(root, "x/y/agent-skills"));
     // What the text alone would say is another place.
     expect(existsSync(writeDraft(join(root, "home/.claude/agent-skills"), live, d))).toBe(true);
+  });
+
+  it("knows other spellings of a path, and links deeper in a skills folder", async () => {
+    const d = await draft();
+    const live = [join(root, "live")];
+    mkdirSync(join(root, "live/group/part"), { recursive: true });
+    symlinkSync(join(root, "stra\u00DFe", "skill"), join(root, "live/one"));
+    symlinkSync(join(root, "deep"), join(root, "live/group/part/two"));
+    const refused = (out: string) => expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);
+    refused(join(root, "STRASSE"));
+    refused(join(root, "deep"));
+    refused(`/.nofollow${join(root, "live", "a")}`);
+    refused(`/.nofollow${join(root, "deep")}`);
+    expect(readdirSync(root)).toEqual(["live"]);
   });
 
   describe("the skills folders of this machine", () => {

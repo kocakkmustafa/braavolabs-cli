@@ -32,13 +32,15 @@ require("node:os").homedir = () => process.cwd();
 const answers = JSON.parse(process.env.FIXTURE);
 globalThis.fetch = async (url, init) => {
   const { pathname } = new URL(url);
+  if (process.env.PLATFORM === "down") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  if (process.env.PLATFORM) return Response.json({ error: "no" }, { status: Number(process.env.PLATFORM) });
   require("node:fs").appendFileSync("calls", (init.method || "GET") + " " + pathname + "\\n");
   const body = init.headers.Authorization === "Bearer access" ? answers[pathname.replace("/api/v1", "")] : undefined;
   return body ? Response.json(body) : Response.json({ error: "no" }, { status: 404 });
 };
 `,
   );
-}, 120_000);
+}, 600_000);
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
@@ -227,6 +229,22 @@ it("refuses a name the installer would refuse before anything is read, in the ch
   const r = cli(["run-0001", "--name", "password-audit", "--out", "draft"], fixture(), { BRAAVO_LOCALE: "tr" });
   expect(r).toMatchObject({ status: 1, calls: "", err: expect.stringContaining('"password-audit" adıyla kurulamaz') });
 }, 60_000);
+
+it.each([
+  ["401", 3, "Oturum açık değil"],
+  ["404", 6, "platformdan okunamadı"],
+  ["500", 7, "platformdan okunamadı"],
+  ["down", 7, "erişilemiyor: ECONNREFUSED"],
+])(
+  "answers a platform that says %s with exit code %i and a translated text",
+  (platform, status, text) => {
+    const r = cli(base, fixture(), { PLATFORM: platform, BRAAVO_LOCALE: "tr" });
+    expect(r.err).toContain(text);
+    expect(r.status).toBe(status);
+    expect(existsSync(join(r.home, "draft"))).toBe(false);
+  },
+  60_000,
+);
 
 it("refuses a self-reviewed run, a missing login, a skills folder and unknown options", () => {
   const self = cli(base, fixture("user-owner-1"));
