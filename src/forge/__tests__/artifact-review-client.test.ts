@@ -139,18 +139,19 @@ it("publishes the complete cleared draft with its digest only when it matches th
     draft: { ...draft, digest: createHash("sha256").update(text).digest("hex") } });
   expect(s.calls[0][1].headers).toMatchObject({ "X-Braavo-Pairing-Handle": handle });
 });
-it.each([["empty text", { text: "  " }], ["too large", { text: "x".repeat(32_769) }], ["bad revision", { revision: "r" }], ["no session", { sessionId: " " }]])(
+it.each([["empty text", { text: "  " }], ["too large", { text: "x".repeat(32_769) }], ["bad revision", { revision: "r" }], ["no session", { sessionId: " " }], ["turned text", { text: "a \u202e b" }]])(
   "does not publish an invalid draft: %s", async (_n, over) => {
     const s = server(() => json({ approvalId: id }));
     const r = await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).publish(pipelineId, { ...draft, ...over }, local());
     expect(r).toMatchObject({ ok: false, reason: "local" });
     expect(s.calls).toHaveLength(0);
   });
-it("treats a refused or malformed publish answer as rejected", async () => {
-  for (const reply of [() => json({ error: "denied" }, 403), () => json({ approvalId: "nope" }), () => json({ approvalId: id, text })]) {
+it("a refusal is rejected; any other odd answer may have stored the draft and is unknown", async () => {
+  for (const [reason, reply] of [["rejected", () => json({ error: "denied" }, 403)], ["unknown", () => json({ approvalId: "nope" })],
+    ["unknown", () => json({ approvalId: id, text })], ["unknown", () => json({}, 502)], ["unknown", () => { throw new Error("timeout"); }]] as const) {
     const s = server(reply);
     expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).publish(pipelineId, draft, local()))
-      .toMatchObject({ ok: false, reason: "rejected" });
+      .toMatchObject({ ok: false, reason });
   }
 });
 it("abort invalidates the local draft even when the remote call fails or is unavailable", async () => {

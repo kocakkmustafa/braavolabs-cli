@@ -22,9 +22,11 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /(?:^|[^A-Za-z0-9])["']?[A-Za-z0-9_-]{0,40}(?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_-]{0,20}["']?\s*[:=]\s*["']?[^\s"',}]{8,}/i,
 ];
 
+export const containsLikelySecret = (text: string) => SECRET_PATTERNS.some(pattern => pattern.test(text));
+
 export function validDraft(text: string) {
   const content = text.trim();
-  return content.length > 0 && content.length <= 4000 && !content.includes("\0") && !SECRET_PATTERNS.some(pattern => pattern.test(content));
+  return content.length > 0 && content.length <= 4000 && !content.includes("\0") && !containsLikelySecret(content);
 }
 
 export function runChat(runId: string, request: Request) {

@@ -21,6 +21,8 @@ const VERSION = "artifact-review.v1";
 export const MAX_TEXT = 32_768;
 const MAX_RESPONSE = 4_096;
 export const PIPELINE = /^[A-Za-z0-9_-]{1,200}$/;
+/** Half pairs, NUL and signs that turn the writing direction: the platform and the phone refuse a draft that has one. */
+export const UNSHOWABLE = /[\uD800-\uDFFF\u0000\u202A-\u202E\u2066-\u2069]/u;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LEASE_MS = 300_000;
 
@@ -107,8 +109,10 @@ export function createArtifactReviewClient(options: ClientOptions) {
   // `ended` is true when a request left but its lease ended before the answer
   // was trusted, so a write may have taken effect that the caller cannot see.
   let ended = false;
+  // The platform's own refusal: nothing was stored.
+  let refused = false;
   async function post(path: string, body: unknown) {
-    ended = false;
+    ended = refused = false;
     const live = ready();
     if (!live) return undefined;
     const url = live.base + path;
@@ -120,6 +124,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
         body: JSON.stringify(body),
       });
       if (response.url && response.url !== url) { void response.body?.cancel().catch(() => {}); return undefined; }
+      refused = response.status === 403 && !response.redirected;
       // The lease may have ended while the request was in flight.
       const json = await readJson(response);
       if (lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs) { ended = true; return undefined; }
@@ -154,7 +159,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
       const no = (reason: Exclude<PublishResult, { ok: true }>["reason"]): PublishResult => ({ ok: false, reason, authorizes: false });
       if (!artifactReviewEnabled(options.env)) return no("disabled");
       if (!PIPELINE.test(pipelineId) || !UUID.test(draft.revision) || (replaces !== null && !UUID.test(replaces)) || !draft.sessionId.trim() ||
-          !draft.text.trim() || draft.text.length > MAX_TEXT || Buffer.byteLength(draft.text) > 1_000_000 || Buffer.from(draft.text).toString("utf8") !== draft.text) return no("local");
+          !draft.text.trim() || draft.text.length > MAX_TEXT || UNSHOWABLE.test(draft.text) || Buffer.byteLength(draft.text) > 1_000_000 || Buffer.from(draft.text).toString("utf8") !== draft.text) return no("local");
       try { local.match(draft.kind, draft.revision, draft.text); } catch { return no("local"); }
       if (!ready()) return no("lease");
       const digest = createHash("sha256").update(draft.text, "utf8").digest("hex");
@@ -162,7 +167,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
       const { kind, sessionId, revision, text } = draft;
       const r = await post(REVIEW_BASE + "/publish", { pipelineId, replaces, draft: { kind, sessionId, revision, digest, text } });
       if (!r || !exactKeys(r, ["approvalId"]) || typeof r.approvalId !== "string" || !UUID.test(r.approvalId))
-        return no(ended ? "unknown" : "rejected");
+        return no(refused && !ended ? "rejected" : "unknown");
       // An abort or a replacement of the local draft during the request wins:
       // never report a published review for a draft that is no longer current.
       let current = !aborted.has(revision);

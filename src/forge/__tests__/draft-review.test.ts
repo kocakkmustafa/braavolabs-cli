@@ -19,18 +19,18 @@ let dirs: string[];
 beforeEach(() => { dirs = ["cfg", "work", "file"].map(n => mkdtempSync(join(tmpdir(), "kod07-" + n + "-"))); });
 afterEach(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
 
-function fixture(answers = ["first", ...pairing]) {
+function fixture(answers = ["first", ...pairing], body = text) {
   const [config, work, files] = dirs;
   const file = join(files, "plan.txt");
-  writeFileSync(file, text);
+  writeFileSync(file, body);
   const store = draftState(config, work, "feature");
   const revision = store.begin("PLAN");
-  store.finish("PLAN", revision, text);
+  store.finish("PLAN", revision, body);
   const approvalId = randomUUID();
   const now = Date.now();
   const row = { deviceId: "phone3", keyId: "key3", fingerprint, intentId: "45".repeat(32), expiresAtMs: now + 120_000 };
   const server = { published: undefined as undefined | string, decision: undefined as undefined | "APPROVED" | "REJECTED" | "INVALIDATED",
-    publish: undefined as undefined | (() => Response), workflow: 200, onAbort: () => {} };
+    publish: undefined as undefined | (() => Response), workflow: 200, onAbort: () => {}, onCall: (_op: string) => {}, down: false, revision };
   const calls: { op: string; body: any; headers: any }[] = [];
   const denied = () => Response.json({ error: "denied" }, { status: 403 });
   const replies: Record<string, (body: any) => Response> = {
@@ -42,7 +42,7 @@ function fixture(answers = ["first", ...pairing]) {
     "pipe-1": () => Response.json({ id: "pipe-1" }, { status: server.workflow }),
     publish: body => { if (server.publish) return server.publish(); server.published = body.draft.revision; return Response.json({ approvalId }); },
     outcome: () => {
-      const base = { version: "artifact-review.v1", approvalId, revision, executes: false, decision: server.decision };
+      const base = { version: "artifact-review.v1", approvalId, revision: server.revision, executes: false, decision: server.decision };
       return !server.decision ? denied() : Response.json(server.decision === "INVALIDATED" ? { ...base, committed: false }
         : { ...base, committed: true, receiptRef: "ab".repeat(16), decidedAtMs: now });
     },
@@ -61,6 +61,9 @@ function fixture(answers = ["first", ...pairing]) {
     fetchImpl: (async (url: string, init: any) => {
       const op = String(url).split("/").pop()!;
       calls.push({ op, body: init?.body ? JSON.parse(init.body) : undefined, headers: init?.headers });
+      server.onCall(op);
+      if (server.down) throw new Error("offline");
+      init?.signal?.throwIfAborted();
       return replies[op](calls.at(-1)!.body);
     }) as typeof fetch,
   });
@@ -116,12 +119,67 @@ it("tells the truth when the signature arrived before the withdrawal", async () 
   expect(f.printed[0]).toMatchObject({ state: "decided", decision: "APPROVED" });
 });
 
-it("withdraws what may have arrived when the answer to the draft was refused or unreadable", async () => {
-  const f = fixture();
-  f.server.publish = () => new Response("gateway", { status: 502 });
+it("says unsent only when the draft was refused or withdrawn, and unknown when it may still arrive", async () => {
+  for (const [stored, status, state] of [[true, 502, "unsent"], [false, 502, "unknown"], [false, 403, "unsent"]] as const) {
+    const f = fixture();
+    f.server.publish = () => { if (stored) f.server.published = f.revision; return new Response("gateway", { status }); };
+    expect(await f.run()).toBe(1);
+    expect(f.calls.at(-1)!.op).toBe(status === 502 ? "abort" : "publish");
+    expect(f.printed[0]).toMatchObject({ state });
+    expect(f.printed[0]).not.toHaveProperty("approvalId");
+    if (state === "unknown") expect(f.said.at(-1)).toContain("not known whether the draft arrived");
+  }
+});
+
+it("a lost connection leaves the command that reads the signed answer later, although the local draft is gone", async () => {
+  const f = fixture(["first", ...pairing, "again"]);
+  const start = Date.now();
+  f.wait.mockImplementation(async () => { f.server.down = true; f.server.decision = "APPROVED"; vi.spyOn(Date, "now").mockReturnValue(start + 235_000); });
   expect(await f.run()).toBe(1);
-  expect(f.calls.at(-1)).toMatchObject({ op: "abort", body: { revision: f.revision } });
-  expect(f.printed[0]).toMatchObject({ state: "unsent" });
+  expect(f.printed[0]).toMatchObject({ state: "unknown", approvalId: f.approvalId });
+  expect(f.store.read()).toMatchObject({ phase: "cancelled", digest: null });
+  vi.restoreAllMocks();
+  f.server.down = false;
+  const command = f.said.find(l => l.startsWith("braavo code --draft-outcome "))!;
+  expect(await f.run(command.split(" ").slice(2))).toBe(0);
+  expect(f.printed[1]).toMatchObject({ state: "decided", decision: "APPROVED" });
+});
+
+it("never takes the outcome of another revision for its own", async () => {
+  const f = fixture();
+  const start = Date.now();
+  f.server.decision = "APPROVED";
+  f.server.revision = randomUUID();
+  f.wait.mockImplementation(async () => { vi.spyOn(Date, "now").mockReturnValue(start + 235_000); });
+  expect(await f.run()).toBe(1);
+  expect(f.printed[0]).toMatchObject({ state: "unknown" });
+});
+
+it("an interrupt before the draft leaves sends nothing", async () => {
+  const keep = () => {};
+  process.on("SIGINT", keep);
+  try {
+    for (const at of ["pairing-session", "status"]) {
+      const f = fixture();
+      f.server.onCall = op => { if (op === at) process.emit("SIGINT", "SIGINT"); };
+      expect(await f.run()).toBe(130);
+      expect(f.ops().at(-1)).toBe(at);
+      expect(f.printed).toEqual([]);
+      expect(f.store.read().phase).toBe("ready");
+    }
+  } finally { process.off("SIGINT", keep); }
+});
+
+it("refuses a text with a key, with turned writing, and a file that is no file, before the password", async () => {
+  for (const [body, line] of [["Use AKIA" + "ABCDEFGH12345678 for it", "password or key"], ["turn \u202e it", "direction signs"]]) {
+    const f = fixture(undefined, body);
+    expect(await f.run()).toBe(1);
+    expect(f.said.at(-1)).toContain(line);
+    expect(f.calls).toEqual([]);
+  }
+  const f = fixture();
+  expect(await f.run(["--draft-review", "feature", f.work, "PLAN", f.revision, "pipe-1", "/dev/null"])).toBe(1);
+  expect(f.calls).toEqual([]);
 });
 
 it("asks for no password when the text, the workflow or the arguments do not fit", async () => {
@@ -133,7 +191,8 @@ it("asks for no password when the text, the workflow or the arguments do not fit
   expect(await f.run()).toBe(1);
   expect(f.ops()).toEqual(["pipe-1"]);
   const args = ["--draft-review", "feature", f.work, "PLAN", f.revision, "pipe-1", f.file];
-  for (const bad of [args.slice(0, 6), [...args, "x"], args.with(3, "NOTE"), args.with(4, "r"), args.with(5, "../x"), args.with(6, "--yes")])
+  const put = (at: number, value: string) => args.map((a, i) => i === at ? value : a);
+  for (const bad of [args.slice(0, 6), [...args, "x"], put(3, "NOTE"), put(4, "r"), put(5, "../x"), put(6, "--yes")])
     expect(await f.run(bad)).toBeUndefined();
   expect(f.calls).toHaveLength(1);
   expect(f.store.read().phase).toBe("ready");
@@ -150,12 +209,12 @@ it("sends nothing without an approved phone", async () => {
 it("reads the answer after a new sign-in by naming the draft, without the phone", async () => {
   const f = fixture(["first"]);
   f.server.decision = "APPROVED";
-  const args = ["--draft-outcome", "feature", f.work, "PLAN", f.revision, f.approvalId];
+  const args = ["--draft-outcome", "feature", f.revision, f.approvalId, digest];
   expect(await f.run(args)).toBe(0);
   expect(f.ops()).toEqual(["pairing-session", "outcome"]);
   expect(f.calls[1].body).toEqual({ approvalId: f.approvalId, draft: { revision: f.revision, digest, sessionId: "feature" } });
   expect(f.printed[0]).toMatchObject({ state: "decided", decision: "APPROVED", authorized: false });
-  expect(await f.run(args.with(4, randomUUID()))).toBe(1);
+  for (const bad of [args.slice(0, 4), [...args, "x"], [...args.slice(0, 4), "ab"]]) expect(await f.run(bad)).toBeUndefined();
   expect(f.calls).toHaveLength(2);
 });
 
