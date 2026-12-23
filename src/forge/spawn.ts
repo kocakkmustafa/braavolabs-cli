@@ -38,6 +38,8 @@ import { t } from "./locale";
 import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
 import { controlAddress, serveRunControl, pruneRuns, RunTurns } from "./spawn-turns";
 import { CodexAppServerAdapter } from "./spawn-codex-adapter";
+import { isCodexAppServer } from "../core/subscription-policy";
+import { CODEX_OWN_HOME, codexHomeEnv, personCodexHomes, prepareCodexHome } from "../core/codex-home";
 
 export const SPAWN_VENDORS = ["claude", "codex"] as const;
 export type SpawnVendor = (typeof SPAWN_VENDORS)[number];
@@ -515,7 +517,7 @@ export function spawnVendorBridged(
     // byte-for-byte the same as the default passthrough).
     // MOB-07 b: for `codex app-server` the official thread and Turn ids are read from a COPY of stdout (the terminal and relay
     // mirror are unchanged); only ids are kept. RunTurns accepts them for program `codex` only, with the documented source.
-    const idReader = turns && turns.program === "codex" && args[0] === "app-server"
+    const idReader = turns && turns.program === "codex" && isCodexAppServer(args)
       ? new CodexAppServerAdapter((r) => { turns.report({ kind: r.kind, id: r.id, source: r.source }); })
       : undefined;
     const tee = (input: BridgedStream, out: NodeJS.WritableStream, ids?: CodexAppServerAdapter) => {
@@ -614,6 +616,13 @@ function defaultRunVersion(path: string, args: string[]): string {
   return execFileSync(path, args, { encoding: "utf8" }).trim();
 }
 
+/** MAL-10: codex writes into its home even for `--version`, so this look uses the own home too (none usable: no version). */
+function codexVersion(path: string, args: string[]): string {
+  const own = prepareCodexHome(CODEX_OWN_HOME, personCodexHomes());
+  if (own.problem !== undefined) return "";
+  return execFileSync(path, args, { encoding: "utf8", env: { ...process.env, ...codexHomeEnv(own.home) } }).trim();
+}
+
 /**
  * Report whether a vendor CLI is installed — and its version if it volunteers
  * one. This intentionally reports ONLY installed-or-not: it never probes login
@@ -623,7 +632,7 @@ export function probeVendor(vendor: SpawnVendor, deps: ProbeDeps = {}): VendorSt
   const spec = VENDOR_SPECS[vendor];
   const path = findBinary(vendor, deps);
   if (!path) return { vendor, installed: false, risk: spec.risk };
-  const runVersion = deps.runVersion ?? defaultRunVersion;
+  const runVersion = deps.runVersion ?? (vendor === "codex" ? codexVersion : defaultRunVersion);
   let version: string | undefined;
   try {
     const v = runVersion(path, spec.versionArgs);

@@ -14,7 +14,7 @@ With the same switch, `braavo code` reports its own customer-key calls, bound to
 the run and its task; see `docs/run-accounting.md`.
 
 Not reported: local models, personal chats without a company, CLI employees
-(ACP, their own sign-in).
+(ACP, on your own API key).
 
 ## Setup
 

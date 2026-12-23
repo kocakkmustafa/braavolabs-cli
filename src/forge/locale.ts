@@ -8,6 +8,7 @@ import { keychainRows } from "./locale-keychain";
 import { skillDraftRows } from "./locale-skill-draft";
 import { runAccountRows } from "./locale-run-accounts";
 import { spendHoldRows } from "./locale-spend-holds";
+import { signInRows } from "./locale-signin";
 import { bundlePolicyRows } from "./locale-bundle-policy";
 export const LOCALES = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -81,7 +82,7 @@ const rows = [
 ["no key — braavo keys add {0}", "anahtar yok — braavo keys add {0}", "sin clave — braavo keys add {0}", "sem chave — braavo keys add {0}", "kein Schlüssel — braavo keys add {0}", "aucune clé — braavo keys add {0}", "キーなし — braavo keys add {0}", "لا يوجد مفتاح — braavo keys add {0}"],
 ["installed{0}", "kurulu{0}", "instalado{0}", "instalado{0}", "installiert{0}", "installé{0}", "インストール済み{0}", "مثبّت{0}"],
 ["not installed", "kurulu değil", "no instalado", "não instalado", "nicht installiert", "non installé", "未インストール", "غير مثبّت"],
-["spawn vendors (your own authenticated CLI)", "spawn sağlayıcıları (kendi oturumunuzdaki CLI)", "proveedores spawn (tu CLI autenticada)", "provedores spawn (sua CLI autenticada)", "spawn-Anbieter (eigene angemeldete CLI)", "fournisseurs spawn (votre CLI connectée)", "spawn プロバイダー（ログイン済みの自分の CLI）", "مزوّدو spawn (واجهة CLI الخاصة بك بعد تسجيل الدخول)"],
+["spawn vendors (official CLIs)", "spawn sağlayıcıları (resmî CLI’ler)", "proveedores spawn (CLI oficiales)", "provedores spawn (CLIs oficiais)", "spawn-Anbieter (offizielle CLIs)", "fournisseurs spawn (CLI officielles)", "spawn プロバイダー（公式 CLI）", "مزوّدو spawn (واجهات CLI الرسمية)"],
 ["Official CLI; your account and the provider terms apply.", "Resmî CLI; kendi hesabınız ve sağlayıcı koşulları geçerlidir.", "CLI oficial; se aplican tu cuenta y los términos del proveedor.", "CLI oficial; valem sua conta e os termos do provedor.", "Offizielle CLI; eigenes Konto und Anbieterbedingungen gelten.", "CLI officielle ; votre compte et les conditions du fournisseur s’appliquent.", "公式 CLI を使用します。自分のアカウントとプロバイダーの利用規約が適用されます。", "واجهة CLI رسمية؛ يسري حسابك وشروط المزوّد."],
 ["{0} CLI not found. Log in with the official {1} binary first, or use API-key mode:", "{0} CLI bulunamadı. Önce resmî {1} uygulamasında oturum açın veya API anahtarı modunu kullanın:", "No se encontró la CLI {0}. Inicia sesión con el binario oficial {1} o usa una clave API:", "CLI {0} não encontrada. Entre no binário oficial {1} ou use uma chave API:", "{0}-CLI fehlt. Zuerst mit der offiziellen {1}-CLI anmelden oder API-Schlüssel verwenden:", "CLI {0} introuvable. Connectez-vous avec le binaire officiel {1} ou utilisez une clé API :", "{0} CLI が見つかりません。公式 {1} でログインするか API キーを使用してください:", "لم يُعثر على CLI لـ {0}. سجّل الدخول عبر الملف الرسمي لـ {1} أو استخدم مفتاح API:"],
 ["✓ tests already green", "✓ testler zaten başarılı", "✓ las pruebas ya pasan", "✓ os testes já passam", "✓ Tests bereits erfolgreich", "✓ les tests réussissent déjà", "✓ テストは成功しています", "✓ الاختبارات ناجحة بالفعل"],
@@ -157,7 +158,7 @@ const rows = [
 ["Ask an Ollama endpoint", "Ollama sunucusuna sor", "Consultar un endpoint Ollama", "Consultar um endpoint Ollama", "Ollama-Endpunkt befragen", "Interroger un endpoint Ollama", "Ollamaエンドポイントに質問", "سؤال نقطة اتصال Ollama"],
 ["Ask a provider with your local key", "Yerel anahtarınla sağlayıcıya sor", "Consultar al proveedor con tu clave local", "Consultar o provedor com sua chave local", "Anbieter mit lokalem Schlüssel befragen", "Interroger un fournisseur avec votre clé locale", "ローカルキーでプロバイダーに質問", "سؤال المزوّد بمفتاحك المحلي"],
 ["List installed models and key providers", "Kurulu modelleri ve anahtar sağlayıcılarını listele", "Listar modelos instalados y proveedores de claves", "Listar modelos instalados e provedores de chaves", "Installierte Modelle und Schlüsselanbieter auflisten", "Lister les modèles installés et les fournisseurs de clés", "導入済みモデルとキーのプロバイダーを一覧", "عرض النماذج المثبتة ومزوّدي المفاتيح"],
-["Run your own authenticated vendor CLI", "Kendi oturumundaki sağlayıcı CLI’sini çalıştır", "Ejecutar tu propia CLI autenticada", "Executar sua própria CLI autenticada", "Eigene angemeldete Anbieter-CLI starten", "Exécuter votre CLI fournisseur connectée", "ログイン済みの自分のCLIを実行", "تشغيل CLI المزوّد المسجّلة بحسابك"],
+["Run the official claude or codex CLI", "Resmî claude ya da codex CLI’sini çalıştır", "Ejecutar la CLI oficial de claude o codex", "Executar a CLI oficial do claude ou do codex", "Offizielle claude- oder codex-CLI starten", "Exécuter la CLI officielle claude ou codex", "公式の claude または codex CLI を実行", "تشغيل CLI الرسمية claude أو codex"],
 ["Run a test command and suggest a fix", "Test komutunu çalıştır ve düzeltme öner", "Ejecutar pruebas y sugerir una solución", "Executar testes e sugerir uma correção", "Testbefehl ausführen und Korrektur vorschlagen", "Exécuter un test et suggérer une correction", "テストを実行して修正を提案", "تشغيل اختبار واقتراح إصلاح"],
 ["Manage and call local MCP servers", "Yerel MCP sunucularını yönet ve çağır", "Administrar y llamar servidores MCP locales", "Gerenciar e chamar servidores MCP locais", "Lokale MCP-Server verwalten und aufrufen", "Gérer et appeler les serveurs MCP locaux", "ローカルMCPサーバーを管理・呼び出し", "إدارة خوادم MCP المحلية واستدعاؤها"],
 ["Show the current account", "Mevcut hesabı göster", "Mostrar la cuenta actual", "Mostrar a conta atual", "Aktuelles Konto anzeigen", "Afficher le compte actuel", "現在のアカウントを表示", "عرض الحساب الحالي"],
@@ -700,11 +701,11 @@ for (const row of executorRows) { const all = [...columns, ...EXTRA_LOCALES]; al
 for (const row of summaryRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // YENI-19: session keychain warnings, same shape.
 for (const row of keychainRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
-// MAL-12: skill draft from a reviewed run, same shape.
-for (const row of skillDraftRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // EK2-08: run accounts, same shape.
 for (const row of spendHoldRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of runAccountRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
+for (const row of [...skillDraftRows, ...signInRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // EK3-02: shared policy revision, same shape.
 for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of memberRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }

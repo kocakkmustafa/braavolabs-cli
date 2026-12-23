@@ -83,5 +83,5 @@ booked at its worst case; without the switch it leaves no cost, as before.
   own budget by its own prices.
 - `braavo code --budget` belongs to one run. Runs that can be resumed use local
   models only, cost nothing and take no `--budget`.
-- CLI employees (ACP) use their own sign-in and are not reserved.
+- CLI employees (ACP) make their own calls on your API key; those are not reserved.
 - Memory search may call an embedding model for plain tasks; goals never do.
