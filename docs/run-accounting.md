@@ -24,7 +24,7 @@ task, model and cost are unverified. The platform needs its own switch for the r
   texts on this computer give equal ids, and the platform cannot guess the text from it.
   It can see that two runs had the same task, also when two accounts were used here.
 - When the run comes to its own end, the number of calls is written down. A run that
-  failed, was interrupted or reached its turn limit, or a call that could not be recorded,
+  failed, was interrupted or stopped early (turn or token limit, a refusal), or a call that could not be recorded,
   never counts as whole. Its calls are still reported.
 - Then, after everything local is finished, the reports are sent (`docs/usage-reports.md`:
   same body, same answers). This takes at most about 30 seconds, Ctrl-C stops only the
@@ -49,7 +49,7 @@ Otherwise `reasons` names why:
 | Reason | Meaning |
 |---|---|
 | `no-record` | this computer has no record of the run (switch off, other computer) |
-| `not-finished` | the run failed, was interrupted or reached its turn limit, or a call was not recorded |
+| `not-finished` | the run failed, was interrupted or stopped early, or a call was not recorded |
 | `no-calls` | no charged call |
 | `local-model` | a local model was used; local calls are kept here (cost 0) and never reported |
 | `not-reported` | a report is waiting or was refused |

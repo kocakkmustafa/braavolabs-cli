@@ -209,6 +209,12 @@ it("gives a run made signed out to the first account that compares it, and to no
   cfg.token = jwt({ tenantId: "other", userId: "someone" }); expect(await reason(id)).toBe("signed-out");
 });
 
+it("records nothing when it cannot read who is signed in", async () => {
+  const id = randomUUID();
+  expect(() => startRun(dir, id, "t", () => { throw new Error("locked"); }, { env, fetchImpl })).toThrow("locked");
+  expect(await reason(id)).toBe("no-record");
+});
+
 it("does not call a run finished when one of its calls could not be recorded", async () => {
   const id = randomUUID(); const run = startRun(dir, id, "t", load, { env, fetchImpl })!;
   const db = new DatabaseSync(join(dir, "run-accounts.db"));

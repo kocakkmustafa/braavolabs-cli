@@ -186,12 +186,13 @@ export function startRun(configDir: string, sessionId: string, task: string, loa
   };
 }
 
-/** The signed-in account and the company chosen with `braavo use`. What is missing is decided at the comparison. */
+/**
+ * The signed-in account and the company chosen with `braavo use`. What is missing is decided at the comparison.
+ * Throws when the settings cannot be read: a run without its known owner could go to another account.
+ */
 function runTarget(load: () => Config): { account: Account; companyId?: string } | undefined {
-  try {
-    const cfg = load(); const account = accountOf(cfg);
-    return account ? { account, companyId: cfg.defaultCompany } : undefined;
-  } catch { return undefined; }
+  const cfg = load(); const account = accountOf(cfg);
+  return account ? { account, companyId: cfg.defaultCompany } : undefined;
 }
 
 /** The accounts of two sessions for compare-runs; null while usage reports are off. An unusable file or answer proves nothing. */
