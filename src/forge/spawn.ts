@@ -339,7 +339,7 @@ export function makeSpawnBridgeHandlers(
       // a lone surrogate. The audit must not include any part of the message.
       if (message.includes("«redacted»") || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(message)) {
         try { tellPhone?.(t("Steer refused. Send one line without redactions or control characters.")); } catch { /* best effort */ }
-        return Promise.resolve("refused");
+        return Promise.resolve(message.includes("«redacted»") ? "redacted" : "refused");
       }
       if (!message.trim()) return Promise.resolve("refused");
       const session = feedbackSession?.();
@@ -448,7 +448,8 @@ function receiptOutcome(outcome: Outcome): ReceiptOutcome | undefined {
   switch (outcome) {
     case "accepted": return "signalled";
     case "refused_expired": return "refused_stale_turn";
-    case "written": case "write_failed": case "refused_stale_turn": case "refused_not_running": case "refused_busy": case "refused_invalid": return outcome;
+    case "written": case "write_failed": case "refused_stale_turn": case "refused_not_running": case "refused_busy": case "refused_invalid":
+    case "refused_redacted": case "refused_settings": case "refused_not_steerable": case "refused_program": return outcome;
     default: return undefined;
   }
 }

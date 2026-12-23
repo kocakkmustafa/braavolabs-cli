@@ -91,6 +91,9 @@ describe("spawn --bridge with receipts ON", () => {
     expect(r.fake.writes).toEqual(["one\n"]);
     await r.send({ type: "steer", message: "with\u0007bell", commandId: "cmd_00000003" });
     expect(r.of("command-receipt").at(-1)).toMatchObject({ commandId: "cmd_00000003", outcome: "refused_invalid" });
+    await r.send({ type: "steer", message: "revert «redacted»", commandId: "cmd_00000004" });
+    expect(r.of("command-receipt").at(-1)).toMatchObject({ commandId: "cmd_00000004", outcome: "refused_redacted" });
+    expect(r.fake.writes).toEqual(["one\n"]);
     r.fake.exit(0); await r.done;
   });
 
