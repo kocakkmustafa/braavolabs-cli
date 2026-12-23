@@ -179,8 +179,18 @@ export const SessionEventInputSchema = z.discriminatedUnion("type", [
   StatusEventSchema,
   PanelSnapshotEventSchema,
 ]);
+// ─── Relay commands v2 (MOB-07; computer side behind BRAAVO_RELAY_RECEIPTS=1, OFF by default) ───
+// Deliberately NOT part of the unions above: those mirror the shared contract vectors and are what a switched-OFF side uses.
+export const COMMAND_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+export const TURN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export type ReceiptOutcome =
+  | "written" | "signalled" | "refused_stale_turn" | "refused_not_running" | "refused_busy" | "refused_invalid" | "write_failed";
+/** Ids only, never text. */
+export type TurnEvent = { type: "turn"; turnId: string | null };
+export type CommandReceiptEvent = { type: "command-receipt"; commandId: string; outcome: ReceiptOutcome; turnId?: string };
+
 /** What this LOCAL session posts — no envelope yet (server assigns it). */
-export type SessionEventInput = z.infer<typeof SessionEventInputSchema>;
+export type SessionEventInput = z.infer<typeof SessionEventInputSchema> | TurnEvent | CommandReceiptEvent;
 
 /** What the companion receives — input + server-assigned envelope. This
  * client never has to construct one (the server does); the type exists for
@@ -225,7 +235,9 @@ export function redactSessionEventInput(ev: SessionEventInput): SessionEventInpu
       return { ...ev, textB64: base64Encode(redact(decoded)) };
     }
     case "status":
-      return ev; // no free text to redact
+    case "turn":
+    case "command-receipt":
+      return ev; // no free text to redact (ids only)
     case "panel-snapshot":
       // Names are free text (full pass); ids round-trip (structured pass); enums need none.
       return {
@@ -291,6 +303,27 @@ export const ControlCommandSchema = z.discriminatedUnion("type", [
   KillCommandSchema,
 ]);
 export type ControlCommand = z.infer<typeof ControlCommandSchema>;
+
+/** A command as this computer handles it: with receipts ON, `steer` may name a command and a turn, `kill` a command. */
+export type RelayCommand = ControlCommand & { commandId?: string; turnId?: string };
+
+/**
+ * Parse an inbound command. With `v2` false this is exactly `ControlCommandSchema` (the new fields are dropped as unknown
+ * keys). With `v2` true a `steer` with a malformed `commandId` or `turnId` is ignored as a whole (dropping a bad turn id
+ * would retarget the text); a `kill` is never refused for them, only a valid `commandId` is kept.
+ */
+export function parseControlCommand(raw: unknown, v2: boolean): RelayCommand | null {
+  const parsed = ControlCommandSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const cmd: RelayCommand = { ...parsed.data };
+  if (!v2 || (cmd.type !== "steer" && cmd.type !== "kill")) return cmd;
+  const { commandId, turnId } = raw as { commandId?: unknown; turnId?: unknown };
+  const commandOk = typeof commandId === "string" && COMMAND_ID_RE.test(commandId);
+  if (cmd.type === "kill") return commandOk ? { ...cmd, commandId } : cmd;
+  if (commandId !== undefined && !commandOk) return null;
+  if (turnId !== undefined && !(typeof turnId === "string" && TURN_ID_RE.test(turnId))) return null;
+  return { ...cmd, ...(commandOk ? { commandId } : {}), ...(typeof turnId === "string" ? { turnId } : {}) };
+}
 
 /** What this LOCAL session receives — command + server-assigned envelope. */
 export type ControlCommandMessage = ControlCommand & {
