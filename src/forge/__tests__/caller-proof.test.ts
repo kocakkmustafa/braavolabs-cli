@@ -184,7 +184,7 @@ describe("caller proof", () => {
     expect(secrets.log).toEqual([]);
   });
 
-  it("sends without the header when there is no usable key, and looks only once", async () => {
+  it("sends without the header when there is no usable key, and looks again only after a minute", async () => {
     const who = newAccount(), cfg = signIn(who);
     await send(cfg, "/a", { method: "POST" });
     await send(cfg, "/b", { method: "POST" });
@@ -203,6 +203,24 @@ describe("caller proof", () => {
     await send(cfg3, "/f", { method: "POST" });
     expect(sent.filter(r => proofOf(r))).toEqual([]);
     expect(paths().filter(p => p === "GET /users/me")).toHaveLength(3);
+
+    answer = () => undefined;
+    const reads2 = broken.log.length;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    try {
+      await send(cfg3, "/g", { method: "POST" });
+      expect(paths().filter(p => p === "GET /users/me")).toHaveLength(4);
+      await send(cfg2, "/h", { method: "POST" });
+      expect(broken.log.length).toBeGreaterThan(reads2);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("signs the right path when the API address ends in a slash", async () => {
+    const who = newAccount();
+    await enrolled(who);
+    await send({ ...signIn(who), apiUrl: `${apiUrl}/` }, "/slash", { method: "POST" });
+    expect(paths()).toContain("POST /slash");
+    expect(paths().some(p => p.includes("//"))).toBe(false);
   });
 
   it("stops signing after a local revoke and starts after a local enroll", async () => {

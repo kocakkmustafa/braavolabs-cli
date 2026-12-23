@@ -10,14 +10,18 @@ import { t } from "./locale";
 // the key store is loaded on first use here.
 export const callerIdentityEnabled = (env: NodeJS.ProcessEnv = process.env) => env.BRAAVO_CALLER_IDENTITY === "1";
 
-/** Tenant and user per API address and access token: asked once, also when the answer was a failure. */
+/** Tenant and user per API address and access token: asked once. */
 const actors = new Map<string, Promise<ExecutorActor | undefined>>();
 /** The enrolled key per API address, tenant and user: the credential store is read once. */
 const keys = new Map<string, ExecutorIdentity | undefined>();
+/** What could not be found or read is asked again after a minute: not at every request, and not never. */
+const MISS_MS = 60_000;
+const misses = new Map<string, number>();
+const missedLately = (k: string) => Date.now() - (misses.get(k) ?? -Infinity) < MISS_MS;
 const sessionKey = (apiUrl: string, token?: string) => JSON.stringify([apiUrl, token]);
 
 /** After this computer was enrolled or revoked: the next request reads the credential store again. */
-export function forgetCallerKeys(): void { keys.clear(); }
+export function forgetCallerKeys(): void { keys.clear(); misses.clear(); }
 
 /** A renewed login is the same session: keep its answer under the new token. */
 export function callerSessionRenewed(apiUrl: string, from?: string, to?: string): void {
@@ -51,18 +55,25 @@ export async function callerProof(o: CallerRequest): Promise<string | undefined>
     const session = sessionKey(o.apiUrl, o.cfg.token);
     let asked = actors.get(session);
     if (!asked) {
+      if (missedLately(session)) return undefined;
       asked = sessionActor(o.cfg, undefined, { save: o.save, timeoutMs: 5_000 }).catch(() => undefined);
       actors.set(session, asked);
     }
     const actor = await asked;
+    if (!actor && actors.get(session) === asked) {
+      actors.delete(session);
+      misses.set(session, Date.now());
+    }
     if (!actor || !o.current()) return undefined;
     const account = JSON.stringify([o.apiUrl, actor.tenantId, actor.userId]);
     if (!keys.has(account)) {
-      keys.set(account, undefined); // an unreadable key is not read again
+      if (missedLately(account)) return undefined;
+      misses.set(account, Date.now()); // stands when the read throws
       keys.set(account, executorKeyStore({ apiUrl: o.apiUrl, actor, request: apiExecutorRequest(o.cfg) }).open());
     }
     const key = keys.get(account);
-    if (!key) return undefined;
+    if (!key) { keys.delete(account); return undefined; }
+    misses.delete(account);
     const operation = o.method === "POST" && path === "/media/generate" ? "media.generate" : `${o.method} ${path}`;
     const bodyHash = createHash("sha256").update(canonical(JSON.parse(o.text ?? "null")), "utf8").digest("hex");
     const requestId = randomUUID(), issuedAtMs = Date.now();
@@ -77,6 +88,9 @@ export function callerRefusal(status: number, body: unknown): string | undefined
   if (status !== 403 || !callerIdentityEnabled()) return undefined;
   const code = (body as { code?: unknown } | null)?.code;
   if (code === "CALLER_IDENTITY_REQUIRED") {
+    // The account or the key may have changed outside this process: look again next time.
+    actors.clear();
+    keys.clear();
     return t("Refused: the server needs proof that this computer is connected to your account. If it is connected already, check its clock. To connect it: {0}",
       "BRAAVO_EXECUTOR=1 braavo executor enroll --yes");
   }

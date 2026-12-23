@@ -249,7 +249,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
     if (opts.signal?.aborted) throw opts.signal.reason ?? new Error(t("Request aborted"));
-    const url = `${owner.apiUrl}${path}`;
+    const url = `${owner.apiUrl.replace(/\/+$/, "")}${path}`;
     const method = opts.method ?? "GET";
     const text = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
     let proof: string | undefined;
