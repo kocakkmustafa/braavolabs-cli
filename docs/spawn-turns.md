@@ -67,7 +67,7 @@ Not covered: the instruction text is held in memory only (a queue that survives 
 
 ## Relay commands v2, computer side (MOB-07, BRA-231)
 
-OFF by default; only `BRAAVO_RELAY_RECEIPTS=1` turns it on. Off: no new event is posted, `commandId` / `turnId` are dropped and nothing below happens. The platform and the phone have their own switches.
+OFF by default; only `BRAAVO_RELAY_RECEIPTS=1` turns it on. Off: no new event is posted, `commandId` / `turnId` are dropped and nothing below happens (the local operation record uses the same words for a refused line in both cases). The platform and the phone have their own switches.
 
 - Events (ids only): `turn` after registration and whenever the current turn changes (`null`: none open, or the run ended; posted one at a time, latest value wins); `command-receipt` with `written`, `signalled`, `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid` (not one plain line), `refused_redacted` (the relay blanked a part of the text, for example a run of 32 or more letters and digits), `refused_settings` (codex did not confirm the restricted settings), `refused_not_steerable` (the running turn takes no message), `refused_program` (the program answered with an error) or `write_failed`. The platform must know a word before a computer sends it: release the platform first. Best effort; at the end of a run braavo waits at most 2 s for posts still on their way.
 - A `steer` with `turnId` is delivered only while that turn is current. A `steer` with a malformed `commandId` or `turnId` is ignored; a Stop is never refused for them.

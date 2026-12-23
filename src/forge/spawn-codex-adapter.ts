@@ -234,7 +234,7 @@ export class CodexAppServerClient {
     }
     const id = idOf(obj(reply.result)?.turn);
     if (id) return { providerTurnId: id };
-    return reply.error !== undefined && !start.seen ? "program" : "unconfirmed"; // else it may have started
+    return reply.error !== undefined && !start.seen && !this.activeTurn ? "program" : "unconfirmed"; // a turn was announced, or no error: it may have started
   }
 
   /** Whether a `turn/steer` error means that its turn had ended; the error may be read before `turn/completed`. */
