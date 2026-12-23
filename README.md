@@ -945,6 +945,20 @@ braavo stop run_xyz --yes      # Request pipeline cancellation
 
 `watch` exits 0 for `COMPLETED` and 1 for `FAILED`, `CANCELLED`, or legacy `STOPPED`. Ctrl-C exits 130 and stops the local watch; use `stop --yes` to cancel the run on the server. Polling stays with the account and API that started the wait.
 
+### stop-all
+
+The server's Stop: it lasts until it is released. Only administrators can set or release it, and the server decides. While the feature is switched off on the server, the command says that the server does not offer it.
+
+```bash
+braavo stop-all                                    # What is stopped, by whom, since when
+braavo stop-all team --yes                         # Every company of the team
+braavo stop-all company cmp_1 --reason "x" --yes   # One company
+braavo stop-all agent agt_1 --yes                  # Every run that can use this agent
+braavo stop-all release company cmp_1 --yes
+```
+
+Runs in scope are cancelled, running work ends at its next check, and nothing new starts there. The scope stands right after the command, options after it. Exit 1 means the stop is on but some runs could not be cancelled. `braavo company stop` is a different thing: it stops the agents on this computer.
+
 ### steer
 
 Send a real-time message to a live agent.

@@ -1324,6 +1324,67 @@ describe("read-only coding run comparison", () => {
     });
 });
 
+describe("approval advice (ONY-07)", () => {
+  const body = { version: "pending-advisory.v1", authority: "none", approvalId: "approval1", restriction: "deny", refusedBy: ["agent_month"],
+    unchecked: ["agent_tool_list"], budget: { state: "within", limitMicros: "5000000", remainingMicros: "4250000", estimateMicros: "30" },
+    agentMonth: { state: "over", limitMicros: "1000000", usedMicros: "1000000" }, extra: "private" };
+
+  it("reads once and decides nothing, as text and as JSON", () => {
+    for (const json of [false, true]) {
+      const result = run(["approve", "approval1", "--advice", ...(json ? ["--json"] : [])], [{ body }]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls).toHaveLength(1);
+      expect(result.calls[0].path).toBe("/api/v1/approvals/approval1/advice");
+      expect(result.calls[0].method ?? "GET").toBe("GET");
+      expect(result.stdout).not.toContain("private");
+      if (json) expect(JSON.parse(result.stdout)).toMatchObject({ approvalId: "approval1", refusedBy: ["agent_month"], restriction: "deny" });
+      else expect(result.stdout).toContain("The server would refuse this call now: the agent's monthly limit");
+    }
+  });
+
+  it.each([["--advice", "--yes"], ["--advice", "--deny"], ["--advice=false", "--yes"], ["--advice", "x", "--yes"], ["--advice", "--reason", "x"]].map(args => ({ args })))(
+    "never mixes with a decision: $args", ({ args }) => {
+      const result = run(["approve", "approval1", ...args], []);
+      expect(result.status).toBe(EXIT.USAGE);
+      expect(result.calls).toEqual([]);
+    });
+
+  it.each([["--deny", "too-expensive"], ["--deny=true"], ["--deny=false"], ["deny"], ["-deny"], ["--Deny"], ["--reject"], ["advice"], ["--advise"], ["--json", "deny"], ["--allow-custom-host", "deny"]].map(args => ({ args })))("never approves when a refusal was meant: $args", ({ args }) => {
+    const result = run(["approve", "approval1", ...args, "--yes"], []);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+  });
+
+  it.each([["--deny", "too-expensive"], ["--deny=true"], ["deny"], ["--advice"], ["--reject"], ["--json", "deny"], ["--yes", "deny"]].map(args => ({ args })))("a worker approval is not allowed either when a refusal was meant: $args", ({ args }) => {
+    const result = run(["company", "approve", "ap_12345678", ...args], [], true, home => {
+      mkdirSync(join(home, ".braavo", "daemon"), { recursive: true }); // a daemon that looks alive; it must not be asked
+      writeFileSync(join(home, ".braavo", "daemon", "state.json"), JSON.stringify({ pid: process.pid, port: 12345 }));
+    });
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+  });
+
+  it.each([[[], "allow"], [["--yes"], "allow"], [["--deny"], "reject"], [["--deny", "--json"], "reject"]] as const)("a worker approval is still decided: %j", (args, decision) => {
+    const result = run(["company", "approve", "ap_12345678", "--company", "company1", ...args], [{ body: { approval: { id: "ap_12345678", status: "decided", title: "Write a file" } } }], true, home => {
+      mkdirSync(join(home, ".braavo", "daemon"), { recursive: true });
+      writeFileSync(join(home, ".braavo", "daemon", "state.json"), JSON.stringify({ pid: process.pid, port: 12345 }));
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0].path).toMatch(/\/approvals\/ap_12345678$/);
+    expect(result.calls[0].body).toEqual({ decision });
+  });
+
+  it.each([[404, { error: "Approval advice unavailable" }, EXIT.NOT_FOUND], [409, { error: "x" }, EXIT.API],
+    [200, { ...body, approvalId: "approval2" }, EXIT.API], [200, { ...body, refusedBy: [] }, EXIT.API]] as const)(
+    "says there is none instead of a half answer (%i)", (status, answer, code) => {
+      const result = run(["approve", "approval1", "--advice"], [{ status, body: answer }]);
+      expect(result.status).toBe(code);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("No advice is available for this approval.");
+    });
+});
+
 describe("approval conflict feedback", () => {
   it.each([
     ["Approval expired", "expired"],

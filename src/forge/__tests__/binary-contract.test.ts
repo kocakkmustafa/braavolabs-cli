@@ -134,6 +134,12 @@ describe("compiled CLI version and exit contract", () => {
   for (const args of [
     ["unknown-contract-command"], ["local"], ["direct"], ["direct", "unknown", "question"],
     ["cascade"], ["ask"], ["run"], ["steer"], ["watch"], ["approve"], ["stop"],
+    ["stop-all", "company"], ["stop-all", "team", "x"], ["stop-all", "release"], ["stop-all", "release", "team", "--reason", "x"], ["stop-all", "team", "--yes", "--reason"],
+    // A switch must not swallow the scope, and a word it does not know must not widen it to the team.
+    ["stop-all", "--json", "release", "team", "--yes"], ["stop-all", "--json", "team", "--yes"], ["stop-all", "--yes", "release", "team"],
+    ["stop-all", "--allow-custom-host", "release", "team", "--yes"], ["stop-all", "team", "--company", "cmp_1", "--yes"], ["stop-all", "--company", "cmp_1", "--yes"],
+    ["stop-all", "team", "--raeson", "x", "--yes"], ["stop-all", "--yes"], ["stop-all", "list", "--yes"],
+    ["stop-all", "--reason", "release", "team", "--yes"], ["stop-all", "--lang", "release", "team", "--yes"], ["stop-all", "team", "--api", "", "--yes"],
     ["policy", "unknown"], ["mcp", "call"], ["image", "prompt", "--n", "0"],
     ["image", "prompt", "--size", "not-a-size"], ["fix"],
   ]) {
@@ -411,10 +417,50 @@ describe("compiled CLI handoff outcome contract", () => {
   });
 });
 
+// ONY-05: the compiled command, from the arguments to the request and the exit code.
+describe("stop-all", () => {
+  const capture = { BRAAVO_TEST_CAPTURE_REQUEST: "1" };
+  it("without --yes it names the scope, says when running work ends and sends nothing", () => {
+    const f = fixture(authenticated); const r = f.run(["stop-all", "company", "cmp_1", "--json"]);
+    expect(r.status).toBe(EXIT.CONFIRMATION_REQUIRED); expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("stop all work of company cmp_1"); expect(r.stderr).toContain("ends at its next check");
+    expect(f.calls()).toEqual([]);
+  });
+  it("stops, lists and releases", () => {
+    const f = fixture(authenticated);
+    const on = { success: true, scope: "agent", latchId: "l1", stopped: ["r1"], ended: [], failed: [] };
+    const stop = f.run(["stop-all", "agent", "agt_1", "--reason", "why", "--yes", "--json"], { ...capture, BRAAVO_TEST_RESPONSE: JSON.stringify(on) });
+    expect(stop.status, stop.stderr).toBe(EXIT.OK); expect(JSON.parse(stop.stdout)).toMatchObject({ action: "stop", scope: "agent", id: "agt_1", stopped: ["r1"] });
+    const latch = { id: "l1", scope: "agent", targetId: "agt_1", targetName: "Ada", reason: "why", engagedBy: "u1", engagedByName: "Kim", engagedAt: "2026-12-23T08:00:00.000Z" };
+    const list = f.run(["stop-all"], { ...capture, BRAAVO_TEST_RESPONSE: JSON.stringify({ latches: [latch] }) });
+    expect(list.status).toBe(EXIT.OK); expect(list.stdout).toContain("Locked: agent Ada (agt_1)"); expect(list.stdout).toContain("by Kim");
+    const free = f.run(["stop-all", "release", "agent", "agt_1", "--yes"], { ...capture, BRAAVO_TEST_RESPONSE: JSON.stringify({ success: true, scope: "agent", released: ["l1"] }) });
+    expect(free.status).toBe(EXIT.OK); expect(free.stdout).toContain("Released");
+    expect(f.calls().map(c => [c.method ?? "GET", c.path, c.body])).toEqual([
+      ["POST", "/api/v1/governance/scope-stop", { scope: "agent", id: "agt_1", reason: "why" }],
+      ["GET", "/api/v1/governance/scope-stop", undefined],
+      ["POST", "/api/v1/governance/scope-stop/release", { scope: "agent", id: "agt_1" }],
+    ]);
+  });
+  it("exits with an error when a run could not be cancelled, the server refuses or the state is unknown", () => {
+    const f = fixture(authenticated);
+    const partial = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_RESPONSE: JSON.stringify({ success: false, scope: "tenant", latchId: "l1", stopped: [], ended: [], failed: ["r1"] }) });
+    expect(partial.status).toBe(EXIT.GENERAL); expect(partial.stdout).toContain("could not be cancelled: 1");
+    const refused = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_STATUS: "403", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Insufficient permissions" }) });
+    expect(refused.status).toBe(EXIT.API); expect(refused.stderr).toContain("Insufficient permissions");
+    const unknown = f.run(["stop-all"], { BRAAVO_TEST_RESPONSE: "{}" });
+    expect(unknown.status).toBe(EXIT.API); expect(unknown.stdout).toBe(""); expect(unknown.stderr).toContain("unknown");
+    const elsewhere = fixture(authenticated).run(["stop-all", "team", "--yes", "--api", "https://elsewhere.example/api/v1"]);
+    expect(elsewhere.status).toBe(EXIT.UNTRUSTED_HOST); expect(elsewhere.stderr).not.toContain("may or may not");
+    const off = f.run(["stop-all"], { BRAAVO_TEST_STATUS: "404" });
+    expect(off.status).toBe(EXIT.NOT_FOUND); expect(off.stderr).toContain("does not offer");
+  });
+});
+
 // Actual compiled command entry, temporary homes, injected fetch only.
 describe("compiled fourteen-language CLI", () => {
   const locales = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"];
-  const commands = ["login","logout","use","ask","cancel","cascade","savings","keys","media-key","image","voice","local","direct","models","spawn","fix","mcp","whoami","runs","run","steer","handoffs","handoff","continue","connections","doctor","init","watch","approve","pause","stop","cost","policy","audit","connect","agent","session","monitor","daemon","chat","company","code","setup","skills"];
+  const commands = ["login","logout","use","ask","cancel","cascade","savings","keys","media-key","image","voice","local","direct","models","spawn","fix","mcp","whoami","runs","run","steer","handoffs","handoff","continue","connections","doctor","init","watch","approve","pause","stop","cost","policy","audit","connect","agent","session","monitor","daemon","chat","company","code","setup","skills","stop-all"];
   for (const locale of locales) {
     it(`${locale}: help and all44 command-help routes require no config, credential or network`, () => {
       const f = fixture(); const full = f.run(["--lang", locale, "help"]);
