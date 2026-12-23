@@ -124,7 +124,7 @@ it("keeps the result of the run when the user stops the sending, and keeps --evi
 }, 300000);
 
 it("never proves a run that failed or was interrupted", () => {
-  const dir = home();
+  let dir = home();
   const cut = (side: string, how: string, extra: string[] = []) => {
     const r = braavo(dir, ["code", "Write the file", "--model", "GROQ/m", "--dir", side, "--yes", ...extra], { ...ON, TEST_CUT: how });
     expect(r.status, r.stdout + r.stderr).not.toBe(99);
@@ -135,6 +135,14 @@ it("never proves a run that failed or was interrupted", () => {
   expect(JSON.parse(failed.stdout).run).not.toBe("completed");
   const r = braavo(dir, ["code", "--compare-runs", failed.id, "left", stopped.id, "right", "--json"], ON);
   expect(JSON.parse(r.stdout).accounting.reasons, r.stderr).toEqual({ left: "not-finished", right: "not-finished" });
+  // Without --evidence the error ends the command: its calls are sent first. One turn only: the answer was never read.
+  dir = home();
+  const plain = cut("left", "fail"); const short = cut("right", "", ["--max-turns", "1"]);
+  expect(plain.status).toBe(1);
+  expect(plain.stderr).toContain("Usage reports: 1 reported · 0 not reported");
+  expect(short.stderr).toContain("Usage reports: 1 reported · 0 not reported");
+  const again = braavo(dir, ["code", "--compare-runs", plain.id, "left", short.id, "right", "--json"], ON);
+  expect(JSON.parse(again.stdout).accounting.reasons, again.stderr).toEqual({ left: "not-finished", right: "not-finished" });
 }, 300000);
 
 it("runs on when the record cannot be written", () => {

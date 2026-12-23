@@ -2413,6 +2413,20 @@ async function main(): Promise<void> {
         .then(({ savedReview }) => savedReview(CONFIG_DIR, root, reviewId, flags["save-review"] !== undefined, modelFlag))
         .catch(() => die(t("Review unavailable. Check files, history and revision before retrying."))) : undefined;
       let edited = false;
+      const maxTurns = session?.remaining ?? Math.min(Number(flag(flags, "max-turns")) || 25, 100);
+      // EK2-08: the last step of every end, after everything local is finished and shown; Ctrl-C now stops only the
+      // sending. A run that failed, was cut or ran out of turns is reported too, but never counts as a finished one.
+      const reportRun = async (ended?: { stopReason: string; turns: number }) => {
+        if (!runAccount) return;
+        const sending = new AbortController();
+        const stopSending = () => sending.abort();
+        const cut = controller.signal.aborted;
+        if (cut) sending.abort();
+        else { process.off("SIGINT", interrupt); process.on("SIGINT", stopSending); }
+        const sent = await runAccount.finish(sending.signal, !cut && ended?.stopReason === "end_turn" && ended.turns <= maxTurns);
+        if (!cut) { process.off("SIGINT", stopSending); process.once("SIGINT", interrupt); }
+        if (!evidence && sent && sent.reported + sent.notReported) console.error(t("Usage reports: {0} reported · {1} not reported", sent.reported, sent.notReported));
+      };
       const result = await runCoder({
         savedReview: saved,
         localSession: session,
@@ -2434,7 +2448,7 @@ async function main(): Promise<void> {
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
         hooks: saved || session || store ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
         root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task : task,
-        call, draft, plan: has(flags, "plan"), maxTurns: session?.remaining ?? Math.min(Number(flag(flags, "max-turns")) || 25, 100), approve, checkpointDir, sessionId, signal: controller.signal,
+        call, draft, plan: has(flags, "plan"), maxTurns, approve, checkpointDir, sessionId, signal: controller.signal,
         onEvent: evidence ? undefined : ev => {
           if (ev.type === "change" && ev.applied) edited = true;
           if (ev.type === "text") { if (!draft) process.stdout.write(ev.text); }
@@ -2449,7 +2463,7 @@ async function main(): Promise<void> {
         saved?.close();
         // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
         if (reviewer || spend.budgetUsd !== null) { try { spend.write(checkpointDir, sessionId); } catch { /* best effort */ } }
-      });
+      }).catch(async error => { await reportRun(); throw error; });
       if (store && draft) {
         let published = false;
         try {
@@ -2461,6 +2475,7 @@ async function main(): Promise<void> {
           try { if (!published && reserved) store.cancel(draft.kind, reserved); }
           finally { store.close(); }
         }
+        if (!published) await reportRun(result);
         if (!published) die(t("Local draft unavailable or changed. Nothing sent or approved."),
           controller.signal.aborted ? EXIT.INTERRUPTED : EXIT.GENERAL);
       }
@@ -2476,36 +2491,26 @@ async function main(): Promise<void> {
         }
         if (edited) console.error("braavo code undo --session " + sessionId);
       }
-      if (runAccount) {
-        // EK2-08: after everything local is finished; Ctrl-C now stops only the sending. A run that failed or
-        // was cut is reported too, but never counts as a finished one.
-        const sending = new AbortController();
-        const stopSending = () => sending.abort();
-        const cut = controller.signal.aborted;
-        if (cut) sending.abort();
-        else { process.off("SIGINT", interrupt); process.on("SIGINT", stopSending); }
-        const sent = await runAccount.finish(sending.signal, !cut && result?.stopReason === "end_turn");
-        if (!cut) { process.off("SIGINT", stopSending); process.once("SIGINT", interrupt); }
-        if (!evidence && sent && sent.reported + sent.notReported) console.error(t("Usage reports: {0} reported · {1} not reported", sent.reported, sent.notReported));
-      }
-      if (!result || evidence) return;
-      if (result.stopReason === "sandbox_unavailable") die(result.text);
-      if (saved) {
-        console.error("\nbraavo code --reopen-review " + reviewId);
+      try {
+        if (!result || evidence) return;
+        if (result.stopReason === "sandbox_unavailable") die(result.text);
+        if (saved) {
+          console.error("\nbraavo code --reopen-review " + reviewId);
+          return;
+        }
+        if (session) return;
+        if (draft) {
+          const item = draft.slot.current();
+          if (!item) { await reportRun(result); die(t("No complete review draft. Nothing sent.")); }
+          process.stdout.write(result.text);
+          console.error("\n" + t("Local {0} draft · revision {1} · SHA-256 {2} · not sent or approved.", item.kind, item.revision, item.digest));
+          return;
+        }
+        process.stdout.write("\n");
+        if (!has(flags, "plan") && !result.changes.length) console.error(t("No edits retained in this session."));
+        else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length) + " --session " + sessionId);
         return;
-      }
-      if (session) return;
-      if (draft) {
-        const item = draft.slot.current();
-        if (!item) die(t("No complete review draft. Nothing sent."));
-        process.stdout.write(result.text);
-        console.error("\n" + t("Local {0} draft · revision {1} · SHA-256 {2} · not sent or approved.", item.kind, item.revision, item.digest));
-        return;
-      }
-      process.stdout.write("\n");
-      if (!has(flags, "plan") && !result.changes.length) console.error(t("No edits retained in this session."));
-      else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length) + " --session " + sessionId);
-      return;
+      } finally { await reportRun(result); }
     }
 
     case "company": {
