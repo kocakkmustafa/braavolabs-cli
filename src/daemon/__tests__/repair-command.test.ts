@@ -306,6 +306,13 @@ it("a file the pull request took out of git stands in nobody's way while the bas
   expect(await startMerge(at, base(later("env")), never())).toEqual({ state: "in_the_way", files: ["env"] });
 });
 
+it("a base commit without a common history is not merged", async () => {
+  const w = world();
+  const alone = git(w.root, "commit-tree", "-m", "alone", `${w.base}^{tree}`);
+  expect(await startMerge((await checkout(w.root))!, base(alone), never())).toEqual({ state: "unavailable" });
+  expect(git(w.root, "status", "--porcelain")).toBe("");
+});
+
 it("leaves a merge the person began meanwhile alone", async () => {
   const w = world();
   const at = (await checkout(w.root))!;

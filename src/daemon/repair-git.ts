@@ -167,7 +167,10 @@ export async function startMerge(at: Checkout, base: { repo: string; ref: string
   // The tree is clean, so whatever stands where the base branch adds a file is ignored by git, and git would overwrite it.
   const added = lines(await must(root, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", head, sha], signal), "\0");
   // A file the pull request took out and the base branch did not touch stays out: the merge does not write it.
-  const bases = lines(await must(root, ["merge-base", "--all", head, sha], signal));
+  const common = await git(root, ["merge-base", "--all", head, sha], signal);
+  // No common commit, for example in a shallow clone: git would refuse this merge.
+  if (common.code !== 0) return { state: "unavailable" };
+  const bases = lines(common.out);
   const written = bases.length === 1 ? new Set(lines(await must(root, ["diff", "--name-only", "--no-renames", "-z", bases[0], sha], signal), "\0")) : null;
   const files = added.filter(file => {
     if (written && !written.has(file)) return false;

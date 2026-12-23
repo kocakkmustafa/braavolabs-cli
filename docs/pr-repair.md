@@ -65,6 +65,8 @@ platform does not take it, nothing changes here.
 ## Known limits
 
 - General conversation comments on the pull request are not read, only reviews.
+- A git filter or merge driver of your own that hangs during the merge holds the
+  command too; Ctrl-C does not end it, so that no half merge stays behind.
 - One repair at a time per computer.
 - A check outside GitHub Actions gives only the text it published.
 - More than 1,000 checks, reviews or remarks: the pull request counts as not

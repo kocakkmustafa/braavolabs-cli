@@ -59,7 +59,8 @@ export async function repairCli(argv: string[], positionals: string[], flags: Re
   });
   const theme = detectTheme(process.env, process.stdout);
   const color = (dark: number, light: number, line: string) => (theme.color ? `\x1b[38;5;${theme.light ? light : dark}m${line}\x1b[0m` : line);
-  const github = fetch as unknown as gh.FetchLike;
+  // For the renewal of the GitHub sign-in, which sets no limit of its own.
+  const github = ((url: string, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]) })) as unknown as gh.FetchLike;
   try {
     return await repairCommand(args, {
       configDir: CONFIG_DIR, config: loadConfig, keys, target, signal: stop.signal,
