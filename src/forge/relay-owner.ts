@@ -28,11 +28,18 @@ async function readHandle(response: Response) {
 }
 
 const ttl = 300_000;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** `sent`: the phone was asked. `refused`: the server asked nobody. `lost`: no usable answer, so only the same
+ * request id may be sent again. `unavailable`: there is no proven phone in this session. `unsupported`: the step is not
+ * one a terminal can ask for, so asking again is useless. */
+export type GrantAsk = "sent" | "refused" | "lost" | "unavailable" | "unsupported";
 
 export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?: () => EnrolledPair | undefined, input?: PairingInput) {
   let active: string | undefined;
   let clear = () => {};
   let mirror: ((session: string, event: SessionEventInput) => Promise<void>) | undefined;
+  let grant: ((assignmentId: string, requestId: string) => Promise<GrantAsk>) | undefined;
   let attempted = false;
   const seen = new Set<string>();
 
@@ -71,6 +78,7 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
       pair = undefined;
       handle = undefined;
       mirror = undefined;
+      grant = undefined;
       clear = () => {};
       controller.abort();
     };
@@ -83,7 +91,7 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
     const post = (path: string, body: string, credential?: string) => request(base + path, {
       method: "POST", redirect: "error", credentials: "omit",
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000),
-        ...(path.endsWith("/events") || path.endsWith("/delegation/status") ? [delivery.signal] : [])]),
+        ...(path.endsWith("/events") || path.endsWith("/grant") || path.endsWith("/delegation/status") ? [delivery.signal] : [])]),
       headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json",
         ...(credential ? { "X-Braavo-Pairing-Handle": credential } : {}) },
       body,
@@ -147,8 +155,31 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
           throw new Error("Owner mirror unavailable");
         }
       };
+      // EK2-04: the phone's yes for one dispatched executor effect. Unlike the mirror this may be repeated: the server
+      // prompts once per request id and per assignment. The handle and the phone never leave this closure.
+      if (enrollment) grant = async (assignmentId, requestId) => {
+        const usable = () => armed && valid() && !!handle;
+        if (!uuid.test(assignmentId) || !uuid.test(requestId)) return "refused";
+        if (!usable()) return "unavailable";
+        try {
+          if (Date.now() >= await enrollment.verify()) return "unavailable";
+        } catch { return "unavailable"; }
+        if (!usable()) return "unavailable";
+        const path = "/executor/v1/assignments/" + assignmentId + "/grant";
+        try {
+          const result = await post(path, JSON.stringify({ relaySessionId: id, surface: "cli", requestId, ...enrollment.phone }), handle);
+          // The answer decides nothing here: the computer trusts only the signed work that follows the phone's yes.
+          if (result.redirected || (result.url && result.url !== base + path)) return void result.body?.cancel().catch(() => {}), "lost";
+          if (result.status === 409) {
+            const { error } = await result.json().catch(() => ({})) as { error?: unknown };
+            return error === "not_a_remote_command" || error === "desktop_required" ? "unsupported" : "refused";
+          }
+          void result.body?.cancel().catch(() => {});
+          return result.status === 201 ? "sent" : result.status >= 500 || result.status === 408 ? "lost" : "refused";
+        } catch { return usable() ? "lost" : "unavailable"; }
+      };
       if (enrollment) {
-        await enrollment.manage(() => { armed = false; mirror = undefined; delivery.abort(); });
+        await enrollment.manage(() => { armed = false; mirror = undefined; grant = undefined; delivery.abort(); });
         close();
       }
       return true;
@@ -160,5 +191,5 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
     }
   }
   function end(id: string) { if (active === id) currentDetach(); }
-  return { attach, open, end, attempted: (id: string) => seen.has(id.trim()), get mirror() { return mirror; } };
+  return { attach, open, end, attempted: (id: string) => seen.has(id.trim()), get mirror() { return mirror; }, get grant() { return grant; } };
 }

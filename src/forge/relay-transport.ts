@@ -32,7 +32,7 @@ import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-brid
 import { parseControlCommand, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
 import type { PairingInput } from "./owner-enrollment";
-import { createOwnerSession, type EnrolledPair, type OwnerPrompt } from "./relay-owner";
+import { createOwnerSession, type EnrolledPair, type GrantAsk, type OwnerPrompt } from "./relay-owner";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
 
@@ -147,12 +147,17 @@ export function parseSseEvent(block: string): unknown | null {
 
 // ── the real transport ────────────────────────────────────────────────
 
-export function createRelayTransport(opts: RelayTransportOptions): RelayTransport & { openOwner(prompt: OwnerPrompt): Promise<boolean> } {
+export function createRelayTransport(opts: RelayTransportOptions): RelayTransport & {
+  openOwner(prompt: OwnerPrompt): Promise<boolean>;
+  /** Asks the proven phone of the open owner session for one executor effect (EK2-04). */
+  askGrant(assignmentId: string, requestId: string): Promise<GrantAsk>;
+} {
   const { cfg } = opts;
   const pairing = opts.owner && createOwnerSession(cfg, opts.fetchImpl as typeof fetch ?? globalThis.fetch, opts.owner.enrolled, opts.owner.input);
 
   return {
     async openOwner(prompt) { return pairing ? pairing.open(prompt) : false; },
+    async askGrant(assignmentId, requestId) { return pairing?.grant ? pairing.grant(assignmentId, requestId) : "unavailable"; },
 
     async register(reg: SessionRegistration) {
       const res = await apiFetch("/relay/sessions", {

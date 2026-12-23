@@ -12,7 +12,7 @@ import { executorStatement, uuid, type ExecutorActor, type ExecutorIdentity, typ
 // require the consumed execution grant, record, run once, settle, read back.
 //
 // Rule for every doubt: before the command starts, do nothing and do not
-// settle; after it started, report unknown. Only a settlement the server
+// settle, only give the step back; after it started, report unknown. Only a settlement the server
 // reads back as this exact success is success. Nothing here runs twice: the
 // journal entry is created exclusively and synced before the start, and a
 // lost settlement reply is resolved by reading back, never by running.
@@ -23,6 +23,8 @@ const ms = z.number().int().positive().max(8_640_000_000_000_000);
 
 export const offerSchema = z.strictObject({
   runId: rowId, stepId: rowId, attempt: instant, sessionId: uuid, revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  // For a person to read before the start (BIL-02). Unsigned: it decides nothing here.
+  about: z.strictObject({ task: z.string(), step: z.string(), effect: z.strictObject({ app: z.string(), op: z.string() }).nullable() }).optional(),
 });
 export type Offer = z.infer<typeof offerSchema>;
 
@@ -34,7 +36,7 @@ const workSchema = z.strictObject({
   status: z.literal("unknown"), ...base,
   step: z.strictObject({ stepIndex: z.number().int().nonnegative(), name: z.string(), input: z.unknown() }),
   proof: z.strictObject({
-    alg: z.literal("ES256"), kid: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), stepDigest: hex64, issuedAtMs: ms, expiresAtMs: ms,
+    version: z.literal(2), alg: z.literal("ES256"), kid: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), stepDigest: hex64, issuedAtMs: ms, expiresAtMs: ms,
     signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
   }),
   // Required here even though the server omits it while EXECUTION_GRANTS is
@@ -59,7 +61,7 @@ export function canonical(value: unknown): string {
 }
 
 export type WorkRefusal =
-  | "malformed" | "unknown_key" | "bad_signature" | "other_computer" | "other_assignment" | "other_attempt"
+  | "malformed" | "other_version" | "unknown_key" | "bad_signature" | "other_computer" | "other_assignment" | "other_attempt"
   | "proof_time" | "step_changed";
 
 /** Every check of the contract's "Dispatch proof" section. Pure. Returns the work only when all hold. */
@@ -67,14 +69,18 @@ export function verifyWork(body: unknown, expected: {
   actor: ExecutorActor; computerId: string; assignmentId: string; offer: Offer; pins: Readonly<Record<string, string>>; now: number;
 }): { ok: true; work: Work } | { ok: false; reason: WorkRefusal } {
   const no = (reason: WorkRefusal) => ({ ok: false as const, reason });
+  // Before the signature, and never a fall back to version 1: its text did not name the grant.
+  const version = z.object({ proof: z.object({ version: z.unknown().optional() }) }).safeParse(body);
+  if (version.success && version.data.proof.version !== 2) return no("other_version");
   const parsed = workSchema.safeParse(body);
   if (!parsed.success) return no("malformed");
   const w = parsed.data, p = w.proof, { actor, offer } = expected;
   const pin = Object.hasOwn(expected.pins, p.kid) ? expected.pins[p.kid] : undefined;
   if (!pin || !/^04[0-9a-f]{128}$/.test(pin)) return no("unknown_key");
   // Tenant, user and computer are this enrollment's own values, never the reply's.
-  const statement = JSON.stringify(["braavo.executor-dispatch", 1, "ES256", p.kid, actor.tenantId, actor.userId, expected.computerId,
-    w.assignmentId, w.effectId, w.effectHash, w.runId, w.stepId, w.attempt, w.sessionId, p.stepDigest, p.issuedAtMs, p.expiresAtMs]);
+  const statement = JSON.stringify(["braavo.executor-dispatch", 2, "ES256", p.kid, actor.tenantId, actor.userId, expected.computerId,
+    w.assignmentId, w.effectId, w.effectHash, w.runId, w.stepId, w.attempt, w.sessionId, p.stepDigest,
+    w.grant.approvalId, w.grant.startWithinMs, p.issuedAtMs, p.expiresAtMs]);
   try {
     const point = Buffer.from(pin, "hex");
     const key = createPublicKey({ format: "jwk", key: { kty: "EC", crv: "P-256",
@@ -86,7 +92,7 @@ export function verifyWork(body: unknown, expected: {
   if (w.computerId !== expected.computerId) return no("other_computer");
   if (w.assignmentId !== expected.assignmentId) return no("other_assignment");
   if (w.runId !== offer.runId || w.stepId !== offer.stepId || w.attempt !== offer.attempt || w.sessionId !== offer.sessionId) return no("other_attempt");
-  if (p.expiresAtMs !== p.issuedAtMs + 60_000 || expected.now > p.expiresAtMs || p.issuedAtMs > expected.now + 5_000) return no("proof_time");
+  if (p.expiresAtMs !== p.issuedAtMs + Math.min(60_000, w.grant.startWithinMs) || expected.now > p.expiresAtMs || p.issuedAtMs > expected.now + 5_000) return no("proof_time");
   try {
     if (createHash("sha256").update(canonical({ stepIndex: w.step.stepIndex, name: w.step.name, input: w.step.input }), "utf8").digest("hex") !== p.stepDigest) {
       return no("step_changed");
@@ -101,7 +107,8 @@ export type Prepared = { ok: true; start: () => Promise<EffectOutcome> } | { ok:
 
 export type ExecutorResult =
   | { status: "succeeded" | "failed" | "unknown" | "abandoned"; effectId: string }
-  | { status: "not_run"; reason: string };
+  /** `stuck`: nothing ran, but the server still holds the step as unknown and it blocks its run. */
+  | { status: "not_run"; reason: string; stuck?: true };
 
 export interface ExecutorClientOptions {
   identity: ExecutorIdentity;
@@ -109,9 +116,11 @@ export interface ExecutorClientOptions {
   pins: Readonly<Record<string, string>>;
   journal: EffectJournal;
   /** Decides locally whether this verified work may run. Must have no effect until `start` is called. */
-  prepare: (work: Work, deadline: { startBefore: number }) => Prepared;
+  prepare: (work: Work, deadline: { startBefore: number; mayStart?: () => boolean }) => Prepared;
   /** Owner host's phone grant request (POST /assignments/:id/grant). "retry" = refused, may be asked again. */
-  askGrant?: (assignmentId: string) => Promise<"sent" | "retry">;
+  askGrant?: (assignmentId: string) => Promise<"sent" | "retry" | "stop">;
+  /** The step is being given back, which can take a minute when the server does not answer. */
+  onGiveBack?: () => void;
   now?: () => number;
   /** Monotonic milliseconds. */
   mono?: () => number;
@@ -187,6 +196,12 @@ export function executorClient(o: ExecutorClientOptions) {
         return true;
       },
       async stop() { stop.abort(); await loop; },
+      /** After `stop`: this computer gives the assignment back. The answer's status; undefined: none came. */
+      async end(): Promise<number | undefined> {
+        const r = await attempt("POST", "/reports", { ...await signed("report", connectionId, [assignmentId, sequence, "end"]),
+          assignmentId, sequence, event: "end" }, REPORT_LIMIT_MS);
+        return r?.status;
+      },
     };
   }
 
@@ -223,6 +238,27 @@ export function executorClient(o: ExecutorClientOptions) {
     return { status: "unknown", effectId };
   }
 
+  /** The unsettled effects of one run that this computer holds. undefined: no usable answer. */
+  async function openEffects(runId: string) {
+    const r = await attempt("GET", `/effects?runId=${encodeURIComponent(rowId.parse(runId))}`);
+    const list = r?.status === 200 ? z.strictObject({ effects: z.array(readbackSchema) }).safeParse(r.body) : undefined;
+    return list?.success ? list.data.effects.filter(e => e.status === "unknown" && e.runId === runId && e.computerId === me.computerId) : undefined;
+  }
+  /** This computer recorded how the effect ended, but the server does not know it yet. */
+  const known = (effectId: string): boolean => journal.open().some(e => e.effectId === effectId && e.result);
+  /** The owner's own release of an effect (contract, "Owner abandon"). Never a result. */
+  async function release(effect: { effectId: string; effectHash: string }): Promise<boolean> {
+    // `recover` reports a known result; released, a success would be lost and run again.
+    return known(effect.effectId) ? false : abandon(effect);
+  }
+  async function abandon(effect: { effectId: string; effectHash: string }): Promise<boolean> {
+    const r = await attempt("POST", `/effects/${effect.effectId}/abandon`, { effectHash: effect.effectHash });
+    const seen = readbackSchema.safeParse(r?.status === 200 ? r.body : (await attempt("GET", `/effects/${effect.effectId}`))?.body);
+    const done = seen.success && seen.data.effectId === effect.effectId && seen.data.status === "abandoned";
+    try { if (done && journal.has(effect.effectId)) journal.close(effect.effectId, "abandoned"); } catch { /* the server's answer counts */ }
+    return done;
+  }
+
   async function offers(runId: string): Promise<Offer[]> {
     const r = await attempt("GET", `/offers?runId=${encodeURIComponent(rowId.parse(runId))}`);
     if (!r) return [];
@@ -247,7 +283,7 @@ export function executorClient(o: ExecutorClientOptions) {
       return out;
     },
 
-    offers,
+    offers, openEffects, known, release,
 
     async run(input: Offer): Promise<ExecutorResult> {
       const no = (reason: string): ExecutorResult => ({ status: "not_run", reason });
@@ -274,7 +310,7 @@ export function executorClient(o: ExecutorClientOptions) {
       // Unacknowledged, the assignment lapses and nothing is dispatched to it.
       if (o.signal?.aborted) return no("stopped");
       const beats = heartbeat(assignmentId);
-      try {
+      const carry = async (): Promise<ExecutorResult> => {
         if (!await beats.start()) return no(o.signal?.aborted ? "stopped" : "not_acknowledged");
         const begunWaiting = mono();
         let asked = false, askAt = begunWaiting + 2_000;
@@ -293,7 +329,14 @@ export function executorClient(o: ExecutorClientOptions) {
           if (r?.status !== 200) {
             if (r && o.askGrant && !asked && mono() >= askAt) {
               // An unanswered ask may have reached the phone: never ask twice for it.
-              asked = await o.askGrant(assignmentId).then(x => x === "sent", () => true);
+              // Ctrl-C does not wait for the answer.
+              const waiting = new AbortController();
+              try {
+                const answer = await Promise.race([o.askGrant(assignmentId).catch(() => "sent" as const),
+                  delay(3_600_000, undefined, { ref: false, signal: o.signal ? AbortSignal.any([o.signal, waiting.signal]) : waiting.signal }).then(() => "sent" as const, () => "sent" as const)]);
+                if (answer === "stop") return no("unsupported_step"); // nobody can be asked for this step
+                asked = answer === "sent";
+              } finally { waiting.abort(); }
               askAt = mono() + 5_000;
             }
             await sleep(1_000, o.signal);
@@ -306,10 +349,13 @@ export function executorClient(o: ExecutorClientOptions) {
           const limit = Math.min(work.grant.startWithinMs, LEASE_MS);
           const blocked = () => (o.signal?.aborted ? "stopped" : beats.lost() ? "lease_lost"
             : elapsed() >= limit || now() > work.proof.expiresAtMs ? "too_late" : undefined);
-          if (ran.has(effectId) || journal.has(effectId)) return { status: "unknown", effectId };
+          // Only this connection can be given this effect, so what it began itself is in `ran` also without the folder.
+          let begun = ran.has(effectId);
+          try { begun ||= journal.has(effectId); } catch { return no("journal_unavailable"); }
+          if (begun) return { status: "unknown", effectId };
           const early = blocked();
           if (early) return no(early);
-          const prepared = o.prepare(work, { startBefore: now() + limit - elapsed() });
+          const prepared = o.prepare(work, { startBefore: now() + limit - elapsed(), mayStart: () => !blocked() });
           if (!prepared.ok) return no(prepared.reason);
           const effect: BegunEffect = { effectId, effectHash: work.effectHash, assignmentId, connectionId };
           let first: boolean;
@@ -325,7 +371,28 @@ export function executorClient(o: ExecutorClientOptions) {
           try { journal.finish(effectId, result); } catch { /* settle now; after a crash it stays unknown */ }
           return await settle(effect, result);
         }
-      } finally { await beats.stop(); }
+      };
+      let result: ExecutorResult;
+      try { result = await carry(); } finally { await beats.stop(); }
+      if (result.status !== "not_run") return result;
+      // Nothing ran and this connection, the only one that could run it, never will. Without a word the server would
+      // hold the step as unknown for ten minutes and block every retry: give it back and release its effect.
+      // Certain without the journal, whose folder may be the very reason that nothing ran.
+      try { o.onGiveBack?.(); } catch { /* display only */ }
+      // Until the end is certain the server may still dispatch, so an empty list proves nothing. One refusal can be a
+      // lost database race; the second means that the assignment had ended already.
+      let ended = false, refusals = 0;
+      for (let tries = 0; tries < 4; tries++) {
+        if (tries) await sleep(1_000);
+        if (!ended) {
+          const status = await beats.end();
+          ended = status === 200 || (status === 409 && ++refusals === 2);
+        }
+        const open = (await openEffects(offer.runId))?.filter(e => e.assignmentId === assignmentId);
+        if (!open) continue;
+        if (open.length ? (await Promise.all(open.map(abandon))).every(Boolean) : ended) return result;
+      }
+      return { ...result, stuck: true };
     },
   };
 }
