@@ -133,13 +133,14 @@ describe("braavo drives codex app-server", () => {
     await r.end();
   });
 
-  it.each(["before", "after"])("a turn/start error does not say that nothing started when a turn was announced %s it", async (order) => {
+  it.each(["before", "after", "after, and over before"])("a turn/start error does not say that nothing started when a turn was announced %s it", async (order) => {
     const r = await start({ startAnswer: { error: { code: -32603, message: "internal" } }, hold: ["turn/start"] });
     await r.send({ type: "steer", message: "a", commandId: "cmd_00000001" });
     const announce = () => r.server.emit({ method: "turn/started", params: { threadId: "th-1", turn: turnObj("turn-1") } });
     if (order === "before") announce();
     r.server.release("turn/start");
-    if (order === "after") announce();
+    if (order !== "before") announce();
+    if (order.includes("over")) r.server.complete("turn-1");
     await tick();
     expect(r.of("command-receipt")).toMatchObject([{ commandId: "cmd_00000001", outcome: "write_failed" }]);
     await r.end();
