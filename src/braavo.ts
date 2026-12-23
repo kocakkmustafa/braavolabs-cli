@@ -25,7 +25,8 @@ import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
-import { signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
+import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice";
@@ -303,21 +304,19 @@ export function spawnRiskLine(ui: Ui, vendor: SpawnVendor): string {
   return ui.steel(`· ${t("Official CLI; your account and the provider terms apply.")}`);
 }
 
-const NO_SUBSCRIPTION_NOTE = "{0} CLI not found. Subscription sign-in is not available for it here; use your own API key or a local model (braavo local). API-key mode:";
-
 /** Honest "not installed" message + the graceful API-key fallback (rule g). */
 export function spawnFallbackLines(ui: Ui, vendor: SpawnVendor, bridged = false): string[] {
   // EK4-03: only offer "log in with the official binary" where the MAL-10 table permits a subscription.
   const head = signInOption(vendor, bridged).subscription
     ? ui.fail(t("{0} CLI not found. Log in with the official {1} binary first, or use API-key mode:", vendor, vendor))
-    : ui.fail(t(NO_SUBSCRIPTION_NOTE, vendor)); // English until the catalogue gets a reviewed translation
+    : ui.fail(t("{0} CLI not found. Subscription sign-in is not available for it here; use your own API key or a local model (braavo local). API-key mode:", vendor));
   return [head, `  ${ui.primary(VENDOR_SPECS[vendor].fallback)}`];
 }
 
 /** `spawn --list`: installed-or-not + version, per vendor. Never probes login state. */
 export function renderSpawnList(ui: Ui, statuses: VendorStatus[]): string[] {
   const out: string[] = [];
-  out.push(ui.primary(`── ${t("spawn vendors (your own authenticated CLI)")} ──`));
+  out.push(ui.primary(`── ${t("spawn vendors (official CLIs)")} ──`));
   for (const s of statuses) {
     const state = s.installed
       ? ui.primary(t("installed{0}", s.version ? ` · ${s.version}` : ""))
@@ -325,7 +324,7 @@ export function renderSpawnList(ui: Ui, statuses: VendorStatus[]): string[] {
     out.push(`  ${s.vendor.padEnd(8)} ${state}`);
     out.push(`  ${" ".repeat(8)} ${ui.steel(t("Official CLI; your account and the provider terms apply."))}`);
     // EK4-03: the sign-in route offered here is exactly what the MAL-10 provider table permits.
-    out.push(`  ${" ".repeat(8)} ${ui.dim(t(signInLine(s.vendor)))}`);
+    out.push(`  ${" ".repeat(8)} ${ui.dim(signInLine(s.vendor))}`);
   }
   return out;
 }
@@ -1535,11 +1534,31 @@ async function main(): Promise<void> {
         console.error(errorUi.fail(subscription.message));
         process.exit(EXIT.AUTH);
       }
+      // MAL-10: the own key must be the login codex uses, so the API login is forced at the start.
+      if (vendor === "codex" && overridesLoginMethod(passthrough)) die(t("codex is not started: Braavolabs sets the login method of this program, so forced_login_method cannot be set in its arguments."), EXIT.USAGE);
       const binPath = findBinary(vendor);
       if (!binPath) {
-        for (const line of spawnFallbackLines(errorUi, vendor)) console.error(line);
+        for (const line of spawnFallbackLines(errorUi, vendor, bridged)) console.error(line);
         process.exit(1);
       }
+      const personHomes = personCodexHomes();
+      if (vendor === "codex") {
+        // The forced API login makes codex delete a saved ChatGPT login of its home: the person's own codex home is
+        // never used. The program gets its own private home and the key (CODEX_API_KEY) in the environment only.
+        const key = codexOwnKey(process.env);
+        if (!key) die(t("No own API key is set for codex (set OPENAI_API_KEY or CODEX_API_KEY)."), EXIT.AUTH);
+        const own = prepareCodexHome(CODEX_OWN_HOME, personHomes);
+        if (own.problem !== undefined) die(own.problem);
+        Object.assign(process.env, codexHomeEnv(own.home), { CODEX_API_KEY: key });
+        passthrough.unshift(...forcedLoginArgs(vendor));
+        if (!quiet) console.error(errorUi.dim(t("codex starts with your own API key in a Braavolabs settings folder; your own codex settings and saved login do not apply here and are not touched.")));
+        if (!quiet) console.error(errorUi.dim(t("The interactive screen may ask for the key once. codex then keeps it in a Braavolabs settings folder and goes on using it, even after you change the key in your environment. To use a new key, delete the file {0} before the start.", CODEX_KEPT_KEY)));
+      }
+      // Once more right before each start: the folder may have been replaced since the first look.
+      const lastLook = () => {
+        const problem = vendor === "codex" ? codexHomeProblem(CODEX_OWN_HOME, personHomes) : undefined;
+        if (problem !== undefined) die(problem);
+      };
       if (!quiet) console.error(spawnRiskLine(errorUi, vendor));
 
       if (bridged) {
@@ -1559,6 +1578,7 @@ async function main(): Promise<void> {
         const { RelayBridge } = await import("./forge/relay-bridge");
         const transport = createRelayTransport({ cfg });
         const bridge = new RelayBridge(transport, handlers, { onOutputDropped: () => ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")) });
+        lastLook();
         try {
           const code = await spawnVendorBridged(binPath, passthrough, { cwd, bridge, childRef, label: vendor, turns });
           process.exit(code); // own the child's exit code verbatim
@@ -1569,6 +1589,7 @@ async function main(): Promise<void> {
         return;
       }
 
+      lastLook();
       try {
         const code = await spawnVendor(binPath, passthrough, { cwd });
         process.exit(code); // own the child's exit code verbatim
@@ -2458,6 +2479,8 @@ async function main(): Promise<void> {
     case "company": {
       // Local company on the daemon (Şirket / Company, founder decisions K1–K3): hire the starter
       // agents, show the org panel, tune agents, add watch routines. Cloud companies stay under `agent`/`use`.
+      // MAL-10: said before the daemon is asked: in the person's language, and also when an older daemon is running.
+      if (positionals[0] === "hire-cli" && positionals[1] === "codex") die(codexEmployeeUnavailable());
       const paths = daemonPaths();
       const live = runningDaemon(paths);
       if (!live) die(t("The daemon is not running. Start it: braavo daemon start"));
@@ -2468,7 +2491,7 @@ async function main(): Promise<void> {
         catch (error) { if (error instanceof DaemonRequestError) die(error.message); throw error; }
       };
       const sub = positionals[0] ?? "show";
-      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
+      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
       // This command sends "allow" at once: a word or flag it does not know ("deny", "--reject", "--advice", "--deny=true") must not end as an approval.
       if (sub === "approve" && (positionals.length !== 2 || Object.keys(flags).some(k => !["deny", "json", "company", "yes", "api", "allow-custom-host"].includes(k)) ||
           ["deny", "json", "yes", "allow-custom-host"].some(k => flags[k] !== undefined && !has(flags, k)))) usage(companyUsage);
@@ -2574,7 +2597,7 @@ async function main(): Promise<void> {
         return;
       }
       if (sub === "hire-cli") {
-        // Plan 3.1: your own Claude Code, Codex or Gemini CLI as an employee, over ACP.
+        // Plan 3.1: your own Claude Code or Gemini CLI as an employee, over ACP (Codex: not available yet).
         const engine = positionals[1];
         const workdir = flag(flags, "workdir");
         if (!engine || !workdir) usage(companyUsage);
