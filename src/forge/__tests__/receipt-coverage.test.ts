@@ -1,0 +1,110 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { LOCALES, setLocale } from "../locale";
+import { receiptRows } from "../locale-receipts";
+import { receiptJson, receiptLines, sessionCoverageLines } from "../receipt-coverage";
+
+const agent = (agentId: string, settled: string, recorded: string, outside = "0", short = "0") => ({
+  agentId, settledMicroUsd: settled, recordedMicroUsd: recorded, outsideMicroUsd: outside, shortMicroUsd: short,
+  matched: outside === "0" && short === "0",
+});
+const model = (name: string, settled: string, recorded: string | null, outside: string | null = "0", short: string | null = "0") => ({
+  model: name, settledMicroUsd: settled, recordedMicroUsd: recorded, outsideMicroUsd: outside, shortMicroUsd: short,
+});
+const coverage = (o: object = {}) => ({ version: "run-receipt-coverage.v1", heldCalls: 2, pending: 0, unpricedCalls: 0,
+  unpricedTokens: { inputTokens: 0, outputTokens: 0 }, toolCharges: 0, outsideMicroUsd: "0", covered: true, ...o });
+const match = (o: object = {}) => ({ version: "run-receipt-match.v1", status: "matched", settledMicroUsd: "47", runRecordedMicroUsd: "47",
+  unassignedMicroUsd: "0", stepsOverRunMicroUsd: "0", agents: [agent("a", "47", "47")], ...o });
+const causes = (o: object = {}) => ({ version: "run-receipt-causes.v1", status: "none", toolMicroUsd: "0", unpricedMicroUsd: "0",
+  unexplainedMicroUsd: "0", modelStatus: "matched", agents: [{ agentId: "a", models: [model("m", "47", "47")], otherMicroUsd: "0" }],
+  manager: null, ...o });
+const detail = (o: object = {}) => ({ id: "r1", receiptUsage: { version: "run-receipts.v1", runId: "r1", status: "partial", revision: 4,
+  pending: 0, cancelled: 0, settled: { calls: 2, totalMicroUsd: "47" }, coverage: coverage(), match: match(), causes: causes(), ...o } });
+const read = (o: object = {}) => receiptLines("r1", detail(o));
+const gap = { coverage: coverage({ covered: false, toolCharges: 1, outsideMicroUsd: "10" }),
+  match: match({ status: "differs", runRecordedMicroUsd: "57", agents: [agent("a", "47", "57", "10")] }) };
+
+afterEach(() => setLocale("en"));
+
+describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
+  it("says covered and matched only for a clean finished run", () => {
+    expect(read()).toEqual([
+      "Covered · nothing outside the receipts on this run",
+      "Matched · receipts equal the recorded cost, agent by agent",
+      "• a · settled USD 0.000047 · recorded USD 0.000047",
+      "Model by model: matched",
+    ]);
+  });
+
+  it("tells a paid tool from a recording gap", () => {
+    const tool = read({ ...gap, causes: causes({ status: "expected", toolMicroUsd: "10" }) }).join("\n");
+    expect(tool).toContain("Explained · the difference is paid tools or calls without a known price\n  Paid tools, no receipt expected: USD 0.000010");
+    expect(tool).not.toMatch(/Covered|Matched|Not explained/);
+    const lost = read({ ...gap, causes: causes({ status: "unexplained", unexplainedMicroUsd: "10", modelStatus: "differs",
+      agents: [{ agentId: "a", models: [model("m", "47", "50", "3")], otherMicroUsd: "7" }],
+      manager: { agentId: "a", ownMicroUsd: "50", runLevelMicroUsd: "57" } }) });
+    expect(lost.slice(-6)).toEqual(["Not explained by any record: USD 0.000010", "Model by model: differs",
+      "• a / m · settled USD 0.000047 · recorded USD 0.000050", "    recorded beyond receipts: USD 0.000003",
+      "• a · recorded without a model: USD 0.000007",
+      "Manager · own calls USD 0.000050 · run cost outside the workers USD 0.000057"]);
+  });
+
+  it("never reads a pending, malformed or contradicting block as covered or matched", () => {
+    const pending = { status: "pending", runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null };
+    expect(read({ match: match(pending), causes: null, coverage: coverage({ covered: false, outsideMicroUsd: null }) })).toEqual([
+      "Not covered", "  Cost outside receipts: not known yet", "Match pending · nothing is compared until the run finishes"]);
+    for (const o of [{ coverage: undefined }, { coverage: coverage({ unpricedCalls: 1 }) }, { coverage: coverage({ heldCalls: 9 }) }]) {
+      expect(read(o)[0]).toBe("Coverage unavailable");
+      expect(receiptJson("r1", detail(o)).coverage).toBeNull();
+    }
+    for (const o of [{ match: undefined }, { match: match({ unassignedMicroUsd: "2" }) }, { match: match({ settledMicroUsd: "1" }) },
+      { match: match({ agents: [agent("a", "47", "49")] }) }]) {
+      expect(read(o).slice(1)).toEqual(["Match unavailable"]);
+      expect(receiptJson("r1", detail(o))).toMatchObject({ receipts: true, match: null, causes: null });
+    }
+    expect(read({ causes: causes({ status: "none", toolMicroUsd: "5" }) }).slice(-2))
+      .toEqual(["The reason for the difference is not known", "Model by model: not known"]);
+    expect(read({ match: gap.match })).toContain("The reason for the difference is not known");
+  });
+
+  it("has nothing to show without receipts for this very run", () => {
+    for (const body of [null, {}, { id: "r1" }, { ...detail(), id: "r2" }, detail({ runId: "r2" }), detail({ status: "unknown" })]) {
+      expect(receiptLines("r1", body)).toEqual([]);
+      expect(receiptJson("r1", body)).toEqual({ runId: "r1", receipts: false, coverage: null, match: null, causes: null });
+    }
+    // An older server compares, but gives no causes.
+    expect(read({ causes: undefined })).toHaveLength(3);
+  });
+
+  it("keeps agent and model names from writing to the terminal", () => {
+    expect(read({ match: match({ agents: [agent("a\u001b[2J", "47", "47")] }) }).slice(1)).toEqual(["Match unavailable"]);
+    expect(read({ causes: causes({ agents: [{ agentId: "a", models: [model("m\n", "47", "47")], otherMicroUsd: "0" }] }) }).slice(-1))
+      .toEqual(["Model by model: not known"]);
+  });
+
+  it("shows the listed runs of a session, never a session total", () => {
+    const session = (o: object = {}) => ({ workSessionUsage: { coverage: { version: "work-session-coverage.v1", listedRuns: 2,
+      listedSettledMicroUsd: "47", heldCalls: 3, pending: 0, unpricedCalls: 0, toolCharges: 0, outsideMicroUsd: "0", listedRunsCovered: true, ...o } } });
+    expect(sessionCoverageLines(session())).toEqual(["Listed runs only: 2 · no session total", "Settled on listed runs: USD 0.000047", "Listed runs covered"]);
+    expect(sessionCoverageLines(session({ listedRunsCovered: false, pending: 1, outsideMicroUsd: null })).slice(2))
+      .toEqual(["Listed runs not covered", "  Open holds (no amount yet): 1", "  Cost outside receipts: not known yet"]);
+    expect(sessionCoverageLines(session({ outsideMicroUsd: "1" }))).toEqual(["Coverage unavailable"]);
+    expect(sessionCoverageLines({ workSessionUsage: { coverage: null } })).toEqual(["Coverage unavailable"]);
+    expect(sessionCoverageLines({ workSessionUsage: {} })).toEqual([]);
+  });
+
+  it("speaks every language, with every amount kept", () => {
+    const seen = new Set<string>();
+    for (const locale of LOCALES) {
+      setLocale(locale);
+      const all = read({ ...gap, causes: causes({ status: "expected", toolMicroUsd: "10" }) }).join("\n");
+      expect(all).toContain("USD 0.000010");
+      expect(all).not.toMatch(/\{\d\}/);
+      seen.add(all);
+    }
+    expect(seen.size).toBe(14);
+    for (const row of receiptRows) {
+      expect(row).toHaveLength(14);
+      for (const cell of row) expect((cell.match(/\{\d\}/g) ?? []).sort()).toEqual((row[0].match(/\{\d\}/g) ?? []).sort());
+    }
+  });
+});
