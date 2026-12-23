@@ -1365,6 +1365,38 @@ async function main(): Promise<void> {
         // Registry commands stop here, before any network request, while this build has no registry key.
         if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
         market.gateSkillsAction(action);
+        if (action === "store") {
+          // EK3-03: the whole curated catalog, or the full chain of up to five named skills. Read only; installs nothing.
+          const catalog = await import("./daemon/skill-catalog");
+          if (!catalog.skillStoreEnabled()) die(t("The skill catalog is switched off in this version."));
+          const names = positionals.slice(1);
+          if (Object.keys(flags).some(k => !["verify", "json", "api", "allow-custom-host"].includes(k)) || names.length > 5) return usage("usage: braavo skills store [--verify] | store <name> [<name> ...] [--json]");
+          const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
+          const revoked = market.saveRevocations(skillsDir, list);
+          const { issuedAt, skills } = catalog.openCatalog(await pub("/skills/catalog"), revoked);
+          const load = (s: { name: string; version: string }) => pub(`/skills/${encodeURIComponent(s.name)}/versions/${encodeURIComponent(s.version)}`) as Promise<import("./daemon/skill-market").RegistryPackage>;
+          if (names.length) {
+            const rows = names.map(name => skills.find(s => s.name === name) ?? die(t("Not in the catalog: {0}", name.replace(/[^\x20-\x7e]/g, "?"))));
+            const { sampleProvenance } = await import("./daemon/sample-provenance");
+            const report = sampleProvenance(rows.map(({ license: _license, ...row }) => row), await Promise.all(rows.map(load)), list, market.registryKey());
+            if (!report.ok) process.exitCode = EXIT.VERIFICATION_FAILED;
+            emit(flags, report, () => report.ok ? report.samples.map(s => [
+              `${s.name}@${s.version} · ${s.trust} · ${s.publisher}`, t("Source: {0}", `${s.sourceRepo}@${s.sourceRef}`),
+              `sha256: ${s.bundleSha256}`, t("Signed by the registry on {0}; not revoked on {1}.", dateText(s.approvedAt), dateText(s.revocationListIssuedAt)),
+            ].join("\n")).join("\n\n") : t("The signature or the source of these skills does not verify."));
+            return;
+          }
+          // One package after the other: the registry counts each reading as a download, so this runs only when it is asked for.
+          const checked: Array<import("./daemon/skill-catalog").CatalogSkill & { verified?: boolean }> = [];
+          for (const s of skills) checked.push(has(flags, "verify") ? { ...s, verified: await load(s).then(pkg => catalog.checkCatalogSkill(s, pkg, list), () => false) } : s);
+          if (checked.some(s => s.verified === false)) process.exitCode = EXIT.VERIFICATION_FAILED;
+          emit(flags, { issuedAt, skills: checked }, () => [
+            t("Skills in the catalog: {0}. The registry signed this list on {1}.", String(checked.length), dateText(issuedAt)),
+            ...checked.map(s => [`${`${s.name}@${s.version}`.padEnd(32)} ${s.publisher} · ${s.license}`, `  ${t("Source: {0}", `${s.sourceRepo}@${s.sourceRef}`)}`,
+              ...(s.verified === undefined ? [] : [`  ${s.verified ? t("Package signature: valid") : t("Package signature: NOT VALID, do not use it")}`])].join("\n")),
+          ].join("\n"));
+          return;
+        }
         if (action === "search") {
           const { skills } = await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`) as { skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }> };
           emit(flags, skills, () => skills.length ? skills.map(s => `${`${s.name}@${s.latest}`.padEnd(32)} ${s.trust.padEnd(10)} ${s.description.replace(/\s+/g, " ").slice(0, 90)}`).join("\n") : t("No community skills found."));

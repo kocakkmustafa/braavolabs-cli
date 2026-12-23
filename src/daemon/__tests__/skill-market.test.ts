@@ -1,4 +1,4 @@
-import { localCatalog, previewCatalog } from "../skill-catalog";
+import { checkCatalogSkill, localCatalog, openCatalog, previewCatalog, skillStoreEnabled } from "../skill-catalog";
 import { execFileSync, spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { getLocale, setLocale } from "../../forge/locale";
@@ -741,6 +741,53 @@ describe("closed local catalog", () => {
     expect(previewCatalog([row], [item], revocationList([]), KEY)).toEqual([row]);
     expect(localCatalog).toEqual([]);
     expect(Object.isFrozen(localCatalog)).toBe(true);
+  });
+
+  describe("the registry's signed catalog (EK3-03)", () => {
+    const skill = { ...row, license: "MIT" };
+    const catalog = (over: Record<string, unknown> = {}) => {
+      const proof = signed({ version: 1, kind: "skill-catalog", issuedAt: new Date().toISOString(), count: 1, skills: [skill], ...over });
+      return { signedCatalog: proof.text, signature: proof.signature };
+    };
+    const refused = (answer: unknown, key = KEY) => expect(() => openCatalog(answer, [], key)).toThrow("does not verify");
+
+    it("is off until it is switched on", () => {
+      expect(skillStoreEnabled({})).toBe(false);
+      expect(skillStoreEnabled({ BRAAVO_SKILL_STORE: "true" })).toBe(false);
+      expect(skillStoreEnabled({ BRAAVO_SKILL_STORE: "1" })).toBe(true);
+    });
+
+    it("shows what the registry signed, without what was revoked since", () => {
+      expect(openCatalog(catalog(), [], KEY).skills).toEqual([skill]);
+      const gone = { name: row.name, version: "9.9.9", sha256: row.sha256, reason: "x", revokedAt: new Date().toISOString() };
+      expect(openCatalog(catalog(), [gone], KEY).skills).toEqual([]);
+    });
+
+    it("shows nothing without a valid, fresh and complete signature", () => {
+      const good = catalog();
+      refused(null); refused({}); refused(good, "");
+      refused({ ...good, signature: "" });
+      refused({ ...good, signedCatalog: good.signedCatalog.replace("MIT", "ISC") });
+      refused(catalog({ issuedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() }));
+      refused(catalog({ issuedAt: new Date(Date.now() + 600_000).toISOString() }));
+      refused(catalog({ count: 2 }));
+      refused(catalog({ count: 2, skills: [skill, skill] }));
+      refused(catalog({ skills: [{ ...skill, license: "MIT\u001b[31m" }] }));
+      refused(catalog({ kind: "other" }));
+    });
+
+    it("is never taken for a revocation list, nor the other way round", () => {
+      const empty = catalog({ count: 0, skills: [] });
+      expect(() => verifyRevocations({ issuedAt: "", entries: [], signedList: empty.signedCatalog, signature: empty.signature }, KEY)).toThrow("revocation list");
+      const list = revocationList([]);
+      refused({ signedCatalog: list.signedList, signature: list.signature });
+    });
+
+    it("tells a package that holds from one that does not", () => {
+      expect(checkCatalogSkill(skill, item, revocationList([]), KEY)).toBe(true);
+      expect(checkCatalogSkill({ ...skill, sourceRef: "b".repeat(40) }, item, revocationList([]), KEY)).toBe(false);
+      expect(checkCatalogSkill(skill, { ...item, signature: "" }, revocationList([]), KEY)).toBe(false);
+    });
   });
 
   it("requires unique, complete and exact curator records", () => {

@@ -2,7 +2,8 @@
 
 Scope rule: this document and `src/daemon/sample-provenance.ts` cover only the
 samples named in a report. Nothing here is evidence for the rest of the catalog.
-`localCatalog` stays empty; no public listing, no install authority.
+`localCatalog` stays empty; no install authority. The report is reached with
+`braavo skills store <name>`, which is off by default (`docs/skill-catalog.md`).
 
 ## The chain, link by link
 
