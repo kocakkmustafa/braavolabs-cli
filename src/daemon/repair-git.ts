@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -16,14 +16,27 @@ const SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-
 const gitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/.test(k) || k === "GIT_SSH_COMMAND" || k === "GIT_SSH")),
   GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" });
 
+/**
+ * With a signal it can be stopped: by that, by a Ctrl-C at the terminal or after two minutes.
+ * Without one it runs to its end, in its own process group: a Ctrl-C must not cut a merge, its undo
+ * or the look at what they left. A code of -1 says something killed it.
+ */
 export function git(cwd: string, args: string[], signal?: AbortSignal): Promise<{ code: number; out: string }> {
-  return new Promise((resolve, reject) => execFile("git", [...SAFE, ...args],
-    { cwd, signal, timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv() },
-    (error, stdout) => {
-      const code = (error as { code?: unknown } | null)?.code;
-      if (error && typeof code !== "number") reject(error);
-      else resolve({ code: error ? code as number : 0, out: stdout });
-    }));
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", [...SAFE, ...args], { cwd, env: gitEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+      ...(signal ? { signal, timeout: 120_000 } : { detached: true }) });
+    const out: Buffer[] = [];
+    let size = 0;
+    child.stdout!.on("data", (chunk: Buffer) => {
+      if ((size += chunk.length) <= 64 * 1024 * 1024) out.push(chunk);
+      else { child.kill(); reject(new Error(`git ${args[0]} said too much`)); }
+    });
+    child.once("error", reject);
+    child.once("close", code => {
+      if (signal && code === null) reject(signal.reason ?? new Error(`git ${args[0]} was stopped`));
+      else resolve({ code: code ?? -1, out: Buffer.concat(out).toString("utf8") });
+    });
+  });
 }
 const must = async (cwd: string, args: string[], signal?: AbortSignal) => {
   const { code, out } = await git(cwd, args, signal);
@@ -77,6 +90,8 @@ export interface OpenMerge {
   print: string;
   /** Files in conflict without a marker (deleted on one side, binary), as the merge left them. */
   bare: Map<string, string>;
+  /** Files whose attributes ask for markers shorter than the usual seven signs. */
+  short: Map<string, number>;
 }
 export type MergeStart =
   | { state: "conflict"; merge: OpenMerge }
@@ -85,7 +100,7 @@ export type MergeStart =
   /** Files git ignores here stand where the base branch has its own: a merge would overwrite them. */
   | { state: "in_the_way"; files: string[] }
   | { state: "unavailable" }
-  /** The merge could not be undone by this command. */
+  /** The checkout is not as it was and was left alone: the merge could not be undone, or somebody works here. */
   | { state: "open" };
 
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code;
@@ -117,21 +132,27 @@ async function fingerprint(root: string): Promise<string> {
   return hash.digest("hex");
 }
 
-/** Runs to its end: in its own process group a Ctrl-C at the terminal cannot stop git in the middle of a write. */
-const write = (cwd: string, args: string[]) => new Promise<number>((resolve, reject) => {
-  const child = spawn("git", [...SAFE, ...args], { cwd, env: gitEnv(), stdio: "ignore", detached: true });
-  child.once("error", reject);
-  child.once("close", code => resolve(code ?? 1));
-});
+const asBefore = (now: Checkout | null, head: string) => now?.clean === true && now.head === head;
 
 /** Undo the open merge of `sha`. True only when the checkout is as it was. */
 async function undo(root: string, head: string, sha: string): Promise<boolean> {
-  if (await merging(root) === sha) await write(root, ["merge", "--abort"]);
-  const now = await checkout(root);
-  return now?.clean === true && now.head === head;
+  try {
+    if (await merging(root) === sha) await git(root, ["merge", "--abort"]);
+    return asBefore(await checkout(root), head);
+  } catch { return false; }
 }
 
-/** Merge the exact base commit into this checkout without a commit. The caller checked that the tree is clean. */
+async function shortMarkers(root: string, files: string[]): Promise<Map<string, number>> {
+  const said = (await must(root, ["check-attr", "-z", "conflict-marker-size", "--", ...files])).split("\0");
+  const found = new Map<string, number>();
+  for (let i = 0; i + 2 < said.length; i += 3) {
+    const size = Number.parseInt(said[i + 2], 10);
+    if (size > 0 && size < 7) found.set(said[i], size);
+  }
+  return found;
+}
+
+/** Merge the exact base commit into this checkout without a commit. Starts only from a clean tree at `at.head`. */
 export async function startMerge(at: Checkout, base: { repo: string; ref: string; sha: string }, signal: AbortSignal): Promise<MergeStart> {
   const { root, head } = at;
   const { sha } = base;
@@ -139,24 +160,35 @@ export async function startMerge(at: Checkout, base: { repo: string; ref: string
   if (!await has()) {
     const remote = [...at.remotes].find(([, repo]) => repo.toLowerCase() === base.repo.toLowerCase())?.[0];
     if (!remote || base.ref.startsWith("-") || remote.startsWith("-")) return { state: "unavailable" };
-    await git(root, ["fetch", "--no-tags", "--no-recurse-submodules", remote, `refs/heads/${base.ref}`], signal);
+    try { await git(root, ["fetch", "--no-tags", "--no-recurse-submodules", remote, `refs/heads/${base.ref}`], signal); }
+    catch (error) { if (signal.aborted) throw error; return { state: "unavailable" }; }
     if (!await has()) return { state: "unavailable" };
   }
   // The tree is clean, so whatever stands where the base branch adds a file is ignored by git, and git would overwrite it.
   const added = lines(await must(root, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", head, sha], signal), "\0");
+  // A file the pull request took out and the base branch did not touch stays out: the merge does not write it.
+  const bases = lines(await must(root, ["merge-base", "--all", head, sha], signal));
+  const written = bases.length === 1 ? new Set(lines(await must(root, ["diff", "--name-only", "--no-renames", "-z", bases[0], sha], signal), "\0")) : null;
   const files = added.filter(file => {
+    if (written && !written.has(file)) return false;
     try { lstatSync(join(root, file)); return true; }
     catch (error) { return codeOf(error) !== "ENOENT"; }
   });
   if (files.length) return { state: "in_the_way", files };
+  // A fetch can take long, and somebody may have begun something here meanwhile.
+  if (!asBefore(await checkout(root, signal), head)) return { state: "open" };
   signal.throwIfAborted();
-  const code = await write(root, ["merge", "--no-commit", "--no-ff", "--no-edit", "--no-squash", "--no-autostash", sha]);
+  // Without directory renames: they would write a file of the base branch to a path nobody looked at above.
+  const { code } = await git(root, ["-c", "merge.directoryRenames=false", "merge", "--no-commit", "--no-ff", "--no-edit", "--no-squash", "--no-autostash", sha]);
+  // Any other code: git refused or was killed. What stands here may then be a person's own merge, so it is not touched.
+  if (code !== 0 && code !== 1) return { state: asBefore(await checkout(root), head) ? "unavailable" : "open" };
   try {
     const conflicts = await unmerged(root);
-    if (conflicts.length && await merging(root) === sha) {
+    if (code === 1 && conflicts.length && await merging(root) === sha) {
+      const short = await shortMarkers(root, conflicts);
       const bare = new Map<string, string>();
-      for (const file of conflicts) if (!marked(root, file)) bare.set(file, standing(root, file));
-      return { state: "conflict", merge: { sha, files: conflicts, bare, print: await fingerprint(root) } };
+      for (const file of conflicts) if (!marked(root, file, short.get(file))) bare.set(file, standing(root, file));
+      return { state: "conflict", merge: { sha, files: conflicts, bare, short, print: await fingerprint(root) } };
     }
   } catch { return { state: await undo(root, head, sha) ? "unavailable" : "open" }; }
   if (!await undo(root, head, sha)) return { state: "open" };
@@ -170,12 +202,12 @@ export async function abandonMerge(at: Pick<Checkout, "root" | "head">, merge: O
 }
 
 /** Null: there is no such file to read. */
-function marked(root: string, file: string): boolean | null {
-  try { return /^(?:<{7}|>{7}|\|{7})(?: |\r?$)/m.test(readFileSync(join(root, file), "utf8")); }
+function marked(root: string, file: string, size = 7): boolean | null {
+  try { return new RegExp(`^(?:<{${size},}|>{${size},}|\\|{${size},})(?: |\\r?$)`, "m").test(readFileSync(join(root, file), "utf8")); }
   catch { return null; }
 }
 
 /** Files of the conflict that still hold a marker, are gone, or never had a marker and are as the merge left them. */
 export function unresolved(root: string, merge: OpenMerge): string[] {
-  return merge.files.filter(file => marked(root, file) !== false || merge.bare.get(file) === standing(root, file));
+  return merge.files.filter(file => marked(root, file, merge.short.get(file)) !== false || merge.bare.get(file) === standing(root, file));
 }

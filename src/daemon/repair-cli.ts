@@ -22,6 +22,12 @@ export async function dropTyped(input: Pick<NodeJS.ReadStream, "setRawMode" | "o
   finally { input.pause(); input.off("data", see); input.setRawMode(false); }
 }
 
+/** Every Ctrl-C until the command ends, not only the first: a second one must not end it before a merge is undone. */
+export function holdInterrupt(interrupt: () => void): () => void {
+  process.on("SIGINT", interrupt);
+  return () => { process.off("SIGINT", interrupt); };
+}
+
 /** The terminal side of `braavo repair`: keys, model, questions and Ctrl-C. */
 export async function repairCli(argv: string[], positionals: string[], flags: Record<string, string | boolean>,
   usage: (message: string) => never, die: (message: string) => never): Promise<number> {
@@ -37,7 +43,7 @@ export async function repairCli(argv: string[], positionals: string[], flags: Re
   }
   const stop = new AbortController();
   const interrupt = () => stop.abort();
-  process.once("SIGINT", interrupt);
+  const release = holdInterrupt(interrupt);
   const ask = async (question: string, signal: AbortSignal) => {
     await dropTyped(process.stdin, interrupt);
     return askNow(question, signal);
@@ -62,5 +68,5 @@ export async function repairCli(argv: string[], positionals: string[], flags: Re
       paint: diff => diff.split("\n").map(l => (l.startsWith("+") ? color(153, 25, l) : l.startsWith("-") ? color(217, 131, l) : l)).join("\n"),
       ask: process.stdin.isTTY && process.stdout.isTTY ? ask : undefined,
     });
-  } finally { process.off("SIGINT", interrupt); }
+  } finally { release(); }
 }

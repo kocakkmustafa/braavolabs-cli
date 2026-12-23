@@ -26,7 +26,7 @@ const MAX_PAGES = 200;
 export type Unproven = "no-record" | "not-finished" | "no-calls" | "local-model" | "not-reported" | "signed-out" | "unreadable" | "mismatch";
 /** `record` is run-account.v1. `reason` null = the platform's stored reports are exactly this record. */
 export interface CheckedRun { record: unknown; reason: Unproven | null; unbilledCalls: number }
-export type ReadReports = (query: { companyId: string; source: string; after?: string }) => Promise<{ status: number; body: unknown }>;
+export type ReadReports = (query: { companyId: string; source: string; after?: string } | { companyId: string; callId: string }) => Promise<{ status: number; body: unknown }>;
 
 export class CodeAccounts extends UsageOutbox {
   constructor(path: string, now: () => Date = () => new Date()) {

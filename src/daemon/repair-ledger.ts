@@ -8,6 +8,9 @@ import { pinDirectory } from "./turn-rewind";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
+/** The counter is missing, was replaced or is open to others. It is never started again from zero by itself. */
+export class CounterUnusable extends Error {}
+
 /**
  * What the customer's repair rounds have cost on this computer. One database in
  * one shared folder, so a second checkpoint folder (or a second checkout) of the
@@ -27,15 +30,15 @@ export function repairLedger(folder: string, root: string, pull: string) {
   const marker = join(dir, "repair-spend-v1.identity");
   const mine = (stat: { uid: number | bigint; mode: number | bigint }) =>
     (process.getuid === undefined || Number(stat.uid) === process.getuid()) && (process.platform === "win32" || (Number(stat.mode) & 0o022) === 0);
-  if (!mine(statSync(dir))) throw new Error("Unsafe repair spend");
+  if (!mine(statSync(dir))) throw new CounterUnusable("Unsafe repair spend");
   // The marker says a counter exists: a missing or replaced one is refused, not started again from zero.
-  if (existsSync(marker) && !existsSync(path)) throw new Error("Repair spend changed");
+  if (existsSync(marker) && !existsSync(path)) throw new CounterUnusable("Repair spend changed");
   try { closeSync(openSync(path, "wx", 0o600)); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
   const identity = () => {
     checkDir();
     const stat = lstatSync(path, { bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || !mine(stat) || realpathSync(path) !== path) throw new Error("Unsafe repair spend");
+    if (!stat.isFile() || stat.nlink !== 1n || !mine(stat) || realpathSync(path) !== path) throw new CounterUnusable("Unsafe repair spend");
     return stat.dev + "/" + stat.ino;
   };
   const pinned = identity();
@@ -53,14 +56,14 @@ export function repairLedger(folder: string, root: string, pull: string) {
   };
 
   const transact = <T>(work: (db: DatabaseSync) => T): T => {
-    if (identity() !== pinned) throw new Error("Repair spend changed");
+    if (identity() !== pinned) throw new CounterUnusable("Repair spend changed");
     const db = new DatabaseSync(path, { timeout: 5000 });
     try {
       db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
       try {
         const known = existsSync(marker);
-        if (known && readFileSync(marker, "utf8") !== mark) throw new Error("Repair spend changed");
-        if (known && !db.prepare("SELECT 1 FROM sqlite_master WHERE name='spend'").get()) throw new Error("Repair spend changed");
+        if (known && readFileSync(marker, "utf8") !== mark) throw new CounterUnusable("Repair spend changed");
+        if (known && !db.prepare("SELECT 1 FROM sqlite_master WHERE name='spend'").get()) throw new CounterUnusable("Repair spend changed");
         db.exec(`CREATE TABLE IF NOT EXISTS spend (
           scope TEXT PRIMARY KEY, budget INTEGER, micro INTEGER NOT NULL DEFAULT 0 CHECK(micro>=0),
           unpriced INTEGER NOT NULL DEFAULT 0 CHECK(unpriced>=0)
@@ -70,7 +73,7 @@ export function repairLedger(folder: string, root: string, pull: string) {
           PRIMARY KEY(scope, id)
         ) STRICT, WITHOUT ROWID`);
         if (!known) {
-          if (db.prepare("SELECT 1 FROM spend").get()) throw new Error("Repair spend changed");
+          if (db.prepare("SELECT 1 FROM spend").get()) throw new CounterUnusable("Repair spend changed");
           db.exec("COMMIT; BEGIN IMMEDIATE");
           writeMarker();
         }

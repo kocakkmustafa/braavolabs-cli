@@ -30,7 +30,8 @@ One turn is one request: the provider's library never repeats it by itself.
 Stops: `budget_used`, `price_unknown`, `budget_unreadable`, `spend_unknown` (a
 limit is set and the platform knows of spend without a cost),
 `platform_spend_off`, `spend_unrecorded` (the counter could not be read or written).
-A failed model call ends the round as `provider_error` and stays charged.
+A failed model call ends the round as `provider_error` and stays charged to the pull
+request. `spend_unrecorded` also ends a watch.
 
 ## The counter
 
@@ -63,15 +64,20 @@ the month ends.
 
 ## Reports to the platform
 
-With `BRAAVO_USAGE_REPORTS=1` every paid call of a round is reported
+With `BRAAVO_USAGE_REPORTS=1` the paid calls of a round are reported
 (`repair-usage.ts`, own file `repair-usage.db`), so another computer counts it.
 Before each reading what waits is sent. A turn whose report the platform confirmed
 with a cost is in the platform's sum, so its entry here is left out: it counts at
-its real cost, not at its hold. Every other turn counts here, at its hold. A report
-the platform turned away (404: the account has no right to that company) is sent
-again when the next repair starts; until then the command names how many there are,
-because another computer does not count them. Without reports only this computer
-knows its repair spend.
+its real cost, not at its hold. A report without a cost is asked for again before a
+reading, until an administrator has settled it. A call the provider certainly turned
+away unbilled (no connection, 401, 429 before any answer) is left out of the month
+too. Every other turn counts here, at its hold.
+
+The platform turns a report away with 404 when its spend cap is switched off, when
+the account has no right to the company, or when a member has no own key of that
+provider registered there. This month's are sent again when the next repair starts;
+until then the command names how many there are, because another computer does not
+count them. Without reports only this computer knows its repair spend.
 
 ## Raising a budget
 
@@ -86,5 +92,10 @@ knows its repair spend.
 - With usage reports off, repair spend of another computer is not counted.
 - A report names no agent, so an agent's limit counts repair spend of this
   computer only. The company and tenant limits count all of it.
+- Paid cloud models of Ollama are not reported: the platform takes no reports for
+  local providers. This computer counts them, another one does not.
+- The platform counts a report in the month it arrives. One that waits over the end
+  of a month counts in the new one; one refused in an earlier month is not sent again.
+- A run on the platform that is still in its first step shows no cost yet.
 - Two computers can decide at the same moment: each may start one more call.
 - The platform's sums leave out research and compare calls outside a run.

@@ -12,6 +12,7 @@ import { repairSession, type RepairWork } from "./repair";
 import { platformBudget } from "./repair-budget";
 import { nextWork, parsePull, pullReader, PullUnreadable, repairWork, type Cause, type LivePull, type RepairFetch } from "./repair-github";
 import { abandonMerge, checkout, startMerge, unresolved, type Checkout, type OpenMerge } from "./repair-git";
+import { CounterUnusable } from "./repair-ledger";
 import { repairProvider } from "./repair-provider";
 import { BudgetUnknownSpend, monthLimits, type CompanyBudget } from "./repair-spend";
 import { repairStore } from "./repair-state";
@@ -92,8 +93,12 @@ export interface RepairDeps {
   pollMs?: number;
 }
 
+/** Signs a terminal does not show, or shows as something else, by their number: a person must see what they allow. */
+const visible = (s: string) => s.replace(/(?![\n\t ])[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}]/gu,
+  c => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+
 /** A person can only allow what the terminal shows whole. */
-const showable = (change: FileChange) => !/[\u0000-\u001f\u007f]/.test(change.path) &&
+const showable = (change: FileChange) => visible(change.path) === change.path && !/[\n\t]/.test(change.path) &&
   (change.before === null ? 0 : change.before.split("\n").length) * change.after.split("\n").length <= MAX_DIFF_CELLS;
 
 const yes = (answer: string) => /^(y|yes|e|evet)$/i.test(answer.trim());
@@ -107,6 +112,14 @@ function causeText(cause: Cause, pull: LivePull): string {
 
 /** Exit code. Throws only for a fault of this program. */
 export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise<number> {
+  try { return await follow(args, deps); }
+  catch (error) {
+    if (deps.signal.aborted) return EXIT.INTERRUPTED;
+    throw error;
+  }
+}
+
+async function follow(args: RepairArgs, deps: RepairDeps): Promise<number> {
   const { print, signal, env = process.env } = deps;
   const send = (deps.fetchImpl ?? fetch) as typeof fetch;
   const wait = deps.sleep ?? sleep;
@@ -195,7 +208,7 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
   const approveEdit = async (change: FileChange, within: AbortSignal): Promise<boolean> => {
     if (!showable(change)) { say(t("This change cannot be shown whole, so it is refused: {0}", change.path)); return false; }
     if (change.protected) say(t("Look closely, this file can run commands or steer tools: {0}", change.path));
-    print(`\n${(deps.paint ?? (d => d))(clean(change.diff))}`);
+    print(`\n${(deps.paint ?? (d => d))(visible(credentials.mask(change.diff)))}`);
     return yes(await deps.ask!(`${t("Apply this change? [y/N] ")}`, within));
   };
   const onEvent = (event: CoderEvent) => {
@@ -203,11 +216,19 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
     else if (event.type === "tool") say(`· ${event.name} ${event.summary}`);
   };
 
-  const session = (work: RepairWork, sessionId: string) => repairSession({ root: here.root, checkpointDir, sandbox: deps.sandbox, pull, work, sessionId,
+  const session = async (work: RepairWork, sessionId: string) => {
+    try { return await openSession(work, sessionId)(); }
+    // The counter is gone, was replaced or cannot be opened: no fault of this program, and nothing ran.
+    catch (error) {
+      if (!paid || !(error instanceof CounterUnusable)) throw error;
+      return { reason: "spend_unrecorded", rounds: 0, retainedEdits: 0 };
+    }
+  };
+  const openSession = (work: RepairWork, sessionId: string) => repairSession({ root: here.root, checkpointDir, sandbox: deps.sandbox, pull, work, sessionId,
     read: feed.read, subscribe: feed.subscribe, approve: approveEdit, onEvent, signal, maxRounds: args.maxRounds, maxTurns: args.maxTurns,
     spend: provider.spend, spendDir: folder, onCharge: usage?.charge, companyBudget: readBudget,
     approveRaise: async (raise, within) => yes(await deps.ask!(t("Raise the budget of this pull request from {0} to {1} USD? {2} USD are used. [y/N] ",
-      usd(raise.fromMicroUsd), usd(raise.toMicroUsd), usd(raise.spentMicroUsd)), within)) })();
+      usd(raise.fromMicroUsd), usd(raise.toMicroUsd), usd(raise.spentMicroUsd)), within)) });
 
   /** Runs one round and says how it ended. */
   const round = async (snapshot: LivePull, cause: Cause, key: string, before: number): Promise<{ reason: string; ran: boolean }> => {
@@ -223,7 +244,7 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
       if (started.state !== "conflict") {
         say(started.state === "clean" ? t("The base branch merges here without a conflict. Merge it yourself and push.")
           : started.state === "in_the_way" ? t("Files that git ignores here would be overwritten by the merge. Move them away first: {0}", started.files.slice(0, 20).join(", "))
-          : started.state === "open" ? t("The merge is still open in this checkout. To undo it: git merge --abort")
+          : started.state === "open" ? t("This checkout was left as it is now. If git status shows an open merge, git merge --abort undoes it, together with every change made since.")
           : t("The base branch could not be merged here. Nothing was changed."));
         return nothing;
       }
@@ -236,7 +257,7 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
     finally {
       if (open && !(result as { retainedEdits?: number } | undefined)?.retainedEdits) {
         const undone = await abandonMerge(open.at, open.merge).catch(() => false);
-        say(undone ? t("The merge was undone; the checkout is as before.") : t("The merge is still open in this checkout. To undo it: git merge --abort"));
+        say(undone ? t("The merge was undone; the checkout is as before.") : t("This checkout was left as it is now. If git status shows an open merge, git merge --abort undoes it, together with every change made since."));
       }
     }
     const kept = (result as { retainedEdits?: number }).retainedEdits ?? 0;
@@ -313,7 +334,8 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
                     const { reason, ran } = await round(latest, work.cause, work.key, used);
                     if (["repair_limit", "turn_limit", "platform_spend_off", "sandbox_unavailable"].includes(reason)) return EXIT.OK;
                     if (BUDGET_STOPS.includes(reason)) {
-                      if (!args.watch) return EXIT.GENERAL;
+                      // A counter that cannot be read or written does not mend itself.
+                      if (!args.watch || reason === "spend_unrecorded") return EXIT.GENERAL;
                       // Nothing was called, so the work is still open; a reading that failed may work the next time.
                       if (!ran) { answered.delete(work.key); parked.set(work.key, ["budget_used", "price_unknown"].includes(reason) ? limits : "?"); }
                     }

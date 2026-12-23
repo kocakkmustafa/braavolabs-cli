@@ -30,6 +30,9 @@ after 12 hours, or with Ctrl-C.
   commits and pushes. `braavo code undo --session <id>` takes them back.
 - A change the terminal cannot show whole is refused. A file that can run commands
   or steer tools (git internals, CI, package manifests) is named before the question.
+  Signs a terminal hides or turns around are shown by their number, as `\u{200b}`.
+- Ctrl-C ends the command only after a merge it began is undone or finished being
+  looked at; a second one does not cut that short.
 - What was typed before a question appeared is not an answer to it.
 - For a conflict the tip of the base branch is merged into this checkout without a
   commit; the agent resolves the markers. If no edit is kept the merge is undone,
