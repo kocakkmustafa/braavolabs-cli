@@ -1349,6 +1349,12 @@ describe("approval advice (ONY-07)", () => {
       expect(result.calls).toEqual([]);
     });
 
+  it.each([["--deny", "too-expensive"], ["--deny=true"], ["--deny=false"]].map(args => ({ args })))("never approves when a refusal was meant: $args", ({ args }) => {
+    const result = run(["approve", "approval1", ...args, "--yes"], []);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+  });
+
   it.each([[404, { error: "Approval advice unavailable" }, EXIT.NOT_FOUND], [409, { error: "x" }, EXIT.API],
     [200, { ...body, approvalId: "approval2" }, EXIT.API], [200, { ...body, refusedBy: [] }, EXIT.API]] as const)(
     "says there is none instead of a half answer (%i)", (status, answer, code) => {

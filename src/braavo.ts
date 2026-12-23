@@ -3452,6 +3452,8 @@ async function main(): Promise<void> {
         if (![200, 404, 409].includes(response.status)) throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText);
         throw new ApiError(response.status === 200 ? 502 : response.status, t("No advice is available for this approval."));
       }
+      // "--deny too-expensive" or "--deny=true" must not end as an approval.
+      if (Object.keys(flags).some(k => k.startsWith("deny")) && !has(flags, "deny")) usage(approveUsage);
       const decision = has(flags, "deny") ? "REJECTED" : "APPROVED";
       requireConfirmation(flags, getLocale() === "en" ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}` : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id));
       let d;

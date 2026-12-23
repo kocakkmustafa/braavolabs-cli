@@ -37,15 +37,16 @@ const REASONS: Record<string, string> = {
   paid_calls_off: "paid calls are off",
   agent_paid_off: "paid calls are off for this agent",
   run_budget: "the run's budget",
-  call_cap: "the limit for one call",
+  call_cap: "the number of paid calls allowed in one run",
   step_allowance: "this step's share of the budget",
   agent_month: "the agent's monthly limit",
-  monthly_limit: "a monthly limit of the workspace, project or agent",
+  monthly_limit: "a monthly limit of the workspace, company, project or agent",
   task_effect: "the same action was already requested in this run",
-  plan: "the plan does not include this tool",
-  provider_key: "the provider is not connected",
+  plan: "the plan or subscription does not allow this tool now",
+  provider_key: "the provider's access is missing or could not be read",
   rate_limit: "too many calls in a short time",
   agent_tool_list: "whether the agent may use this tool",
+  run_stops: "stops, switches and price changes until the call runs",
   connector_limits: "the connector's own limits",
 };
 
@@ -56,11 +57,11 @@ export function approvalAdviceText(a: ApprovalAdvice): string {
   const { state, limitMicros, remainingMicros, estimateMicros } = a.budget;
   if (state !== "not_paid") {
     lines.push(limitMicros !== null && remainingMicros !== null && estimateMicros !== null
-      ? t("Run budget: {0} left of {1} \u00b7 this call: about {2}", usd(remainingMicros), usd(limitMicros), usd(estimateMicros)) : t("The run's budget could not be read."));
+      ? t("Run budget: {0} left of {1} \u00b7 this call: about {2}", usd(remainingMicros), usd(limitMicros), usd(estimateMicros)) : t("This run has no budget that could be read."));
   }
   const m = a.agentMonth;
   if (m) {
-    lines.push(m.usedMicros === null || m.state === "unknown" ? t("The agent's spending this month could not be read.")
+    lines.push(m.usedMicros === null || m.state === "unknown" ? t("The agent's monthly spending or limit could not be read.")
       : m.limitMicros === null ? t("Agent this month: {0}, no monthly limit", usd(m.usedMicros))
       : t("Agent this month: {0} of {1}", usd(m.usedMicros), usd(m.limitMicros)));
   }
