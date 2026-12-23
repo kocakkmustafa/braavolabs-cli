@@ -128,3 +128,20 @@ it("separate processes never spend the same remaining budget", async () => {
   const runs = await Promise.all([1, 2, 3].map(n => promisify(execFile)(process.execPath, ["--import", RESOLVE, "--input-type=module-typescript", "-e", script, String(n)])));
   expect(runs.reduce((sum, r) => sum + Number(r.stdout), 0)).toBe(50);
 }, 30_000);
+
+it("enforces every monthly limit with its own counter and takes off only what was reported and counted here", () => {
+  const dir = temp(), root = temp();
+  const ledger = repairLedger(dir, root, "org/one#1");
+  const month = (tenant: number, reported = 0, companyId = "c1"): CompanyBudget => ({ companyId, month: "2026-12", limitMicroUsd: null, spentMicroUsd: 0,
+    others: [{ key: "tenant:t1", limitMicroUsd: 300, spentMicroUsd: tenant, reportedMicroUsd: reported }] });
+  expect(ledger.turn(customer, 100, month(0), true).ok).toBe(true);
+  expect(ledger.turn(customer, 100, month(0, 0, "c2"), true).ok).toBe(true); // another company, the same tenant
+  expect(ledger.turn(customer, 101, month(0), false)).toMatchObject({ ok: false, reason: "budget_used" });
+  // 150 of the 200 are in the platform's 150 already: 150 + 50 are used.
+  expect(ledger.turn(customer, 100, month(150, 150), false).ok).toBe(true);
+  expect(ledger.turn(customer, 101, month(150, 150), false).ok).toBe(false);
+  // More reported than counted here never lowers the platform's own sum.
+  expect(ledger.turn(customer, 100, month(201, 900), false).ok).toBe(false);
+  ledger.settle(null, month(0));
+  expect(ledger.turn(customer, 1, month(0), false)).toMatchObject({ ok: false, reason: "price_unknown" });
+});

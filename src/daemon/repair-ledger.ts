@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { decideTurn, type CompanyBudget, type RepairSpendPolicy, type SpendLimit } from "./repair-spend";
+import { decideTurn, monthLimits, type CompanyBudget, type RepairSpendPolicy, type SpendLimit } from "./repair-spend";
 import { pullKey } from "./repair-state";
 import { pinDirectory } from "./turn-rewind";
 
@@ -11,8 +11,8 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 /**
  * What the customer's repair rounds have cost on this computer. One database in
  * one shared folder, so a second checkpoint folder (or a second checkout) of the
- * same pull request continues the same count. Two counters per charge: the pull
- * request (for its whole life) and the company's UTC month. Spend is counted
+ * same pull request continues the same count. Counters per charge: the pull
+ * request (for its whole life) and the UTC month of each platform limit. Spend is counted
  * with or without a budget and is never refunded. Ids are stored hashed.
  */
 export function repairLedger(folder: string, root: string, pull: string) {
@@ -82,7 +82,7 @@ export function repairLedger(folder: string, root: string, pull: string) {
     db.prepare("INSERT INTO spend(scope) VALUES (?) ON CONFLICT DO NOTHING").run(key);
     return db.prepare("SELECT budget, micro, unpriced FROM spend WHERE scope=?").get(key) as { budget: number | null; micro: number; unpriced: number };
   };
-  const monthKey = (company: CompanyBudget) => "month:" + digest(company.companyId + "\0" + company.month);
+  const monthKey = (key: string, month: string) => "month:" + digest(key + "\0" + month);
 
   return {
     /**
@@ -99,10 +99,12 @@ export function repairLedger(folder: string, root: string, pull: string) {
         const own = row(db, scope);
         const limits: SpendLimit[] = [{ limit: instead ?? own.budget, spent: own.micro, unpriced: own.unpriced }];
         const keys = [scope];
-        if (company) {
-          const month = row(db, monthKey(company));
-          limits.push({ limit: company.limitMicroUsd, spent: company.spentMicroUsd + month.micro, unpriced: month.unpriced });
-          keys.push(monthKey(company));
+        if (company) for (const line of monthLimits(company)) {
+          const key = monthKey(line.key, company.month);
+          const month = row(db, key);
+          // What was reported is in the platform's sum already. More reported than counted here (a new counter) takes nothing off.
+          limits.push({ limit: line.limitMicroUsd, spent: line.spentMicroUsd + Math.max(0, month.micro - (line.reportedMicroUsd ?? 0)), unpriced: month.unpriced });
+          keys.push(key);
         }
         const decision = decideTurn(policy, hold, limits);
         if (decision.ok && charge && instead === undefined) {
@@ -117,7 +119,7 @@ export function repairLedger(folder: string, root: string, pull: string) {
     settle(extra: number | null, company: CompanyBudget | null) {
       if (extra !== null && extra <= 0) return;
       transact(db => {
-        for (const key of [scope, ...(company ? [monthKey(company)] : [])]) {
+        for (const key of [scope, ...(company ? monthLimits(company).map(line => monthKey(line.key, company.month)) : [])]) {
           row(db, key);
           db.prepare("UPDATE spend SET micro=micro+?, unpriced=unpriced+? WHERE scope=?").run(extra ?? 0, extra === null ? 1 : 0, key);
         }

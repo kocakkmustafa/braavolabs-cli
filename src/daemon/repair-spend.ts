@@ -47,14 +47,32 @@ export interface CompanyBudget {
   month: string;
   limitMicroUsd: number | null;
   spentMicroUsd: number;
+  /** Part of `spentMicroUsd` this computer reported itself; its own counter holds those calls too. */
+  reportedMicroUsd?: number;
+  /** Other monthly limits of the same call (the tenant's, an agent's), each with its own counter. */
+  others?: readonly MonthLimit[];
 }
+
+export interface MonthLimit {
+  key: string;
+  limitMicroUsd: number | null;
+  spentMicroUsd: number;
+  reportedMicroUsd?: number;
+}
+
+/** Every monthly limit, the company's first. */
+export const monthLimits = (company: CompanyBudget): MonthLimit[] =>
+  [{ key: company.companyId, limitMicroUsd: company.limitMicroUsd, spentMicroUsd: company.spentMicroUsd, reportedMicroUsd: company.reportedMicroUsd },
+    ...(company.others ?? [])];
 
 export const micro = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
 /** A malformed answer from any reader is refused, never compared. */
 export function checkCompanyBudget(company: CompanyBudget): CompanyBudget {
-  const { companyId, month, limitMicroUsd, spentMicroUsd } = company;
-  if (!companyId || !month || !(limitMicroUsd === null || micro(limitMicroUsd)) || !micro(spentMicroUsd)) throw new Error("Invalid company budget");
+  const lines = monthLimits(company);
+  if (!company.month || new Set(lines.map(l => l.key)).size !== lines.length || lines.some(l => !l.key ||
+    !(l.limitMicroUsd === null || micro(l.limitMicroUsd)) || !micro(l.spentMicroUsd) ||
+    !(l.reportedMicroUsd === undefined || micro(l.reportedMicroUsd)))) throw new Error("Invalid company budget");
   return company;
 }
 
