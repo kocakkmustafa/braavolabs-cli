@@ -53,7 +53,7 @@ An explicit `--turn` that is not current at receipt is refused (`refused_stale_t
 
 `braavo spawn runs|stop|steer|queue` is dispatched from `braavo.ts`, and `spawn --bridge` creates the run record and passes it to the handlers and the spawner.
 
-Not covered: the instruction text is held in memory only (a queue that survives a braavo restart would have to store text; the child process is gone then anyway), and the phone's own commands still carry no turn id (relay v2).
+Not covered: the instruction text is held in memory only (a queue that survives a braavo restart would have to store text; the child process is gone then anyway). The phone's commands carry a turn id only with relay v2 (below).
 
 ## Official ids from Codex and Claude Code (MOB-07 b, BRA-231)
 
@@ -65,8 +65,25 @@ Not covered: the instruction text is held in memory only (a queue that survives 
 - `braavo spawn runs`, `stop`, `steer` and `prune` first look at every run recorded as running or stopping: if its control socket refuses or is gone, the braavo that owned it was killed (SIGKILL cannot be caught). The run is rewritten as `ended`, `lost: true`, `exitCode: null`, its open turn `aborted`, an `exit` line says so, the stale socket is removed, and `runs` prints `lost=true`. A slow answer is not proof: only a refused or missing socket counts. A run with no control address yet gets 30 s and counts as lost only if its program's pid is gone too. The control address is always derived from the run id, never taken from the record file. The program itself (the vendor CLI) may still be running after a lost braavo; this is not checked.
 - Pruning: `braavo spawn prune [--days <n>]` and, in passing, every `spawn --bridge` start remove ENDED runs (snapshot, operation record, leftover socket and temp file) older than 14 days (default; `--days`) and any beyond the newest 200 ended runs (counted over all records, not one page). A running run, the run being started, unreadable snapshots, other files and links are never removed.
 
+## Relay commands v2, computer side (MOB-07, BRA-231)
+
+OFF by default; only `BRAAVO_RELAY_RECEIPTS=1` turns it on. Off: no new event is posted, `commandId` / `turnId` are dropped and nothing below happens. The platform and the phone have their own switches.
+
+- Events (ids only): `turn` after registration and whenever the current turn changes (`null`: none open, or the run ended; posted one at a time, latest value wins); `command-receipt` with `written`, `signalled`, `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid` or `write_failed`. Best effort; at the end of a run braavo waits at most 2 s for posts still on their way.
+- A `steer` with `turnId` is delivered only while that turn is current. A `steer` with a malformed `commandId` or `turnId` is ignored; a Stop is never refused for them.
+- A `commandId` is executed once; a repeat gets the stored receipt again. A Stop counts as a repeat only of an earlier Stop, never of a steer with the same id. The last 500 ids are remembered, for the life of the braavo process.
+
+### braavo as the `codex app-server` client
+
+With the switch on, `braavo spawn --bridge codex app-server` (stdio only; not its subcommands, not `--listen` with another transport) is driven by braavo: `initialize`, `initialized`, `thread/start`. A steer is `turn/steer` with the official `threadId` and `expectedTurnId` while a turn is active, else `turn/start`; a Stop sends `turn/interrupt` for the active turn without waiting and then ends the process group as before. A bare text line never enters the JSON-RPC stream. Shapes are from `codex app-server generate-json-schema` (codex-cli 0.169.0).
+
+- Thread settings: `sandbox: read-only`, `approvalPolicy: untrusted` (only codex's own known-safe read commands run without asking; `never` would run any command in the sandbox unasked), `approvalsReviewer: user` (no automatic reviewer). Consequence: the agent cannot change files. The answer to `thread/start` must confirm all three; if one differs or is missing, every instruction is refused and stderr names it.
+- braavo has no approval gate: command and file approvals are answered `decline` (legacy `{denied: {rejection}}`), a permissions request grants nothing, an elicitation is declined, every other request of the server gets a JSON-RPC error. Never an approval.
+- A `turn/steer` the server refuses is never retried as a new turn (`refused_stale_turn` if the turn is gone, else `refused_invalid`). One deadline of 2.5 s covers the whole delivery; after it: `write_failed`. A turn that starts later is still recorded, and until that start is answered a new one is `refused_busy`. A slow program start has no limit: instructions work once it has answered.
+- `turn/completed` closes the turn: the run then has no current turn until the next one, so a command naming the finished turn is stale, and `steer --queue` answers `refused_not_running` while idle.
+- The terminal and the relay mirror still show the server's raw output, as before. braavo keeps ids only.
+
 ## Not done here
 
-- Relay v2 (turn id and command id on phone commands, durable queue, receipts) is a platform contract that is not on main; phone Stop/steer stay implicit-current.
-- A braavo that spawns `codex app-server` itself and drives `turn/steer` / `turn/interrupt` with the official ids (today the adapter only READS ids from the program's output); the piped stdin steer stays a wrapper turn.
-- Device-level H check on a real vendor program (needs the user's own login): the Codex adapter and the Claude hook are tested against fake programs and the checked schema only.
+- A durable instruction queue and command memory across a braavo restart.
+- Device-level H check on a real vendor program (needs the user's own login): the app-server client, the Codex adapter and the Claude hook are tested against fake programs and the checked schema only. Whether a real codex accepts these settings, the answers to its requests and `turn/interrupt` is not verified.
