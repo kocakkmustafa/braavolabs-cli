@@ -61,7 +61,7 @@ function fixture(input = answers) {
     hook: (fn: typeof hook) => { hook = fn; }, ops: () => calls.map(c => c.op),
   };
 }
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 it("uses the v1 digest, fresh decision, original status and another live proof on each mirror", async () => {
   const f = fixture();
@@ -271,5 +271,84 @@ it.each(["changed", "cancel", "path", "lost", "execution", "malformed"])("never 
   expect(f.ops().filter(op => op === "paired-review")).toHaveLength(["lost", "execution", "malformed"].includes(fault) ? 1 : 0);
   expect(f.ops()).not.toContain("run");
   expect(f.screens.join("")).not.toContain(receipt.runId);
+  f.detach();
+});
+
+// MAL-02: BRAAVO_RUN_COST_CONSENT=1. The fake server applies the platform's rule on /paired-review.
+const quoteId = "7e".repeat(32);
+const verified = { status: "verified", upperBoundUsd: "2.000000", taskBudgetUsd: "2.000000", unverifiedReasons: [], quoteId };
+const unbounded = { ...verified, status: "unbounded", upperBoundUsd: null, taskBudgetUsd: null };
+function consentFixture(typed: string, quote: Record<string, unknown>, consentRequired = true, choice = "REVIEW p1") {
+  vi.stubEnv("BRAAVO_RUN_COST_CONSENT", "1");
+  const f = fixture([...answers, choice, typed, "STOP"]);
+  f.replies["cost-quote"] = { quote, consentRequired };
+  f.hook(op => {
+    if (op !== "paired-review") return;
+    const { pairedStep, costConsent, ...rest } = f.calls.at(-1)!.body;
+    const ok = pairedStep && !Object.keys(rest).length && (consentRequired
+      ? costConsent?.quoteId === quote.quoteId && costConsent.upperBoundUsd === quote.upperBoundUsd : costConsent === undefined);
+    f.replies["paired-review"] = Response.json(ok ? receipt : { error: "refused" }, { status: ok ? 201 : 409 });
+  });
+  return f;
+}
+it.each([["2.000000", verified], ["unknown-unbounded", unbounded]])("sends the consent typed as %s beside the paired step", async (typed, quote) => {
+  const f = consentFixture(typed, { ...quote, validUntil: new Date(Date.now() + 300_000).toISOString() });
+  expect(await f.open()).toBe(true);
+  expect(f.ops().slice(-4)).toEqual(["cost-quote", "status", "paired-review", "status"]);
+  const [ask] = f.calls.filter(c => c.op === "cost-quote");
+  expect(ask.url).toBe(base + "/pipelines/p1/cost-quote");
+  expect(ask.body).toEqual({});
+  const sent = f.calls.filter(c => c.op === "paired-review");
+  expect(sent).toHaveLength(1);
+  expect(Object.keys(sent[0].body)).toEqual(["pairedStep", "costConsent"]);
+  expect(sent[0].body.costConsent).toEqual({ quoteId, upperBoundUsd: quote.upperBoundUsd });
+  expect(f.screens[6]).toContain("Type " + typed);
+  expect(f.screens[6]).toContain("Uses one run quota unit");
+  if (quote === unbounded) expect(f.screens[6]).not.toMatch(/\$0|0\.000000/);
+  expect(f.screens[7]).toContain(receipt.runId);
+  f.detach();
+});
+it.each(["SEND", "2", "unknown", "", "CANCEL"])("typed %j is no approval of the limit", async typed => {
+  const f = consentFixture(typed, verified);
+  expect(await f.open()).toBe(true);
+  expect(f.ops()).not.toContain("paired-review");
+  expect(f.screens.at(-1)).toContain("Cancelled");
+  f.detach();
+});
+it("an offer that lapses while the person answers sends nothing and says so", async () => {
+  const f = consentFixture("2.000000", { ...verified, validUntil: new Date(Date.now() + 1_000).toISOString() });
+  f.hook(op => { if (op === "prompt7") vi.setSystemTime(Date.now() + 2_000); });
+  await f.open();
+  expect(f.ops()).not.toContain("paired-review");
+  expect(f.screens.at(-1)).toContain("has expired");
+  f.detach();
+});
+it("a server that asks for no consent gets the old body", async () => {
+  const f = consentFixture("2.000000", verified, false);
+  expect(await f.open()).toBe(true);
+  expect(Object.keys(f.calls.find(c => c.op === "paired-review")!.body)).toEqual(["pairedStep"]);
+  expect(f.screens.at(-1)).toContain(receipt.runId);
+  f.detach();
+});
+it.each(["malformed", "expiry", "missing", "pairing", "stale"])("never sends twice or without consent on %s", async fault => {
+  const f = consentFixture("2.000000", verified);
+  if (fault === "malformed") f.replies["cost-quote"] = { quote: { ...verified, upperBoundUsd: null }, consentRequired: true };
+  if (fault === "expiry") f.replies["cost-quote"] = { quote: { ...verified, validUntil: "later" }, consentRequired: true };
+  if (fault === "missing") f.replies["cost-quote"] = new Response(null, { status: 404 });
+  if (fault === "pairing") f.hook(op => { if (op === "prompt7") f.replies.status = {}; });
+  if (fault === "stale") f.hook(op => { if (op === "paired-review") f.replies["paired-review"] = Response.json({ code: "cost-consent-stale" }, { status: 409 }); });
+  expect(await f.open()).toBe(false);
+  expect(f.ops().filter(op => op === "cost-quote")).toHaveLength(1);
+  expect(f.ops().filter(op => op === "paired-review")).toHaveLength(fault === "stale" ? 1 : 0);
+  expect(f.screens.join("")).not.toContain(receipt.runId);
+  f.detach();
+});
+it("without the switch the prompt and the requests stay as they were", async () => {
+  const f = fixture([...answers, "REVIEW p1", "SEND", "STOP"]);
+  f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+  expect(await f.open()).toBe(true);
+  expect(f.screens[6]).toBe(JSON.stringify(device) + "\nPipeline p1\nReview a snapshot only. Uses one run quota unit. No execution. SEND / CANCEL");
+  expect(f.ops()).not.toContain("cost-quote");
+  expect(Object.keys(f.calls.find(c => c.op === "paired-review")!.body)).toEqual(["pairedStep"]);
   f.detach();
 });
