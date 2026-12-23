@@ -1,6 +1,11 @@
+import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { canonical } from "../../daemon/executor-client";
+import { executorKeyStore } from "../../daemon/executor-key-store";
+import { memorySecrets } from "../../test-support/memory-secrets";
 import { createRelayTransport } from "../relay-transport";
 import { invalidateSession } from "../client";
+import { setSecretBackend } from "../secret-store";
 
 const base = "https://braavolabs.com/api/v1";
 const handle = "19".repeat(32);
@@ -264,6 +269,33 @@ it("requests one non-executable snapshot for the original enrollment after confi
     relaySessionId: "relay", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) } });
   expect(f.screens.at(-1)).toContain(receipt.runId);
   f.detach();
+});
+it("signs the paired review, but no pairing request, while the caller switch is on (EK1-06)", async () => {
+  const who = { tenantId: randomUUID(), userId: randomUUID() };
+  setSecretBackend(memorySecrets().backend);
+  vi.stubEnv("BRAAVO_CALLER_IDENTITY", "1");
+  vi.stubGlobal("fetch", async () => Response.json({ id: who.userId, tenant: { id: who.tenantId } }));
+  try {
+    let publicKey = "";
+    const key = await executorKeyStore({ apiUrl: base, actor: who, request: async (_method, _path, body: any) => {
+      publicKey = body.publicKey;
+      return { status: 201, body: { computerId: body.computerId, keyId: body.keyId } };
+    } }).enroll();
+    const f = fixture([...answers, "REVIEW p1", "SEND", "REVIEW p1"]);
+    f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+    expect(await f.open()).toBe(true);
+    const proof = (c: (typeof f.calls)[number]) => (c.init.headers as Record<string, string>)["x-braavo-caller"];
+    expect(f.calls.filter(proof).map(c => c.op)).toEqual(["paired-review"]);
+    const call = f.calls.find(proof)!;
+    const [, , computerId, keyId, requestId, issuedAt, signature] = proof(call).split(".");
+    expect([computerId, keyId]).toEqual([key.computerId, key.keyId]);
+    const bodyHash = createHash("sha256").update(canonical(call.body)).digest("hex");
+    const text = `["braavo.caller",1,"ES256","POST /pipelines/p1/paired-review","${who.tenantId}","${who.userId}","executor","${computerId}","${keyId}","${requestId}",${issuedAt},"${bodyHash}"]`;
+    const point = Buffer.from(publicKey, "hex");
+    const verifier = createPublicKey({ format: "jwk", key: { kty: "EC", crv: "P-256", x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33).toString("base64url") } });
+    expect(verify("sha256", Buffer.from(text), { key: verifier, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"))).toBe(true);
+    f.detach();
+  } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
 });
 it.each(["changed", "cancel", "path", "lost", "execution", "malformed"])("never retries or starts a run on %s", async fault => {
   const f = fixture([...answers, fault === "path" ? "REVIEW ../run" : "REVIEW p1", fault === "cancel" ? "CANCEL" : "SEND", "STOP"]);

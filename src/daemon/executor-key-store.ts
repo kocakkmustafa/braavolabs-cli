@@ -1,6 +1,7 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import { z } from "zod";
-import { apiFetch, type RawResult } from "../forge/client";
+import { callerIdentityEnabled, forgetCallerKeys } from "../forge/caller-proof";
+import { apiFetch, type RawResult, type RequestOpts } from "../forge/client";
 import type { Config } from "../forge/config";
 import { t } from "../forge/locale";
 import { getSecretBackend, type SecretBackend } from "../forge/secret-store";
@@ -39,8 +40,9 @@ export function apiExecutorRequest(cfg: Config, fetchImpl?: Parameters<typeof ap
 }
 
 /** Tenant and user of the signed-in session, as the server sees them. */
-export async function sessionActor(cfg: Config, fetchImpl?: Parameters<typeof apiFetch>[1]["fetchImpl"]): Promise<ExecutorActor> {
-  const me = z.object({ id: ownerId, tenant: z.object({ id: ownerId }) }).safeParse(await apiFetch("/users/me", { cfg, fetchImpl }));
+export async function sessionActor(cfg: Config, fetchImpl?: Parameters<typeof apiFetch>[1]["fetchImpl"],
+  o: Pick<RequestOpts, "save" | "timeoutMs"> = {}): Promise<ExecutorActor> {
+  const me = z.object({ id: ownerId, tenant: z.object({ id: ownerId }) }).safeParse(await apiFetch("/users/me", { cfg, fetchImpl, ...o }));
   if (!me.success) throw new ExecutorError(t("The account could not be read."));
   return { tenantId: me.data.tenant.id, userId: me.data.id };
 }
@@ -60,9 +62,13 @@ const rawPublic = (key: KeyObject): string => {
   return "04" + Buffer.from(x!, "base64url").toString("hex") + Buffer.from(y!, "base64url").toString("hex");
 };
 
+/** The one-time code of an enrollment. Never logged or stored. */
+export const enrollmentCode = /^\d{8}$/;
 const recordSchema = z.strictObject({
   v: z.literal(1), apiUrl: z.string(), tenantId: ownerId, userId: ownerId, computerId: uuid, keyId: uuid,
-  publicKey: publicKeyText, privateKey: z.string().regex(/^[A-Za-z0-9_-]{100,400}$/), state: z.enum(["pending", "enrolled"]),
+  publicKey: publicKeyText, privateKey: z.string().regex(/^[A-Za-z0-9_-]{100,400}$/),
+  // pending: whether the enrollment counted is unknown. code: not enrolled, the server waits for this key's code.
+  state: z.enum(["pending", "code", "enrolled"]),
 });
 type KeyRecord = z.infer<typeof recordSchema>;
 
@@ -112,6 +118,13 @@ export function executorKeyStore(o: {
     const r = await request("DELETE", `/computers/${computerId}`);
     if (r.status !== 200 && r.status !== 409) throw new ExecutorError(t("The server did not confirm the revocation. Try again."));
   }
+  const again = "braavo executor enroll --yes";
+  /** The code goes to the person's verified e-mail address and belongs to this public key. */
+  async function sendCode({ computerId, publicKey }: KeyRecord): Promise<void> {
+    const r = await request("POST", "/enroll/code", { computerId, publicKey });
+    if (r.status === 429) throw new ExecutorError(t("Too many codes were requested. Wait a while, then run: {0}", again));
+    if (r.status !== 202) throw new ExecutorError(t("The server did not send a code. Try again later: {0}", again));
+  }
 
   return {
     /** The enrolled identity, or undefined. A key whose enrollment was never confirmed is not an identity. */
@@ -119,27 +132,62 @@ export function executorKeyStore(o: {
       const saved = load();
       return saved?.record.state === "enrolled" ? identity(saved) : undefined;
     },
-    async enroll(): Promise<ExecutorIdentity> {
-      const saved = load();
+    /** `code`: finishes an enrollment that waits for it. `ask`: asks the person in the terminal; "" stops. */
+    async enroll({ code, ask }: { code?: string; ask?: (question: string) => Promise<string> } = {}): Promise<ExecutorIdentity> {
+      let saved = load();
       if (saved?.record.state === "enrolled") return identity(saved);
-      if (saved) {
+      if (code !== undefined && saved?.record.state !== "code") {
+        throw new ExecutorError(t("No enrollment on this computer waits for a code. Start with: {0}", again));
+      }
+      if (saved?.record.state === "pending") {
         // The earlier enrollment reply was lost: whether it counted is unknown.
         // Close that id for good and start with a new key.
         await revokeRemote(saved.record.computerId);
         remove();
+        saved = undefined;
       }
-      const { privateKey: key } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-      const publicKey = rawPublic(key);
-      const record: KeyRecord = {
-        v: 1, apiUrl, ...{ tenantId: actor.tenantId, userId: actor.userId }, computerId: computerIdFor(actor, publicKey), keyId: randomUUID(),
-        publicKey, privateKey: key.export({ format: "der", type: "pkcs8" }).toString("base64url"), state: "pending",
-      };
-      save(record);
-      const me = identity({ record, key });
-      const { computerId, keyId } = record;
-      const issuedAtMs = now();
-      const signature = await me.sign(executorStatement("enroll", actor, computerId, keyId, publicKey, issuedAtMs));
-      const r = await request("POST", "/enroll", { computerId, keyId, publicKey, issuedAtMs, signature });
+      if (!saved) {
+        const { privateKey: key } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+        const publicKey = rawPublic(key);
+        saved = { key, record: {
+          v: 1, apiUrl, ...{ tenantId: actor.tenantId, userId: actor.userId }, computerId: computerIdFor(actor, publicKey), keyId: randomUUID(),
+          publicKey, privateKey: key.export({ format: "der", type: "pkcs8" }).toString("base64url"), state: "pending",
+        } };
+      }
+      const { record } = saved;
+      const me = identity(saved);
+      const { computerId, keyId, publicKey } = record;
+      const app = callerIdentityEnabled() ? "cli" : undefined;
+      let r: Awaited<ReturnType<ExecutorRequest>>;
+      for (let left = 4; ; left--) {
+        // Pending while the reply is out, also with a code: a lost reply closes this key at the next enroll.
+        save({ ...record, state: "pending" });
+        const issuedAtMs = now();
+        const signature = await me.sign(executorStatement("enroll", actor, computerId, keyId, publicKey, issuedAtMs, ...(app ? [app] : [])));
+        r = await request("POST", "/enroll", { computerId, keyId, publicKey, issuedAtMs, signature,
+          ...(app ? { app } : {}), ...(code !== undefined ? { code } : {}) });
+        const answer = r.status === 409 ? (r.body as { error?: unknown } | null)?.error : undefined;
+        if (answer !== "code_required" && answer !== "code_invalid") break;
+        save({ ...record, state: "code" }); // not enrolled: the same key can be finished later
+        const refused = answer === "code_invalid";
+        if ((refused && !ask) || left <= 1) {
+          throw new ExecutorError(t("The code was not accepted: it is wrong, expired or used up. For a new code run: {0}", again));
+        }
+        if (!refused) await sendCode(record);
+        code = "";
+        if (ask) {
+          const question = refused ? t("The code was not accepted. Code from the e-mail (8 digits):")
+            : t("A code was sent to your verified e-mail address. Code (8 digits):");
+          do code = (await ask(question + " ")).replace(/\s/g, ""); while (code && !enrollmentCode.test(code));
+        }
+        if (!code) {
+          throw new ExecutorError(t("This computer is not enrolled yet. Finish within 10 minutes with the code from the e-mail: {0}", again + " --code <code>"));
+        }
+        const waiting = load()?.record;
+        if (waiting?.computerId !== computerId || waiting.state !== "code") {
+          throw new ExecutorError(t("Another enrollment ran at the same time. Run enroll again."));
+        }
+      }
       if (r.status >= 400 && r.status < 500 && r.status !== 408) {
         remove(); // a definite refusal: this key was not enrolled
         throw new ExecutorError(r.status === 404 ? t("Computer execution is not available on this server.")
@@ -155,6 +203,7 @@ export function executorKeyStore(o: {
       // The server has enrolled this key. A key that stays pending is replaced by the next enroll.
       try { save({ ...record, state: "enrolled" }); }
       catch { throw new ExecutorError(t("The enrollment result is unknown. Run enroll again.")); }
+      forgetCallerKeys();
       return me;
     },
     /** Revokes on the server first; the local key is removed only after the server confirmed. */
@@ -172,7 +221,8 @@ export function executorKeyStore(o: {
       }
       if (!id) return false;
       await revokeRemote(id);
-      remove();
+      try { remove(); }
+      finally { forgetCallerKeys(); }
       return true;
     },
   };

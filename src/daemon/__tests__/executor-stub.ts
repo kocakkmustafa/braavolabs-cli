@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, randomInt, randomUUID, sign, verify } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -53,6 +53,11 @@ export async function executorStub() {
     claims: undefined as undefined | ((claims: any) => void),
     /** Per operation: lose the request before it counts, or the reply after it counted. */
     fault: {} as Record<string, ("ok" | "before" | "after" | "500" | "409")[]>,
+    /** ENROLLMENT_CODE of the platform: a key counts only with the code e-mailed for exactly it. */
+    codeRequired: false,
+    codes: new Map<string, { code: string; tries: number }>(),
+    codeStatus: 202,
+    enrollments: [] as any[],
     reportStatus: undefined as number | undefined,
     close: async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); },
     url: "",
@@ -93,11 +98,26 @@ export async function executorStub() {
     switch (op) {
       case "me": return [200, { id: userId, email: "x@example.invalid", tenant: { id: tenantId, name: "T" } }];
       case "enroll": {
-        if (!exact(b, ["computerId", "keyId", "publicKey", "issuedAtMs", "signature"]) || !fresh(b.issuedAtMs) || b.computerId !== derivedId(b.publicKey) ||
+        s.enrollments.push(b);
+        const { code, app, ...rest } = b;
+        if (!exact(rest, ["computerId", "keyId", "publicKey", "issuedAtMs", "signature"]) || !fresh(b.issuedAtMs) || b.computerId !== derivedId(b.publicKey) ||
+          (app !== undefined && app !== "cli" && app !== "desktop") ||
           computers.has(b.computerId) || !checkSig(b.publicKey, b.signature, ["braavo.executor", 1, "ES256", "enroll", tenantId, userId,
-            b.computerId, b.keyId, b.publicKey, b.issuedAtMs])) return no;
+            b.computerId, b.keyId, b.publicKey, b.issuedAtMs, ...(app === undefined ? [] : [app])])) return no;
+        if (s.codeRequired) {
+          if (code === undefined) return [409, { error: "code_required" }];
+          const sent = s.codes.get(b.publicKey);
+          if (!sent || sent.tries++ >= 5 || sent.code !== code) return [409, { error: "code_invalid" }];
+        } else if (code !== undefined) return no;
         computers.set(b.computerId, { keyId: b.keyId, publicKey: b.publicKey, revoked: false });
         return [201, { computerId: b.computerId, keyId: b.keyId }];
+      }
+      case "code": {
+        if (!s.codeRequired) return [404];
+        if (!exact(b, ["computerId", "publicKey"]) || b.computerId !== derivedId(b.publicKey)) return no;
+        if (s.codeStatus !== 202) return [s.codeStatus, { error: "refused" }];
+        s.codes.set(b.publicKey, { code: String(randomInt(1e7, 1e8)), tries: 0 });
+        return [202, { expiresInSeconds: 600 }];
       }
       case "revoke": {
         const c = computers.get(url.pathname.split("/").at(-1)!);
@@ -156,7 +176,7 @@ export async function executorStub() {
     for await (const c of req) text += c;
     const url = new URL(req.url!, "http://stub");
     const path = req.method + " " + url.pathname.replace("/api/v1/", "").replace("executor/v1/", "");
-    const op = path === "GET users/me" ? "me" : path === "POST enroll" ? "enroll" : path.startsWith("DELETE computers/") ? "revoke" : path === "GET offers" ? "offers"
+    const op = path === "GET users/me" ? "me" : path === "POST enroll" ? "enroll" : path === "POST enroll/code" ? "code" : path.startsWith("DELETE computers/") ? "revoke" : path === "GET offers" ? "offers"
       : path === "POST claims" ? "claim" : path === "POST reports" ? "report" : /^GET assignments\/[^/]+\/effect$/.test(path) ? "effect"
       : path === "POST settlements" ? "settle" : path === "GET effects" ? "open" : /^POST effects\/[^/]+\/abandon$/.test(path) ? "abandon"
       : path.startsWith("GET effects/") ? "readback" : "none";

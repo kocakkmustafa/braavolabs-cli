@@ -1,4 +1,5 @@
 import { t } from "./locale";
+import { callerIdentityEnabled, callerProof, callerRefusal, callerSessionRenewed } from "./caller-proof";
 /**
  * braavo API client — the same dep-free fetch + single-401-refresh pattern the
  * braavo bin uses, but factored so tests can inject `fetchImpl` and `save`
@@ -155,6 +156,7 @@ async function refreshSession(
           (d.refreshToken !== undefined && (typeof d.refreshToken !== "string" || !d.refreshToken.trim()))) {
         throw new AuthenticationProtocolError(503, t("Invalid authentication response"));
       }
+      callerSessionRenewed(owner.apiUrl, cfg.token, d.token);
       cfg.token = d.token;
       if (d.refreshToken !== undefined) cfg.refreshToken = d.refreshToken;
       // These writes are our own rotation, not a new account/session.
@@ -243,18 +245,30 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
     return res;
   };
 
-  const req = (tok?: string) => {
+  const req = async (tok?: string) => {
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
     if (opts.signal?.aborted) throw opts.signal.reason ?? new Error(t("Request aborted"));
-    return checkedFetch(`${owner.apiUrl}${path}`, {
-      method: opts.method ?? "GET",
+    const url = `${owner.apiUrl}${path}`;
+    const method = opts.method ?? "GET";
+    const text = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+    let proof: string | undefined;
+    if (tok && callerIdentityEnabled()) {
+      // A new proof for every attempt: the server accepts each request id once.
+      proof = await waitWithAbort(callerProof({ cfg, apiUrl: owner.apiUrl, url, method, text, save: opts.save,
+        current: () => isCurrentSession(cfg, owner) }), opts.signal);
+      assertSession(cfg, owner);
+      assertNotAborted(opts.signal);
+    }
+    return checkedFetch(url, {
+      method,
       headers: {
         "Content-Type": "application/json",
         ...(opts.stream ? { Accept: "text/event-stream" } : {}),
         ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+        ...(proof ? { "x-braavo-caller": proof } : {}),
       },
-      ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+      ...(opts.body !== undefined ? { body: text } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
   };
@@ -285,14 +299,15 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
     const body = res.status === 204 ? null : await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; });
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
-    return { status: res.status, statusText: res.statusText, body } satisfies RawResult;
+    const refusal = callerRefusal(res.status, body);
+    return { status: res.status, statusText: res.statusText, body: refusal ? { ...(body as object), error: refusal, message: refusal } : body } satisfies RawResult;
   }
 
   if (!res.ok) {
     const b = (await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; })) as { error?: string; message?: string };
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
-    throw new ApiError(res.status, b.error ?? b.message ?? res.statusText);
+    throw new ApiError(res.status, callerRefusal(res.status, b) ?? b.error ?? b.message ?? res.statusText);
   }
   if (opts.stream) return res;
   if (res.status === 204) return null;

@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
 import { setSecretBackend, type SecretBackend } from "../../forge/secret-store";
+import { executorCommand } from "../executor-command";
 import { apiExecutorRequest, computerIdFor, executorEnabled, executorKeyStore } from "../executor-key-store";
 import { executorStub, keyPair, tenantId, token, userId, type ExecutorStub } from "./executor-stub";
 
@@ -117,5 +118,106 @@ describe("executor key store", () => {
     expect(values.size).toBe(0);
     expect(live()).toBe(0);
     expect(await store().revoke()).toBe(false);
+  });
+});
+
+describe("app name and code at enrollment (EK1-06)", () => {
+  beforeEach(() => { stub.codeRequired = true; });
+  afterEach(() => vi.unstubAllEnvs());
+  const record = () => JSON.parse([...values.values()][0]);
+  const right = () => [...stub.codes.values()].at(-1)!.code;
+  const wrong = () => right().replace(/^./, c => c === "9" ? "1" : "9");
+  const command = (over: Partial<Parameters<typeof executorCommand>[0]> = {}) => {
+    const lines: string[] = [];
+    return { lines, done: executorCommand({ cfg: { apiUrl: stub.url, token }, configDir: "/nonexistent", args: ["enroll"], yes: true,
+      print: l => lines.push(l), env: { BRAAVO_EXECUTOR: "1" }, backend, ...over }) };
+  };
+
+  it("names the app, signed as the last field, only with the switch on", async () => {
+    stub.codeRequired = false;
+    await store().enroll();
+    expect(Object.keys(stub.enrollments[0])).toEqual(["computerId", "keyId", "publicKey", "issuedAtMs", "signature"]);
+    await store().revoke();
+    vi.stubEnv("BRAAVO_CALLER_IDENTITY", "1");
+    await store().enroll(); // the stand-in server verifies the signature with the field
+    expect(stub.enrollments[1].app).toBe("cli");
+    expect(live()).toBe(1);
+  });
+
+  it.each(["0", "1"])("asks in the terminal and enrolls the same key, switch %s", async on => {
+    vi.stubEnv("BRAAVO_CALLER_IDENTITY", on);
+    let clock = Date.now();
+    const questions: string[] = [];
+    const answers = [() => "12", wrong, () => ` ${right().slice(0, 4)} ${right().slice(4)} `];
+    const me = await store({ now: () => ++clock }).enroll({ ask: async q => { questions.push(q); return answers.shift()!(); } });
+    expect(stub.calls).toEqual(["enroll", "code", "enroll", "enroll"]);
+    expect(questions).toHaveLength(3);
+    expect(questions[2]).toMatch(/not accepted/);
+    expect(new Set(stub.enrollments.map(e => e.publicKey + e.keyId)).size).toBe(1);
+    expect(new Set(stub.enrollments.map(e => e.issuedAtMs)).size).toBe(3);
+    expect(new Set(stub.enrollments.map(e => e.signature)).size).toBe(3);
+    expect(store().open()!.computerId).toBe(me.computerId);
+    expect(record()).not.toHaveProperty("code");
+  });
+
+  it("finishes in a second call with --code and the same key", async () => {
+    await expect(command().done).rejects.toThrow(/enroll --yes --code/);
+    expect(store().open()).toBeUndefined();
+    expect(record().state).toBe("code");
+    const { computerId } = record();
+    const second = command({ code: right() });
+    expect(await second.done).toBe(0);
+    expect(second.lines).toEqual([expect.stringContaining(computerId)]);
+    expect(second.lines.join()).not.toContain(right());
+    expect(stub.calls.filter(c => c !== "me")).toEqual(["enroll", "code", "enroll"]);
+    expect(live()).toBe(1);
+  });
+
+  it("keeps the key after a wrong code and sends a new code when asked again", async () => {
+    await expect(store().enroll()).rejects.toThrow();
+    const { publicKey } = record();
+    await expect(store().enroll({ code: wrong() })).rejects.toThrow(/not accepted/);
+    expect(record()).toMatchObject({ publicKey, state: "code" });
+    await store().enroll({ ask: async () => right() });
+    expect(stub.enrollments.every(e => e.publicKey === publicKey)).toBe(true);
+    expect(stub.calls).not.toContain("revoke");
+    expect(stub.calls.filter(c => c === "code")).toHaveLength(2);
+  });
+
+  it("stops after three wrong codes, and at once when the person stops", async () => {
+    let asked = 0;
+    await expect(store().enroll({ ask: async () => { asked++; return wrong(); } })).rejects.toThrow(/not accepted/);
+    expect(asked).toBe(3);
+    await expect(store().enroll({ ask: async () => "" })).rejects.toThrow(/not enrolled yet/);
+    expect(record().state).toBe("code");
+  });
+
+  it("closes and replaces a key whose reply was lost, also with a code", async () => {
+    await expect(store().enroll()).rejects.toThrow();
+    const first = record().computerId;
+    stub.fault.enroll = ["after"];
+    await expect(store().enroll({ code: right() })).rejects.toThrow();
+    expect(record().state).toBe("pending");
+    await expect(store().enroll({ code: right() })).rejects.toThrow(/waits for a code/); // changes nothing
+    expect(record().computerId).toBe(first);
+    await expect(store().enroll()).rejects.toThrow(/not enrolled yet/);
+    expect(stub.computers.get(first)!.revoked).toBe(true);
+    expect(record().computerId).not.toBe(first);
+  });
+
+  it("refuses a code that nothing waits for or that is not 8 digits, before any key", async () => {
+    await expect(store().enroll({ code: "1".repeat(8) })).rejects.toThrow(/waits for a code/);
+    for (const code of [true, "1".repeat(7), "a".repeat(8)]) expect(await command({ code }).done).toBe(2);
+    expect(values.size).toBe(0);
+    expect(stub.calls).toEqual([]);
+  });
+
+  it("keeps the key when the server sends no code", async () => {
+    for (const [status, text] of [[429, /Too many codes/], [409, /did not send a code/]] as const) {
+      stub.codeStatus = status;
+      await expect(store().enroll()).rejects.toThrow(text);
+      expect(record().state).toBe("code");
+    }
+    expect(new Set(stub.enrollments.map(e => e.publicKey)).size).toBe(1);
   });
 });
