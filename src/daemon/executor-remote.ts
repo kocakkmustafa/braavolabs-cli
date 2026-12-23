@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
+import { dockerExec, dockerSocket } from "./executor-docker";
 import type { EffectOutcome, Prepared, Work } from "./executor-client";
 import type { RemoteExecGate, RemoteExecGrant, RemoteKind } from "./remote-exec-authority";
 
@@ -15,14 +16,15 @@ import type { RemoteExecGate, RemoteExecGrant, RemoteKind } from "./remote-exec-
 // environment, so an ssh_config, DOCKER_HOST or docker context cannot turn the
 // approved target into another one.
 //
-// The input format below is this client's own. The platform passes step.input
-// through unread and its contract document does not describe it yet.
+// The input format is the platform's (executor-contract.md, "Remote command
+// input"): printable ASCII only, so the phone shows every character of it.
+const line = (max: number) => z.string().max(max).regex(/^[\x20-\x7e]+$/);
 export const remoteInputSchema = z.strictObject({
   kind: z.literal("computer.remote-exec"),
   remote: z.enum(["ssh", "docker"]),
-  target: z.string().min(1).max(300),
-  operations: z.array(z.string().min(1).max(4_000)).min(1).max(20),
-  command: z.string().min(1).max(4_000),
+  target: line(300),
+  operations: z.array(line(4_000)).min(1).max(20),
+  command: line(4_000),
 });
 
 export interface RunResult {
@@ -36,6 +38,7 @@ export interface RunResult {
   stderr: string;
   output: string;
 }
+export type ContainerRun = (socket: string, container: string, cmd: readonly string[], mayStart: () => boolean) => Promise<RunResult>;
 export type RemoteRun = (bin: string, args: readonly string[], env: Record<string, string>) => Promise<RunResult>;
 
 // The server waits 10 minutes from its dispatch, which is before the phone
@@ -108,43 +111,59 @@ export function remoteOutcome(kind: RemoteKind, r: RunResult): "succeeded" | "fa
   return "failed";
 }
 
+// The exec's own record from the Docker daemon: an exit code there is the end
+// of the command, whatever became of the connection.
+export const containerOutcome = (r: RunResult): "succeeded" | "failed" | "unknown" =>
+  !r.started ? "failed" : r.code === null ? "unknown" : r.code === 0 ? "succeeded" : "failed";
+
 export function remoteEffects(o: {
   computerId: string;
   gate: RemoteExecGate;
-  /** `ssh:<target>` or `docker-run:<image>`, named by the user on this computer. */
+  /** `ssh:<target>`, `docker-run:<image>` or `docker-exec:<container>`, named by the user on this computer. */
   targets: readonly string[];
   run?: RemoteRun;
   find?: (kind: RemoteKind) => string | undefined;
+  exec?: ContainerRun;
+  /** The local Docker daemon's socket, or undefined when there is none. */
+  socket?: () => string | undefined;
   /** Told right before the start and right after the end; never blocks the effect. */
   onStart?: (command: string) => void;
   onOutput?: (text: string) => void;
 }) {
-  return (work: Work, deadline: { startBefore: number }): Prepared => {
+  return (work: Work, deadline: { startBefore: number; mayStart?: () => boolean }): Prepared => {
     const parsed = remoteInputSchema.safeParse(work.step.input);
     if (!parsed.success) return { ok: false, reason: "unsupported_step" };
     const { remote, target, operations, command } = parsed.data;
-    const bin = (o.find ?? findRemoteTool)(remote);
-    if (!bin) return { ok: false, reason: "program_missing" };
     const grant: RemoteExecGrant = { mode: "execute", kind: remote, effectId: work.effectId, effectHash: work.effectHash,
       computerId: work.computerId, target, operations, expiresAt: deadline.startBefore };
     const decision = o.gate.authorize(command, grant, { effectId: work.effectId, effectHash: work.effectHash });
     if (!decision.remote) return { ok: false, reason: "not_a_remote_command" };
     if (!decision.allow) return { ok: false, reason: decision.reason };
-    // podman reads its remote connection from its own config, which cannot be pinned here.
-    if (decision.argv[0].toLowerCase() !== remote) return { ok: false, reason: "unsupported_program" };
-    // The docker client cannot prove how an `exec` ended: it exits 0 when the
-    // stream closes while the command still runs, and 1 both for the command's
-    // error and for its own. Refused until the exec's state is read from the API.
-    if (remote === "docker" && decision.argv[1] !== "run") return { ok: false, reason: "docker_exec_unproven" };
-    const place = remote === "ssh" ? "ssh" : "docker-run";
+    // podman reads its remote connection from its own config, which cannot be pinned here. The exact word only, as on the platform.
+    if (decision.argv[0] !== remote) return { ok: false, reason: "unsupported_program" };
+    // The phone finds the place in the command's own text (as the platform requires): no quotes up to there.
+    const named = remote === "ssh" ? `ssh ${target} ` : `docker ${decision.argv[1]} ${target} `;
+    if (!command.trim().split(/ +/).join(" ").startsWith(named)) return { ok: false, reason: "unsupported_syntax" };
+    const place = remote === "ssh" ? "ssh" : decision.argv[1] === "exec" ? "docker-exec" : "docker-run";
     if (!o.targets.includes(`${place}:${decision.target}`)) return { ok: false, reason: "target_not_allowed_here" };
-    const args = remoteArgs(remote, decision.argv);
+    let launch: () => Promise<RunResult>;
+    if (place === "docker-exec") {
+      const socket = (o.socket ?? dockerSocket)();
+      if (!socket) return { ok: false, reason: "docker_missing" };
+      launch = () => (o.exec ?? dockerExec)(socket, decision.target, decision.argv.slice(3),
+        deadline.mayStart ?? (() => Date.now() < deadline.startBefore));
+    } else {
+      const bin = (o.find ?? findRemoteTool)(remote);
+      if (!bin) return { ok: false, reason: "program_missing" };
+      const args = remoteArgs(remote, decision.argv);
+      launch = () => (o.run ?? spawnRemote)(bin, args, remoteEnv());
+    }
     return { ok: true, start: async (): Promise<EffectOutcome> => {
-      const running = (o.run ?? spawnRemote)(bin, args, remoteEnv());
+      const running = launch();
       try { o.onStart?.(command); } catch { /* display only */ }
       const r = await running;
       try { o.onOutput?.(r.output); } catch { /* display only */ }
-      const outcome = remoteOutcome(remote, r);
+      const outcome = place === "docker-exec" ? containerOutcome(r) : remoteOutcome(remote, r);
       if (outcome === "unknown") return { outcome };
       return { outcome, resultHash: createHash("sha256").update(JSON.stringify(["braavo.executor-result", 1, work.effectId, outcome,
         r.started, r.code, ...r.digests]), "utf8").digest("hex") };

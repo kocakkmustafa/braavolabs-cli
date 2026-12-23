@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
 import { setLocale } from "../../forge/locale";
-import { canonical, executorClient, type EffectOutcome, type ExecutorClientOptions } from "../executor-client";
+import { canonical, executorClient, verifyWork, type EffectOutcome, type ExecutorClientOptions } from "../executor-client";
 import { effectJournal } from "../executor-journal";
 import { apiExecutorRequest, executorKeyStore, type ExecutorIdentity } from "../executor-key-store";
+import { remoteEffects } from "../executor-remote";
+import { RemoteExecGate } from "../remote-exec-authority";
 import { executorStub, keyPair, tenantId, token, userId, type ExecutorStub } from "./executor-stub";
 
 // Every negative case is "the command does not run and nothing is settled".
@@ -66,6 +68,94 @@ describe("executor client", () => {
     expect(stub.calls).toEqual([]);
   });
 
+  it("gives a step back that it will never run, so that nothing blocks a new try", async () => {
+    stub.tamper = w => { delete w.proof; return w; };
+    expect(await client().run(stub.offer)).toEqual({ status: "not_run", reason: "malformed" });
+    expect(stub.assignment!.ended).toBe(true);
+    expect(stub.effect!.abandoned).toBe(true);
+    expect(stub.calls.slice(-3)).toEqual(["report", "open", "abandon"]);
+  });
+
+  it("says so when the step could not be given back, and never releases one that may have run", async () => {
+    stub.tamper = w => { delete w.proof; return w; };
+    stub.fault.abandon = ["500", "500", "500", "500"];
+    expect(await client().run(stub.offer)).toEqual({ status: "not_run", reason: "malformed", stuck: true });
+    expect(stub.effect!.abandoned).toBeUndefined();
+    // A lost answer of a release that counted is read back.
+    stub.fault.abandon = ["after"];
+    const [open] = (await client().openEffects("run_1"))!;
+    expect(await client().release(open)).toBe(true);
+
+    stub.assignment = undefined; stub.effect = undefined; stub.tamper = undefined; stub.calls.length = 0;
+    expect((await client({}, () => ({ outcome: "unknown" })).run(stub.offer)).status).toBe("unknown");
+    expect(stub.calls).not.toContain("abandon");
+    expect(stub.assignment!.ended).toBe(false);
+  });
+
+  it("sends the end again until it counts, and does not trust an empty list before that", async () => {
+    // Stopped right after the acknowledgement, before the server dispatched anything.
+    const request = apiExecutorRequest({ apiUrl: stub.url, token }), stop = new AbortController();
+    let lost = 1, ends = 0;
+    const early = (): Partial<ExecutorClientOptions> => ({ signal: stop.signal, request: async (...a) => {
+      const end = (a[2] as { event?: string } | undefined)?.event === "end";
+      if (end && ends++ < lost) throw new Error("lost");
+      const r = await request(...a);
+      if (a[1] === "/reports" && !end) { stub.effect = undefined; stop.abort(); }
+      return r;
+    } });
+    expect(await client(early()).run(stub.offer)).toEqual({ status: "not_run", reason: "stopped" });
+    expect(ends).toBe(2);
+    expect(stub.assignment!.ended).toBe(true);
+  });
+
+  it("says that the step may stay open when no end was answered", async () => {
+    const request = apiExecutorRequest({ apiUrl: stub.url, token }), stop = new AbortController();
+    expect(await client({ signal: stop.signal, request: async (...a) => {
+      if ((a[2] as { event?: string } | undefined)?.event === "end") throw new Error("lost");
+      const r = await request(...a);
+      if (a[1] === "/reports") { stub.effect = undefined; stop.abort(); }
+      return r;
+    } }).run(stub.offer)).toEqual({ status: "not_run", reason: "stopped", stuck: true });
+  });
+
+  it.each(["written", "read"])("gives the step back also when the local safety record cannot be %s", async (fault) => {
+    let back = 0;
+    const broken = () => { throw new Error("not private"); };
+    const has = fault === "read" ? broken : () => false;
+    const r = await client({ onGiveBack: () => { back++; }, journal: { begin: broken, has, finish: broken, close: () => undefined, open: broken } }).run(stub.offer);
+    expect(r).toEqual({ status: "not_run", reason: "journal_unavailable" });
+    expect(stub.effect!.abandoned).toBe(true);
+    expect(back).toBe(1);
+    expect(runs).toEqual([]);
+  });
+
+  it("gives a step back at once for which nobody can be asked", async () => {
+    stub.grantAfter = 1e9;
+    let asks = 0;
+    expect(await refused({ askGrant: async () => { asks++; return "stop"; } })).toBe("unsupported_step");
+    expect(asks).toBe(1);
+    expect(stub.effect!.abandoned).toBe(true);
+  });
+
+  it("does not wait for the phone's answer after the user interrupts it", async () => {
+    const stop = new AbortController();
+    stub.grantAfter = 1e9;
+    const begun = Date.now();
+    expect(await refused({ signal: stop.signal, askGrant: () => { setTimeout(() => stop.abort(), 50); return new Promise(() => undefined); } })).toBe("stopped");
+    expect(Date.now() - begun).toBeLessThan(12_000);
+    expect(stub.effect!.abandoned).toBe(true);
+  }, 20_000);
+
+  it("lets the runner ask again right before the start", async () => {
+    const stop = new AbortController();
+    let before: boolean | undefined, after: boolean | undefined;
+    await client({ signal: stop.signal, prepare: (_work, deadline) => ({ ok: true, start: async () => {
+      before = deadline.mayStart!(); stop.abort(); after = deadline.mayStart!();
+      return { outcome: "failed", resultHash: HASH };
+    } }) }).run(stub.offer);
+    expect([before, after]).toEqual([true, false]);
+  });
+
   it("refuses work without a dispatch proof or without a consumed grant", async () => {
     stub.tamper = w => { delete w.proof; return w; };
     expect(await refused()).toBe("malformed");
@@ -85,6 +175,10 @@ describe("executor client", () => {
     ["inherited key id", w => { w.proof.kid = "constructor"; }, "unknown_key"],
     ["computer field", w => { w.computerId = w.effectId; }, "other_computer"],
     ["extra field", w => { w.extra = 1; }, "malformed"],
+    ["proof version", w => { w.proof.version = 1; }, "other_version"],
+    ["proof without a version", w => { delete w.proof.version; }, "other_version"],
+    ["grant", w => { w.grant.approvalId = "approval_2"; }, "bad_signature"],
+    ["start window", w => { w.grant.startWithinMs += 1; }, "bad_signature"],
     ["status", w => { w.status = "settled"; }, "malformed"],
     ["zero start window", w => { w.grant.startWithinMs = 0; }, "malformed"],
   ])("refuses a changed %s", async (_name, change, reason) => {
@@ -116,6 +210,8 @@ describe("executor client", () => {
   });
 
   it("does not start at or after the server's start limit, on either clock", async () => {
+    // Signed 4 s ahead (5 s are allowed), so that the start limit is reached before the proof itself is too old.
+    stub.claims = c => { c.issuedAtMs += 4_000; c.expiresAtMs += 4_000; };
     for (const clock of ["mono", "now"] as const) {
       stub.assignment = undefined;
       let skew = 0;
@@ -198,12 +294,13 @@ describe("executor client", () => {
 
   it("does not send the first report again after the user interrupts it", async () => {
     const request = apiExecutorRequest({ apiUrl: stub.url, token }), stop = new AbortController();
-    let reports = 0;
+    const reports: unknown[] = [];
     expect(await refused({ signal: stop.signal, request: async (...a) => {
       if (a[1] !== "/reports") return request(...a);
-      reports++; stop.abort(); throw new Error("stalled");
+      reports.push((a[2] as { event: string }).event); stop.abort(); throw new Error("stalled");
     } })).toBe("stopped");
-    expect(reports).toBe(1);
+    expect(reports.filter(r => r === "running")).toHaveLength(1);
+    expect(reports.slice(1)).toEqual(["end", "end", "end", "end"]); // the step given back, as long as nobody answers
   });
 
   it("does not claim another attempt or a step that is no longer offered", async () => {
@@ -341,6 +438,36 @@ describe("executor client", () => {
     expect(canonical({ b: [1, { d: null, c: "é" }], a: true })).toBe('{"a":true,"b":[1,{"c":"é","d":null}]}');
     expect(() => canonical({ a: undefined })).toThrow();
     expect(() => canonical(Number.NaN)).toThrow();
+  });
+});
+
+// The platform's own vectors, copied byte for byte from its executor-contract.
+describe("dispatch proof v2 vectors", () => {
+  const vectors = JSON.parse(readFileSync(join(__dirname, "fixtures", "dispatch-proof.v2.json"), "utf8")) as {
+    actor: { tenantId: string; userId: string }; kid: string; publicKey: string; nowMs: number;
+    accepted: { name: string; canonical: string; work: any }[]; refused: { name: string; work: any }[];
+  };
+  const check = (work: any) => verifyWork(work, { actor: vectors.actor, computerId: "11111111-1111-8111-8111-111111111111",
+    assignmentId: "22222222-2222-4222-8222-222222222222", pins: { [vectors.kid]: vectors.publicKey }, now: vectors.nowMs,
+    offer: { runId: "run_1", stepId: "step_1", attempt: "2025-12-22T00:00:00.000Z", sessionId: "44444444-4444-4444-8444-444444444444", revision: 1 } });
+  const decide = (work: any) => remoteEffects({ computerId: work.computerId, gate: new RemoteExecGate(work.computerId), targets: ["ssh:x"], find: () => "/x" })(work, { startBefore: Date.now() + 9_000 });
+
+  it.each(vectors.accepted.map(v => [v.name, v] as const))("verifies %s, and still never runs a screen action here", (_name, v) => {
+    expect(canonical((v.work as any).step)).toBe(v.canonical);
+    expect(check(v.work).ok).toBe(true);
+    expect(decide(v.work)).toEqual({ ok: false, reason: "unsupported_step" });
+  });
+  it.each(vectors.refused.map(v => [v.name, v] as const))("runs nothing for: %s", (_name, v) => {
+    const r = check(v.work);
+    // A genuinely signed but wrong screen action is refused as a step this client cannot do.
+    if (r.ok) expect(decide(v.work)).toEqual({ ok: false, reason: "unsupported_step" });
+    else expect(r.reason).toMatch(/^(malformed|other_version|bad_signature|proof_time|step_changed)$/);
+  });
+  it("tells another version apart and refuses it before the signature", () => {
+    const reasons = Object.fromEntries(vectors.refused.map(v => { const r = check(v.work); return [v.name, r.ok ? "ok" : r.reason]; }));
+    expect(reasons).toMatchObject({ "the old proof: signed as version 1, no version": "other_version", "signed as version 1 but called version 2": "bad_signature",
+      "signed as version 2 but called version 1": "other_version", "a version nobody knows": "other_version", "another grant than the signed one": "bad_signature",
+      "a longer start window than the signed one": "bad_signature", "no grant": "malformed", "no proof": "malformed", "a window longer than 60 s": "proof_time" });
   });
 });
 
