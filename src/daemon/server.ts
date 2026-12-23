@@ -276,7 +276,7 @@ export class Daemon {
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] !== "v1") throw new HttpError(404, "not found");
       const literal = `${req.method} /${parts.slice(1).join("/")}`;
-      const route = literal === "POST /conversations/import" ? literal : `${req.method} /${parts.slice(1).map((p, i) => (i % 2 === 1 ? ":id" : p)).join("/")}`;
+      const route = literal === "POST /conversations/import" || literal === "POST /executor/grant" ? literal : `${req.method} /${parts.slice(1).map((p, i) => (i % 2 === 1 ? ":id" : p)).join("/")}`;
       const id = parts[2];
       const store = this.o.store;
 

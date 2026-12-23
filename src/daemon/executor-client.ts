@@ -70,7 +70,7 @@ export function verifyWork(body: unknown, expected: {
 }): { ok: true; work: Work } | { ok: false; reason: WorkRefusal } {
   const no = (reason: WorkRefusal) => ({ ok: false as const, reason });
   // Before the signature, and never a fall back to version 1: its text did not name the grant.
-  const version = z.object({ proof: z.object({ version: z.unknown() }) }).safeParse(body);
+  const version = z.object({ proof: z.object({ version: z.unknown().optional() }) }).safeParse(body);
   if (version.success && version.data.proof.version !== 2) return no("other_version");
   const parsed = workSchema.safeParse(body);
   if (!parsed.success) return no("malformed");

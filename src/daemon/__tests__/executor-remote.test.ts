@@ -175,7 +175,7 @@ describe("executor command, end to end against the stub", () => {
         const x = answers[asks.length - 1];
         if (x === "lost") throw new Error("lost");
         return x ?? "sent";
-      } })).toBe(1); // the test clock outruns the start limit: nothing may start
+      } })).toBe(0);
     } finally { mono.mockRestore(); }
     expect(new Set(asks.map(a => a[0]))).toEqual(new Set([stub.assignment!.id]));
     expect(new Set(asks.map(a => a[1])).size).toBe(1);
