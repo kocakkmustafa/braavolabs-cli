@@ -91,6 +91,7 @@ export function callerRefusal(status: number, body: unknown): string | undefined
     // The account or the key may have changed outside this process: look again next time.
     actors.clear();
     keys.clear();
+    misses.clear();
     return t("Refused: the server needs proof that this computer is connected to your account. If it is connected already, check its clock. To connect it: {0}",
       "BRAAVO_EXECUTOR=1 braavo executor enroll --yes");
   }

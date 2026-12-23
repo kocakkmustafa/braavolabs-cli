@@ -221,6 +221,14 @@ describe("caller proof", () => {
     await send({ ...signIn(who), apiUrl: `${apiUrl}/` }, "/slash", { method: "POST" });
     expect(paths()).toContain("POST /slash");
     expect(paths().some(p => p.includes("//"))).toBe(false);
+    // Renewing the login too, or the session would end with its first token.
+    const cfg = { ...signIn(who), apiUrl: `${apiUrl}/` }, renewed = randomUUID();
+    answer = r => {
+      if (r.path === "/auth/refresh") { sessions.set(renewed, who); return json(200, { token: renewed }); }
+      return r.headers.Authorization === `Bearer ${cfg.token}` && cfg.token !== renewed ? json(401, {}) : undefined;
+    };
+    await expect(send(cfg, "/again", { method: "POST" })).resolves.toEqual({ ok: true });
+    expect(cfg.token).toBe(renewed);
   });
 
   it("stops signing after a local revoke and starts after a local enroll", async () => {
@@ -232,6 +240,17 @@ describe("caller proof", () => {
     await send(cfg, "/revoked", { method: "POST" });
     expect(sent.filter(r => r.path !== "/users/me").map(r => !!proofOf(r))).toEqual([false, true, false]);
     expect(paths().filter(p => p === "GET /users/me")).toHaveLength(1);
+  });
+
+  it("looks again right after a refusal, for a computer that was connected in another window", async () => {
+    const who = newAccount(), cfg = signIn(who);
+    await enrolled(who);
+    const there = secrets.backend;
+    setSecretBackend(memorySecrets().backend); // not there yet
+    answer = r => r.path === "/x" && !proofOf(r) ? json(403, { error: "no", code: "CALLER_IDENTITY_REQUIRED" }) : undefined;
+    await expect(send(cfg, "/x", { method: "POST" })).rejects.toMatchObject({ status: 403 });
+    setSecretBackend(there); // this process hears nothing of the other window
+    await expect(send(cfg, "/x", { method: "POST" })).resolves.toEqual({ ok: true });
   });
 
   it("explains a refusal of this computer and does not repeat the request", async () => {

@@ -130,7 +130,7 @@ async function refreshSession(
   if (!flight || flight.owner.revision !== owner.revision || flight.owner.apiUrl !== owner.apiUrl ||
       flight.owner.token !== owner.token || flight.owner.refreshToken !== owner.refreshToken) {
     const promise = withRequestScope({ timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS }, async scope => {
-      const r = await scope.wait(doFetch(`${owner.apiUrl}/auth/refresh`, {
+      const r = await scope.wait(doFetch(`${owner.apiUrl.replace(/\/+$/, "")}/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken: owner.refreshToken }),

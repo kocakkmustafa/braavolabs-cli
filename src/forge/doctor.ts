@@ -71,7 +71,7 @@ async function checkApiReachable(cfg: Config, fetchImpl?: typeof fetch): Promise
   const f = fetchImpl ?? globalThis.fetch;
   try {
     const res = await withRequestScope({}, async scope => {
-      const response = await scope.wait(f(`${cfg.apiUrl}/health`, { method: "GET", signal: scope.signal }));
+      const response = await scope.wait(f(`${cfg.apiUrl.replace(/\/+$/, "")}/health`, { method: "GET", signal: scope.signal }));
       // The health check needs only headers. Release the unused response body
       // within the same deadline rather than leaving a socket/body outstanding.
       await scope.wait(Promise.resolve(response.body?.cancel()));
