@@ -24,6 +24,10 @@ const gap = { coverage: coverage({ covered: false, toolCharges: 1, outsideMicroU
   match: match({ status: "differs", runRecordedMicroUsd: "57", agents: [agent("a", "47", "57", "10")] }) };
 const differs = (o: object = {}) => ({ ...gap.match, ...o });
 
+/** As the server sends it: nothing is compared, so no compared amount and no agent is matched. */
+const uncompared = (status: string, o: object = {}) => match({ status, runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null,
+  agents: [{ agentId: "a", settledMicroUsd: "47", recordedMicroUsd: null, outsideMicroUsd: null, shortMicroUsd: null, matched: false }], ...o });
+
 afterEach(() => setLocale("en"));
 
 describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
@@ -50,8 +54,7 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
   });
 
   it("never reads a pending, malformed or contradicting block as covered or matched", () => {
-    const pending = { status: "pending", runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null };
-    expect(read({ match: match(pending), causes: null, coverage: coverage({ covered: false, outsideMicroUsd: null }) })).toEqual([
+    expect(read({ match: uncompared("pending"), causes: null, coverage: coverage({ covered: false, outsideMicroUsd: null }) })).toEqual([
       "Not covered", "  Cost outside receipts: not known yet", "Match pending · nothing is compared until the run finishes"]);
     for (const o of [{ coverage: undefined }, { coverage: coverage({ unpricedCalls: 1 }) }, { coverage: coverage({ heldCalls: 9 }) }]) {
       expect(read(o)[0]).toBe("Coverage unavailable");
@@ -100,7 +103,17 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
     }
     expect(read({ match: differs({ runRecordedMicroUsd: "1000000" }) })[1]).toBe("Match unavailable");
     expect(read({ match: differs() })[0]).toBe("Coverage unavailable");
-    expect(read({ match: match({ status: "pending", runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null }) })[0]).toBe("Coverage unavailable");
+    expect(read({ match: uncompared("pending") })[0]).toBe("Coverage unavailable");
+    // Nor beside a paid tool, or a model that cost more than its receipts while another one cost less.
+    expect(read({ causes: causes({ status: "expected", toolMicroUsd: "10" }) })[0]).toBe("Coverage unavailable");
+    expect(read({ causes: causes({ status: "unexplained", unexplainedMicroUsd: "7", modelStatus: "differs",
+      agents: [{ agentId: "a", models: [model("m", "47", "40", "0", "7"), model("n", "0", "7", "7")], otherMicroUsd: "0" }] }) })[0]).toBe("Coverage unavailable");
+    // Not compared, yet with a compared amount or another total: no such answer.
+    for (const status of ["pending", "conflict"]) for (const o of [{ runRecordedMicroUsd: "5" }, { settledMicroUsd: "999" }, { agents: [agent("a", "47", "47")] }]) {
+      expect(read({ match: uncompared(status, o), causes: null, coverage: coverage({ covered: false, outsideMicroUsd: null }) })[2], JSON.stringify(o)).toBe("Match unavailable");
+    }
+    // Rounding can leave a priced call beside equal totals: no difference is explained then.
+    expect(read({ coverage: coverage({ covered: false, unpricedCalls: 1 }), causes: causes({ status: "expected", unpricedMicroUsd: "1" }) }).join("\n")).not.toContain("the difference is");
     // The run cost on no step is the short step's own: covered, though the rows differ.
     expect(read({ match: match({ status: "differs", unassignedMicroUsd: "47", agents: [agent("a", "47", "0", "0", "47")] }) })[0]).toMatch(/^Covered/);
   });
@@ -114,9 +127,11 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
   it("gives --json only checked, known fields", () => {
     const odd = { ...detail({ match: { ...match(), note: "x\u202e" }, coverage: { ...coverage(), note: "y" }, causes: { ...causes(), note: "z" } }) };
     expect(receiptJson("r1", odd)).toEqual({ runId: "r1", receipts: true, status: "shown", coverage: coverage(), match: match(), causes: causes() });
-    const pending = { status: "pending", runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null };
-    expect(receiptJson("r1", detail({ match: match(pending) }))).toMatchObject({ match: { status: "pending" }, causes: null });
-    expect(receiptJson("r1", detail({ match: match({ ...pending, agents: [agent("a\u001b[2J", "47", "47")] }) }))).toMatchObject({ match: null, causes: null });
+    expect(receiptJson("r1", detail({ match: uncompared("pending") }))).toMatchObject({ match: uncompared("pending"), causes: null });
+    const hostile = [{ ...uncompared("pending").agents[0], agentId: "a\u001b[2J" }];
+    for (const o of [{ agents: hostile }, { runRecordedMicroUsd: "5" }, { settledMicroUsd: "999" }]) {
+      expect(receiptJson("r1", detail({ match: uncompared("pending", o) })), JSON.stringify(o)).toMatchObject({ match: null, causes: null });
+    }
     expect(receiptJson("r1", detail({ ...gap }))).toMatchObject({ causes: { status: "none", modelStatus: "matched" } });
   });
 
