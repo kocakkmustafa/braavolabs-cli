@@ -1356,7 +1356,10 @@ describe("approval advice (ONY-07)", () => {
   });
 
   it.each([["--deny", "too-expensive"], ["--deny=true"], ["deny"]].map(args => ({ args })))("a worker approval is not allowed either when a refusal was meant: $args", ({ args }) => {
-    const result = run(["company", "approve", "ap_12345678", ...args], []);
+    const result = run(["company", "approve", "ap_12345678", ...args], [], true, home => {
+      mkdirSync(join(home, ".braavo", "daemon"), { recursive: true }); // a daemon that looks alive; it must not be asked
+      writeFileSync(join(home, ".braavo", "daemon", "state.json"), JSON.stringify({ pid: process.pid, port: 12345 }));
+    });
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
   });
