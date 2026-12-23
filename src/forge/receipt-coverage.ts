@@ -267,7 +267,7 @@ function agreeing(usage: Row) {
   let match = parseRunMatch(usage.match);
   if (match && (settledTotal === null || calls === null || open === null ||
       match.settledMicroUsd !== settledTotal || ("agents" in match && open > 0))) match = null;
-  if (coverage?.covered && match && deniesCoverage(match, agreeingCauses(match, usage.causes, 0))) coverage = null;
+  if (coverage?.covered && match && deniesCoverage(match, parseRunCauses(usage.causes))) coverage = null;
   return { coverage, match };
 }
 

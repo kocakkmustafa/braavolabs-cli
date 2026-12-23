@@ -41,7 +41,7 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
   });
 
   it("tells a paid tool from a recording gap", () => {
-    const tool = read({ ...gap, causes: causes({ status: "expected", toolMicroUsd: "10" }) }).join("\n");
+    const tool = read({ ...gap, causes: causes({ status: "expected", toolMicroUsd: "10", agents: [{ agentId: "a", models: [model("m", "47", "47")], otherMicroUsd: "10" }] }) }).join("\n");
     expect(tool).toContain("Explained · the difference is paid tools or calls without a known price\n  Paid tools, no receipt expected: USD 0.000010");
     expect(tool).not.toMatch(/Covered|Matched|Not explained/);
     const lost = read({ ...gap, causes: causes({ status: "unexplained", unexplainedMicroUsd: "10", modelStatus: "differs",
@@ -105,7 +105,7 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
     expect(read({ match: differs() })[0]).toBe("Coverage unavailable");
     expect(read({ match: uncompared("pending") })[0]).toBe("Coverage unavailable");
     // Nor beside a paid tool, or a model that cost more than its receipts while another one cost less.
-    expect(read({ causes: causes({ status: "expected", toolMicroUsd: "10" }) })[0]).toBe("Coverage unavailable");
+    expect(read({ causes: causes({ status: "expected", toolMicroUsd: "10", agents: [{ agentId: "a", models: [model("m", "47", "47")], otherMicroUsd: "10" }] }) })[0]).toBe("Coverage unavailable");
     expect(read({ causes: causes({ status: "unexplained", unexplainedMicroUsd: "7", modelStatus: "differs",
       agents: [{ agentId: "a", models: [model("m", "47", "40", "0", "7"), model("n", "0", "7", "7")], otherMicroUsd: "0" }] }) })[0]).toBe("Coverage unavailable");
     // Not compared, yet with a compared amount or another total: no such answer.
@@ -145,7 +145,7 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
     for (const o of [{ agents: hostile }, { runRecordedMicroUsd: "5" }, { settledMicroUsd: "999" }]) {
       expect(receiptJson("r1", detail({ match: uncompared("pending", o) })), JSON.stringify(o)).toMatchObject({ match: null, causes: null });
     }
-    expect(receiptJson("r1", detail({ ...gap }))).toMatchObject({ causes: { status: "none", modelStatus: "matched" } });
+    expect(receiptJson("r1", detail({ ...gap, causes: causes({ agents: [{ agentId: "a", models: [model("m", "47", "47")], otherMicroUsd: "10" }] }) }))).toMatchObject({ causes: { status: "none", modelStatus: "matched" } });
   });
 
   it("shows the listed runs of a session, never a session total", () => {
@@ -173,7 +173,7 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
     const seen = new Set<string>();
     for (const locale of LOCALES) {
       setLocale(locale);
-      const all = read({ ...gap, causes: causes({ status: "expected", toolMicroUsd: "10" }) }).join("\n");
+      const all = read({ ...gap, causes: causes({ status: "expected", toolMicroUsd: "10", agents: [{ agentId: "a", models: [model("m", "47", "47")], otherMicroUsd: "10" }] }) }).join("\n");
       expect(all).toContain("USD 0.000010");
       expect(all).not.toMatch(/\{\d\}/);
       seen.add(all);
