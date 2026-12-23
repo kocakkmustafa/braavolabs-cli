@@ -15,7 +15,8 @@
  * character set is ignored (the output still reaches the terminal untouched; the adapter only reads a copy). Only
  * the ids are kept, no text of the conversation. The program's own claim is not proof (see spawn-turns.ts, trust model).
  */
-import type { IdSource } from "./spawn-turns";
+import { isCodexAppServer } from "../core/subscription-policy";
+import type { DeliverResult, IdSource } from "./spawn-turns";
 
 export interface CodexIdReport { kind: "session" | "turn"; id: string; source: IdSource; /** For a turn: the thread it belongs to, when the message names it. */ threadId?: string }
 
@@ -72,5 +73,195 @@ export class CodexAppServerAdapter {
       else this.seenTurns.add(r.id);
       try { this.report(r); } catch { /* the program's output is never affected */ }
     }
+  }
+}
+
+// ── braavo as the app-server's JSON-RPC client (MOB-07, BRAAVO_RELAY_RECEIPTS=1 only) ──
+
+/**
+ * True when braavo is to drive this start itself: `codex ... app-server` on stdio. A subcommand (`app-server
+ * generate-json-schema`, `proxy`, ...) or another transport (`--listen ws://`) is left alone.
+ */
+export function drivesCodexAppServer(args: readonly string[]): boolean {
+  if (!isCodexAppServer(args)) return false;
+  const rest = args.slice(args.indexOf("app-server") + 1);
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--listen") { if (rest[++i] !== "stdio://") return false; }
+    else if (a.startsWith("--listen=")) { if (a !== "--listen=stdio://") return false; }
+    else if (a === "-c" || a === "--config" || a === "--enable" || a === "--disable") i++;
+    else if (!a.startsWith("-")) return false;
+  }
+  return true;
+}
+
+/**
+ * The strictest settings of the schema (codex-cli 0.169.0) that still let a turn run: a read-only sandbox; `untrusted`,
+ * so everything but codex's own known-safe read commands has to ask (`never` would run any command inside the sandbox
+ * without asking); and `user` as reviewer, so no automatic reviewer can approve instead. Every such question reaches
+ * braavo, which has no approval gate and always refuses.
+ */
+export const CODEX_THREAD_SETTINGS = { approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only" } as const;
+
+/** The refusal for a request the server sends to its client; `null`: answered with a JSON-RPC error. Never an approval. */
+function refusalFor(method: string): Record<string, unknown> | null {
+  switch (method) {
+    case "item/commandExecution/requestApproval":
+    case "item/fileChange/requestApproval": return { decision: "decline" };
+    case "execCommandApproval":
+    case "applyPatchApproval": return { decision: "denied" };
+    case "item/permissions/requestApproval": return { permissions: {}, scope: "turn" }; // nothing granted
+    case "mcpServer/elicitation/request": return { action: "decline" };
+    default: return null;
+  }
+}
+
+export interface CodexClientOptions {
+  /** Write one line to the server's stdin; false when it cannot be written. */
+  write(line: string): boolean;
+  cwd: string;
+  version: string;
+  onThread(id: string): void;
+  /** A turn the server started that braavo did not get as the answer to its own request. */
+  onTurnStarted(id: string): void;
+  onTurnEnded(id: string): void;
+  /** The session could not be set up (initialize or thread/start failed or stayed unanswered). */
+  onSetupFailed(): void;
+  /** How long one request may stay unanswered (default 2500 ms, below the run record's own write limit). */
+  timeoutMs?: number;
+}
+
+type Reply = { result?: unknown; error?: unknown } | null;
+
+const MAX_CLIENT_LINE = 8 * 1024 * 1024; // larger than the reader above: an oversized request would stay unanswered
+
+/** Only ids are kept: no text of the conversation is held or stored. */
+export class CodexAppServerClient {
+  private buf = "";
+  private dropping = false;
+  private nextId = 0;
+  private readonly waiting = new Map<string, (reply: Reply) => void>();
+  private threadId: string | undefined;
+  private activeTurn: string | undefined;
+  private starting = false;
+  private closed = false;
+  private readonly completed = new Set<string>();
+  private ready: Promise<boolean> = Promise.resolve(false);
+
+  constructor(private readonly o: CodexClientOptions) {}
+
+  start(): void {
+    this.ready = (async () => {
+      const hello = await this.request("initialize", { clientInfo: { name: "braavo", version: this.o.version } });
+      if (!hello || hello.error !== undefined) return false;
+      this.send({ method: "initialized" });
+      const started = await this.request("thread/start", { cwd: this.o.cwd, ...CODEX_THREAD_SETTINGS });
+      const id = idOf(obj(started?.result)?.thread);
+      if (!id) return false;
+      this.threadId = id;
+      this.o.onThread(id);
+      return true;
+    })().then((ok) => { if (!ok && !this.closed) this.o.onSetupFailed(); return ok; }, () => false);
+  }
+
+  /** A steer: `turn/steer` into the active turn, else a new turn. A refused `turn/steer` is never retried as a new turn. */
+  async deliver(message: string): Promise<DeliverResult> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), this.timeout); timer.unref?.(); });
+    const ready = await Promise.race([this.ready, late]);
+    clearTimeout(timer);
+    if (!ready || this.closed || !this.threadId) return "failed";
+    const input = [{ type: "text", text: message }];
+    const expected = this.activeTurn;
+    if (expected) {
+      const reply = await this.request("turn/steer", { threadId: this.threadId, expectedTurnId: expected, input });
+      if (!reply) return "failed";
+      if (reply.error !== undefined) return this.activeTurn === expected ? "refused" : "stale";
+      return { providerTurnId: expected };
+    }
+    this.starting = true;
+    let abandoned = false;
+    const reply = await this.request("turn/start", { threadId: this.threadId, input }, (answer) => {
+      // handled as the line is read, so the notifications that follow it in the same chunk already see the turn
+      this.starting = false;
+      const turn = obj(obj(answer?.result)?.turn);
+      const id = idOf(turn);
+      if (!id) return;
+      if (turn?.status !== undefined && turn.status !== "inProgress") this.ended(id);
+      else if (!this.completed.has(id)) this.activeTurn = id;
+      if (abandoned) this.o.onTurnStarted(id); // answered after the caller gave up: record the turn that did start
+    });
+    if (!reply) { abandoned = true; this.starting = false; return "failed"; }
+    const id = idOf(obj(reply.result)?.turn);
+    return id ? { providerTurnId: id } : "refused";
+  }
+
+  /** Best effort and never waited for: the hard stop of the process group follows at once. */
+  interrupt(): void {
+    if (this.threadId && this.activeTurn) void this.request("turn/interrupt", { threadId: this.threadId, turnId: this.activeTurn });
+    this.closed = true;
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const settle of [...this.waiting.values()]) settle(null);
+  }
+
+  feed(text: string): void {
+    this.buf += text;
+    for (let nl = this.buf.indexOf("\n"); nl >= 0; nl = this.buf.indexOf("\n")) {
+      const line = this.buf.slice(0, nl); this.buf = this.buf.slice(nl + 1);
+      if (this.dropping) { this.dropping = false; continue; }
+      this.line(line.trim());
+    }
+    if (this.buf.length > MAX_CLIENT_LINE) { this.buf = ""; this.dropping = true; }
+  }
+
+  private get timeout() { return this.o.timeoutMs ?? 2_500; }
+
+  private send(msg: Record<string, unknown>): boolean {
+    try { return this.o.write(`${JSON.stringify(msg)}\n`); } catch { return false; }
+  }
+
+  /** `onReply` runs for the answer whenever it comes, also after the wait has run out. */
+  private request(method: string, params: Record<string, unknown>, onReply?: (reply: Reply) => void): Promise<Reply> {
+    const id = `braavo-${++this.nextId}`;
+    return new Promise<Reply>((resolve) => {
+      const timer = setTimeout(() => resolve(null), this.timeout);
+      timer.unref?.();
+      this.waiting.set(id, (reply) => { this.waiting.delete(id); clearTimeout(timer); onReply?.(reply); resolve(reply); });
+      if (!this.send({ id, method, params })) this.waiting.get(id)?.(null);
+    });
+  }
+
+  private ended(id: string) {
+    this.completed.add(id);
+    if (this.activeTurn === id) this.activeTurn = undefined;
+    this.o.onTurnEnded(id);
+  }
+
+  private line(line: string) {
+    if (!line.startsWith("{")) return;
+    let msg: Record<string, unknown> | null;
+    try { msg = obj(JSON.parse(line)); } catch { return; }
+    if (!msg) return;
+    const id = msg.id;
+    if (typeof msg.method !== "string") { // an answer to one of braavo's requests
+      if (typeof id === "string") this.waiting.get(id)?.("error" in msg ? { error: msg.error } : { result: msg.result });
+      return;
+    }
+    if (typeof id === "string" || typeof id === "number") { // a request from the server: always refused
+      const result = refusalFor(msg.method);
+      this.send(result ? { id, result } : { id, error: { code: -32601, message: "refused: braavo has no approval gate and serves no client requests" } });
+      return;
+    }
+    const p = obj(msg.params);
+    if (!p || !this.threadId || p.threadId !== this.threadId) return; // another thread's turns are not this run's
+    const turn = idOf(p.turn);
+    if (!turn) return;
+    if (msg.method === "turn/started" && !this.completed.has(turn) && this.activeTurn !== turn && !this.starting) {
+      this.activeTurn = turn;
+      this.o.onTurnStarted(turn);
+    } else if (msg.method === "turn/completed") this.ended(turn);
   }
 }

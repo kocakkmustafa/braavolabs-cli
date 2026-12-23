@@ -36,8 +36,10 @@ import { SpawnOutput } from "./spawn-output";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "./locale";
 import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
-import { controlAddress, serveRunControl, pruneRuns, RunTurns } from "./spawn-turns";
-import { CodexAppServerAdapter } from "./spawn-codex-adapter";
+import type { ReceiptOutcome } from "./relay-protocol";
+import { BRAAVO_VERSION } from "./mcp";
+import { controlAddress, serveRunControl, pruneRuns, RunTurns, type DeliverResult, type Outcome } from "./spawn-turns";
+import { CodexAppServerAdapter, CodexAppServerClient, drivesCodexAppServer } from "./spawn-codex-adapter";
 import { isCodexAppServer } from "../core/subscription-policy";
 import { CODEX_OWN_HOME, codexHomeEnv, personCodexHomes, prepareCodexHome } from "../core/codex-home";
 
@@ -289,6 +291,8 @@ function signalChild(child: BridgedChildLike, signal: NodeJS.Signals, killImpl: 
  */
 export interface ChildRef {
   current: BridgedChildLike | null;
+  /** MOB-07: set when braavo drives this child as a `codex app-server` JSON-RPC client. */
+  codex?: CodexAppServerClient;
 }
 export function makeChildRef(): ChildRef {
   return { current: null };
@@ -329,7 +333,7 @@ export function makeSpawnBridgeHandlers(
     onIgnored(kind, actionId);
     try { tellPhone?.(t("Companion command {0} ignored: braavo spawn has no local approval gate (actionId {1}).", kind, actionId)); } catch { /* best effort */ }
   };
-  const deliver = (message: string): Promise<"written" | "failed" | "refused"> => {
+  const deliver = (message: string): Promise<DeliverResult> => {
       // The relay replaces sensitive spans with «redacted». Never execute that
       // substitute, flatten controls into spaces, or let UTF-8 encoding replace
       // a lone surrogate. The audit must not include any part of the message.
@@ -339,8 +343,8 @@ export function makeSpawnBridgeHandlers(
       }
       if (!message.trim()) return Promise.resolve("refused");
       const session = feedbackSession?.();
-      let finish: (r: "written" | "failed") => void = () => undefined;
-      const outcome = new Promise<"written" | "failed">((resolve) => { finish = resolve; });
+      let finish: (r: DeliverResult) => void = () => undefined;
+      const outcome = new Promise<DeliverResult>((resolve) => { finish = resolve; });
       const report = () => {
         finish("failed");
         if (feedbackSession && (!session || session !== feedbackSession())) return;
@@ -358,16 +362,30 @@ export function makeSpawnBridgeHandlers(
       // refuses this line only. A fresh command may try again after drain.
       if (input.writableNeedDrain || state.pending.size >= MAX_PENDING_STEERS) { report(); return outcome; }
       state.pending.add(report);
+      const confirm = (result: DeliverResult) => {
+        if (!state.pending.delete(report)) return;
+        finish(result);
+        if (session && session === feedbackSession?.()) {
+          try { tellPhone?.(t("Queued on session input. Execution is not confirmed.")); } catch { /* best effort */ }
+        }
+      };
+      const codex = ref.codex;
+      if (codex) {
+        // JSON-RPC: a bare text line must never enter this stream
+        void codex.deliver(message).then((result) => {
+          if (result !== "failed" && result !== "refused" && result !== "stale") { confirm(result); return; }
+          if (!state.pending.delete(report)) return;
+          finish(result); // first: report() below would settle it as "failed"
+          report();
+        });
+        return outcome;
+      }
       try {
         // A false return means backpressure. Only the callback confirms a
         // write, and a partially written line must never be retried.
         input.write(`${message}\n`, error => {
           if (error) state.close();
-          const confirmed = !error && state.pending.delete(report);
-          if (confirmed) finish("written");
-          if (confirmed && session && session === feedbackSession?.()) {
-            try { tellPhone?.(t("Queued on session input. Execution is not confirmed.")); } catch { /* best effort */ }
-          }
+          if (!error) confirm("written");
         });
       } catch { state.close(); }
       return outcome;
@@ -378,6 +396,8 @@ export function makeSpawnBridgeHandlers(
       // when the session itself was still alive.
       const child = ref.current;
       if (!child) return "no_child";
+      // codex app-server: ask it to interrupt the active turn first (never waited for)
+      ref.codex?.interrupt();
       // Refuse new instructions during the grace period, but keep the
       // child reference so an unresponsive group can still be stopped.
       if (child.stdin) watchInput(child.stdin).close();
@@ -394,13 +414,15 @@ export function makeSpawnBridgeHandlers(
   };
   turns?.bind({ deliver, stop: stopChild });
   return {
-    onSteer(message: string) {
+    ...(turns ? { currentTurnId: () => (turns.state === "ended" ? null : turns.currentTurnId) } : {}),
+    onSteer(message: string, opts?: { turnId?: string }) {
       if (!turns) { void deliver(message); return; }
-      void turns.steer(message).then((r) => {
+      return turns.steer(message, { expectedTurnId: opts?.turnId }).then((r) => {
         // A line the record refuses (run stopping or ended, queue busy, stale) is told to the phone like an unconfirmed write.
         if (r.outcome === "refused_not_running" || r.outcome === "refused_busy" || r.outcome === "refused_stale_turn" || r.outcome === "refused_expired") {
           try { tellPhone?.(t("Steer delivery could not be confirmed. Check the session.")); } catch { /* best effort */ }
         }
+        return receiptOutcome(r.outcome);
       }, () => undefined);
     },
     async onApprove(actionId: string) {
@@ -410,10 +432,20 @@ export function makeSpawnBridgeHandlers(
       ignored("reject", actionId);
     },
     async onKill() {
-      if (turns) turns.stop();
-      else stopChild();
+      if (turns) return receiptOutcome(turns.stop().outcome);
+      stopChild();
     },
   };
+}
+
+/** The run record's outcome in the words of a relay v2 receipt (`accepted` here is a Stop that was signalled). */
+function receiptOutcome(outcome: Outcome): ReceiptOutcome | undefined {
+  switch (outcome) {
+    case "accepted": return "signalled";
+    case "refused_expired": return "refused_stale_turn";
+    case "written": case "write_failed": case "refused_stale_turn": case "refused_not_running": case "refused_busy": case "refused_invalid": return outcome;
+    default: return undefined;
+  }
 }
 
 export interface SpawnVendorBridgedOptions {
@@ -435,6 +467,8 @@ export interface SpawnVendorBridgedOptions {
   turns?: RunTurns;
   /** Where the control socket lives (default: the run record's own directory; none when the record is memory only). */
   runsDir?: string;
+  /** MOB-07 relay v2 (BRAAVO_RELAY_RECEIPTS=1): post turn events and drive `codex app-server`. Default off. */
+  receipts?: boolean;
 }
 
 /**
@@ -473,18 +507,35 @@ export function spawnVendorBridged(
     const runsDir = o.runsDir ?? turns?.stateDir ?? null;
     // The child learns its run id and control address, so an official hook (or the program itself) can report its own ids.
     const env = turns && runsDir ? { ...process.env, BRAAVO_RUN_ID: turns.runId, BRAAVO_RUN_CONTROL: controlAddress(runsDir, turns.runId) } : undefined;
+    // Old ended run records are pruned in passing (never this run, never a running one); best effort. BEFORE the child
+    // starts: with very many records this takes long, and a start hook that runs before the control socket exists is lost.
+    if (turns && runsDir) { try { pruneRuns(runsDir, { keepRunId: turns.runId }); } catch { /* best effort */ } }
     const child = spawnImpl(binPath, args, { stdio: "pipe", cwd, detached: hasProcessGroups(), ...(env ? { env } : {}) });
     let control: { close(): void } | undefined;
     if (turns) {
       turns.setPid(child.pid);
       turns.launch();
       // The record and the control channel are best effort: they never block or end the user's session.
-      // old ended run records are pruned in passing (never this run, never a running one); best effort
-      if (runsDir) { try { pruneRuns(runsDir, { keepRunId: turns.runId }); } catch { /* best effort */ } }
       if (runsDir) void serveRunControl(turns, runsDir).then((c) => { if (turns.state === "ended") c.close(); else control = c; }, () => undefined);
     }
     const input = child.stdin && watchInput(child.stdin);
     childRef.current = child;
+    // MOB-07: with relay v2 on, braavo is the JSON-RPC client of `codex app-server` (nothing else initializes it).
+    const codex = o.receipts && turns && turns.program === "codex" && child.stdin && drivesCodexAppServer(args)
+      ? new CodexAppServerClient({
+        write: (line) => {
+          if (input?.closed || child.stdin.destroyed || child.stdin.writableEnded) return false;
+          child.stdin.write(line, (error) => { if (error) input?.close(); });
+          return true;
+        },
+        cwd, version: BRAAVO_VERSION,
+        onThread: (id) => { turns.report({ kind: "session", id, source: "codex-app-server-thread-id" }); },
+        onTurnStarted: (id) => { turns.report({ kind: "turn", id, source: "codex-app-server-turn-id" }); },
+        onTurnEnded: (id) => { turns.providerTurnEnded(id); },
+        onSetupFailed: () => { process.stderr.write(`· ${t("The codex app-server session could not be started. Instructions cannot be delivered.")}\n`); },
+      })
+      : undefined;
+    childRef.codex = codex;
     const killImpl = o.killImpl ?? defaultKill;
     const forwarded: Array<[NodeJS.Signals, () => void]> = [];
     const signals: NodeJS.Signals[] = hasProcessGroups() ? ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] : ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -517,10 +568,10 @@ export function spawnVendorBridged(
     // byte-for-byte the same as the default passthrough).
     // MOB-07 b: for `codex app-server` the official thread and Turn ids are read from a COPY of stdout (the terminal and relay
     // mirror are unchanged); only ids are kept. RunTurns accepts them for program `codex` only, with the documented source.
-    const idReader = turns && turns.program === "codex" && isCodexAppServer(args)
+    const idReader = !codex && turns && turns.program === "codex" && isCodexAppServer(args)
       ? new CodexAppServerAdapter((r) => { turns.report({ kind: r.kind, id: r.id, source: r.source }); })
       : undefined;
-    const tee = (input: BridgedStream, out: NodeJS.WritableStream, ids?: CodexAppServerAdapter) => {
+    const tee = (input: BridgedStream, out: NodeJS.WritableStream, ids?: { feed(text: string): void }) => {
       const idDecoder = new StringDecoder("utf8");
       const decoder = new StringDecoder("utf8");
       const mirror = new SpawnOutput();
@@ -553,13 +604,15 @@ export function spawnVendorBridged(
       // complete. Never flush ambiguous partial output on a timer or exit.
       input.once?.("end", () => forward());
     };
-    tee(child.stdout, process.stdout, idReader);
+    tee(child.stdout, process.stdout, codex ?? idReader);
     tee(child.stderr, process.stderr);
+    codex?.start();
 
     void (async () => {
       try {
         await bridge.start({ surface: "cli", label: o.label, cwd });
         await bridge.setStatus("running");
+        if (o.receipts) turns?.watchTurn((turnId) => bridge.emitTurn(turnId));
       } catch {
         // Best-effort mirror — see the doc comment above. The vendor CLI
         // keeps running whether or not the companion relay is reachable.
@@ -569,7 +622,7 @@ export function spawnVendorBridged(
 
     child.on("error", (err) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
-      input?.close();
+      input?.close(); codex?.close(); childRef.codex = undefined;
       turns?.exit(null); control?.close();
       unforward();
       void bridge.stop().catch(() => {});
@@ -581,7 +634,7 @@ export function spawnVendorBridged(
     // call is needed here.
     child.on("exit", (code) => {
       childRef.current = null; // a late steer/kill must not touch a dead child
-      input?.close();
+      input?.close(); codex?.close(); childRef.codex = undefined;
       turns?.exit(code); control?.close();
       // The leader is gone, but something it started may not be (it ignored SIGTERM): sweep the group NOW. braavo exits as soon as
       // the promise resolves, so a timer would never fire. A group with no members left answers ESRCH, which is swallowed.

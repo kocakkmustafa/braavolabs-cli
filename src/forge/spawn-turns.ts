@@ -64,7 +64,7 @@ export const PROGRAM_ID_POLICY: Record<string, ProgramIdPolicy> = {
   codex: {
     session: ["codex-exec-json-thread_id", "codex-app-server-thread-id"],
     turn: ["codex-app-server-turn-id"],
-    note: "session: thread id (exec --json thread.started, app-server threadId). turn: app-server Turn.id (turn/steer expectedTurnId, turn/interrupt turnId) once an app-server adapter reports it; the piped spawn does not speak app-server, so braavo wraps and mints.",
+    note: "session: thread id (exec --json thread.started, app-server threadId). turn: app-server Turn.id (turn/steer expectedTurnId, turn/interrupt turnId) once the app-server reports it; else braavo wraps and mints.",
   },
 };
 
@@ -149,9 +149,15 @@ export interface OpResult {
   instructionId?: string;
 }
 
+/**
+ * What happened to one line. An object: written into the program's official turn with this id (codex app-server).
+ * `stale`: the program no longer has the turn the line was meant for.
+ */
+export type DeliverResult = "written" | "failed" | "refused" | "stale" | { providerTurnId: string };
+
 /** How a run delivers a line to the program and ends it. Bound by `makeSpawnBridgeHandlers`. */
 export interface RunDriver {
-  deliver(message: string): Promise<"written" | "failed" | "refused">;
+  deliver(message: string): Promise<DeliverResult>;
   stop(): "signalled" | "no_child";
 }
 
@@ -192,6 +198,10 @@ export class RunTurns {
   private tail: Promise<unknown> = Promise.resolve();
   private snap: RunSnapshot;
   readonly operations: OperationRecord[] = [];
+  /** Official turn ids the program has reported as completed. */
+  private readonly endedProviderTurns = new Set<string>();
+  private announced: string | null | undefined;
+  private turnListener?: (turnId: string | null) => void;
 
   constructor(o: RunTurnsOptions) {
     this.program = o.program;
@@ -216,6 +226,17 @@ export class RunTurns {
   /** The state directory (null: memory only). */
   get stateDir() { return this.dir; }
   bind(driver: RunDriver) { this.driver = driver; }
+  /** Called with the current turn (`null`: none open, or the run ended) now and on every change. */
+  watchTurn(listener: (turnId: string | null) => void) { this.turnListener = listener; this.announced = undefined; this.announce(); }
+  /** The program reported that its official turn is over: it is no longer a turn a command can be meant for. */
+  providerTurnEnded(providerTurnId: string) {
+    this.endedProviderTurns.add(providerTurnId);
+    const cur = this.currentTurn();
+    if (!cur || cur.providerTurnId !== providerTurnId || this.snap.state === "ended") return;
+    cur.state = this.snap.state === "stopping" ? "aborted" : "ended";
+    this.snap.currentTurnId = null;
+    this.save();
+  }
   setPid(pid: number | undefined) { this.snap.pid = pid; this.save(); }
   setControl(address: string | undefined) { if (this.snap.state === "ended") return; this.snap.control = address; this.save(); }
   snapshot(): RunSnapshot { return JSON.parse(JSON.stringify(this.snap)) as RunSnapshot; }
@@ -287,11 +308,16 @@ export class RunTurns {
       }
       if (result === "refused") return rec("refused_invalid", this.snap.currentTurnId);
       if (result === "failed") return rec("write_failed", this.snap.currentTurnId, { detail: "stdin write failed or backpressure; not retried" });
+      if (result === "stale") return rec("refused_stale_turn", this.snap.currentTurnId, { detail: "the program no longer has that turn; not written elsewhere" });
       if (this.snap.state === "ended") return rec("written", this.snap.currentTurnId, { detail: "written while the program ended; no new turn, execution is not confirmed" });
       const previous = this.snap.currentTurnId;
-      const turn = this.openTurn("steer", "braavo-wrapper");
+      const providerTurnId = typeof result === "object" ? result.providerTurnId : undefined;
+      const idSource: IdSource = providerTurnId ? "codex-app-server-turn-id" : "braavo-wrapper";
+      const turn = this.openTurn("steer", idSource, providerTurnId);
+      // the program may have completed it before this line was recorded
+      if (providerTurnId && this.endedProviderTurns.has(providerTurnId)) { turn.state = "ended"; this.snap.currentTurnId = null; }
       return rec("written", turn.turnId, {
-        supersedes: previous ?? undefined, idSource: "braavo-wrapper",
+        supersedes: previous ?? undefined, idSource,
         detail: "written to program stdin; execution is not confirmed",
       });
     }
@@ -383,7 +409,15 @@ export class RunTurns {
     return { ok: !outcome.startsWith("refused") && outcome !== "write_failed", outcome, opId: op.opId, runId: this.runId, turnId, ...(extra.instructionId ? { instructionId: extra.instructionId } : {}) };
   }
 
+  private announce() {
+    const turnId = this.snap.state === "ended" ? null : this.snap.currentTurnId;
+    if (!this.turnListener || turnId === this.announced) return;
+    this.announced = turnId;
+    try { this.turnListener(turnId); } catch { /* an observer must not break the run */ }
+  }
+
   private save(op?: OperationRecord) {
+    this.announce();
     if (!this.dir) return;
     try {
       if (op) appendFileSync(join(this.dir, `${this.runId}.jsonl`), JSON.stringify(op) + "\n", { mode: 0o600 });

@@ -1582,16 +1582,18 @@ async function main(): Promise<void> {
         const childRef = makeChildRef();
         const { RunTurns } = await import("./forge/spawn-turns");
         const turns = new RunTurns({ program: vendor });
-        const handlers = makeSpawnBridgeHandlers(childRef, undefined, text => { void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined); },
+        // MOB-07 relay v2, OFF by default: turn events, command receipts, turn-targeted steer, driven codex app-server.
+        const receipts = process.env.BRAAVO_RELAY_RECEIPTS === "1";
+        const handlers =makeSpawnBridgeHandlers(childRef, undefined, text => { void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined); },
           {}, process.env.BRAAVO_STEER_FEEDBACK === "1" ? () => bridge.getSessionId() : undefined, turns);
         // zod + the relay contract load only on this opt-in path (and `daemon run --relay`).
         const { createRelayTransport } = await import("./forge/relay-transport");
         const { RelayBridge } = await import("./forge/relay-bridge");
-        const transport = createRelayTransport({ cfg });
-        const bridge = new RelayBridge(transport, handlers, { onOutputDropped: () => ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")) });
+        const transport = createRelayTransport({ cfg, receipts });
+        const bridge = new RelayBridge(transport, handlers, { receipts, onOutputDropped: () => ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")) });
         lastLook();
         try {
-          const code = await spawnVendorBridged(binPath, passthrough, { cwd, bridge, childRef, label: vendor, turns });
+          const code = await spawnVendorBridged(binPath, passthrough, { cwd, bridge, childRef, label: vendor, turns, receipts });
           process.exit(code); // own the child's exit code verbatim
         } catch {
           for (const line of spawnFallbackLines(errorUi, vendor, true)) console.error(line);

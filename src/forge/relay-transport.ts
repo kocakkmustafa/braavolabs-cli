@@ -29,7 +29,7 @@ import { t } from "./locale";
 import { apiFetch, ApiError, AuthenticationProtocolError, AuthenticationPersistenceError, SessionChangedError, captureSession, isCurrentSession } from "./client";
 import { isConfigOwnerCurrent, UntrustedHostError, type Config } from "./config";
 import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-bridge";
-import { ControlCommandSchema, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
+import { parseControlCommand, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
 import type { PairingInput } from "./owner-enrollment";
 import { createOwnerSession, type EnrolledPair, type OwnerPrompt } from "./relay-owner";
@@ -78,7 +78,7 @@ function retryable(error: unknown): boolean {
 }
 
 /** The server emits id:seq plus a session-bound command envelope. */
-function parseCommandFrame(block: string, sessionId: string) {
+function parseCommandFrame(block: string, sessionId: string, receipts: boolean) {
   const payload = parseSseEvent(block);
   if (!payload || typeof payload !== "object") return null;
   const envelope = payload as { sessionId?: unknown; seq?: unknown; ts?: unknown };
@@ -89,8 +89,8 @@ function parseCommandFrame(block: string, sessionId: string) {
     if (line.startsWith("id:")) id = line.slice(3).trim();
   }
   if (!/^\d+$/.test(id) || Number(id) !== envelope.seq) return null;
-  const parsed = ControlCommandSchema.safeParse(payload);
-  return parsed.success ? { command: parsed.data, seq: envelope.seq } : null;
+  const command = parseControlCommand(payload, receipts);
+  return command ? { command, seq: envelope.seq } : null;
 }
 
 export interface RelayTransportOptions {
@@ -101,6 +101,8 @@ export interface RelayTransportOptions {
   fetchImpl?: FetchLike;
   /** Persist cfg after a refresh; defaults to apiFetch's own default (see client.ts). */
   save?: (c: Config) => void;
+  /** MOB-07 relay v2 (BRAAVO_RELAY_RECEIPTS=1): keep `commandId` / `turnId` on inbound commands. Default off. */
+  receipts?: boolean;
 }
 
 // ── pure SSE framing (unit-tested independent of any real network) ──────
@@ -232,7 +234,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
                   gone = "done";
                   break;
                 }
-                const frame = parseCommandFrame(block, sessionId);
+                const frame = parseCommandFrame(block, sessionId, opts.receipts === true);
                 if (!frame || frame.seq <= lastSeq) continue;
                 // Record delivery before the callback: it may throw after
                 // taking effect, which must not cause that command to replay.
