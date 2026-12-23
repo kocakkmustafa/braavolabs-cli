@@ -11,7 +11,7 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
 | `braavo executor enroll --yes` | Creates a P-256 key in the OS credential store and enrolls this computer |
 | `braavo executor status` | Shows the computer id |
 | `braavo executor run <runId> <ssh:target\|docker-run:image\|docker-exec:container>...` | Takes one offered step of that run and runs its command on one of the named targets |
-| `braavo executor release <runId> --yes` | Closes this computer's unknown steps of that run, so that they can be tried again. It undoes nothing; without `--yes` it only lists them |
+| `braavo executor release <runId> --yes` | Closes this computer's unknown steps of that run, so that they can be tried again. It undoes nothing. Without `--yes` it reports recorded results and lists the rest |
 | `braavo executor recover` | Finishes the reporting of earlier steps; never runs anything |
 | `braavo executor revoke --yes` | Revokes the computer on the server, then removes the key |
 
@@ -38,11 +38,13 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
 
 Otherwise nothing runs and nothing is settled. A step this computer took and
 will not run (no approval in time, Ctrl-C, a refused command) is given back at
-once: the CLI ends the assignment and releases the effect as its owner, so the
+once (up to a minute when the server does not answer): the CLI ends the assignment and releases the effect as its owner, so the
 step ends and its run can be retried. If the server cannot be reached for that,
 the message names `braavo executor release`. That command first reports what the
 journal knows: a recorded result is settled, never released. It cannot see
-whether another window still runs the command, and says so.
+whether another window still runs the command, and says so. It finds only steps
+of this computer's present enrollment: after `revoke` and a new `enroll` an older
+one can be released only through the API.
 
 A no on the phone is not told to this computer: it waits until its time limit
 (6 minutes) or Ctrl-C, and then gives the step back. One exception to "nothing is
@@ -92,7 +94,8 @@ The phone link is an owner pairing session, and it lives in one window:
 hands over two ids: the assignment and a request id (`POST /v1/executor/grant`).
 The daemon proves the phone again, sends the request
 (`POST /executor/v1/assignments/:id/grant`) and returns only `sent`, `refused`,
-`lost` or `unavailable`. The pairing handle, the phone's ids and the challenge
+`lost`, `unavailable` or `unsupported` (not a step a terminal can ask for; the
+CLI then gives it back at once). The pairing handle, the phone's ids and the challenge
 never leave the daemon. One start keeps one request id, so an ask whose answer
 was lost is repeated and still reaches the phone at most once. Without a link
 the command says so, keeps waiting for its time limit and runs nothing.

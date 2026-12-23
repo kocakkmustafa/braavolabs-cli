@@ -31,8 +31,9 @@ const ttl = 300_000;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** `sent`: the phone was asked. `refused`: the server asked nobody. `lost`: no usable answer, so only the same
- * request id may be sent again. `unavailable`: there is no proven phone in this session. */
-export type GrantAsk = "sent" | "refused" | "lost" | "unavailable";
+ * request id may be sent again. `unavailable`: there is no proven phone in this session. `unsupported`: the step is not
+ * one a terminal can ask for, so asking again is useless. */
+export type GrantAsk = "sent" | "refused" | "lost" | "unavailable" | "unsupported";
 
 export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?: () => EnrolledPair | undefined, input?: PairingInput) {
   let active: string | undefined;
@@ -168,8 +169,12 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
         try {
           const result = await post(path, JSON.stringify({ relaySessionId: id, surface: "cli", requestId, ...enrollment.phone }), handle);
           // The answer decides nothing here: the computer trusts only the signed work that follows the phone's yes.
+          if (result.redirected || (result.url && result.url !== base + path)) return void result.body?.cancel().catch(() => {}), "lost";
+          if (result.status === 409) {
+            const { error } = await result.json().catch(() => ({})) as { error?: unknown };
+            return error === "not_a_remote_command" || error === "desktop_required" ? "unsupported" : "refused";
+          }
           void result.body?.cancel().catch(() => {});
-          if (result.redirected || (result.url && result.url !== base + path)) return "lost";
           return result.status === 201 ? "sent" : result.status >= 500 || result.status === 408 ? "lost" : "refused";
         } catch { return usable() ? "lost" : "unavailable"; }
       };

@@ -293,6 +293,12 @@ it("asks the proven phone for one executor effect and may repeat the same reques
   expect(sent.url).toBe(base + "/executor/v1/assignments/" + assignment + "/grant");
   expect(sent.body).toEqual({ relaySessionId: "relay", surface: "cli", requestId: request, ...device, challengeHash });
   expect(sent.init.headers).toMatchObject({ "X-Braavo-Pairing-Handle": handle });
+  // A step no terminal can ask for is named by the server; an unreadable refusal is only a refusal.
+  for (const [body, answer] of [['{"error":"not_a_remote_command"}', "unsupported"], ['{"error":"desktop_required"}', "unsupported"], ['{"error":"refused"}', "refused"], ["<html>", "refused"]] as const) {
+    f.replies.grant = new Response(body, { status: 409 });
+    expect(await f.ask(assignment, request)).toBe(answer);
+  }
+  f.calls.length = before + 6;
   expect(await f.ask("../x", request)).toBe("refused");
   expect(await f.ask(assignment, "x")).toBe("refused");
   expect(f.calls).toHaveLength(before + 6);

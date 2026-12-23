@@ -207,6 +207,23 @@ describe("executor command, end to end against the stub", () => {
     expect(lines.filter(l => l.includes("did not send the request to your phone"))).toHaveLength(1);
   }, 30_000);
 
+  it("asks for no yes after Ctrl-C, and stops at a step no terminal can ask for", async () => {
+    await cmd(["enroll"]);
+    stub.grantAfter = 1e9;
+    let clock = 0;
+    const mono = vi.spyOn(performance, "now").mockImplementation(() => (clock += 700));
+    const stop = new AbortController();
+    try {
+      expect(await cmd(["run", "run_1", target], { offerWaitMs: 1e9, signal: stop.signal, ask: async () => { stop.abort(); return "sent"; } })).toBe(1);
+      expect(lines.join("\n")).not.toContain("Your phone was asked");
+      expect(lines.slice(-2)).toEqual([expect.stringContaining("Giving the step back"), expect.stringContaining("(stopped)")]);
+      stub.assignment = undefined; stub.effect = undefined;
+      expect(await cmd(["run", "run_1", target], { offerWaitMs: 1e9, ask: async () => "unsupported" })).toBe(1);
+      expect(lines.at(-1)).toContain("(unsupported_step)");
+      expect(stub.effect!.abandoned).toBe(true);
+    } finally { mono.mockRestore(); }
+  }, 30_000);
+
   it("does not exit 0 for an unknown result, and says so again on recover", async () => {
     await cmd(["enroll"]);
     expect(await cmd(["run", "run_1", target], { run: async () => { ran++; return { ...ok, code: 255 }; } })).toBe(1);
@@ -312,6 +329,7 @@ describe("executor command, end to end against the stub", () => {
       expect.stringMatching(/: braavo executor status \| enroll --yes/),
       `Bu bilgisayar kayıtlı: ${[...stub.computers.keys()][0]}`,
       "Adım bekleniyor. Sorulduğunda telefonunuzdan onaylayın.",
+      "Hiçbir şey çalıştırılmadı. Adım sunucuya geri veriliyor.",
       "Hiçbir şey çalıştırılmadı: adımın hedefi burada belirttiğiniz hedeflerden değil. (target_not_allowed_here)",
     ]);
     await expect(cmd(["enroll"], { backend: { ...backend, get: () => { throw new Error("locked"); } } })).rejects.toThrow(/güvenli bir kimlik bilgisi deposu yok/);

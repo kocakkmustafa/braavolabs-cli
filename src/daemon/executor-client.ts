@@ -118,7 +118,9 @@ export interface ExecutorClientOptions {
   /** Decides locally whether this verified work may run. Must have no effect until `start` is called. */
   prepare: (work: Work, deadline: { startBefore: number; mayStart?: () => boolean }) => Prepared;
   /** Owner host's phone grant request (POST /assignments/:id/grant). "retry" = refused, may be asked again. */
-  askGrant?: (assignmentId: string) => Promise<"sent" | "retry">;
+  askGrant?: (assignmentId: string) => Promise<"sent" | "retry" | "stop">;
+  /** The step is being given back, which can take a minute when the server does not answer. */
+  onGiveBack?: () => void;
   now?: () => number;
   /** Monotonic milliseconds. */
   mono?: () => number;
@@ -246,7 +248,10 @@ export function executorClient(o: ExecutorClientOptions) {
   const known = (effectId: string): boolean => journal.open().some(e => e.effectId === effectId && e.result);
   /** The owner's own release of an effect (contract, "Owner abandon"). Never a result. */
   async function release(effect: { effectId: string; effectHash: string }): Promise<boolean> {
-    if (known(effect.effectId)) return false; // `recover` reports it; released, a success would be lost and run again
+    // `recover` reports a known result; released, a success would be lost and run again.
+    return known(effect.effectId) ? false : abandon(effect);
+  }
+  async function abandon(effect: { effectId: string; effectHash: string }): Promise<boolean> {
     const r = await attempt("POST", `/effects/${effect.effectId}/abandon`, { effectHash: effect.effectHash });
     const seen = readbackSchema.safeParse(r?.status === 200 ? r.body : (await attempt("GET", `/effects/${effect.effectId}`))?.body);
     const done = seen.success && seen.data.effectId === effect.effectId && seen.data.status === "abandoned";
@@ -327,8 +332,10 @@ export function executorClient(o: ExecutorClientOptions) {
               // Ctrl-C does not wait for the answer.
               const waiting = new AbortController();
               try {
-                asked = await Promise.race([o.askGrant(assignmentId).then(x => x === "sent", () => true),
-                  delay(3_600_000, undefined, { ref: false, signal: o.signal ? AbortSignal.any([o.signal, waiting.signal]) : waiting.signal }).then(() => true, () => true)]);
+                const answer = await Promise.race([o.askGrant(assignmentId).catch(() => "sent" as const),
+                  delay(3_600_000, undefined, { ref: false, signal: o.signal ? AbortSignal.any([o.signal, waiting.signal]) : waiting.signal }).then(() => "sent" as const, () => "sent" as const)]);
+                if (answer === "stop") return no("unsupported_step"); // nobody can be asked for this step
+                asked = answer === "sent";
               } finally { waiting.abort(); }
               askAt = mono() + 5_000;
             }
@@ -367,6 +374,8 @@ export function executorClient(o: ExecutorClientOptions) {
       if (result.status !== "not_run") return result;
       // Nothing ran and this connection, the only one that could run it, never will. Without a word the server would
       // hold the step as unknown for ten minutes and block every retry: give it back and release its effect.
+      // Certain without the journal, whose folder may be the very reason that nothing ran.
+      try { o.onGiveBack?.(); } catch { /* display only */ }
       // Until the end is certain the server may still dispatch, so an empty list proves nothing. One refusal can be a
       // lost database race; the second means that the assignment had ended already.
       let ended = false, refusals = 0;
@@ -378,7 +387,7 @@ export function executorClient(o: ExecutorClientOptions) {
         }
         const open = (await openEffects(offer.runId))?.filter(e => e.assignmentId === assignmentId);
         if (!open) continue;
-        if (open.length ? (await Promise.all(open.map(release))).every(Boolean) : ended) return result;
+        if (open.length ? (await Promise.all(open.map(abandon))).every(Boolean) : ended) return result;
       }
       return { ...result, stuck: true };
     },

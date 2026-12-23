@@ -130,6 +130,8 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   let told = false, refusals = 0;
   const askGrant = o.ask && (async (assignmentId: string) => {
     const asked = await o.ask!(assignmentId, requestId).catch((): GrantAsk => "lost");
+    if (o.signal?.aborted) return "retry" as const; // the step is given back already: no word that asks for a yes
+    if (asked === "unsupported") return "stop" as const;
     if (asked === "sent") { print(t("Your phone was asked. Read the command there and approve it.")); return "sent" as const; }
     // The first refusal is often only the server's dispatch that is not there yet.
     if (asked === "refused" && ++refusals === 2) {
@@ -143,6 +145,7 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
     return "retry" as const;
   });
   const client = executorClient({
+    onGiveBack: () => print(t("Nothing was run. Giving the step back to the server.")),
     askGrant, identity, request, pins, journal, signal: o.signal,
     prepare: remoteEffects({ computerId: identity.computerId, gate: new RemoteExecGate(identity.computerId), targets, run: o.run, find: o.find, exec: o.exec, socket: o.socket,
       onStart: command => print(`${t("Running: {0}", visible(command))}\n${t("Ctrl-C does not stop it any more.")}`),
@@ -157,7 +160,8 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
     const open = await client.openEffects(runId);
     if (!open) { print(t("The open steps could not be read. Nothing was changed.")); return 1; }
     if (!open.length) { print(t("This computer holds no open step of this run.")); return 0; }
-    for (const e of open) print(t("Open step, result unknown: {0}", e.effectId));
+    const reported = (id: string) => t("Not released: this computer knows the result, but the server has not taken it yet. Try again later: {0}", id);
+    for (const e of open) print(client.known(e.effectId) ? reported(e.effectId) : t("Open step, result unknown: {0}", e.effectId));
     if (!o.yes) {
       print(t("Releasing does not undo anything: the command may already have run or may still be running. Check the target first, then repeat with --yes: {0}", again));
       return 4;
@@ -166,7 +170,7 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
     for (const e of open) {
       if (client.known(e.effectId)) {
         all = false;
-        print(t("Not released: this computer knows the result, but the server has not taken it yet. Try again later: {0}", e.effectId));
+        print(reported(e.effectId));
         continue;
       }
       const done = await client.release(e);

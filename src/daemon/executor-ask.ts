@@ -15,7 +15,7 @@ export function daemonGrantAsk(paths: DaemonPaths = daemonPaths(), fetchImpl: ty
     try {
       const { result } = await new DaemonClient({ port: live.port, token: ensureToken(paths) }, limited)
         .json<{ result: unknown }>("POST", "/executor/grant", { assignmentId, requestId });
-      return result === "sent" || result === "refused" || result === "unavailable" ? result : "lost";
+      return result === "sent" || result === "refused" || result === "unavailable" || result === "unsupported" ? result : "lost";
     } catch (error) {
       // An older daemon, or one without the switch, has no such route.
       return error instanceof DaemonRequestError && error.status === 404 ? "unavailable" : "lost";
