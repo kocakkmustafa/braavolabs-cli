@@ -40,7 +40,15 @@ Otherwise nothing runs and nothing is settled. A step this computer took and
 will not run (no approval in time, Ctrl-C, a refused command) is given back at
 once: the CLI ends the assignment and releases the effect as its owner, so the
 step ends and its run can be retried. If the server cannot be reached for that,
-the message names `braavo executor release`.
+the message names `braavo executor release`. That command first reports what the
+journal knows: a recorded result is settled, never released. It cannot see
+whether another window still runs the command, and says so.
+
+A no on the phone is not told to this computer: it waits until its time limit
+(6 minutes) or Ctrl-C, and then gives the step back. One exception to "nothing is
+settled": when the last check before a `docker exec` starts finds the time over,
+or the container cannot be used, the step is settled as failed, because it is
+certain that nothing ran.
 
 ## After it started
 
@@ -59,7 +67,8 @@ reading the effect back; the same settlement may be sent again.
 No shell. `ssh` and `docker` only from fixed system paths, with a small fixed
 environment. ssh runs with `-F none`, strict host keys, batch mode and no
 forwarding, so aliases from `~/.ssh/config` do not work. docker uses the local
-`default` context and never pulls. podman is refused. Windows is not supported.
+`default` context and never pulls. The program podman is refused; a podman
+socket put in Docker's place would be used by `docker exec` (not tried). Windows is not supported.
 
 `docker exec` does not use the docker client: the client exits 0 when the
 stream closes while the command still runs, and 1 both for the command's error

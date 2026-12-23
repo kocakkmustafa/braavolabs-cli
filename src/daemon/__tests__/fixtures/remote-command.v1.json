@@ -334,6 +334,52 @@
         "id"
       ],
       "command": "sudo ssh deploy@build.example id"
+    },
+    "a quoted target": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime"
+      ],
+      "command": "ssh 'deploy@build.example' uptime"
+    },
+    "a quoted ssh": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime"
+      ],
+      "command": "'ssh' deploy@build.example uptime"
+    },
+    "a quoted docker word": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "docker exec web ls"
+      ],
+      "command": "docker \"exec\" web ls"
+    },
+    "a blank operation beside the right one": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime",
+        " "
+      ],
+      "command": "ssh deploy@build.example uptime"
+    },
+    "a blank command": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        " "
+      ],
+      "command": "ssh deploy@build.example ' '"
     }
   }
 }

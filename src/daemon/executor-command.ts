@@ -40,11 +40,28 @@ export interface ExecutorCommandOptions {
   socket?: () => string | undefined;
   /** Asks the owner's phone through the daemon that holds the phone link (EK2-04). */
   ask?: (assignmentId: string, requestId: string) => Promise<GrantAsk>;
+  /** Width of the terminal; the real one when absent. */
+  columns?: number;
   /** How long to wait for the run's step to be offered. */
   offerWaitMs?: number;
 }
 
 const visible = (text: string) => text.replace(/[^\P{C}\n\t]/gu, "");
+/** Every line on the screen begins with the mark, also where the terminal would break a long one. */
+export function marked(text: string, columns = 0): string {
+  const room = columns > 12 ? columns - 2 : Infinity;
+  return text.split("\n").flatMap(line => {
+    const rows = [""];
+    let used = 0;
+    for (const c of line.replaceAll("\t", "    ")) {
+      const width = c <= "~" ? 1 : 2; // at most two columns for any character
+      if (used + width > room) { rows.push(""); used = 0; }
+      rows[rows.length - 1] += c;
+      used += width;
+    }
+    return rows.map(r => `| ${r}`);
+  }).join("\n");
+}
 /** The sentence for a refusal; the reason code stays visible for a report. */
 function refusal(reason: string): string {
   switch (reason) {
@@ -130,28 +147,34 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
     prepare: remoteEffects({ computerId: identity.computerId, gate: new RemoteExecGate(identity.computerId), targets, run: o.run, find: o.find, exec: o.exec, socket: o.socket,
       onStart: command => print(`${t("Running: {0}", visible(command))}\n${t("Ctrl-C does not stop it any more.")}`),
       // Marked line by line, so remote output cannot pass for this command's own verdict.
-      onOutput: text => { if (text) print(visible(text).trimEnd().split("\n").map(l => `| ${l}`).join("\n")); } }),
+      onOutput: text => { if (text) print(marked(visible(text).trimEnd(), o.columns ?? process.stdout.columns)); } }),
   });
   const again = `braavo executor release ${runId} --yes`;
+  // First what this computer knows: a recorded success is reported, never released as unknown.
+  const earlier = await client.recover();
+  for (const r of earlier) print(t("Earlier step: {0}", describe(r)));
   if (action === "release") {
     const open = await client.openEffects(runId);
     if (!open) { print(t("The open steps could not be read. Nothing was changed.")); return 1; }
     if (!open.length) { print(t("This computer holds no open step of this run.")); return 0; }
     for (const e of open) print(t("Open step, result unknown: {0}", e.effectId));
     if (!o.yes) {
-      print(t("Releasing does not undo anything: the command may already have run. Check the target first, then repeat with --yes: {0}", again));
+      print(t("Releasing does not undo anything: the command may already have run or may still be running. Check the target first, then repeat with --yes: {0}", again));
       return 4;
     }
     let all = true;
     for (const e of open) {
+      if (client.known(e.effectId)) {
+        all = false;
+        print(t("Not released: this computer knows the result, but the server has not taken it yet. Try again later: {0}", e.effectId));
+        continue;
+      }
       const done = await client.release(e);
       all &&= done;
       print(done ? t("Released. The run can be tried again: {0}", e.effectId) : t("Not released. Wait until the step has ended, then try again: {0}", e.effectId));
     }
     return all ? 0 : 1;
   }
-  const earlier = await client.recover();
-  for (const r of earlier) print(t("Earlier step: {0}", describe(r)));
   if (action === "recover") return earlier.some(r => r.status === "unknown") ? 1 : 0;
 
   if (!Object.keys(pins).length) { print(refusal("no_dispatch_key")); return 1; }

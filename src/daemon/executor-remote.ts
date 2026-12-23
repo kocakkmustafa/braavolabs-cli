@@ -130,7 +130,7 @@ export function remoteEffects(o: {
   onStart?: (command: string) => void;
   onOutput?: (text: string) => void;
 }) {
-  return (work: Work, deadline: { startBefore: number }): Prepared => {
+  return (work: Work, deadline: { startBefore: number; mayStart?: () => boolean }): Prepared => {
     const parsed = remoteInputSchema.safeParse(work.step.input);
     if (!parsed.success) return { ok: false, reason: "unsupported_step" };
     const { remote, target, operations, command } = parsed.data;
@@ -141,6 +141,9 @@ export function remoteEffects(o: {
     if (!decision.allow) return { ok: false, reason: decision.reason };
     // podman reads its remote connection from its own config, which cannot be pinned here. The exact word only, as on the platform.
     if (decision.argv[0] !== remote) return { ok: false, reason: "unsupported_program" };
+    // The phone finds the place in the command's own text (as the platform requires): no quotes up to there.
+    const named = remote === "ssh" ? `ssh ${target} ` : `docker ${decision.argv[1]} ${target} `;
+    if (!command.trim().split(/ +/).join(" ").startsWith(named)) return { ok: false, reason: "unsupported_syntax" };
     const place = remote === "ssh" ? "ssh" : decision.argv[1] === "exec" ? "docker-exec" : "docker-run";
     if (!o.targets.includes(`${place}:${decision.target}`)) return { ok: false, reason: "target_not_allowed_here" };
     let launch: () => Promise<RunResult>;

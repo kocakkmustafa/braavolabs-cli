@@ -7,7 +7,7 @@ import { catalogue, LOCALES, setLocale } from "../../forge/locale";
 import { executorRows } from "../../forge/locale-executor";
 import type { SecretBackend } from "../../forge/secret-store";
 import type { Work } from "../executor-client";
-import { executorCommand, localCompletion, type ExecutorCommandOptions } from "../executor-command";
+import { marked, executorCommand, localCompletion, type ExecutorCommandOptions } from "../executor-command";
 import { DISPATCH_PINS } from "../executor-dispatch-pins";
 import { remoteArgs, remoteEffects, remoteEnv, remoteOutcome, spawnRemote, type RemoteRun, type RunResult } from "../executor-remote";
 import { RemoteExecGate } from "../remote-exec-authority";
@@ -236,6 +236,30 @@ describe("executor command, end to end against the stub", () => {
     expect(await cmd(["run", "run_1", target])).toBe(1);
     expect(lines.at(-1)).toContain("no_offer");
     expect(stub.calls).not.toContain("claim");
+  });
+
+  it("reports a result it knows instead of releasing it", async () => {
+    await cmd(["enroll"]);
+    stub.fault.settle = ["500", "500", "500"];
+    await cmd(["run", "run_1", target]);
+    expect(ran).toBe(1);
+    expect(lines.at(-2)).toMatch(/UNKNOWN/);
+    stub.assignment!.ended = true; // the server stopped waiting
+    stub.fault.settle = ["500", "500", "500"];
+    expect(await cmd(["release", "run_1"])).toBe(1);
+    expect(lines.at(-1)).toContain("this computer knows the result");
+    expect(stub.effect!.abandoned).toBeUndefined();
+    expect(await cmd(["release", "run_1"])).toBe(0); // the server answers again
+    expect(stub.effect!.settled).toMatchObject({ outcome: "succeeded" });
+    expect(lines.at(-1)).toBe("This computer holds no open step of this run.");
+    expect(ran).toBe(1);
+  }, 30_000);
+
+  it("marks every line of the output, also where the terminal breaks it", () => {
+    expect(marked("ab\n\ncd")).toBe("| ab\n| \n| cd");
+    expect(marked("x".repeat(18) + "The command succeeded", 20)).toBe(`| ${"x".repeat(18)}\n| The command succee\n| ded`);
+    expect(marked("漢".repeat(10), 20).split("\n")).toEqual(["| " + "漢".repeat(9), "| 漢"]);
+    expect(marked("\t".repeat(5), 20).split("\n").every(l => l.startsWith("| ") && l.length <= 20)).toBe(true);
   });
 
   it("releases an unknown step only after a second, explicit yes", async () => {

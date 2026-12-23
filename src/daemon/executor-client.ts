@@ -194,10 +194,11 @@ export function executorClient(o: ExecutorClientOptions) {
         return true;
       },
       async stop() { stop.abort(); await loop; },
-      /** After `stop`: this computer gives the assignment back. Best effort. */
-      async end(): Promise<void> {
-        await attempt("POST", "/reports", { ...await signed("report", connectionId, [assignmentId, sequence, "end"]),
+      /** After `stop`: this computer gives the assignment back. The answer's status; undefined: none came. */
+      async end(): Promise<number | undefined> {
+        const r = await attempt("POST", "/reports", { ...await signed("report", connectionId, [assignmentId, sequence, "end"]),
           assignmentId, sequence, event: "end" }, REPORT_LIMIT_MS);
+        return r?.status;
       },
     };
   }
@@ -241,8 +242,11 @@ export function executorClient(o: ExecutorClientOptions) {
     const list = r?.status === 200 ? z.strictObject({ effects: z.array(readbackSchema) }).safeParse(r.body) : undefined;
     return list?.success ? list.data.effects.filter(e => e.status === "unknown" && e.runId === runId && e.computerId === me.computerId) : undefined;
   }
+  /** This computer recorded how the effect ended, but the server does not know it yet. */
+  const known = (effectId: string): boolean => journal.open().some(e => e.effectId === effectId && e.result);
   /** The owner's own release of an effect (contract, "Owner abandon"). Never a result. */
   async function release(effect: { effectId: string; effectHash: string }): Promise<boolean> {
+    if (known(effect.effectId)) return false; // `recover` reports it; released, a success would be lost and run again
     const r = await attempt("POST", `/effects/${effect.effectId}/abandon`, { effectHash: effect.effectHash });
     const seen = readbackSchema.safeParse(r?.status === 200 ? r.body : (await attempt("GET", `/effects/${effect.effectId}`))?.body);
     const done = seen.success && seen.data.effectId === effect.effectId && seen.data.status === "abandoned";
@@ -274,7 +278,7 @@ export function executorClient(o: ExecutorClientOptions) {
       return out;
     },
 
-    offers, openEffects, release,
+    offers, openEffects, known, release,
 
     async run(input: Offer): Promise<ExecutorResult> {
       const no = (reason: string): ExecutorResult => ({ status: "not_run", reason });
@@ -320,7 +324,12 @@ export function executorClient(o: ExecutorClientOptions) {
           if (r?.status !== 200) {
             if (r && o.askGrant && !asked && mono() >= askAt) {
               // An unanswered ask may have reached the phone: never ask twice for it.
-              asked = await o.askGrant(assignmentId).then(x => x === "sent", () => true);
+              // Ctrl-C does not wait for the answer.
+              const waiting = new AbortController();
+              try {
+                asked = await Promise.race([o.askGrant(assignmentId).then(x => x === "sent", () => true),
+                  delay(3_600_000, undefined, { ref: false, signal: o.signal ? AbortSignal.any([o.signal, waiting.signal]) : waiting.signal }).then(() => true, () => true)]);
+              } finally { waiting.abort(); }
               askAt = mono() + 5_000;
             }
             await sleep(1_000, o.signal);
@@ -358,12 +367,18 @@ export function executorClient(o: ExecutorClientOptions) {
       if (result.status !== "not_run") return result;
       // Nothing ran and this connection, the only one that could run it, never will. Without a word the server would
       // hold the step as unknown for ten minutes and block every retry: give it back and release its effect.
-      await beats.end();
-      for (let tries = 0; tries < 2; tries++) {
+      // Until the end is certain the server may still dispatch, so an empty list proves nothing. One refusal can be a
+      // lost database race; the second means that the assignment had ended already.
+      let ended = false, refusals = 0;
+      for (let tries = 0; tries < 4; tries++) {
         if (tries) await sleep(1_000);
+        if (!ended) {
+          const status = await beats.end();
+          ended = status === 200 || (status === 409 && ++refusals === 2);
+        }
         const open = (await openEffects(offer.runId))?.filter(e => e.assignmentId === assignmentId);
         if (!open) continue;
-        if (!open.length || (await Promise.all(open.map(release))).every(Boolean)) return result;
+        if (open.length ? (await Promise.all(open.map(release))).every(Boolean) : ended) return result;
       }
       return { ...result, stuck: true };
     },

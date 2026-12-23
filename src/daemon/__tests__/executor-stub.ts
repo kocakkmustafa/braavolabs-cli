@@ -116,7 +116,8 @@ export async function executorStub() {
       case "report": {
         if (s.reportStatus) return [s.reportStatus, { error: "refused" }];
         if (!a || a.ended || !exact(b, ["assignmentId", "sequence", "event", ...identity]) || b.assignmentId !== a.id || b.connectionId !== a.connectionId ||
-          !["running", "end"].includes(b.event) || b.sequence !== a.sequence + 1 || !owned(b, "report", [b.assignmentId, b.sequence, b.event])) return no;
+          !["running", "end"].includes(b.event) || (b.event === "end" ? !(b.sequence >= 1) : b.sequence !== a.sequence + 1) || !owned(b, "report", [b.assignmentId, b.sequence, b.event])) return no;
+        // As on the server: an end counts with any sequence, so a lost heartbeat answer cannot block it.
         if (b.event === "end") { a.ended = true; return [200, { ok: true }]; }
         a.sequence++;
         s.effect ??= { effectId: randomUUID(), effectHash: sha("opaque-" + randomUUID()) };
