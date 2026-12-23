@@ -44,6 +44,7 @@ export const COMMAND_HELP = [
 ["approve", "braavo approve <approvalId> [--deny] [--reason <text>] --yes [--json] | <approvalId> --advice [--json]", "Approve or reject a pending action"],
 ["pause", "braavo pause <runId> --yes [--json]", "Pause a run"],
 ["stop", "braavo stop <runId> --yes [--json]", "Stop a run"],
+["stop-all", "braavo stop-all [list] | team|company <id>|agent <id> [--reason <text>] --yes | release team|company <id>|agent <id> --yes [--json]", "Show, set or release the server's Stop for the team, a company or an agent"],
 ["cost", "braavo cost [--days <n>] [--json]", "Show usage and costs"],
 ["policy", "braavo policy test [--json]", "Show governance settings and risks"],
 ["audit", "braavo audit verify [--run <runId>] --anchor-count <n> --anchor-genesis <sha256> --anchor-head <sha256> [--json]", "Verify an evidence chain against anchors"],

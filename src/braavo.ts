@@ -3577,6 +3577,35 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "stop-all": {
+      // ONY-05: the server's global Stop and agent locks. The server decides who may and what is in scope.
+      const stops = await import("./forge/scope-stop");
+      // The scope stands right after the command: `--reason release team` (its text forgotten) must not stop what it should release.
+      const words = process.argv.slice(process.argv.indexOf("stop-all", 2) + 1);
+      const action = positionals.every((p, i) => words[i] === p) ? stops.parseStopArgs(positionals) : undefined;
+      if (!action || !stops.stopFlagsValid(flags, action)) {
+        return usage("usage: braavo stop-all [list] | team|company <id>|agent <id> [--reason <text>] --yes | release team|company <id>|agent <id> --yes");
+      }
+      requireAuth(cfg);
+      if (action.kind === "list") {
+        const latches = await stops.listStops({ cfg });
+        emit(flags, { latches }, () => latches.length ? latches.map(stops.latchText).join("\n") : t("No stop is on for your team, your companies or their agents."));
+        return;
+      }
+      // On stderr: --json keeps stdout to one document.
+      if (action.kind === "stop" && flags.yes !== true) console.error(t("Running work ends at its next check. Nothing new starts until the stop is released."));
+      requireConfirmation(flags, stops.describeAction(action));
+      if (action.kind === "release") {
+        const released = await stops.releaseStop({ cfg }, action.target);
+        emit(flags, { action: "release", ...action.target, released }, () => stops.releaseResultText(released));
+        return;
+      }
+      const result = await stops.engageStop({ cfg }, action.target, flag(flags, "reason")?.trim());
+      emit(flags, { action: "stop", ...action.target, ...result }, () => stops.stopResultText(result));
+      if (result.failed.length) process.exitCode = EXIT.GENERAL;
+      return;
+    }
+
     case "cost": {
       requireAuth(cfg);
       const days = flag(flags, "days") ?? "30";
