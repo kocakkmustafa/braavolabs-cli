@@ -1218,8 +1218,28 @@ describe("run receipts", () => {
     expect(result.stdout).toContain("Match pending");
     expect(result.calls).toEqual([{ path: "/api/v1/runs/run_1", method: "GET", cache: "no-store", authorization: "Bearer synthetic-access" }]);
     const json = run([...args, "--json"], answer);
-    expect(JSON.parse(json.stdout)).toEqual({ runId: "run_1", receipts: true, coverage: receiptUsage.coverage, match: receiptUsage.match, causes: null });
+    expect(JSON.parse(json.stdout)).toEqual({ runId: "run_1", receipts: true, status: "shown", coverage: receiptUsage.coverage, match: receiptUsage.match, causes: null });
     expect(result.stdout + json.stdout).not.toContain("private");
+  });
+
+  it("prints the coverage of the listed runs with --session-usage, as text and as JSON", () => {
+    const coverage = { version: "work-session-coverage.v1", listedRuns: 1, listedSettledMicroUsd: "0", heldCalls: 1, pending: 1, unpricedCalls: 0,
+      toolCharges: 0, outsideMicroUsd: null, listedRunsCovered: false };
+    const answer = [{ body: { id: "run_1", workSessionUsage: { version: "work-session-usage.v1", operation: "replace", sessionId: "s", closed: false, revision: 1,
+      complete: false, status: "unknown", totalMicroUsd: null, tokens: null, jobs: [{ runId: "run_1", pending: 1, cancelled: 0, settled: null }], coverage } } }];
+    expect(run(["runs", "--session-usage", "run_1"], answer).stdout).toContain("Listed runs not covered\n  Open holds (no amount yet): 1");
+    expect(JSON.parse(run(["runs", "--session-usage", "run_1", "--json"], answer).stdout)).toMatchObject({ sessionId: "s", coverage });
+  });
+
+  it("tells unknown receipts from none, and fails on an answer that is not this run", () => {
+    const unknown = run(args, [{ body: { id: "run_1", receiptUsage: { version: "run-receipts.v1", runId: "run_1", status: "unknown" } } }]);
+    expect(unknown.status).toBe(EXIT.OK);
+    expect(unknown.stdout).toContain("The receipts of this run are not known.");
+    for (const body of [{}, { id: "other", receiptUsage }]) {
+      const odd = run(args, [{ body }]);
+      expect(odd.status).toBe(EXIT.API);
+      expect(odd.stdout).toBe("");
+    }
   });
 
   it("says so when the server sent no receipts, and refuses a denied or ambiguous request", () => {

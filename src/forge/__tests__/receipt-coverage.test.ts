@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { LOCALES, setLocale } from "../locale";
 import { receiptRows } from "../locale-receipts";
-import { receiptJson, receiptLines, sessionCoverageLines } from "../receipt-coverage";
+import { receiptJson, receiptLines, receiptState, sessionCoverageJson, sessionCoverageLines } from "../receipt-coverage";
 
 const agent = (agentId: string, settled: string, recorded: string, outside = "0", short = "0") => ({
   agentId, settledMicroUsd: settled, recordedMicroUsd: recorded, outsideMicroUsd: outside, shortMicroUsd: short,
@@ -18,10 +18,11 @@ const causes = (o: object = {}) => ({ version: "run-receipt-causes.v1", status: 
   unexplainedMicroUsd: "0", modelStatus: "matched", agents: [{ agentId: "a", models: [model("m", "47", "47")], otherMicroUsd: "0" }],
   manager: null, ...o });
 const detail = (o: object = {}) => ({ id: "r1", receiptUsage: { version: "run-receipts.v1", runId: "r1", status: "partial", revision: 4,
-  pending: 0, cancelled: 0, settled: { calls: 2, totalMicroUsd: "47" }, coverage: coverage(), match: match(), causes: causes(), ...o } });
+  pending: 0, cancelled: 0, settled: { version: "job-agent-cost.v1", runId: "r1", status: "matched", calls: 2, totalMicroUsd: "47" }, coverage: coverage(), match: match(), causes: causes(), ...o } });
 const read = (o: object = {}) => receiptLines("r1", detail(o));
 const gap = { coverage: coverage({ covered: false, toolCharges: 1, outsideMicroUsd: "10" }),
   match: match({ status: "differs", runRecordedMicroUsd: "57", agents: [agent("a", "47", "57", "10")] }) };
+const differs = (o: object = {}) => ({ ...gap.match, ...o });
 
 afterEach(() => setLocale("en"));
 
@@ -61,16 +62,27 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
       expect(read(o).slice(1)).toEqual(["Match unavailable"]);
       expect(receiptJson("r1", detail(o))).toMatchObject({ receipts: true, match: null, causes: null });
     }
-    expect(read({ causes: causes({ status: "none", toolMicroUsd: "5" }) }).slice(-2))
-      .toEqual(["The reason for the difference is not known", "Model by model: not known"]);
+    const one = (settled: string, other: string | null, agentId = "a") =>
+      ({ agents: [{ agentId, models: [model("m", settled, settled)], otherMicroUsd: other }] });
+    for (const o of [{ status: "none", toolMicroUsd: "5" }, { status: "expected", toolMicroUsd: "0" }, one("47", null), { agents: [] },
+      one("46", "0"), one("47", "0", "b")]) {
+      const sent = causes({ status: "expected", toolMicroUsd: "10", ...o });
+      expect(read({ ...gap, causes: sent }).slice(-2), JSON.stringify(o)).toEqual(["The reason for the difference is not known", "Model by model: not known"]);
+      expect(receiptJson("r1", detail({ ...gap, causes: sent })).causes).toBeNull();
+    }
+    // Beside a match there is no difference, so no missing reason either.
+    expect(read({ causes: causes(one("46", "0")) }).slice(2)).toEqual([expect.stringContaining("• a"), "Model by model: not known"]);
     expect(read({ match: gap.match })).toContain("The reason for the difference is not known");
   });
 
   it("has nothing to show without receipts for this very run", () => {
     for (const body of [null, {}, { id: "r1" }, { ...detail(), id: "r2" }, detail({ runId: "r2" }), detail({ status: "unknown" })]) {
       expect(receiptLines("r1", body)).toEqual([]);
-      expect(receiptJson("r1", body)).toEqual({ runId: "r1", receipts: false, coverage: null, match: null, causes: null });
+      expect(receiptJson("r1", body)).toEqual({ runId: "r1", receipts: false, status: receiptState("r1", body), coverage: null, match: null, causes: null });
     }
+    expect([null, {}, { ...detail(), id: "r2" }].map(b => receiptState("r1", b))).toEqual(["invalid", "invalid", "invalid"]);
+    expect([{ id: "r1" }, { id: "r1", receiptUsage: null }].map(b => receiptState("r1", b))).toEqual(["absent", "absent"]);
+    expect([detail({ status: "unknown" }), detail({ runId: "r2" }), detail()].map(b => receiptState("r1", b))).toEqual(["unknown", "unknown", "shown"]);
     // An older server compares, but gives no causes.
     expect(read({ causes: undefined })).toHaveLength(3);
   });
@@ -81,15 +93,52 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
       .toEqual(["Model by model: not known"]);
   });
 
+  it("rejects receipts of another run, a gap that is not whole, and coverage beside a gap", () => {
+    const own = { version: "job-agent-cost.v1", runId: "r1", status: "matched", calls: 2, totalMicroUsd: "47" };
+    for (const o of [{ settled: { ...own, runId: "r2" } }, { settled: { ...own, status: "conflict" } }, { settled: { ...own, version: "v2" } }, { revision: 5 }]) {
+      expect(read(o), JSON.stringify(o)).toEqual(["Coverage unavailable", "Match unavailable"]);
+    }
+    expect(read({ match: differs({ runRecordedMicroUsd: "1000000" }) })[1]).toBe("Match unavailable");
+    expect(read({ match: differs() })[0]).toBe("Coverage unavailable");
+    expect(read({ match: match({ status: "pending", runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null }) })[0]).toBe("Coverage unavailable");
+    // The run cost on no step is the short step's own: covered, though the rows differ.
+    expect(read({ match: match({ status: "differs", unassignedMicroUsd: "47", agents: [agent("a", "47", "0", "0", "47")] }) })[0]).toMatch(/^Covered/);
+  });
+
+  it("keeps the server's own unknown, and the model comparison when only the reason is missing", () => {
+    expect(read({ causes: causes({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null }) }).slice(-2))
+      .toEqual(["Whether every cost is explained is not known", "Model by model: matched"]);
+    expect(read({ match: differs() }).slice(-2)).toEqual(["The reason for the difference is not known", "Model by model: matched"]);
+  });
+
+  it("gives --json only checked, known fields", () => {
+    const odd = { ...detail({ match: { ...match(), note: "x\u202e" }, coverage: { ...coverage(), note: "y" }, causes: { ...causes(), note: "z" } }) };
+    expect(receiptJson("r1", odd)).toEqual({ runId: "r1", receipts: true, status: "shown", coverage: coverage(), match: match(), causes: causes() });
+    const pending = { status: "pending", runRecordedMicroUsd: null, unassignedMicroUsd: null, stepsOverRunMicroUsd: null };
+    expect(receiptJson("r1", detail({ match: match(pending) }))).toMatchObject({ match: { status: "pending" }, causes: null });
+    expect(receiptJson("r1", detail({ match: match({ ...pending, agents: [agent("a\u001b[2J", "47", "47")] }) }))).toMatchObject({ match: null, causes: null });
+    expect(receiptJson("r1", detail({ ...gap }))).toMatchObject({ causes: { status: "none", modelStatus: "matched" } });
+  });
+
   it("shows the listed runs of a session, never a session total", () => {
-    const session = (o: object = {}) => ({ workSessionUsage: { coverage: { version: "work-session-coverage.v1", listedRuns: 2,
+    const job = (pending: number, cancelled: number, calls: number, totalMicroUsd: string) => ({ pending, cancelled, settled: { calls, totalMicroUsd } });
+    const session = (o: object = {}, jobs: object[] = [job(0, 1, 1, "40"), job(0, 0, 1, "7")]) => ({ workSessionUsage: { closed: true, jobs, coverage: { version: "work-session-coverage.v1", listedRuns: 2,
       listedSettledMicroUsd: "47", heldCalls: 3, pending: 0, unpricedCalls: 0, toolCharges: 0, outsideMicroUsd: "0", listedRunsCovered: true, ...o } } });
     expect(sessionCoverageLines(session())).toEqual(["Listed runs only: 2 · no session total", "Settled on listed runs: USD 0.000047", "Listed runs covered"]);
-    expect(sessionCoverageLines(session({ listedRunsCovered: false, pending: 1, outsideMicroUsd: null })).slice(2))
+    expect(sessionCoverageLines(session({ listedRunsCovered: false, pending: 1, outsideMicroUsd: null }, [job(1, 0, 1, "40"), job(0, 0, 1, "7")])).slice(2))
       .toEqual(["Listed runs not covered", "  Open holds (no amount yet): 1", "  Cost outside receipts: not known yet"]);
     expect(sessionCoverageLines(session({ outsideMicroUsd: "1" }))).toEqual(["Coverage unavailable"]);
     expect(sessionCoverageLines({ workSessionUsage: { coverage: null } })).toEqual(["Coverage unavailable"]);
     expect(sessionCoverageLines({ workSessionUsage: {} })).toEqual([]);
+    // Runs can still be added to an open session, so it is never covered.
+    expect(sessionCoverageLines({ workSessionUsage: { ...session().workSessionUsage, closed: false } })).toEqual(["Coverage unavailable"]);
+    // It must be the sum of the runs listed beside it.
+    for (const o of [{ listedRuns: 5 }, { listedSettledMicroUsd: "48" }, { heldCalls: 4 }, { listedRunsCovered: false, pending: 1, outsideMicroUsd: null }]) {
+      expect(sessionCoverageLines(session(o)), JSON.stringify(o)).toEqual(["Coverage unavailable"]);
+    }
+    expect(sessionCoverageLines(session({ listedRunsCovered: false, pending: 1 }, [job(1, 0, 1, "40"), job(0, 0, 1, "7")]))).toEqual(["Coverage unavailable"]);
+    expect(sessionCoverageJson(session({ note: "x" }))).toEqual(session().workSessionUsage.coverage);
+    expect(sessionCoverageJson(session({ outsideMicroUsd: "1" }))).toBeNull();
   });
 
   it("speaks every language, with every amount kept", () => {

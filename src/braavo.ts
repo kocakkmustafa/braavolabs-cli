@@ -25,7 +25,7 @@ import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
-import { receiptJson, receiptLines, sessionCoverageLines } from "./forge/receipt-coverage";
+import { receiptJson, receiptLines, receiptState, sessionCoverageJson, sessionCoverageLines } from "./forge/receipt-coverage";
 import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
@@ -650,7 +650,8 @@ async function main(): Promise<void> {
     const view = sessionUsage(id, valid ? result.body : null);
     // MAL-03: what the listed runs' receipts cover, when the server says so.
     const covered = "sessionId" in view ? sessionCoverageLines(result.body) : [];
-    emit(flags, view, () => [...sessionLines(view, getLocale()), ...covered].join("\n"));
+    emit(flags, covered.length ? { ...view, coverage: sessionCoverageJson(result.body) } : view,
+      () => [...sessionLines(view, getLocale()), ...covered].join("\n"));
     if (!valid) process.exitCode = 1;
     return;
   }
@@ -667,9 +668,10 @@ async function main(): Promise<void> {
       cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }),
     });
     const valid = result.status === 200 && !!cfg.token && isConfigOwnerCurrent(cfg);
-    if (!valid) throw new ApiError(result.status, t("Could not read the receipts of this run."));
+    const state = valid ? receiptState(id, result.body) : "invalid";
+    if (state === "invalid") throw new ApiError(result.status, t("Could not read the receipts of this run."));
     const lines = receiptLines(id, result.body);
-    emit(flags, receiptJson(id, result.body), () => (lines.length ? lines : [t("The server sent no receipts for this run.")]).join("\n"));
+    emit(flags, receiptJson(id, result.body), () => (lines.length ? lines : [state === "absent" ? t("The server sent no receipts for this run.") : t("The receipts of this run are not known.")]).join("\n"));
     return;
   }
   if (cmd === "runs" && Object.keys(flags).some(k => k === "execution-host" || k.startsWith("execution-host="))) {
