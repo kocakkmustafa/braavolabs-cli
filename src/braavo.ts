@@ -1330,7 +1330,8 @@ async function main(): Promise<void> {
           const { RequestTimeoutError } = await import("./forge/request-scope");
           draft.checkRequest({ name, version, description });
           requireAuth(cfg);
-          await syncKey(); // the platform signs its statement about the run with the registry key
+          // The official platform signs its statement about the run with the registry key. Without a connection the next request says so.
+          if (classifyApiHost(cfg.apiUrl).kind === "official") await syncKey().catch(e => { if (e instanceof market.MarketError) throw e; });
           const source = await draft.loadReviewedRun(
             path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }).catch(e => {
               // No connection, or one lost while the answer was read; a time limit has its own translated text.
@@ -1432,7 +1433,8 @@ async function main(): Promise<void> {
           return;
         }
         if (action === "check") {
-          await syncKey();
+          // An unclear answer about the key must not hold back a revocation that the trusted key has signed.
+          await syncKey().catch(e => console.error(e instanceof Error ? e.message : String(e)));
           market.assertMarketAvailable();
           const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
           const entries = market.saveRevocations(skillsDir, list);

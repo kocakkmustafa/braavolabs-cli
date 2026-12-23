@@ -907,8 +907,8 @@ describe("standby key rotation (EK3-01 J)", () => {
   it("is asked by the commands and by the daemon", () => {
     const src = readFileSync(join(__dirname, "..", "..", "braavo.ts"), "utf8");
     expect(src).toMatch(/REGISTRY_ACTIONS\.includes\(action\)\) await syncKey\(\);\s+market\.gateSkillsAction/);
-    expect(src).toMatch(/action === "check"\) \{\s+await syncKey\(\)/);
-    expect(src).toMatch(/await syncKey\(\);[^\n]*\n\s+const \{? ?[^\n]*loadReviewedRun/);
+    expect(src).toMatch(/action === "check"\) \{\s+\/\/[^\n]*\n\s+await syncKey\(\)\.catch\(/);
+    expect(src).toMatch(/=== "official"\) await syncKey\(\)[^\n]*\n\s+const [^\n]*loadReviewedRun/);
     expect(src).toContain("fetchKeyChange: () => skillMarket.fetchKeyRotation(");
   });
 });
