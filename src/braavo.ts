@@ -1360,6 +1360,8 @@ async function main(): Promise<void> {
           return;
         }
         // Registry commands stop here, before any network request, while this build has no registry key.
+        const syncKey = () => market.syncKeyRotation(skillsDir, () => market.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })));
+        if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
         market.gateSkillsAction(action);
         if (action === "search") {
           const { skills } = await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`) as { skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }> };
@@ -1429,6 +1431,7 @@ async function main(): Promise<void> {
           return;
         }
         if (action === "check") {
+          await syncKey();
           market.assertMarketAvailable();
           const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
           const entries = market.saveRevocations(skillsDir, list);
@@ -3361,6 +3364,7 @@ async function main(): Promise<void> {
         const checkSkillRevocations = () => void skillMarket.refreshRevocations({
           skillsDir: `${CONFIG_DIR}/skills`, store, notify,
           fetchList: () => apiFetch("/skills/revocations", { cfg, auth: false }),
+          fetchKeyChange: () => skillMarket.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })),
         }).catch(() => undefined);
         setTimeout(checkSkillRevocations, 60_000).unref();
         setInterval(checkSkillRevocations, skillMarket.REVOCATIONS_MAX_AGE_MS).unref();
