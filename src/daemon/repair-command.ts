@@ -269,7 +269,7 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
           else {
             let used: number, claimed: boolean;
             try { used = store.counts()?.attempts ?? 0; claimed = store.claimed(work.key); } finally { store.close(); }
-            if (used >= args.maxRounds) { say(causeText(work.cause, snapshot)); say(t("All {0} repair rounds of this pull request are used.", used)); return EXIT.OK; }
+            if (used >= args.maxRounds) { say(causeText(work.cause, snapshot)); say(reasonText("repair_limit")); return EXIT.OK; }
             if (claimed) { answered.add(work.key); say(causeText(work.cause, snapshot)); say(reasonText("duplicate")); }
             else {
               const why = await blocked(snapshot);
