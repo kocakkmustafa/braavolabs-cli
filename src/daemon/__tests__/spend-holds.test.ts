@@ -250,6 +250,16 @@ describe("the daemon", () => {
     }
   });
 
+  it("the cost row of a finished call never hides a cut call of the same agent", async () => {
+    const cutCall = vi.fn();
+    const first = store.callHolds.add(companyId, worker, 1); const second = store.callHolds.add(companyId, worker, 2);
+    first(true, cutCall); second(true);
+    store.recordCost({ companyId, agentId: worker, provider: "GROQ", model: MODEL, inputTokens: 1, outputTokens: 1 });
+    expect(store.callHolds.open(companyId).usd).toBe(1);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(cutCall).toHaveBeenCalledTimes(1);
+  });
+
   it("waiting for budget does not use up the goal's turns", async () => {
     store.createGoal({ id: GOAL, companyId, managerAgentId: manager, title: "Check", body: "" });
     const turns = () => JSON.parse(store.getGoal(GOAL)!.ledger!).turns;

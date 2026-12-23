@@ -36,12 +36,14 @@ export class CallHolds {
     };
   }
 
-  /** A cost row was written: it replaces the oldest ended call of the same agent. A row without tokens says nothing about a cut call. */
+  /**
+   * A cost row was written: it replaces the oldest ended call of the same agent, a cut one only when no other ended.
+   * A row without tokens says nothing about a cut call.
+   */
   booked(companyId: string, agentId: string | undefined, empty: boolean): void {
-    for (const hold of this.holds) {
-      if (!hold.ended || hold.companyId !== companyId || hold.agentId !== agentId || (empty && hold.unbooked)) continue;
-      this.holds.delete(hold); return;
-    }
+    const ended = [...this.holds].filter(hold => hold.ended && hold.companyId === companyId && hold.agentId === agentId);
+    const hold = ended.find(h => !h.unbooked) ?? (empty ? undefined : ended[0]);
+    if (hold) this.holds.delete(hold);
   }
 
   /** Worst case of the running calls of a company, or of one of its agents. */
