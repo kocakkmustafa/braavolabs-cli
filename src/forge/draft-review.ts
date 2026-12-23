@@ -8,7 +8,7 @@ import type { Config } from "./config";
 import { EXIT } from "./exit-codes";
 import { t } from "./locale";
 import type { PairingInput } from "./owner-enrollment";
-import { containsLikelySecret } from "./run-chat";
+import { draftHoldsSecret } from "./run-chat";
 import { createOwnerSession } from "./relay-owner";
 
 // KOD-07 (BRA-434): `braavo code --draft-review` and `--draft-outcome`. Contract: docs/artifact-review-client.md.
@@ -82,7 +82,7 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
       text = await draftInput(createReadStream(file, { signal: stop.signal }));
       store.match(kind, revision, text);
       digest = textDigest(text);
-    } catch { return local(); }
+    } catch { return stop.signal.aborted ? EXIT.INTERRUPTED : local(); }
     if (text.length > MAX_TEXT) {
       say(t("The draft is longer than {0} characters. Nothing was sent.", MAX_TEXT));
       return EXIT.GENERAL;
@@ -91,17 +91,17 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
       say(t("The draft has hidden direction signs or broken characters, which the phone never shows. Nothing was sent."));
       return EXIT.GENERAL;
     }
-    if (containsLikelySecret(text)) {
+    if (draftHoldsSecret(text)) {
       say(t("The draft seems to contain a password or key. Take it out and create a new draft. Nothing was sent."));
       return EXIT.GENERAL;
     }
     // Shows which workflow the review hangs on, and renews an old sign-in before the pairing session starts.
-    const workflow = await apiFetch("/pipelines/" + target, { cfg, raw: true, fetchImpl: io.fetchImpl }).catch(() => undefined);
+    const workflow = await apiFetch("/pipelines/" + target, { cfg, raw: true, fetchImpl: io.fetchImpl, signal: stop.signal }).catch(() => undefined);
+    if (stop.signal.aborted) return EXIT.INTERRUPTED;
     if (workflow?.status !== 200) {
       say(t("The workflow could not be read. Nothing was sent."));
       return EXIT.GENERAL;
     }
-    if (stop.signal.aborted) return EXIT.INTERRUPTED;
     let end: ReviewEnd | undefined;
     const owner = createOwnerSession(cfg, io.fetchImpl ?? fetch, undefined, io.read, async lease => {
       if (stop.signal.aborted) return;

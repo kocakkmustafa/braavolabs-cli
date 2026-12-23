@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { draftState } from "../../daemon/draft-state";
 import { draftReviewCommand } from "../draft-review";
+import { draftHoldsSecret } from "../run-chat";
 import { draftReviewRows } from "../locale-draft-review";
 
 // The whole command against a stand-in for the platform's routes (approval/artifact-review.md): password, pairing, publish, poll, abort.
@@ -159,7 +160,7 @@ it("an interrupt before the draft leaves sends nothing", async () => {
   const keep = () => {};
   process.on("SIGINT", keep);
   try {
-    for (const at of ["pairing-session", "status"]) {
+    for (const at of ["pipe-1", "pairing-session", "status"]) {
       const f = fixture();
       f.server.onCall = op => { if (op === at) process.emit("SIGINT", "SIGINT"); };
       expect(await f.run()).toBe(130);
@@ -168,6 +169,13 @@ it("an interrupt before the draft leaves sends nothing", async () => {
       expect(f.store.read().phase).toBe("ready");
     }
   } finally { process.off("SIGINT", keep); }
+});
+
+it("lets a plan speak of passwords and tokens, and stops a value that looks real", () => {
+  for (const plain of ["Access token: refreshed every hour", "Reset password: implement the form", "const token = getToken()", "- Tokens:\n\nImplement rotation in 2026-12",
+    "password = process.env.DB_PASSWORD"]) expect(draftHoldsSecret(plain)).toBe(false);
+  const value = randomUUID().replaceAll("-", "") + "a1";
+  for (const real of ["DB_PASSWORD=" + value, "api_key: \"" + value + "\"", "postgres://user:" + value + "@db/x"]) expect(draftHoldsSecret(real)).toBe(true);
 });
 
 it("refuses a text with a key, with turned writing, and a file that is no file, before the password", async () => {
