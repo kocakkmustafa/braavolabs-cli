@@ -15,7 +15,7 @@ export function repairProvider(target: { provider: string; model: string }, deps
   const { provider, model } = target;
   const maxTokens = deps.maxTokens ?? DEFAULT_MAX_TOKENS;
   // goalProvider refuses redirects on the fetch routes (local and OpenAI-compatible), so a local route stays local.
-  const call = prepareCall({ provider, model }, goalProvider({ ...deps, maxTokens }));
+  const call = prepareCall({ provider, model }, goalProvider({ ...deps, maxTokens, singleRequest: true }));
   if (!call.ok) return call;
   const runtime = LOCAL_PROVIDERS.has(provider as never);
   // A "cloud" model behind a local runtime is metered upstream: only an explicit user price counts.

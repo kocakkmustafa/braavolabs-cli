@@ -29,7 +29,12 @@ export interface RepairSpendPolicy {
   mask?(value: string): string;
 }
 
-export type SpendStop = "platform_spend_off" | "budget_used" | "price_unknown" | "budget_unreadable" | "spend_unrecorded";
+export type SpendStop = "platform_spend_off" | "budget_used" | "price_unknown" | "budget_unreadable" | "spend_unknown" | "spend_unrecorded";
+
+/** The budgets were read, and spend of unknown size counts against one that has a limit. */
+export class BudgetUnknownSpend extends Error {
+  constructor() { super("Spend of unknown size under a limit"); this.name = "BudgetUnknownSpend"; }
+}
 
 /** One limit and what already counts against it. A null limit is not enforced. */
 export interface SpendLimit {
@@ -46,8 +51,8 @@ export interface CompanyBudget {
   month: string;
   limitMicroUsd: number | null;
   spentMicroUsd: number;
-  /** Part of `spentMicroUsd` this computer reported itself; its own counter holds those calls too. */
-  reportedMicroUsd?: number;
+  /** Charges of this computer that are in `spentMicroUsd` already, by their id in the counter here. */
+  reported?: ReadonlySet<string>;
   /** Other monthly limits of the same call (the tenant's, an agent's), each with its own counter. */
   others?: readonly MonthLimit[];
 }
@@ -56,12 +61,12 @@ export interface MonthLimit {
   key: string;
   limitMicroUsd: number | null;
   spentMicroUsd: number;
-  reportedMicroUsd?: number;
+  reported?: ReadonlySet<string>;
 }
 
 /** Every monthly limit, the company's first. */
 export const monthLimits = (company: CompanyBudget): MonthLimit[] =>
-  [{ key: company.companyId, limitMicroUsd: company.limitMicroUsd, spentMicroUsd: company.spentMicroUsd, reportedMicroUsd: company.reportedMicroUsd },
+  [{ key: company.companyId, limitMicroUsd: company.limitMicroUsd, spentMicroUsd: company.spentMicroUsd, reported: company.reported },
     ...(company.others ?? [])];
 
 export const micro = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
@@ -71,7 +76,7 @@ export function checkCompanyBudget(company: CompanyBudget): CompanyBudget {
   const lines = monthLimits(company);
   if (!company.month || new Set(lines.map(l => l.key)).size !== lines.length || lines.some(l => !l.key ||
     !(l.limitMicroUsd === null || micro(l.limitMicroUsd)) || !micro(l.spentMicroUsd) ||
-    !(l.reportedMicroUsd === undefined || micro(l.reportedMicroUsd)))) throw new Error("Invalid company budget");
+    !(l.reported === undefined || l.reported instanceof Set))) throw new Error("Invalid company budget");
   return company;
 }
 

@@ -25,16 +25,20 @@ After the turn, reported cost above the hold is added. A cheaper turn is not
 refunded, and a turn without a usage report keeps its hold. The input is an
 estimate, so one call can pass a budget; the next one is then refused.
 
-Stops: `budget_used`, `price_unknown`, `budget_unreadable`, `platform_spend_off`,
-`spend_unrecorded` (the counter could not be read or written).
+One turn is one request: the provider's library never repeats it by itself.
+
+Stops: `budget_used`, `price_unknown`, `budget_unreadable`, `spend_unknown` (a
+limit is set and the platform knows of spend without a cost),
+`platform_spend_off`, `spend_unrecorded` (the counter could not be read or written).
 A failed model call ends the round as `provider_error` and stays charged.
 
 ## The counter
 
 One file, `repair-spend-v1.sqlite`, in the shared folder the caller passes as
 `spendDir` (required, outside the checkout, the same for every checkpoint
-folder). It counts per pull request for its whole life, and per UTC
-month for the company, the tenant and a named agent over all pull requests. Spend counts while no budget is set. A turn
+folder). It has one sum per pull request for its whole life, and one entry per
+turn for the UTC month of the company, the tenant and a named agent, over all
+pull requests. Spend counts while no budget is set. A turn
 without a known price is counted as unknown: once a budget is set, it stops the
 repair instead of passing as zero. An identity file beside it makes a deleted,
 replaced or emptied counter an error instead of a new start from zero; deleting
@@ -42,25 +46,32 @@ both files does start again. A folder or file others may write is refused.
 
 ## The platform's budgets
 
-`GET /companies/:id/budget/projects`, readable by every member of the company, has a
-`ledger`: the company's and the tenant's limit with everything spent this month
+`GET /companies/:id/budget/projects?ledger=1`, readable by every member of the
+company, has a `ledger`: the company's and the tenant's limit with everything spent this month
 (runs, steps, open and settled holds, and what computers reported). With
 `--agent`, `GET /agents/:id/budget` adds the agent's limit and month. Every limit
 is enforced; no limit passes and 0 turns paid calls off.
 
 The repair stops when the answer does not prove the budgets: an error, another
 company, an odd value, a stored limit that does not parse, or an older platform
-without the ledger. While any limit is set it also stops when spend of unknown
-size exists: a run that called something and has no cost, or a report without a
-known cost.
+without the ledger. It also stops when spend of unknown size exists: under a limit,
+a run in its scope that worked and has no cost; under any limit, a report of the
+tenant without a known cost. Such a report comes from a model the platform has no
+price for, or a call that was cut. An administrator settles its cost on the platform
+(`POST /spend/usage-reports/:callId/settlement`); a run without a cost counts until
+the month ends.
 
 ## Reports to the platform
 
 With `BRAAVO_USAGE_REPORTS=1` every paid call of a round is reported
 (`repair-usage.ts`, own file `repair-usage.db`), so another computer counts it.
-Before each reading what waits is sent. The platform's sum then holds these calls
-and so does the counter here, so the reported part is taken off once, never more
-than was counted here. Without reports only this computer knows its repair spend.
+Before each reading what waits is sent. A turn whose report the platform confirmed
+with a cost is in the platform's sum, so its entry here is left out: it counts at
+its real cost, not at its hold. Every other turn counts here, at its hold. A report
+the platform turned away (404: the account has no right to that company) is sent
+again when the next repair starts; until then the command names how many there are,
+because another computer does not count them. Without reports only this computer
+knows its repair spend.
 
 ## Raising a budget
 

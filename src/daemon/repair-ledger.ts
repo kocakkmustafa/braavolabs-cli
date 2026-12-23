@@ -11,9 +11,10 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 /**
  * What the customer's repair rounds have cost on this computer. One database in
  * one shared folder, so a second checkpoint folder (or a second checkout) of the
- * same pull request continues the same count. Counters per charge: the pull
- * request (for its whole life) and the UTC month of each platform limit. Spend is counted
- * with or without a budget and is never refunded. Ids are stored hashed.
+ * same pull request continues the same count. The pull request has one sum for
+ * its whole life. For the UTC month of each platform limit every turn is one
+ * charge, so a turn the platform counts itself is left out, whatever it cost.
+ * Spend is counted with or without a budget and never refunded. Ids are stored hashed.
  */
 export function repairLedger(folder: string, root: string, pull: string) {
   const scope = "pull:" + digest(pullKey(pull));
@@ -63,7 +64,11 @@ export function repairLedger(folder: string, root: string, pull: string) {
         db.exec(`CREATE TABLE IF NOT EXISTS spend (
           scope TEXT PRIMARY KEY, budget INTEGER, micro INTEGER NOT NULL DEFAULT 0 CHECK(micro>=0),
           unpriced INTEGER NOT NULL DEFAULT 0 CHECK(unpriced>=0)
-        ) STRICT`);
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS charge (
+          scope TEXT NOT NULL, id TEXT NOT NULL, micro INTEGER NOT NULL CHECK(micro>=0), unpriced INTEGER NOT NULL CHECK(unpriced>=0),
+          PRIMARY KEY(scope, id)
+        ) STRICT, WITHOUT ROWID`);
         if (!known) {
           if (db.prepare("SELECT 1 FROM spend").get()) throw new Error("Repair spend changed");
           db.exec("COMMIT; BEGIN IMMEDIATE");
@@ -98,31 +103,37 @@ export function repairLedger(folder: string, root: string, pull: string) {
         }
         const own = row(db, scope);
         const limits: SpendLimit[] = [{ limit: instead ?? own.budget, spent: own.micro, unpriced: own.unpriced }];
-        const keys = [scope];
+        const months: string[] = [];
         if (company) for (const line of monthLimits(company)) {
           const key = monthKey(line.key, company.month);
-          const month = row(db, key);
-          // What was reported is in the platform's sum already. More reported than counted here (a new counter) takes nothing off.
-          limits.push({ limit: line.limitMicroUsd, spent: line.spentMicroUsd + Math.max(0, month.micro - (line.reportedMicroUsd ?? 0)), unpriced: month.unpriced });
-          keys.push(key);
+          let spent = line.spentMicroUsd, unpriced = 0;
+          for (const c of db.prepare("SELECT id, micro, unpriced FROM charge WHERE scope=?").all(key) as Array<{ id: string; micro: number; unpriced: number }>) {
+            if (line.reported?.has(c.id)) continue; // in the platform's sum already
+            spent += c.micro;
+            unpriced += c.unpriced;
+          }
+          limits.push({ limit: line.limitMicroUsd, spent, unpriced });
+          months.push(key);
         }
         const decision = decideTurn(policy, hold, limits);
+        let id: string | null = null;
         if (decision.ok && charge && instead === undefined) {
-          for (const key of keys) {
-            db.prepare("UPDATE spend SET micro=micro+?, unpriced=unpriced+? WHERE scope=?").run(decision.hold ?? 0, decision.hold === null ? 1 : 0, key);
-          }
+          id = randomUUID();
+          const amount = [decision.hold ?? 0, decision.hold === null ? 1 : 0];
+          db.prepare("UPDATE spend SET micro=micro+?, unpriced=unpriced+? WHERE scope=?").run(...amount, scope);
+          for (const key of months) db.prepare("INSERT INTO charge(scope, id, micro, unpriced) VALUES (?, ?, ?, ?)").run(key, id, ...amount);
         }
-        return { ...decision, budget: own.budget, spent: own.micro };
+        return { ...decision, id, budget: own.budget, spent: own.micro };
       });
     },
-    /** After a turn: cost above its hold is added; null means the cost is unknown. A cheaper turn is not refunded. */
-    settle(extra: number | null, company: CompanyBudget | null) {
+    /** After the turn `id`: cost above its hold is added; null means the cost is unknown. A cheaper turn is not refunded. */
+    settle(id: string, extra: number | null) {
       if (extra !== null && extra <= 0) return;
       transact(db => {
-        for (const key of [scope, ...(company ? monthLimits(company).map(line => monthKey(line.key, company.month)) : [])]) {
-          row(db, key);
-          db.prepare("UPDATE spend SET micro=micro+?, unpriced=unpriced+? WHERE scope=?").run(extra ?? 0, extra === null ? 1 : 0, key);
-        }
+        row(db, scope);
+        const amount = [extra ?? 0, extra === null ? 1 : 0];
+        db.prepare("UPDATE spend SET micro=micro+?, unpriced=unpriced+? WHERE scope=?").run(...amount, scope);
+        db.prepare("UPDATE charge SET micro=micro+?, unpriced=unpriced+? WHERE id=?").run(...amount, id);
       });
     },
     /** The user approved exactly this change; a budget that moved meanwhile stays as it is. */

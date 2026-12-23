@@ -5,15 +5,15 @@ import { apiFetch, type FetchLike } from "../forge/client";
 import type { Config } from "../forge/config";
 import { EXIT } from "../forge/exit-codes";
 import { t } from "../forge/locale";
-import type { CoderEvent, FileChange } from "./coder";
+import { MAX_DIFF_CELLS, type CoderEvent, type FileChange } from "./coder";
 import { credentialScope } from "./credential-scope";
 import { loadPriceOverrides } from "./pricing";
 import { repairSession, type RepairWork } from "./repair";
 import { platformBudget } from "./repair-budget";
 import { nextWork, parsePull, pullReader, PullUnreadable, repairWork, type Cause, type LivePull, type RepairFetch } from "./repair-github";
-import { abandonMerge, checkout, startMerge, unresolved, type Checkout } from "./repair-git";
+import { abandonMerge, checkout, startMerge, unresolved, type Checkout, type OpenMerge } from "./repair-git";
 import { repairProvider } from "./repair-provider";
-import type { CompanyBudget } from "./repair-spend";
+import { BudgetUnknownSpend, monthLimits, type CompanyBudget } from "./repair-spend";
 import { repairStore } from "./repair-state";
 import { repairUsage } from "./repair-usage";
 import { FIRST_GAP_MS, nextGap, pullFeed, sleep } from "./repair-watch";
@@ -31,6 +31,7 @@ export const REPAIR_USAGE = "usage: braavo repair [<owner/repo#n>] [--dir <path>
 
 const FLAGS = ["dir", "model", "watch", "max-rounds", "max-turns", "budget", "company", "no-company", "agent"];
 const SWITCHES = ["watch", "no-company"];
+const BUDGET_STOPS = ["budget_used", "budget_unreadable", "spend_unknown", "price_unknown", "spend_unrecorded"];
 const WATCH_LIMIT_MS = 12 * 3_600_000;
 const MAX_TOKENS = 16_000;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -91,6 +92,10 @@ export interface RepairDeps {
   pollMs?: number;
 }
 
+/** A person can only allow what the terminal shows whole. */
+const showable = (change: FileChange) => !/[\u0000-\u001f\u007f]/.test(change.path) &&
+  (change.before === null ? 0 : change.before.split("\n").length) * change.after.split("\n").length <= MAX_DIFF_CELLS;
+
 const yes = (answer: string) => /^(y|yes|e|evet)$/i.test(answer.trim());
 const usd = (micro: number) => (micro / 1e6).toFixed(2);
 
@@ -150,7 +155,7 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
     try { usage = repairUsage(folder, companyId, deps.config, { env, fetchImpl: send as unknown as FetchLike }); }
     catch { say(t("Spend cannot be recorded for the platform. No round starts.")); return EXIT.GENERAL; }
   }
-  const provider = usage ? repairProvider(deps.target, { ...priced, usage: usage.sink }, settings) : probe;
+  const provider = usage?.sink ? repairProvider(deps.target, { ...priced, usage: usage.sink }, settings) : probe;
   if (!provider.ok) { usage?.close(); say(provider.message); return EXIT.USAGE; }
   const readBudget = paid && companyId ? async (within: AbortSignal): Promise<CompanyBudget> => {
     // First tell the platform what was spent here, then read what everybody spent.
@@ -160,6 +165,9 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
 
   const feed = pullFeed<LivePull>(within => github.read(repo, number, within), signal, { pollMs: deps.pollMs, now });
 
+  /** The monthly limits of the last reading; a round stopped by a budget is offered again only when they change. */
+  let limits = "";
+  let warned = false;
   /** Null: a round may be offered. Otherwise why not. */
   const blocked = async (snapshot: LivePull): Promise<string | null> => {
     const at = await checkout(here.root, signal);
@@ -168,13 +176,25 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
     if (readBudget) {
       let budget: CompanyBudget;
       try { budget = await readBudget(signal); }
-      catch { return t("The company budget could not be read, so no round starts."); }
-      if ([budget, ...(budget.others ?? [])].some(l => l.limitMicroUsd !== null && l.spentMicroUsd >= l.limitMicroUsd)) return t("The monthly budget is used up, so no round starts.");
+      catch (error) {
+        return error instanceof BudgetUnknownSpend ? t("A budget is set and some spend of this month has no known cost, so no round starts. An administrator can settle the cost of reported calls on the platform.")
+          : t("The company budget could not be read, so no round starts.");
+      }
+      const months = monthLimits(budget);
+      limits = JSON.stringify([budget.month, ...months.map(l => [l.key, l.limitMicroUsd])]);
+      const refused = usage?.refused() ?? 0;
+      if (refused && !warned && months.some(l => l.limitMicroUsd !== null)) {
+        warned = true;
+        say(t("{0} paid call(s) of this month were not accepted by the platform. This computer counts them in the budget, another one does not.", refused));
+      }
+      if (months.some(l => l.limitMicroUsd !== null && l.spentMicroUsd >= l.limitMicroUsd)) return t("The monthly budget is used up, so no round starts.");
     }
     return deps.ask ? null : t("Without a terminal this command only reports.");
   };
 
   const approveEdit = async (change: FileChange, within: AbortSignal): Promise<boolean> => {
+    if (!showable(change)) { say(t("This change cannot be shown whole, so it is refused: {0}", change.path)); return false; }
+    if (change.protected) say(t("Look closely, this file can run commands or steer tools: {0}", change.path));
     print(`\n${(deps.paint ?? (d => d))(clean(change.diff))}`);
     return yes(await deps.ask!(`${t("Apply this change? [y/N] ")}`, within));
   };
@@ -185,33 +205,37 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
 
   const session = (work: RepairWork, sessionId: string) => repairSession({ root: here.root, checkpointDir, sandbox: deps.sandbox, pull, work, sessionId,
     read: feed.read, subscribe: feed.subscribe, approve: approveEdit, onEvent, signal, maxRounds: args.maxRounds, maxTurns: args.maxTurns,
-    spend: provider.spend, spendDir: folder, companyBudget: readBudget,
+    spend: provider.spend, spendDir: folder, onCharge: usage?.charge, companyBudget: readBudget,
     approveRaise: async (raise, within) => yes(await deps.ask!(t("Raise the budget of this pull request from {0} to {1} USD? {2} USD are used. [y/N] ",
       usd(raise.fromMicroUsd), usd(raise.toMicroUsd), usd(raise.spentMicroUsd)), within)) })();
 
   /** Runs one round and says how it ended. */
-  const round = async (snapshot: LivePull, cause: Cause, key: string, before: number): Promise<string> => {
-    let merge: { at: Checkout; files: string[]; print: string } | undefined;
+  const round = async (snapshot: LivePull, cause: Cause, key: string, before: number): Promise<{ reason: string; ran: boolean }> => {
+    const nothing = { reason: "stopped", ran: false };
+    let open: { at: Checkout; merge: OpenMerge } | undefined;
     const extra: Parameters<typeof repairWork>[3] = {};
     if (cause === "checks") extra.logs = await Promise.all(snapshot.failures.slice(0, 3).map(f => github.log(repo, f, signal)));
     if (cause === "conflict") {
       // Looked at again: the person may have worked here while the question was open.
       const at = await checkout(here.root, signal);
-      if (!at?.clean || at.head !== snapshot.head) { say(t("This checkout changed. No round starts.")); return "stopped"; }
+      if (!at?.clean || at.head !== snapshot.head) { say(t("This checkout changed. No round starts.")); return nothing; }
       const started = await startMerge(at, { repo, ref: snapshot.baseRef, sha: snapshot.baseSha }, signal);
       if (started.state !== "conflict") {
-        say(started.state === "clean" ? t("The base branch merges here without a conflict. Merge it yourself and push.") : t("The base branch could not be merged here. Nothing was changed."));
-        return "stopped";
+        say(started.state === "clean" ? t("The base branch merges here without a conflict. Merge it yourself and push.")
+          : started.state === "in_the_way" ? t("Files that git ignores here would be overwritten by the merge. Move them away first: {0}", started.files.slice(0, 20).join(", "))
+          : started.state === "open" ? t("The merge is still open in this checkout. To undo it: git merge --abort")
+          : t("The base branch could not be merged here. Nothing was changed."));
+        return nothing;
       }
-      merge = { at, files: started.files, print: started.print };
-      extra.files = started.files;
+      open = { at, merge: started.merge };
+      extra.files = started.merge.files;
     }
     const sessionId = randomUUID();
     let result: Awaited<ReturnType<typeof session>> | undefined;
     try { result = await feed.during(() => session(repairWork(snapshot, cause, key, extra), sessionId)); }
     finally {
-      if (merge && !(result as { retainedEdits?: number } | undefined)?.retainedEdits) {
-        const undone = await abandonMerge(merge.at.root, merge.print).catch(() => false);
+      if (open && !(result as { retainedEdits?: number } | undefined)?.retainedEdits) {
+        const undone = await abandonMerge(open.at, open.merge).catch(() => false);
         say(undone ? t("The merge was undone; the checkout is as before.") : t("The merge is still open in this checkout. To undo it: git merge --abort"));
       }
     }
@@ -220,12 +244,13 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
     say(reasonText(result.reason));
     if (kept) {
       say(t("{0} edit(s) kept, not verified. Check them, commit and push yourself. Undo: {1}", kept, `braavo code undo --session ${sessionId}`));
-      const left = merge ? unresolved(merge.at.root, merge.files) : [];
+      const left = open ? unresolved(open.at.root, open.merge) : [];
       if (left.length) say(t("Still in conflict: {0}", left.join(", ")));
     }
     await usage?.send(signal);
-    if (result.rounds > before) await register(snapshot, cause, kept ? "edits_kept" : ["unverified", "turn_limit"].includes(result.reason) ? "no_edits" : "stopped");
-    return result.reason;
+    const ran = result.rounds > before;
+    if (ran) await register(snapshot, cause, kept ? "edits_kept" : ["unverified", "turn_limit"].includes(result.reason) ? "no_edits" : "stopped");
+    return { reason: result.reason, ran };
   };
 
   /** Tells the platform that a round ran, so a later merge can be tied to it (KOD-13). Its answer changes nothing here. */
@@ -233,7 +258,8 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
     const current = deps.config();
     if (!companyId || !current.token) return;
     try {
-      await apiFetch(`/companies/${companyId}/repair-rounds`, { cfg: current, save: deps.saveConfig, method: "POST", raw: true, signal, timeoutMs: 10_000,
+      // Also after a Ctrl-C, for a short time: the round did run.
+      await apiFetch(`/companies/${companyId}/repair-rounds`, { cfg: current, save: deps.saveConfig, method: "POST", raw: true, signal: AbortSignal.timeout(5_000), timeoutMs: 5_000,
         fetchImpl: send as unknown as FetchLike,
         body: { version: "repair-round.v1", roundId: randomUUID(), repository: repo, prNumber: number, headSha: snapshot.head, cause, outcome } });
     } catch { /* the platform may not keep them (404) or be away */ }
@@ -244,6 +270,8 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
   let seen = "";
   let told = "";
   const answered = new Set<string>();
+  /** Work whose round a budget stopped before its first call, with the limits of that moment. */
+  const parked = new Map<string, string>();
   try {
     if (args.watch) say(t("Watching {0}. Ctrl-C ends it.", pull));
     for (;;) {
@@ -275,16 +303,20 @@ export async function repairCommand(args: RepairArgs, deps: RepairDeps): Promise
               const why = await blocked(snapshot);
               const line = causeText(work.cause, snapshot) + (why ? ` ${why}` : "");
               if (line !== told) say(told = line);
-              if (!why) {
+              if (!why && parked.get(work.key) !== limits) {
                 answered.add(work.key);
                 if (yes(await deps.ask!(t("Start repair round {0} of {1} in {2}? [y/N] ", used + 1, args.maxRounds, clean(here.root)), signal))) {
                   // The question may have been open for long: act only on what is true now.
                   const latest = await feed.refresh().catch(() => undefined);
                   if (!latest || nextWork(latest)?.key !== work.key) { say(t("The pull request changed meanwhile.")); answered.delete(work.key); changed = true; }
                   else {
-                    const reason = await round(latest, work.cause, work.key, used);
+                    const { reason, ran } = await round(latest, work.cause, work.key, used);
                     if (["repair_limit", "turn_limit", "platform_spend_off", "sandbox_unavailable"].includes(reason)) return EXIT.OK;
-                    if (["budget_used", "budget_unreadable", "price_unknown", "spend_unrecorded"].includes(reason) && !args.watch) return EXIT.GENERAL;
+                    if (BUDGET_STOPS.includes(reason)) {
+                      if (!args.watch) return EXIT.GENERAL;
+                      // Nothing was called, so the work is still open; a reading that failed may work the next time.
+                      if (!ran) { answered.delete(work.key); parked.set(work.key, ["budget_used", "price_unknown"].includes(reason) ? limits : "?"); }
+                    }
                     changed = true;
                   }
                 }
@@ -311,6 +343,7 @@ function reasonText(reason: string): string {
     case "duplicate": return t("This state already had its round.");
     case "budget_used": return t("Stopped: the next call does not fit the budget.");
     case "budget_unreadable": return t("Stopped: the company budget could not be read.");
+    case "spend_unknown": return t("Stopped: a budget is set and some spend of this month has no known cost.");
     case "price_unknown": return t("Stopped: a budget is set and the price of a call is unknown.");
     case "spend_unrecorded": return t("Stopped: the spend could not be recorded on this computer.");
     case "provider_error": return t("Stopped: the model call failed.");

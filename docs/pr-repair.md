@@ -28,13 +28,21 @@ after 12 hours, or with Ctrl-C.
   request's commit and has no uncommitted change or unfinished merge.
 - It never commits, pushes or writes to GitHub. The person checks the edits,
   commits and pushes. `braavo code undo --session <id>` takes them back.
-- For a conflict the base commit is merged into this checkout without a commit;
-  the agent resolves the markers. If no edit is kept the merge is undone, unless
-  something else changed meanwhile.
+- A change the terminal cannot show whole is refused. A file that can run commands
+  or steer tools (git internals, CI, package manifests) is named before the question.
+- What was typed before a question appeared is not an answer to it.
+- For a conflict the tip of the base branch is merged into this checkout without a
+  commit; the agent resolves the markers. If no edit is kept the merge is undone,
+  unless something else changed meanwhile. The merge does not start when it would
+  overwrite a file git ignores here. Files without a marker (binary, deleted on one
+  side) are named as still in conflict until they change.
 - A new commit, a closed pull request or a check that turned green stops a
   running round before its next effect. A reading older than 5 minutes does too.
 - Text from checks, logs, remarks and file names is fenced as untrusted data. It
   can suggest an edit, and never starts, allows or widens anything.
+- `AGENTS.md` and `CLAUDE.md` of the checkout and its parent folders go to the
+  model as instructions, as in `braavo code`. In a pull request from a stranger
+  read them first.
 
 ## Limits
 
@@ -43,7 +51,9 @@ commit and the base commit. Rounds (default 3) and turns (default 60) count per
 pull request for its whole life, also after a restart, and a later larger number
 does not raise them. Spend: docs/repair-spend.md. A paid model needs a readable
 company budget, or `--no-company`; otherwise the command only reports. Local
-models spend nothing and read no budget.
+models spend nothing and read no budget. When a budget stops a round before its
+first call, `--watch` offers it again once a limit changes; a round that made a
+call is used up.
 
 After a round the platform is told that it ran (`repair-round.v1`: repository,
 number, commit, cause, outcome), so the merge can be tied to it later. If the

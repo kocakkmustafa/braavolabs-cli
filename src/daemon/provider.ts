@@ -32,6 +32,8 @@ export interface ProviderDeps {
   anthropicClient?: (apiKey: string) => Promise<AnthropicStreamingClient>;
   maxTokens?: number;
   requireFinish?: boolean;
+  /** Each call is counted as one request, so the SDK must not send it again by itself. Reported calls never are. */
+  singleRequest?: true;
 }
 
 /** A local goal must not follow a model server redirect to a remote endpoint. */
@@ -145,7 +147,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         let complete = false; // set only by a stream that proved its counts are final
         // A reported call is one request: a hidden SDK retry could bill twice and show only its last answer.
         const client = async () => {
-          const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, deps.usage ? 0 : undefined));
+          const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, deps.usage || deps.singleRequest ? 0 : undefined));
           return watchStop(c, () => { if (deps.usage) complete = true; }, () => { started = true; });
         };
         const source = provider === "ANTHROPIC"

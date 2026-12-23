@@ -79,6 +79,12 @@ export function pullReader(options: { fetchImpl: RepairFetch; token(): Promise<s
       const live: LivePull = { pull, repo, number, open: pr.state === "open", head, checkedHead: head, baseRef, baseSha, checks: "passed",
         review: "clear", merge: pr.mergeable === false ? "conflict" : pr.mergeable === true ? "clean" : "unknown", failures: [], remarks: [] };
       if (!live.open) return live;
+      if (live.merge === "conflict") {
+        // `base.sha` can be an older commit of the base branch; the conflict is with its tip.
+        const tip = await get(`/repos/${repo}/git/ref/heads/${baseRef.split("/").map(encodeURIComponent).join("/")}`, signal) as Json;
+        if (tip?.ref !== `refs/heads/${baseRef}` || tip.object?.type !== "commit" || typeof tip.object.sha !== "string" || !SHA.test(tip.object.sha)) throw new PullUnreadable();
+        live.baseSha = tip.object.sha;
+      }
 
       const runs = await all(`/repos/${repo}/commits/${head}/check-runs`, signal, "check_runs");
       const statuses = await all(`/repos/${repo}/commits/${head}/status`, signal, "statuses");

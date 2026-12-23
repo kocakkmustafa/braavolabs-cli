@@ -9,6 +9,19 @@ import { detectUserModels } from "./chat";
 import * as gh from "./github";
 import { REPAIR_USAGE, repairArgs, repairCommand } from "./repair-command";
 
+/**
+ * What was typed before a question was shown is no answer to it. Raw mode for a
+ * moment also hands over a line without its Enter. A Ctrl-C among it still counts.
+ */
+export async function dropTyped(input: Pick<NodeJS.ReadStream, "setRawMode" | "on" | "off" | "resume" | "pause">, interrupt: () => void, ms = 50): Promise<void> {
+  const see = (chunk: Buffer | string) => { if (String(chunk).includes("\x03")) interrupt(); };
+  input.setRawMode(true);
+  input.on("data", see);
+  input.resume();
+  try { await new Promise(resolve => setTimeout(resolve, ms)); }
+  finally { input.pause(); input.off("data", see); input.setRawMode(false); }
+}
+
 /** The terminal side of `braavo repair`: keys, model, questions and Ctrl-C. */
 export async function repairCli(argv: string[], positionals: string[], flags: Record<string, string | boolean>,
   usage: (message: string) => never, die: (message: string) => never): Promise<number> {
@@ -25,7 +38,11 @@ export async function repairCli(argv: string[], positionals: string[], flags: Re
   const stop = new AbortController();
   const interrupt = () => stop.abort();
   process.once("SIGINT", interrupt);
-  const ask = (question: string, signal: AbortSignal) => new Promise<string>(resolve => {
+  const ask = async (question: string, signal: AbortSignal) => {
+    await dropTyped(process.stdin, interrupt);
+    return askNow(question, signal);
+  };
+  const askNow = (question: string, signal: AbortSignal) => new Promise<string>(resolve => {
     if (signal.aborted) return resolve("");
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const close = () => rl.close();
