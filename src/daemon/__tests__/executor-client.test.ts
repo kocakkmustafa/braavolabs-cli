@@ -9,7 +9,6 @@ import { effectJournal } from "../executor-journal";
 import { apiExecutorRequest, executorKeyStore, type ExecutorIdentity } from "../executor-key-store";
 import { remoteEffects } from "../executor-remote";
 import { RemoteExecGate } from "../remote-exec-authority";
-import vectors from "./fixtures/dispatch-proof.v2.json";
 import { executorStub, keyPair, tenantId, token, userId, type ExecutorStub } from "./executor-stub";
 
 // Every negative case is "the command does not run and nothing is settled".
@@ -123,6 +122,8 @@ describe("executor client", () => {
   });
 
   it("does not start at or after the server's start limit, on either clock", async () => {
+    // Signed 4 s ahead (5 s are allowed), so that the start limit is reached before the proof itself is too old.
+    stub.claims = c => { c.issuedAtMs += 4_000; c.expiresAtMs += 4_000; };
     for (const clock of ["mono", "now"] as const) {
       stub.assignment = undefined;
       let skew = 0;
@@ -353,6 +354,10 @@ describe("executor client", () => {
 
 // The platform's own vectors, copied byte for byte from its executor-contract.
 describe("dispatch proof v2 vectors", () => {
+  const vectors = JSON.parse(readFileSync(join(__dirname, "fixtures", "dispatch-proof.v2.json"), "utf8")) as {
+    actor: { tenantId: string; userId: string }; kid: string; publicKey: string; nowMs: number;
+    accepted: { name: string; canonical: string; work: any }[]; refused: { name: string; work: any }[];
+  };
   const check = (work: any) => verifyWork(work, { actor: vectors.actor, computerId: "11111111-1111-8111-8111-111111111111",
     assignmentId: "22222222-2222-4222-8222-222222222222", pins: { [vectors.kid]: vectors.publicKey }, now: vectors.nowMs,
     offer: { runId: "run_1", stepId: "step_1", attempt: "2025-12-22T00:00:00.000Z", sessionId: "44444444-4444-4444-8444-444444444444", revision: 1 } });

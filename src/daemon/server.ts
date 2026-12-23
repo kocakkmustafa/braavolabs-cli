@@ -296,7 +296,7 @@ export class Daemon {
         case "POST /executor/grant": {
           const body = await readJson(req);
           if (!this.o.askGrant) throw new HttpError(404, "computer execution is off (the daemon runs without BRAAVO_EXECUTOR=1)");
-          return this.json(res, 200, { result: await this.o.askGrant(str(body, "assignmentId"), str(body, "requestId")) });
+          return this.json(res, 200, { result: await this.o.askGrant(str(body.assignmentId, "assignmentId"), str(body.requestId, "requestId")) });
         }
         case "GET /stop":
           return this.json(res, 200, { stopped: store.stoppedAt() !== null, stoppedAt: store.stoppedAt() });
