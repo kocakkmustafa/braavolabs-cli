@@ -173,8 +173,8 @@ export function createArtifactReviewClient(options: ClientOptions) {
       let current = !aborted.has(revision);
       if (current) try { local.match(kind, revision, text); } catch { current = false; }
       if (!current) {
-        await post(REVIEW_BASE + "/abort", { revision, approvalId: r.approvalId });
-        return no("local");
+        // Withdrawn, or it may still be signed.
+        return no((await post(REVIEW_BASE + "/abort", { revision, approvalId: r.approvalId }))?.aborted === true ? "local" : "unknown");
       }
       return { ok: true, approvalId: r.approvalId, authorizes: false };
     },
@@ -187,7 +187,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
       try { localCancelled = local.cancel(kind, revision); } catch { /* unavailable local state is not a cancel */ }
       if (!artifactReviewEnabled(options.env) || !UUID.test(revision)) return { localCancelled, remote: "skipped", authorizes: false };
       const r = await post(REVIEW_BASE + "/abort", { revision, ...(approvalId && UUID.test(approvalId) ? { approvalId } : {}) });
-      return { localCancelled, remote: r ? "done" : "failed", authorizes: false };
+      return { localCancelled, remote: r?.aborted === true ? "done" : "failed", authorizes: false };
     },
   };
 }

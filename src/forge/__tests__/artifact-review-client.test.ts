@@ -162,7 +162,7 @@ it("abort invalidates the local draft even when the remote call fails or is unav
   expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: {} }).abort("PLAN", revision, l))
     .toMatchObject({ localCancelled: true, remote: "skipped" });
   expect(l.cancelled).toBe(2);
-  const ok = server(() => json({}));
+  const ok = server(() => json({ aborted: true }));
   expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: ok.fetchImpl, env: on }).abort("PLAN", revision, l, id))
     .toMatchObject({ remote: "done" });
   expect(JSON.parse(String(ok.calls[0][1].body))).toEqual({ revision, approvalId: id });
@@ -190,15 +190,15 @@ it("abort cancels locally before any remote call", async () => {
   await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).abort("PLAN", revision, l, id);
   expect(s.calls).toHaveLength(1);
 });
-it("an abort during a publish wins: the opened review is aborted and publish is not reported as done", async () => {
+it.each([[true, "local"], [false, "unknown"]])("an abort during a publish wins: the opened review is aborted (answered: %s) and publish is not reported as done", async (withdrawn, reason) => {
   const l = local();
   let c!: ReturnType<typeof createArtifactReviewClient>;
   const s = server(async url => {
     if (url.endsWith("/publish")) { await c.abort("PLAN", revision, { match: () => ({}), cancel: () => true }); return json({ approvalId: id }); }
-    return json({});
+    return json({ aborted: withdrawn });
   });
   c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on });
-  expect(await c.publish(pipelineId, draft, l)).toMatchObject({ ok: false, reason: "local" });
+  expect(await c.publish(pipelineId, draft, l)).toMatchObject({ ok: false, reason });
   const last = s.calls.at(-1)!;
   expect(last[0]).toBe(api + "/artifact-review/v1/abort");
   expect(JSON.parse(String(last[1].body))).toEqual({ revision, approvalId: id });
