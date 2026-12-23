@@ -17,7 +17,7 @@ alone.
 - Store local provider API keys (macOS Keychain / chmod-600 file) — keys never leave your machine
 - **Serverless modes (Lane-A):** `local` (keyless, offline, straight to Ollama) and
   `direct` (BYOK, one-shot completion straight to a provider) — no Braavolabs server involved
-- **Safe-spawn (Lane-B):** `spawn` runs your own already-authenticated `claude`/`codex` CLI
+- **Safe-spawn (Lane-B):** `spawn` runs the official `claude` CLI on your own sign-in, or `codex` on your own API key,
   as an opaque child process — no vendor OAuth, output never parsed, token files never touched.
   **`--bridge`** is an opt-in exception that mirrors the session to a companion (mobile panel)
   over the relay control plane — see [spawn](#spawn) below
@@ -606,7 +606,7 @@ braavo company task add "Draft the launch post" --agent Writer
 braavo company memory edit company.md --text @about.md    # company memory (see below)
 braavo company memory core Writer --text "Sign posts as YULA Lab."
 braavo company memory search "launch checklist"
-braavo company hire-cli gemini --workdir ~/code/app --approvals edits   # your own Claude Code / Codex / Gemini CLI as an employee (ACP)
+braavo company hire-cli gemini --workdir ~/code/app --approvals edits   # your own Claude Code / Gemini CLI as an employee (ACP), on your own API key
 braavo company approvals                                                # what CLI employees wait for
 braavo company approvals show <id>                                      # inspect the full pending command locally
 braavo company approve <id> [--deny]                                    # answer separately
@@ -622,7 +622,7 @@ braavo company trigger add slack --agent Helper --events mention,dm
 - Models come only from your own keys and local models (Ollama, LM Studio). An agent with neither opens in `error` and `init` lists what it needs.
 - Watch routines check pages model-free; the model is called only when a price, plan, promotion or release changed. Findings are appended to `~/.braavo/memory/<company>/findings/<role>.md` and shown as a macOS notification (and on the phone with `daemon run --relay`).
 - Calendar routines (e.g. Monday 09:00) run in the time zone you give; after sleep the latest missed run happens once.
-- **CLI employees** run tasks through the Agent Client Protocol in their own folder with their own sign-in (Gemini: `gemini --acp`; Claude Code and Codex through the `claude-code-acp` / `codex-acp` adapters; launchers can be changed in `~/.braavo/adapters.json`). Reads run; edits run under `--approvals edits`; commands, deletes and fetches wait for your approval (panel, phone or `braavo company approve`) and are refused after 10 minutes. Tool calls, diffs and decisions are kept as task events (`braavo company task show <id>`).
+- **CLI employees** run tasks through the Agent Client Protocol in their own folder and need your own API key (Gemini: `gemini --acp`; Claude Code through the `claude-code-acp` adapter; a launcher changed in `~/.braavo/adapters.json` is refused; Codex employees are not available yet, see `docs/subscription-policy.md`). Reads run; edits run under `--approvals edits`; commands, deletes and fetches wait for your approval (panel, phone or `braavo company approve`) and are refused after 10 minutes. Tool calls, diffs and decisions are kept as task events (`braavo company task show <id>`).
 - **Check risk labels** with `braavo company approvals --risk-labels` or `braavo company approvals show <id> --risk-labels`. This read-only view checks pending commands in the local daemon for destructive operations and possible secret exposure. It omits raw command text, titles and paths. Missing or unreadable commands show unknown risk. The optional `--json` output contains a list of review-only cards. These checks are heuristic. Always inspect the exact command before deciding.
 - **Inspect a pending command** with `braavo company approvals show <id>` on a private terminal. Use the full ID or the unique short reference from your phone. This prints the command the agent supplied, including sensitive arguments. Control characters are escaped and argument lists keep empty arguments. Add `--json` for the original string or array. Inspection never answers the request. Only a pending execution with a command supplied to this daemon can be inspected. The full command stays in memory until the decision or timeout. If no preview is available, avoid approving from the title alone.
 - **Goals:** configure positive monthly limits for the company and each participating agent. Goals require known usage and native Ollama or LM Studio models. Use a trusted local server with no cloud forwarding. Hosted calls and CLI employees wait for server authority. The local limit is 29 attempts across planning, delegation, assessments, replans and summary, including retries and resumes. Older ledgers without counters cannot resume. Completed steps leave the goal waiting for independent verification. The manager summary is unverified.
@@ -673,7 +673,7 @@ Notes:
 
 ### spawn
 
-Run **your own, already-authenticated** vendor CLI (`claude` or `codex`) as a child process. `braavo` is a thin, opaque passthrough — it does **not** re-implement the vendor, and it does **not** perform any vendor OAuth. You must have logged in with the official binary beforehand.
+Run the official vendor CLI (`claude` or `codex`) as a child process. `braavo` is a thin, opaque passthrough — it does **not** re-implement the vendor, and it does **not** perform any vendor OAuth. For `claude`, log in with the official binary beforehand. `codex` needs your own API key (`OPENAI_API_KEY` or `CODEX_API_KEY`): it runs in a settings folder of its own (`~/.braavo/codex-home`), and your saved ChatGPT login and your own codex settings are neither used nor touched. The interactive screen asks for the key once and codex keeps it in that folder; to use a new key, delete its auth.json file.
 
 ```bash
 braavo spawn claude "refactor this module"      # anything after the vendor is passed verbatim

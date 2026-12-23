@@ -359,14 +359,22 @@ describe("CLI employees over the loopback API", () => {
       req.on("error", reject); req.end(body === undefined ? undefined : JSON.stringify(body));
     });
     expect((await call("POST", `/v1/companies/${co.id}/workers`, { engine: "cursor", workdir })).status).toBe(400);
-    expect((await call("POST", `/v1/companies/${co.id}/workers`, { engine: "codex", workdir: "relative/dir" })).status).toBe(400);
-    expect((await call("POST", `/v1/companies/${co.id}/workers`, { engine: "codex", workdir, approvalPolicy: "yolo" })).status).toBe(400);
-    const hired = await call("POST", `/v1/companies/${co.id}/workers`, { engine: "codex", workdir, approvalPolicy: "readonly" });
-    expect(hired.body.agent).toMatchObject({ name: "Codex", engine: "codex", workdir, approval_policy: "readonly", status: "idle" });
+    expect((await call("POST", `/v1/companies/${co.id}/workers`, { engine: "gemini", workdir: "relative/dir" })).status).toBe(400);
+    expect((await call("POST", `/v1/companies/${co.id}/workers`, { engine: "gemini", workdir, approvalPolicy: "yolo" })).status).toBe(400);
+    // MAL-10: a codex employee could never run a task, so hiring one is refused with the reason, and nobody is stored
+    const before = store.listAgents(co.id).length;
+    for (const body of [{ engine: "codex", workdir, approvalPolicy: "readonly" }, { engine: "codex" }]) {
+      const refused = await call("POST", `/v1/companies/${co.id}/workers`, body);
+      expect(refused.status).toBe(400); // the desktop reads a 409 as "busy, try again"
+      expect(JSON.stringify(refused.body)).toContain("The codex employee route is not available yet");
+    }
+    expect(store.listAgents(co.id)).toHaveLength(before);
+    const hired = await call("POST", `/v1/companies/${co.id}/workers`, { engine: "gemini", workdir, approvalPolicy: "readonly" });
+    expect(hired.body.agent).toMatchObject({ name: "Gemini CLI", engine: "gemini", workdir, approval_policy: "readonly", status: "idle" });
     expect((await call("PATCH", `/v1/agents/${hired.body.agent.id}`, { model: "gpt-x" })).status).toBe(400);
     expect((await call("PATCH", `/v1/agents/${hired.body.agent.id}`, { approvalPolicy: "edits", status: "idle" })).body.agent).toMatchObject({ approval_policy: "edits", status: "idle" });
     const panel = (await call("GET", `/v1/companies/${co.id}/panel`)).body;
-    expect(panel.agents.find((a: any) => a.id === hired.body.agent.id)).toMatchObject({ engine: "codex", approvalPolicy: "edits", workdir });
+    expect(panel.agents.find((a: any) => a.id === hired.body.agent.id)).toMatchObject({ engine: "gemini", approvalPolicy: "edits", workdir });
 
     // BRA-247: the origin a client names is kept for "chat" and "mcp"; a plain request is the user's own ("manual")
     for (const [sent, kept] of [[undefined, "manual"], ["chat", "chat"], ["mcp", "mcp"]] as const) {
@@ -438,6 +446,19 @@ describe("subscription gate for CLI employees (MAL-10)", () => {
     const r = await runWorkerTask(store, task, worker, deps(store, { env: { GEMINI_API_KEY: "x" }, turn: turn as never }));
     expect(turn).toHaveBeenCalledTimes(1);
     expect(r.outcome).not.toBe("waiting");
+  });
+
+  it("tells a Codex employee that the route is not available yet, with and without a key, and asks for nothing", async () => {
+    const { store, co, worker } = setup("ask");
+    const turn = vi.fn();
+    for (const env of [{}, { OPENAI_API_KEY: "x" }]) {
+      const task = store.createTask({ companyId: co.id, title: "Refactor", assigneeAgentId: worker.id, createdBy: "user" });
+      const r = await runWorkerTask(store, task, { ...worker, engine: "codex" }, deps(store, { env, turn: turn as never }));
+      expect(r.outcome).toBe("waiting");
+      expect(r.note).toMatch(/^The codex employee route is not available yet/);
+      expect(r.note).not.toContain("must see the variable");
+    }
+    expect(turn).not.toHaveBeenCalled();
   });
 
   it("refuses a replaced launcher (adapters.json) even with the customer's own key, before the agent starts", async () => {

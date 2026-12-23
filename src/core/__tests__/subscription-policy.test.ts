@@ -110,11 +110,54 @@ describe("subscription policy (MAL-10)", () => {
     };
     const env = { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x" };
     expect(acpLaunchGate("gemini", defaults.gemini, defaults, env).ok).toBe(true);
-    expect(acpLaunchGate("codex", { command: "/opt/bin/codex-acp", args: [] }, defaults, env).ok).toBe(true);
+    // codex-acp: refused even on an own key until it is proven that it takes the forced API login in its own home
+    // (it would otherwise log out the person's saved ChatGPT login; return of 2026-12-22 21:06).
+    const codexAcp = acpLaunchGate("codex", { command: "/opt/bin/codex-acp", args: [] }, defaults, env);
+    expect(codexAcp.ok).toBe(false);
+    // the same words with and without a key: nobody is sent to set a key that would not help
+    for (const e of [env, {}]) {
+      const r = acpLaunchGate("codex", defaults.codex, defaults, e);
+      expect(!r.ok && r.unavailable).toBe(true);
+      expect(!r.ok && r.message).toMatch(/^The codex employee route is not available yet/);
+    }
     expect(acpLaunchGate("gemini", { command: "agy", args: ["acp"] }, defaults, env).ok).toBe(false);
     expect(acpLaunchGate("gemini", { command: "claude-code-acp", args: [] }, defaults, env).ok).toBe(false);
     expect(acpLaunchGate("gemini", { command: "gemini", args: [] }, defaults, env).ok).toBe(false);
     expect(acpLaunchGate("gemini", defaults.gemini, defaults, {}).ok).toBe(false);
+  });
+});
+
+describe("codex start arguments (MAL-10)", () => {
+  it("knows a login setting from a prompt with the same words", async () => {
+    const { overridesLoginMethod } = await import("../subscription-policy");
+    const x = 'forced_login_method="chatgpt"';
+    for (const a of [
+      ["-c", x],
+      ["--config", x],
+      [`--config=${x}`],
+      [`-c${x}`],
+      ["-qc", x],
+      ["exec", "-c", "Forced_Login_Method=1"],
+    ])
+      expect(overridesLoginMethod(a), a.join(" ")).toBe(true);
+    for (const a of [
+      ["exec", "--json", `why ${x}?`],
+      [x],
+      ["exec", "--", `- explain ${x}`],
+      ["-c", "model=o3", `why ${x}?`],
+    ])
+      expect(overridesLoginMethod(a), a.join(" ")).toBe(false);
+  });
+  it("finds app-server behind the settings in front of it, and nothing else", async () => {
+    const { CODEX_FORCED_API_LOGIN: f, isCodexAppServer } = await import("../subscription-policy");
+    for (const a of [
+      ["app-server"],
+      [...f, "app-server"],
+      [...f, "-c", "a=1", "--config=b=2", "-cc=3", "app-server", "--x"],
+    ])
+      expect(isCodexAppServer(a), a.join(" ")).toBe(true);
+    for (const a of [[...f], [...f, "exec", "app-server"], ["-c", "app-server"], []])
+      expect(isCodexAppServer(a), a.join(" ")).toBe(false);
   });
 });
 

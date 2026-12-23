@@ -11,7 +11,7 @@ input and output token counts (both or neither), the time and the platform
 company id. It never holds a prompt, a reply, a key or a cost.
 
 Not reported: local models, personal chats without a company, CLI employees
-(ACP, their own sign-in), `braavo code` outside the daemon.
+(ACP, on your own API key), `braavo code` outside the daemon.
 
 ## Setup
 
