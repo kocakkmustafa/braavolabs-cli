@@ -37,7 +37,7 @@ export class AuthenticationPersistenceError extends Error {
 // so a relay can retry a temporary authentication-service outage.
 class TransientRefreshError extends ApiError {}
 
-type FetchLike = (url: string, init?: any) => Promise<any>;
+export type FetchLike = (url: string, init?: any) => Promise<any>;
 
 export interface RequestOpts {
   /** One wall-clock budget for headers, refresh waiting, replay and JSON body. */

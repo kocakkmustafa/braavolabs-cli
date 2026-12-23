@@ -5,7 +5,8 @@
 // means unknown. An unknown or still-open call is never counted as zero, so a
 // total is only a number when every call of the run is settled with a known cost.
 const ID = /^[a-zA-Z0-9_-]{1,80}$/;
-const NAME = /^[a-zA-Z0-9._:/-]{1,120}$/;
+const CALL_ID = /^[a-zA-Z0-9_:.-]{1,200}$/;
+const NAME = /^[a-zA-Z0-9._:/@+-]{1,200}$/;
 const MICROS = /^(0|[1-9]\d{0,18})$/;
 const MAX_CALLS = 10_000;
 
@@ -53,14 +54,15 @@ export function accountRun(raw: unknown, runId: string): RunAccount | null {
   for (const call of calls) {
     if (!object(call)) return null;
     const { callId, provider, model, state, costMicros } = call;
-    if (typeof callId !== "string" || !ID.test(callId) || seen.has(callId)) return null;
+    if (typeof callId !== "string" || !CALL_ID.test(callId) || seen.has(callId)) return null;
     if (typeof provider !== "string" || !NAME.test(provider) || typeof model !== "string" || !NAME.test(model)) return null;
     if (state === "open") {
       // A call without a settled report carries no cost and no tokens.
       if (!exact(call, ["callId", "provider", "model", "state", "costMicros"]) || costMicros !== null) return null;
     } else if (state === "settled") {
       if (!exact(call, ["callId", "provider", "model", "state", "inputTokens", "outputTokens", "costMicros"]) ||
-          !count(call.inputTokens) || !count(call.outputTokens) ||
+          // Both counts, or neither: a call that ended without a readable usage.
+          !((count(call.inputTokens) && count(call.outputTokens)) || (call.inputTokens === null && call.outputTokens === null)) ||
           (costMicros !== null && (typeof costMicros !== "string" || !MICROS.test(costMicros)))) return null;
     } else return null;
     seen.add(callId);
@@ -92,8 +94,9 @@ export function accountRun(raw: unknown, runId: string): RunAccount | null {
 export interface RunAccountComparison {
   left: RunAccount | null;
   right: RunAccount | null;
-  // The records are the caller's declaration; nothing here checks them against a platform report.
-  source: "caller-supplied";
+  // "platform" = the caller found both records equal to the platform's stored reports
+  // (code-accounts.ts); otherwise they are only the caller's declaration.
+  source: "caller-supplied" | "platform";
   // null = not verifiable (a side has no valid record).
   sameTask: boolean | null;
   sameModels: boolean | null;
@@ -101,11 +104,11 @@ export interface RunAccountComparison {
   costDeltaMicroUsd: string | null;
 }
 
-export function compareAccounts(left: RunAccount | null, right: RunAccount | null): RunAccountComparison {
+export function compareAccounts(left: RunAccount | null, right: RunAccount | null, proven = false): RunAccountComparison {
   if (!left || !right) return { left, right, source: "caller-supplied", sameTask: null, sameModels: null, costDeltaMicroUsd: null };
   const names = (r: RunAccount) => r.models.map(m => m.provider + "\t" + m.model).join("\n");
   return {
-    left, right, source: "caller-supplied",
+    left, right, source: proven ? "platform" : "caller-supplied",
     sameTask: left.taskId === right.taskId,
     sameModels: names(left) === names(right),
     costDeltaMicroUsd: left.taskId === right.taskId && left.costMicroUsd !== null && right.costMicroUsd !== null

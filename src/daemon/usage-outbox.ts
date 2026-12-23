@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
+import { LOCAL_PROVIDERS } from "../core/providers";
 import { DEFAULT_MAX_TOKENS, neverConnected, type CallOutcome, type UsageSink } from "./provider";
 
 /**
@@ -44,7 +45,7 @@ export interface Row {
   call_id: string; company_id: string; provider: string; model: string; state: "open" | "pending" | "reported" | "refused" | "no-charge";
   input_tokens: number | null; output_tokens: number | null; started_at: string; finished_at: string | null;
   body: string | null; attempts: number; next_at: string | null; reason: string | null; cost_micros: string | null;
-  /** 1 = the server has this report, or may have it although nobody confirmed it. */
+  /** Sends after which the server has this report, or may have it although nobody confirmed it. A count: two processes may send at once. */
   uncertain: number;
 }
 /** The signed-in platform account. */
@@ -61,20 +62,23 @@ export function accountOf(cfg: { apiUrl: string; token?: string }): Account | nu
 }
 
 export class UsageOutbox {
-  private readonly db: DatabaseSync;
+  protected readonly db: DatabaseSync;
   private sending = false;
   /** Calls whose row could not be written. They can never be reported, and that is never hidden. */
   private readonly lost: Array<{ companyId: string; provider: string; model: string; at: string }> = [];
 
-  constructor(path: string, private readonly now: () => Date = () => new Date()) {
+  /** `openLimitMs`: how old an open call must be to count as cut by a crash; 0 = every one (only one process uses the file). */
+  constructor(path: string, private readonly now: () => Date = () => new Date(), openLimitMs = 0) {
     this.db = new DatabaseSync(path);
     try {
       if (path !== ":memory:") chmodSync(path, 0o600);
       this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.db.exec(SCHEMA);
       // Only one daemon runs at a time, so a call still open here was cut by a crash: it may have been billed.
-      const at = this.now().toISOString();
-      this.db.prepare("UPDATE report SET state = 'pending', finished_at = ?, input_tokens = NULL, output_tokens = NULL WHERE state = 'open'").run(at);
+      const at = this.now();
+      this.db.prepare(`UPDATE report SET state = CASE WHEN provider IN ('OLLAMA', 'LMSTUDIO', 'CUSTOM') THEN 'no-charge' ELSE 'pending' END,
+        finished_at = ?, input_tokens = NULL, output_tokens = NULL WHERE state = 'open' AND (? = 0 OR started_at < ?)`)
+        .run(at.toISOString(), openLimitMs, new Date(at.getTime() - openLimitMs).toISOString());
     } catch (error) { this.db.close(); throw error; }
   }
   close(): void { this.db.close(); }
@@ -88,7 +92,7 @@ export class UsageOutbox {
           const callId = `${this.source(companyId)}.${randomUUID()}`;
           this.db.prepare("INSERT INTO report(call_id, company_id, provider, model, state, started_at) VALUES (?, ?, ?, ?, 'open', ?)")
             .run(callId, companyId, provider, model, this.now().toISOString());
-          return outcome => this.finish(callId, outcome);
+          return outcome => this.finish(callId, outcome, LOCAL_PROVIDERS.has(provider as never));
         } catch {
           // The provider call goes on; the missing report stays visible and blocks the budget evidence.
           this.lost.push({ companyId, provider, model, at: this.now().toISOString() });
@@ -108,11 +112,12 @@ export class UsageOutbox {
     }
   }
 
-  private finish(callId: string, outcome: CallOutcome): void {
+  /** A local-model call keeps its counts and is never sent. */
+  private finish(callId: string, outcome: CallOutcome, local: boolean): void {
     const known = outcome.kind === "usage" && count(outcome.inputTokens) && count(outcome.outputTokens) && outcome.inputTokens + outcome.outputTokens > 0;
     // A row that cannot be updated stays open and becomes an unknown-usage report at the next start.
     this.db.prepare("UPDATE report SET state = ?, finished_at = ?, input_tokens = ?, output_tokens = ? WHERE call_id = ? AND state = 'open'")
-      .run(outcome.kind === "no-charge" ? "no-charge" : "pending", this.now().toISOString(),
+      .run(local || outcome.kind === "no-charge" ?"no-charge" : "pending", this.now().toISOString(),
         known ? outcome.inputTokens : null, known ? outcome.outputTokens : null, callId);
   }
 
@@ -135,7 +140,7 @@ export class UsageOutbox {
   setLink(companyId: string, link: UsageLink): boolean {
     const old = this.getLink(companyId);
     if (old && old.platformCompanyId === link.platformCompanyId && old.apiUrl === link.apiUrl && old.owner === link.owner) return true;
-    if (this.db.prepare("SELECT 1 FROM report WHERE company_id = ? AND uncertain = 1 LIMIT 1").get(companyId)) return false;
+    if (this.db.prepare("SELECT 1 FROM report WHERE company_id = ? AND uncertain > 0 LIMIT 1").get(companyId)) return false;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare("UPDATE report SET body = NULL, next_at = NULL WHERE company_id = ? AND (state = 'pending' OR reason = 'http 404')").run(companyId);
@@ -186,13 +191,13 @@ export class UsageOutbox {
         if (!row) continue; // linked to another account since the pass began
         const body = this.freeze(row, this.getLink(row.company_id)!);
         // Written first: a crash during the send leaves a report that may be stored.
-        this.db.prepare("UPDATE report SET uncertain = 1 WHERE call_id = ?").run(row.call_id);
+        this.db.prepare("UPDATE report SET uncertain = uncertain + 1 WHERE call_id = ?").run(row.call_id);
         let status = 0; let sent = true; let reply = null as { status?: unknown; costMicros?: unknown } | null;
         try { const r = await current.send(JSON.parse(body)); status = r.status; reply = r.body as typeof reply; }
         catch (error) { sent = !neverConnected(error); /* no answer: may or may not be stored, so the same body goes again */ }
         const cost = reply?.costMicros;
         // Never sent, or turned away before anything was written. Every other answer leaves it open whether the report is stored.
-        if (!sent || [400, 401, 403, 404, 429].includes(status)) this.db.prepare("UPDATE report SET uncertain = ? WHERE call_id = ?").run(row.uncertain, row.call_id);
+        if (!sent || [400, 401, 403, 404, 429].includes(status)) this.db.prepare("UPDATE report SET uncertain = uncertain - 1 WHERE call_id = ?").run(row.call_id);
         const stored = (status === 201 && reply?.status === "recorded") || (status === 200 && reply?.status === "duplicate");
         if (stored && (cost === null || (typeof cost === "string" && /^(0|[1-9][0-9]{0,17})$/.test(cost)))) {
           this.db.prepare("UPDATE report SET state = 'reported', cost_micros = ?, reason = NULL, next_at = NULL WHERE call_id = ? AND state = 'pending'").run(cost, row.call_id);

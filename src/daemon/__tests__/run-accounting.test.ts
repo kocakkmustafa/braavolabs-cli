@@ -83,6 +83,23 @@ describe("run accounting", () => {
     expect(accountRun(rec("a", [{ ...open("c1", "m"), inputTokens: 1 }]), "a")).toBeNull();
   });
 
+  it("takes both token counts or neither, and the call ids and model names in real use", () => {
+    const call = (patch: object) => accountRun(rec("a", [{ ...settled("c1", "m1", null), ...patch }]), "a");
+    expect(call({ inputTokens: null, outputTokens: null })).toMatchObject({ unknownCostCalls: 1, costMicroUsd: null });
+    expect(call({ inputTokens: null })).toBeNull();
+    expect(call({ outputTokens: null })).toBeNull();
+    expect(call({ callId: "r1.s-1.0af3.9b" , model: "@cf/meta/llama-3+x" })).not.toBeNull();
+    expect(call({ callId: "a b" })).toBeNull();
+    expect(call({ model: "two\nlines" })).toBeNull();
+  });
+
+  it("says platform only for two records the caller proved", () => {
+    const a = accountRun(rec("a", [settled("c1", "m1", "1")]), "a");
+    expect(compareAccounts(a, a, true).source).toBe("platform");
+    expect(compareAccounts(a, a).source).toBe("caller-supplied");
+    expect(compareAccounts(a, null, true).source).toBe("caller-supplied");
+  });
+
   it("reports a missing side as unverified", () => {
     const a = accountRun(rec("a", [settled("c1", "m1", "1")]), "a");
     expect(compareAccounts(a, null)).toMatchObject({ right: null, sameTask: null, sameModels: null, costDeltaMicroUsd: null });

@@ -14,7 +14,12 @@ import { planAgentEffort, type AgentEffortPlan } from "../core/effort";
 /** How one provider call ended, for the usage report (docs/usage-reports.md). */
 export type CallOutcome = { kind: "usage"; inputTokens: number; outputTokens: number } | { kind: "unknown" } | { kind: "no-charge" };
 /** Told before a customer-key call goes out and once when it ends. Nothing it does can stop or repeat the call. */
-export interface UsageSink { begin(target: { provider: string; model: string }): ((outcome: CallOutcome) => void) | undefined }
+export interface UsageSink {
+  /** Also told of local-model calls (kept in the run account, never sent; EK2-08). */
+  local?: true;
+  /** `whole` = the stream proved its own end; without it the answer may have been cut, whatever its stop reason says. */
+  begin(target: { provider: string; model: string }): ((outcome: CallOutcome, whole?: boolean) => void) | undefined;
+}
 
 export interface ProviderDeps {
   /** Usage reports of the company this call belongs to (EK2-02 d); absent = not reported. */
@@ -91,11 +96,11 @@ export function refusedUnbilled(error: unknown): boolean {
 /** Reports one call to the sink: known usage only from a stream that ended normally with input and output counts. */
 async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, target: { provider: string; model: string }, complete: () => boolean,
     began: () => boolean = () => false): AsyncGenerator<StreamEvent> {
-  let end: ((outcome: CallOutcome) => void) | undefined;
+  let end: ReturnType<UsageSink["begin"]>;
   try { end = sink.begin(target); } catch { /* the call goes on; the sink keeps its own record of what it lost */ }
-  const settle = (outcome: CallOutcome) => {
+  const settle = (outcome: CallOutcome, whole = false) => {
     const report = end; end = undefined;
-    try { report?.(outcome); } catch { /* same */ }
+    try { report?.(outcome, whole); } catch { /* same */ }
   };
   let usage: CallOutcome = { kind: "unknown" }; let started = false;
   try {
@@ -103,7 +108,7 @@ async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, tar
       started = true;
       if (event.type === "usage") {
         usage = event.inputTokens > 0 && event.outputTokens > 0 ? { kind: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens } : { kind: "unknown" };
-      } else if (event.type === "done") settle(complete() ? usage : { kind: "unknown" });
+      } else if (event.type === "done") settle(complete() ? usage : { kind: "unknown" }, complete());
       yield event;
     }
   } catch (error) {
@@ -149,7 +154,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         // Local models cost nothing: only calls on the customer's own key are reported.
         // Same line as the usage report: an error is unbilled only when the provider sent nothing at all before it.
         const watched = (async function* () { for await (const event of source) { started = true; yield event; } })();
-        yield* credentials.filter(deps.usage && apiKey ? metered(watched, deps.usage, { provider, model: target.model }, () => complete, () => started) : watched);
+        yield* credentials.filter(deps.usage && (apiKey || deps.usage.local) ? metered(watched, deps.usage, { provider, model: target.model }, () => complete, () => started) : watched);
       } catch (error) {
         // Provider bodies can be truncated mid-secret before reaching us.
         // Preserve status for diagnosis, never forward the body or SDK cause.
