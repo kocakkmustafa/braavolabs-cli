@@ -68,6 +68,40 @@ describe("executor client", () => {
     expect(stub.calls).toEqual([]);
   });
 
+  it("gives a step back that it will never run, so that nothing blocks a new try", async () => {
+    stub.tamper = w => { delete w.proof; return w; };
+    expect(await client().run(stub.offer)).toEqual({ status: "not_run", reason: "malformed" });
+    expect(stub.assignment!.ended).toBe(true);
+    expect(stub.effect!.abandoned).toBe(true);
+    expect(stub.calls.slice(-3)).toEqual(["report", "open", "abandon"]);
+  });
+
+  it("says so when the step could not be given back, and never releases one that may have run", async () => {
+    stub.tamper = w => { delete w.proof; return w; };
+    stub.fault.abandon = ["500", "500"];
+    expect(await client().run(stub.offer)).toEqual({ status: "not_run", reason: "malformed", stuck: true });
+    expect(stub.effect!.abandoned).toBeUndefined();
+    // A lost answer of a release that counted is read back.
+    stub.fault.abandon = ["after"];
+    const [open] = (await client().openEffects("run_1"))!;
+    expect(await client().release(open)).toBe(true);
+
+    stub.assignment = undefined; stub.effect = undefined; stub.tamper = undefined; stub.calls.length = 0;
+    expect((await client({}, () => ({ outcome: "unknown" })).run(stub.offer)).status).toBe("unknown");
+    expect(stub.calls).not.toContain("abandon");
+    expect(stub.assignment!.ended).toBe(false);
+  });
+
+  it("lets the runner ask again right before the start", async () => {
+    const stop = new AbortController();
+    let before: boolean | undefined, after: boolean | undefined;
+    await client({ signal: stop.signal, prepare: (_work, deadline) => ({ ok: true, start: async () => {
+      before = deadline.mayStart!(); stop.abort(); after = deadline.mayStart!();
+      return { outcome: "failed", resultHash: HASH };
+    } }) }).run(stub.offer);
+    expect([before, after]).toEqual([true, false]);
+  });
+
   it("refuses work without a dispatch proof or without a consumed grant", async () => {
     stub.tamper = w => { delete w.proof; return w; };
     expect(await refused()).toBe("malformed");
@@ -206,12 +240,12 @@ describe("executor client", () => {
 
   it("does not send the first report again after the user interrupts it", async () => {
     const request = apiExecutorRequest({ apiUrl: stub.url, token }), stop = new AbortController();
-    let reports = 0;
+    const reports: unknown[] = [];
     expect(await refused({ signal: stop.signal, request: async (...a) => {
       if (a[1] !== "/reports") return request(...a);
-      reports++; stop.abort(); throw new Error("stalled");
+      reports.push((a[2] as { event: string }).event); stop.abort(); throw new Error("stalled");
     } })).toBe("stopped");
-    expect(reports).toBe(1);
+    expect(reports).toEqual(["running", "end"]); // the one report, then the step given back
   });
 
   it("does not claim another attempt or a step that is no longer offered", async () => {

@@ -76,6 +76,14 @@ describe("remote effect", () => {
     expect(started).toEqual([]);
   });
 
+  // The platform tests the same file, so nobody is asked on the phone for a command that this check refuses.
+  it("takes and refuses the same commands as the platform", () => {
+    const examples = JSON.parse(readFileSync("src/daemon/__tests__/fixtures/remote-command.v1.json", "utf8")) as { accepted: any[]; refused: Record<string, any> };
+    const check = (i: any) => reason(prepare(i, [`ssh:${i.target}`, `docker-run:${i.target}`, `docker-exec:${i.target}`], { socket: () => "/s" }));
+    for (const good of examples.accepted) expect(check(good), good.command).toBe("ALLOW");
+    for (const [name, bad] of Object.entries(examples.refused)) expect(check(bad), name).not.toBe("ALLOW");
+  });
+
   it("runs docker exec through the daemon's API only, and takes the end from the daemon's record", async () => {
     const seen: unknown[] = [];
     const input = { ...docker, operations: ["docker exec web ls -l /app"], command: "docker exec web ls -l /app" };
@@ -84,7 +92,8 @@ describe("remote effect", () => {
       return p.ok ? (await p.start()).outcome : p.reason;
     };
     expect(await outcome({})).toBe("succeeded");
-    expect(seen).toEqual([["/s", "web", ["ls", "-l", "/app"]]]);
+    expect(seen).toEqual([["/s", "web", ["ls", "-l", "/app"], expect.any(Function)]]);
+    expect((seen[0] as (() => boolean)[])[3]()).toBe(true);
     expect(await outcome({ code: 1, stderr: "ls: no such file" })).toBe("failed");
     expect(await outcome({ code: 137 })).toBe("failed");
     expect(await outcome({ code: null })).toBe("unknown");
@@ -181,13 +190,28 @@ describe("executor command, end to end against the stub", () => {
     expect(new Set(asks.map(a => a[1])).size).toBe(1);
     expect(asks.length).toBeGreaterThanOrEqual(2);
     expect(lines.filter(l => l.includes("no phone link is open"))).toHaveLength(1);
+    expect(lines.filter(l => l.includes("closes 5 minutes"))).toHaveLength(1);
+    expect(lines.filter(l => l.includes("did not send the request to your phone"))).toHaveLength(0);
     expect(lines.join("\n")).toContain("BRAAVO_PAIRING_OWNER=1 braavo daemon run --relay --pair-owner");
+  }, 30_000);
+
+  it("says once that the server keeps refusing to ask the phone, and goes on trying", async () => {
+    await cmd(["enroll"]);
+    stub.grantAfter = 9;
+    let clock = 0, asks = 0;
+    const mono = vi.spyOn(performance, "now").mockImplementation(() => (clock += 700));
+    try {
+      expect(await cmd(["run", "run_1", target], { offerWaitMs: 1e9, ask: async () => { asks++; return "refused"; } })).toBe(0);
+    } finally { mono.mockRestore(); }
+    expect(asks).toBeGreaterThanOrEqual(3);
+    expect(lines.filter(l => l.includes("did not send the request to your phone"))).toHaveLength(1);
   }, 30_000);
 
   it("does not exit 0 for an unknown result, and says so again on recover", async () => {
     await cmd(["enroll"]);
     expect(await cmd(["run", "run_1", target], { run: async () => { ran++; return { ...ok, code: 255 }; } })).toBe(1);
-    expect(lines.at(-1)).toMatch(/UNKNOWN/);
+    expect(lines.at(-2)).toMatch(/UNKNOWN/);
+    expect(lines.at(-1)).toContain("braavo executor release run_1 --yes");
     expect(await cmd(["recover"])).toBe(1);
     expect(stub.effect!.settled).toBeUndefined();
     expect(ran).toBe(1);
@@ -200,6 +224,38 @@ describe("executor command, end to end against the stub", () => {
     expect(await cmd(["run", "run_1", "ssh:other@build.example"])).toBe(1);
     expect(lines.at(-1)).toContain("target_not_allowed_here");
     expect(ran).toBe(0);
+  });
+
+  it("leaves a step alone whose program is not here, and a step that belongs to the desktop", async () => {
+    await cmd(["enroll"]);
+    expect(await cmd(["run", "run_1", target], { find: () => undefined })).toBe(1);
+    expect(lines.at(-1)).toContain("program_missing");
+    expect(await cmd(["run", "run_1", "docker-exec:web"], { socket: () => undefined })).toBe(1);
+    expect(lines.at(-1)).toContain("docker_missing");
+    stub.supervised = { app: "com.apple.Notes", op: "click" };
+    expect(await cmd(["run", "run_1", target])).toBe(1);
+    expect(lines.at(-1)).toContain("no_offer");
+    expect(stub.calls).not.toContain("claim");
+  });
+
+  it("releases an unknown step only after a second, explicit yes", async () => {
+    await cmd(["enroll"]);
+    expect(await cmd(["release", "run_1"])).toBe(0);
+    expect(lines.at(-1)).toBe("This computer holds no open step of this run.");
+    await cmd(["run", "run_1", target], { run: async () => ({ ...ok, code: 255 }) });
+    expect(lines.at(-1)).toContain("braavo executor release run_1 --yes");
+    expect(await cmd(["release", "run_1"], { yes: false })).toBe(4);
+    expect(lines.slice(-2).join("\n")).toMatch(/result unknown: .*\n.*may already have run/);
+    expect(await cmd(["release", "run_1"])).toBe(1); // the server still counts on this computer
+    expect(lines.at(-1)).toContain("Not released.");
+    stub.assignment!.ended = true;
+    expect(await cmd(["release", "run_1"])).toBe(0);
+    expect(stub.effect!.abandoned).toBe(true);
+    expect(await cmd(["recover"])).toBe(0); // nothing left to report
+    for (const args of [["release"], ["release", "../x"], ["release", "run_1", "x"]]) expect(await cmd(args)).toBe(2);
+    stub.fault.open = ["500"];
+    expect(await cmd(["release", "run_1"])).toBe(1);
+    expect(lines.at(-1)).toContain("could not be read");
   });
 
   it("signs coding completions with the enrolled key, only behind its own flag", async () => {

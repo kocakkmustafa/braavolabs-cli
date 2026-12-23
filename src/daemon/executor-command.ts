@@ -12,14 +12,15 @@ import { DISPATCH_PINS } from "./executor-dispatch-pins";
 import { effectJournal } from "./executor-journal";
 import { executorClient, type ExecutorResult, type Offer } from "./executor-client";
 import { apiExecutorRequest, executorEnabled, executorKeyStore, ExecutorError, sessionActor } from "./executor-key-store";
-import { remoteEffects, type ContainerRun, type RemoteRun } from "./executor-remote";
-import { RemoteExecGate } from "./remote-exec-authority";
+import { dockerSocket } from "./executor-docker";
+import { findRemoteTool, remoteEffects, type ContainerRun, type RemoteRun } from "./executor-remote";
+import { RemoteExecGate, type RemoteKind } from "./remote-exec-authority";
 import { textDigest } from "./turn-rewind";
 
 // EK2-04 b: `braavo executor ...`, reachable only with BRAAVO_EXECUTOR=1.
 /** The window that holds the phone link. Its daemon asks the phone; this command never sees the link's credential. */
 export const PHONE_LINK = "BRAAVO_EXECUTOR=1 BRAAVO_PAIRING_OWNER=1 braavo daemon run --relay --pair-owner";
-export const EXECUTOR_SYNTAX = "braavo executor status | enroll --yes | revoke --yes | recover | run <runId> <ssh:target|docker-run:image|docker-exec:container>...";
+export const EXECUTOR_SYNTAX = "braavo executor status | enroll --yes | revoke --yes | recover | release <runId> --yes | run <runId> <ssh:target|docker-run:image|docker-exec:container>...";
 
 type Fetch = Parameters<typeof apiExecutorRequest>[1];
 export interface ExecutorCommandOptions {
@@ -80,8 +81,10 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   const { print } = o;
   if (!executorEnabled(o.env)) { print(t("Computer execution is off.")); return 1; }
   const [action, runId, ...targets] = o.args;
-  if (!["status", "enroll", "revoke", "recover", "run"].includes(action) || (action !== "run" && o.args.length !== 1) ||
-      (action === "run" && (!/^[A-Za-z0-9_-]{1,64}$/.test(runId ?? "") || !targets.length || !targets.every(x => /^(ssh|docker-run|docker-exec):./.test(x))))) {
+  const named = action === "run" || action === "release";
+  if (!["status", "enroll", "revoke", "recover", "release", "run"].includes(action) || (!named && o.args.length !== 1) ||
+      (named && !/^[A-Za-z0-9_-]{1,64}$/.test(runId ?? "")) || (action === "release" && targets.length) ||
+      (action === "run" && ( !targets.length || !targets.every(x => /^(ssh|docker-run|docker-exec):./.test(x))))) {
     print(t("Usage: {0}", EXECUTOR_SYNTAX));
     return 2;
   }
@@ -107,13 +110,18 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   // One request id for the one assignment of this start: the server prompts once for it, so an ask whose answer was
   // lost is repeated with the same id and can never reach the phone twice.
   const requestId = randomUUID();
-  let told = false;
+  let told = false, refusals = 0;
   const askGrant = o.ask && (async (assignmentId: string) => {
     const asked = await o.ask!(assignmentId, requestId).catch((): GrantAsk => "lost");
     if (asked === "sent") { print(t("Your phone was asked. Read the command there and approve it.")); return "sent" as const; }
+    // The first refusal is often only the server's dispatch that is not there yet.
+    if (asked === "refused" && ++refusals === 2) {
+      print(t("The server did not send the request to your phone, or it is already there. Look at your phone and check that it is linked. Trying again."));
+    }
     if (asked === "unavailable" && !told) {
       told = true;
       print(t("Your phone was not asked: no phone link is open on this computer. Stop a running daemon and open the link in another window: {0}", PHONE_LINK));
+      print(t("The phone link closes 5 minutes after you open it."));
     }
     return "retry" as const;
   });
@@ -124,20 +132,50 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
       // Marked line by line, so remote output cannot pass for this command's own verdict.
       onOutput: text => { if (text) print(visible(text).trimEnd().split("\n").map(l => `| ${l}`).join("\n")); } }),
   });
+  const again = `braavo executor release ${runId} --yes`;
+  if (action === "release") {
+    const open = await client.openEffects(runId);
+    if (!open) { print(t("The open steps could not be read. Nothing was changed.")); return 1; }
+    if (!open.length) { print(t("This computer holds no open step of this run.")); return 0; }
+    for (const e of open) print(t("Open step, result unknown: {0}", e.effectId));
+    if (!o.yes) {
+      print(t("Releasing does not undo anything: the command may already have run. Check the target first, then repeat with --yes: {0}", again));
+      return 4;
+    }
+    let all = true;
+    for (const e of open) {
+      const done = await client.release(e);
+      all &&= done;
+      print(done ? t("Released. The run can be tried again: {0}", e.effectId) : t("Not released. Wait until the step has ended, then try again: {0}", e.effectId));
+    }
+    return all ? 0 : 1;
+  }
   const earlier = await client.recover();
   for (const r of earlier) print(t("Earlier step: {0}", describe(r)));
   if (action === "recover") return earlier.some(r => r.status === "unknown") ? 1 : 0;
 
   if (!Object.keys(pins).length) { print(refusal("no_dispatch_key")); return 1; }
+  // Before anybody is asked: without its program the step could only be taken and lost.
+  const find: (kind: RemoteKind) => string | undefined = o.find ?? findRemoteTool;
+  for (const x of targets) {
+    if (x.startsWith("docker-exec:") ? !(o.socket ?? dockerSocket)() : !find(x.startsWith("ssh:") ? "ssh" : "docker")) {
+      print(refusal(x.startsWith("docker-exec:") ? "docker_missing" : "program_missing"));
+      return 1;
+    }
+  }
   print(t("Waiting for the step. Approve it on your phone when asked."));
   const until = performance.now() + (o.offerWaitMs ?? 600_000);
   let offer: Offer | undefined;
-  while (!(offer = (await client.offers(runId))[0])) {
+  // A click or a text for an app belongs to the desktop: claimed here it would be lost.
+  while (!(offer = (await client.offers(runId)).find(x => !x.about?.effect))) {
     if (o.signal?.aborted || performance.now() > until) { print(refusal(o.signal?.aborted ? "stopped" : "no_offer")); return 1; }
     await delay(2_000, undefined, { signal: o.signal }).catch(() => undefined);
   }
   const result = await client.run(offer);
   print(describe(result));
+  if (result.status === "unknown" || (result.status === "not_run" && result.stuck)) {
+    print(t("The step stays open on the server and blocks a new try of it. To release it: {0}", again));
+  }
   return result.status === "succeeded" ? 0 : 1;
 }
 

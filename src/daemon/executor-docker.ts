@@ -10,9 +10,10 @@ import type { RunResult } from "./executor-remote";
 // from there is an end. The stream is output to show, never a verdict.
 //
 // Only the local daemon's fixed socket: DOCKER_HOST and docker contexts cannot
-// turn the approved container into one on another machine.
+// turn the approved container into one on another machine. Docker also takes the
+// first characters of an id as a name, so the container is looked up first and
+// the exec is made for the full id of the one whose name is exactly this.
 export const DOCKER_SOCKET = "/var/run/docker.sock";
-const API = "/v1.41"; // Docker 20.10; newer daemons still answer it
 const KEEP = 64 * 1024;
 const REPLY_LIMIT = 1024 * 1024;
 
@@ -25,7 +26,7 @@ export interface DockerExecOptions { limitMs?: number; pollMs?: number; replyMs?
 function send(socketPath: string, method: string, path: string, body: unknown, timeoutMs: number): Promise<IncomingMessage> {
   const text = body === undefined ? undefined : JSON.stringify(body);
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, method, path: API + path, agent: false,
+    const req = request({ socketPath, method, path, agent: false,
       headers: { Host: "docker", ...(text === undefined ? {} : { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) }) } });
     const timer = setTimeout(() => req.destroy(new Error("timeout")), timeoutMs);
     req.once("response", res => { clearTimeout(timer); resolve(res); });
@@ -49,7 +50,7 @@ async function json(socketPath: string, method: string, path: string, body: unkn
 }
 
 /** Runs one command in a running container, once. `code` is the daemon's own record of the end; null: not known. */
-export async function dockerExec(socketPath: string, container: string, cmd: readonly string[], o: DockerExecOptions = {}): Promise<RunResult> {
+export async function dockerExec(socketPath: string, container: string, cmd: readonly string[], mayStart: () => boolean, o: DockerExecOptions = {}): Promise<RunResult> {
   const until = performance.now() + (o.limitMs ?? 540_000), reply = o.replyMs ?? 15_000;
   const left = () => until - performance.now();
   const sums = [createHash("sha256"), createHash("sha256")];
@@ -58,9 +59,20 @@ export async function dockerExec(socketPath: string, container: string, cmd: rea
     ({ started, code, digests: [sums[0].digest("hex"), sums[1].digest("hex")], stderr, output });
 
   // Creating an exec runs nothing, so any failure up to here is "never started".
-  let id: string;
+  let id: string, api: string;
   try {
-    const made = await json(socketPath, "POST", `/containers/${encodeURIComponent(container)}/exec`,
+    // The daemon's own version: a fixed one is refused once a daemon drops it.
+    const version = (await json(socketPath, "GET", "/version", undefined, reply)).body?.ApiVersion;
+    if (typeof version !== "string" || !/^1\.\d{1,3}$/.test(version)) return result(false, null);
+    api = "/v" + version;
+    const found = await json(socketPath, "GET", `${api}/containers/${encodeURIComponent(container)}/json`, undefined, reply);
+    const full = found.body?.Id;
+    if (found.status !== 200 || typeof full !== "string" || !/^[0-9a-f]{64}$/.test(full) ||
+        (found.body.Name !== "/" + container && !(/^[0-9a-f]{12,64}$/.test(container) && full.startsWith(container)))) {
+      stderr = output = typeof found.body?.message === "string" ? found.body.message.slice(0, 2_000) : "";
+      return result(false, null);
+    }
+    const made = await json(socketPath, "POST", `${api}/containers/${full}/exec`,
       { AttachStdin: false, AttachStdout: true, AttachStderr: true, Tty: false, Privileged: false, Cmd: cmd }, reply);
     if (made.status !== 201 || !/^[0-9a-f]{64}$/.test(made.body?.Id ?? "")) {
       stderr = output = typeof made.body?.message === "string" ? made.body.message.slice(0, 2_000) : "";
@@ -69,10 +81,13 @@ export async function dockerExec(socketPath: string, container: string, cmd: rea
     id = made.body.Id;
   } catch { return result(false, null); }
 
+  // A slow daemon may have used up the time of the approval. An exec that is never started runs nothing.
+  if (!mayStart()) return result(false, null);
+
   // Sent exactly once. From here on only the daemon's state of this exec counts.
   let accepted = false;
   try {
-    const res = await send(socketPath, "POST", `/exec/${id}/start`, { Detach: false, Tty: false }, reply);
+    const res = await send(socketPath, "POST", `${api}/exec/${id}/start`, { Detach: false, Tty: false }, reply);
     accepted = res.statusCode === 200;
     const timer = setTimeout(() => res.destroy(), Math.max(0, left()));
     try {
@@ -105,16 +120,18 @@ export async function dockerExec(socketPath: string, container: string, cmd: rea
     } finally { clearTimeout(timer); }
   } catch { /* the stream broke or the start reply was lost: ask for the state */ }
 
-  while (left() > 0) {
+  // Asked at least once, also when the stream lasted until the limit: the daemon may hold the end already.
+  for (;;) {
+    const last = left() <= 0;
     try {
-      const { status, body } = await json(socketPath, "GET", `/exec/${id}/json`, undefined, Math.min(reply, Math.max(1, left())));
+      const { status, body } = await json(socketPath, "GET", `${api}/exec/${id}/json`, undefined, last ? Math.min(reply, 5_000) : Math.min(reply, Math.max(1, left())));
       if (status === 404) return result(true, null); // the daemon forgot it: nothing can be proven any more
       if (status === 200 && body?.ID === id && body.Running === false) {
         // An exec that never started has no exit code, or 0 in other engines: 0 counts only after an accepted start.
         return result(true, Number.isInteger(body.ExitCode) && (body.ExitCode !== 0 || accepted) ? body.ExitCode : null);
       }
     } catch { /* ask again until the limit */ }
+    if (last) return result(true, null);
     await new Promise(r => setTimeout(r, Math.max(0, Math.min(o.pollMs ?? 1_000, left()))));
   }
-  return result(true, null);
 }

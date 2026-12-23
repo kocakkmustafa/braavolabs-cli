@@ -23,11 +23,12 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 describe.skipIf(process.platform === "win32")("docker exec through the engine API", () => {
   let dir: string, socket: string, server: Server, calls: { path: string; body: any }[];
-  const id = randomBytes(32).toString("hex");
+  const id = randomBytes(32).toString("hex"), web = randomBytes(32).toString("hex");
   let engine: {
     create: number; start: number | "lost"; chunks: Buffer[]; hold?: boolean;
     /** Answers to the state question, the last one repeats. */
     state: (object | number | "lost")[];
+    version?: unknown; container?: { status: number; Id?: string; Name?: string };
   };
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "engine-"));
@@ -39,6 +40,12 @@ describe.skipIf(process.platform === "win32")("docker exec through the engine AP
       for await (const c of req) text += c;
       calls.push({ path: `${req.method} ${req.url}`, body: text ? JSON.parse(text) : undefined });
       const say = (status: number, body: object) => { res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body)); };
+      if (req.url === "/version") { say(200, { ApiVersion: "version" in engine ? engine.version : "1.52" }); return; }
+      if (/\/containers\/[^/]+\/json$/.test(req.url!)) {
+        const { status, ...found } = engine.container ?? { status: 200, Id: web, Name: "/web" };
+        say(status, status === 200 ? found : { message: "No such container" });
+        return;
+      }
       if (req.url!.endsWith("/start")) {
         if (engine.start === "lost") { res.destroy(); return; }
         if (engine.start !== 200) { say(engine.start, { message: "no such program" }); return; }
@@ -57,15 +64,16 @@ describe.skipIf(process.platform === "win32")("docker exec through the engine AP
     await new Promise<void>(r => server.listen(socket, r));
   });
   afterEach(async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(dir, { recursive: true, force: true }); });
-  const run = (over = {}) => dockerExec(socket, "web", ["ls", "-l"], { pollMs: 2, limitMs: 5_000, ...over });
+  const run = (over = {}) => dockerExec(socket, "web", ["ls", "-l"], () => true, { pollMs: 2, limitMs: 5_000, ...over });
   const starts = () => calls.filter(c => c.path.endsWith("/start")).length;
 
   it("creates, starts once, separates the streams and takes the exit code from the daemon", async () => {
     engine.state = [{ Running: true, ExitCode: null }, { Running: false, ExitCode: 3 }];
     expect(await run()).toEqual({ started: true, code: 3, digests: [sha("file one\n"), sha("warning\n")], stderr: "warning\n", output: "file one\nwarning\n" });
-    expect(calls.map(c => c.path)).toEqual(["POST /v1.41/containers/web/exec", `POST /v1.41/exec/${id}/start`, `GET /v1.41/exec/${id}/json`, `GET /v1.41/exec/${id}/json`]);
-    expect(calls[0].body).toEqual({ AttachStdin: false, AttachStdout: true, AttachStderr: true, Tty: false, Privileged: false, Cmd: ["ls", "-l"] });
-    expect(calls[1].body).toEqual({ Detach: false, Tty: false });
+    expect(calls.map(c => c.path)).toEqual(["GET /version", "GET /v1.52/containers/web/json", `POST /v1.52/containers/${web}/exec`,
+      `POST /v1.52/exec/${id}/start`, `GET /v1.52/exec/${id}/json`, `GET /v1.52/exec/${id}/json`]);
+    expect(calls[2].body).toEqual({ AttachStdin: false, AttachStdout: true, AttachStderr: true, Tty: false, Privileged: false, Cmd: ["ls", "-l"] });
+    expect(calls[3].body).toEqual({ Detach: false, Tty: false });
   });
 
   it("reads frames cut at any byte", async () => {
@@ -83,6 +91,30 @@ describe.skipIf(process.platform === "win32")("docker exec through the engine AP
     engine.state = [{ Running: true, ExitCode: null }];
     expect(await run({ limitMs: 60 })).toMatchObject({ started: true, code: null });
     expect(starts()).toBe(1);
+  });
+
+  it("asks once more at the limit: a stream that stays open does not hide the end", async () => {
+    engine.hold = true;
+    expect(await run({ limitMs: 60 })).toMatchObject({ started: true, code: 0 });
+  });
+
+  it("runs only in the container with exactly this name or id", async () => {
+    // Docker answers to the first characters of an id too.
+    for (const container of [{ status: 200, Id: "web".padEnd(64, "0"), Name: "/other" }, { status: 200, Id: web, Name: "/webserver" }, { status: 200, Name: "/web" }, { status: 404 }]) {
+      engine.container = container;
+      expect(await run()).toMatchObject({ started: false, code: null });
+    }
+    expect(calls.filter(c => c.path.startsWith("POST"))).toEqual([]);
+    engine.container = { status: 200, Id: web, Name: "/other" };
+    expect(await dockerExec(socket, web.slice(0, 11), ["ls"], () => true)).toMatchObject({ started: false });
+    expect(await dockerExec(socket, web.slice(0, 12), ["ls"], () => true, { pollMs: 2 })).toMatchObject({ started: true, code: 0 });
+  });
+
+  it("starts nothing when the time of the approval passed while the daemon was slow, or without a version", async () => {
+    expect(await dockerExec(socket, "web", ["ls"], () => false)).toMatchObject({ started: false, code: null });
+    engine.version = "../x";
+    expect(await run()).toMatchObject({ started: false, code: null });
+    expect(starts()).toBe(0);
   });
 
   it("resolves a lost start reply from the daemon's state and never starts again", async () => {
@@ -115,7 +147,7 @@ describe.skipIf(process.platform === "win32")("docker exec through the engine AP
       engine.create = status;
       expect(await run()).toMatchObject({ started: false, code: null, output: "container web is not running" });
     }
-    expect(await dockerExec(join(dir, "none.sock"), "web", ["ls"])).toMatchObject({ started: false, code: null });
+    expect(await dockerExec(join(dir, "none.sock"), "web", ["ls"], () => true)).toMatchObject({ started: false, code: null });
     expect(starts()).toBe(0);
   });
 

@@ -46,6 +46,8 @@ export async function executorStub() {
     /** Polls answered 204 before the grant counts as consumed. */
     grantAfter: 0,
     startWithinMs: 12_000,
+    /** What the offer says about an app's click or text; null for any other step. */
+    supervised: null as { app: string; op: string } | null,
     /** Change a work answer after it was signed, or its claims before signing. */
     tamper: undefined as undefined | ((work: any) => unknown),
     claims: undefined as undefined | ((claims: any) => void),
@@ -103,7 +105,7 @@ export async function executorStub() {
         c.revoked = true;
         return [200, { status: "revoked" }];
       }
-      case "offers": return [200, { offers: a || url.searchParams.get("runId") !== s.offer.runId ? [] : [{ ...s.offer, about: { task: "Release", step: "Deploy", effect: null } }] }];
+      case "offers": return [200, { offers: a || url.searchParams.get("runId") !== s.offer.runId ? [] : [{ ...s.offer, about: { task: "Release", step: "Deploy", effect: s.supervised } }] }];
       case "claim": {
         const f = s.offer;
         if (a || !exact(b, ["runId", "stepId", ...identity]) || b.runId !== f.runId || b.stepId !== f.stepId ||
@@ -114,7 +116,8 @@ export async function executorStub() {
       case "report": {
         if (s.reportStatus) return [s.reportStatus, { error: "refused" }];
         if (!a || a.ended || !exact(b, ["assignmentId", "sequence", "event", ...identity]) || b.assignmentId !== a.id || b.connectionId !== a.connectionId ||
-          b.event !== "running" || b.sequence !== a.sequence + 1 || !owned(b, "report", [b.assignmentId, b.sequence, b.event])) return no;
+          !["running", "end"].includes(b.event) || b.sequence !== a.sequence + 1 || !owned(b, "report", [b.assignmentId, b.sequence, b.event])) return no;
+        if (b.event === "end") { a.ended = true; return [200, { ok: true }]; }
         a.sequence++;
         s.effect ??= { effectId: randomUUID(), effectHash: sha("opaque-" + randomUUID()) };
         return [200, { ok: true }];
@@ -136,6 +139,13 @@ export async function executorStub() {
         a.ended = true;
         return [200, readback()];
       }
+      case "open": return [200, { effects: s.effect && !s.effect.settled && !s.effect.abandoned && url.searchParams.get("runId") === s.offer.runId ? [readback()] : [] }];
+      case "abandon": {
+        const e = s.effect;
+        if (!e || !a?.ended || e.settled || e.abandoned || !exact(b, ["effectHash"]) || b.effectHash !== e.effectHash || !url.pathname.includes(e.effectId)) return no;
+        e.abandoned = true;
+        return [200, readback()];
+      }
       case "readback": return s.effect && url.pathname.endsWith(s.effect.effectId) ? [200, readback()] : [404];
       default: return [404];
     }
@@ -147,7 +157,8 @@ export async function executorStub() {
     const path = req.method + " " + url.pathname.replace("/api/v1/", "").replace("executor/v1/", "");
     const op = path === "GET users/me" ? "me" : path === "POST enroll" ? "enroll" : path.startsWith("DELETE computers/") ? "revoke" : path === "GET offers" ? "offers"
       : path === "POST claims" ? "claim" : path === "POST reports" ? "report" : /^GET assignments\/[^/]+\/effect$/.test(path) ? "effect"
-      : path === "POST settlements" ? "settle" : path.startsWith("GET effects/") ? "readback" : "none";
+      : path === "POST settlements" ? "settle" : path === "GET effects" ? "open" : /^POST effects\/[^/]+\/abandon$/.test(path) ? "abandon"
+      : path.startsWith("GET effects/") ? "readback" : "none";
     s.calls.push(op);
     if (req.headers.authorization !== "Bearer " + token) { res.writeHead(401).end("{}"); return; }
     const fault = s.fault[op]?.shift();

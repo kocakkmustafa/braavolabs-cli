@@ -11,6 +11,7 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
 | `braavo executor enroll --yes` | Creates a P-256 key in the OS credential store and enrolls this computer |
 | `braavo executor status` | Shows the computer id |
 | `braavo executor run <runId> <ssh:target\|docker-run:image\|docker-exec:container>...` | Takes one offered step of that run and runs its command on one of the named targets |
+| `braavo executor release <runId> --yes` | Closes this computer's unknown steps of that run, so that they can be tried again. It undoes nothing; without `--yes` it only lists them |
 | `braavo executor recover` | Finishes the reporting of earlier steps; never runs anything |
 | `braavo executor revoke --yes` | Revokes the computer on the server, then removes the key |
 
@@ -35,7 +36,11 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
    exclusive create, synced). The journal holds ids and hashes, no command. A
    linked journal folder or record is refused or not believed.
 
-Otherwise nothing runs and nothing is settled.
+Otherwise nothing runs and nothing is settled. A step this computer took and
+will not run (no approval in time, Ctrl-C, a refused command) is given back at
+once: the CLI ends the assignment and releases the effect as its owner, so the
+step ends and its run can be retried. If the server cannot be reached for that,
+the message names `braavo executor release`.
 
 ## After it started
 
@@ -59,8 +64,11 @@ forwarding, so aliases from `~/.ssh/config` do not work. docker uses the local
 `docker exec` does not use the docker client: the client exits 0 when the
 stream closes while the command still runs, and 1 both for the command's error
 and for its own. The command goes to the Docker Engine API on the fixed local
-socket `/var/run/docker.sock` instead (create the exec, start it once, read its
-state). Only the daemon's own record `Running: false` with an exit code is an
+socket `/var/run/docker.sock` instead, in the daemon's own API version. The
+container must have exactly the approved name (or id, 12 characters or more):
+Docker alone would also take the first characters of another one's id. Then the
+CLI creates the exec, checks once more that the approval's time has not passed,
+starts it once and reads its state. Only the daemon's own record `Running: false` with an exit code is an
 end: 0 is success, anything else a failure. A stream that closes, a lost start
 reply or a state nobody can read is never success, and the command is never
 started again. If the exec could not be created, nothing ran.
@@ -80,6 +88,9 @@ never leave the daemon. One start keeps one request id, so an ask whose answer
 was lost is repeated and still reaches the phone at most once. Without a link
 the command says so, keeps waiting for its time limit and runs nothing.
 
+The link closes 5 minutes after its password was entered, and a daemon opens it
+once. Start `braavo executor run` first, then the link, then the pipeline.
+
 The phone shows ssh or docker, the target and the whole command. The answer of
 the daemon decides nothing: the command starts only on the signed work that the
 platform releases after the phone's yes.
@@ -89,8 +100,11 @@ platform releases after the phone's yes.
 `{"kind":"computer.remote-exec","remote":"ssh"|"docker","target","operations":[...],"command"}`
 
 The format is the platform's (`executor-contract.md`, "Remote command input"):
-printable ASCII only. A step gets it as the input of the run (first step) or as
-the output of the step before it. From the CLI:
+printable ASCII only, bare or plainly quoted words, no wildcard, operator or
+comment. ssh hands the words to the server's shell without their quotes, so a
+quote with a meaning may only enclose the whole remote command:
+`ssh host 'ls *.log'`. A step gets it as the input of the run (first step) or as
+the output of the step before it, if that is this object and not a text of it. From the CLI:
 
 `braavo run <pipelineId> --yes --input '{"kind":"computer.remote-exec","remote":"docker","target":"web","operations":["docker exec web ls"],"command":"docker exec web ls"}'`
 

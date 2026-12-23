@@ -12,7 +12,7 @@ import { executorStatement, uuid, type ExecutorActor, type ExecutorIdentity, typ
 // require the consumed execution grant, record, run once, settle, read back.
 //
 // Rule for every doubt: before the command starts, do nothing and do not
-// settle; after it started, report unknown. Only a settlement the server
+// settle, only give the step back; after it started, report unknown. Only a settlement the server
 // reads back as this exact success is success. Nothing here runs twice: the
 // journal entry is created exclusively and synced before the start, and a
 // lost settlement reply is resolved by reading back, never by running.
@@ -107,7 +107,8 @@ export type Prepared = { ok: true; start: () => Promise<EffectOutcome> } | { ok:
 
 export type ExecutorResult =
   | { status: "succeeded" | "failed" | "unknown" | "abandoned"; effectId: string }
-  | { status: "not_run"; reason: string };
+  /** `stuck`: nothing ran, but the server still holds the step as unknown and it blocks its run. */
+  | { status: "not_run"; reason: string; stuck?: true };
 
 export interface ExecutorClientOptions {
   identity: ExecutorIdentity;
@@ -115,7 +116,7 @@ export interface ExecutorClientOptions {
   pins: Readonly<Record<string, string>>;
   journal: EffectJournal;
   /** Decides locally whether this verified work may run. Must have no effect until `start` is called. */
-  prepare: (work: Work, deadline: { startBefore: number }) => Prepared;
+  prepare: (work: Work, deadline: { startBefore: number; mayStart?: () => boolean }) => Prepared;
   /** Owner host's phone grant request (POST /assignments/:id/grant). "retry" = refused, may be asked again. */
   askGrant?: (assignmentId: string) => Promise<"sent" | "retry">;
   now?: () => number;
@@ -193,6 +194,11 @@ export function executorClient(o: ExecutorClientOptions) {
         return true;
       },
       async stop() { stop.abort(); await loop; },
+      /** After `stop`: this computer gives the assignment back. Best effort. */
+      async end(): Promise<void> {
+        await attempt("POST", "/reports", { ...await signed("report", connectionId, [assignmentId, sequence, "end"]),
+          assignmentId, sequence, event: "end" }, REPORT_LIMIT_MS);
+      },
     };
   }
 
@@ -229,6 +235,21 @@ export function executorClient(o: ExecutorClientOptions) {
     return { status: "unknown", effectId };
   }
 
+  /** The unsettled effects of one run that this computer holds. undefined: no usable answer. */
+  async function openEffects(runId: string) {
+    const r = await attempt("GET", `/effects?runId=${encodeURIComponent(rowId.parse(runId))}`);
+    const list = r?.status === 200 ? z.strictObject({ effects: z.array(readbackSchema) }).safeParse(r.body) : undefined;
+    return list?.success ? list.data.effects.filter(e => e.status === "unknown" && e.runId === runId && e.computerId === me.computerId) : undefined;
+  }
+  /** The owner's own release of an effect (contract, "Owner abandon"). Never a result. */
+  async function release(effect: { effectId: string; effectHash: string }): Promise<boolean> {
+    const r = await attempt("POST", `/effects/${effect.effectId}/abandon`, { effectHash: effect.effectHash });
+    const seen = readbackSchema.safeParse(r?.status === 200 ? r.body : (await attempt("GET", `/effects/${effect.effectId}`))?.body);
+    const done = seen.success && seen.data.effectId === effect.effectId && seen.data.status === "abandoned";
+    if (done && journal.has(effect.effectId)) journal.close(effect.effectId, "abandoned");
+    return done;
+  }
+
   async function offers(runId: string): Promise<Offer[]> {
     const r = await attempt("GET", `/offers?runId=${encodeURIComponent(rowId.parse(runId))}`);
     if (!r) return [];
@@ -253,7 +274,7 @@ export function executorClient(o: ExecutorClientOptions) {
       return out;
     },
 
-    offers,
+    offers, openEffects, release,
 
     async run(input: Offer): Promise<ExecutorResult> {
       const no = (reason: string): ExecutorResult => ({ status: "not_run", reason });
@@ -280,7 +301,7 @@ export function executorClient(o: ExecutorClientOptions) {
       // Unacknowledged, the assignment lapses and nothing is dispatched to it.
       if (o.signal?.aborted) return no("stopped");
       const beats = heartbeat(assignmentId);
-      try {
+      const carry = async (): Promise<ExecutorResult> => {
         if (!await beats.start()) return no(o.signal?.aborted ? "stopped" : "not_acknowledged");
         const begunWaiting = mono();
         let asked = false, askAt = begunWaiting + 2_000;
@@ -315,7 +336,7 @@ export function executorClient(o: ExecutorClientOptions) {
           if (ran.has(effectId) || journal.has(effectId)) return { status: "unknown", effectId };
           const early = blocked();
           if (early) return no(early);
-          const prepared = o.prepare(work, { startBefore: now() + limit - elapsed() });
+          const prepared = o.prepare(work, { startBefore: now() + limit - elapsed(), mayStart: () => !blocked() });
           if (!prepared.ok) return no(prepared.reason);
           const effect: BegunEffect = { effectId, effectHash: work.effectHash, assignmentId, connectionId };
           let first: boolean;
@@ -331,7 +352,20 @@ export function executorClient(o: ExecutorClientOptions) {
           try { journal.finish(effectId, result); } catch { /* settle now; after a crash it stays unknown */ }
           return await settle(effect, result);
         }
-      } finally { await beats.stop(); }
+      };
+      let result: ExecutorResult;
+      try { result = await carry(); } finally { await beats.stop(); }
+      if (result.status !== "not_run") return result;
+      // Nothing ran and this connection, the only one that could run it, never will. Without a word the server would
+      // hold the step as unknown for ten minutes and block every retry: give it back and release its effect.
+      await beats.end();
+      for (let tries = 0; tries < 2; tries++) {
+        if (tries) await sleep(1_000);
+        const open = (await openEffects(offer.runId))?.filter(e => e.assignmentId === assignmentId);
+        if (!open) continue;
+        if (!open.length || (await Promise.all(open.map(release))).every(Boolean)) return result;
+      }
+      return { ...result, stuck: true };
     },
   };
 }

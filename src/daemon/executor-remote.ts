@@ -38,7 +38,7 @@ export interface RunResult {
   stderr: string;
   output: string;
 }
-export type ContainerRun = (socket: string, container: string, cmd: readonly string[]) => Promise<RunResult>;
+export type ContainerRun = (socket: string, container: string, cmd: readonly string[], mayStart: () => boolean) => Promise<RunResult>;
 export type RemoteRun = (bin: string, args: readonly string[], env: Record<string, string>) => Promise<RunResult>;
 
 // The server waits 10 minutes from its dispatch, which is before the phone
@@ -139,15 +139,16 @@ export function remoteEffects(o: {
     const decision = o.gate.authorize(command, grant, { effectId: work.effectId, effectHash: work.effectHash });
     if (!decision.remote) return { ok: false, reason: "not_a_remote_command" };
     if (!decision.allow) return { ok: false, reason: decision.reason };
-    // podman reads its remote connection from its own config, which cannot be pinned here.
-    if (decision.argv[0].toLowerCase() !== remote) return { ok: false, reason: "unsupported_program" };
+    // podman reads its remote connection from its own config, which cannot be pinned here. The exact word only, as on the platform.
+    if (decision.argv[0] !== remote) return { ok: false, reason: "unsupported_program" };
     const place = remote === "ssh" ? "ssh" : decision.argv[1] === "exec" ? "docker-exec" : "docker-run";
     if (!o.targets.includes(`${place}:${decision.target}`)) return { ok: false, reason: "target_not_allowed_here" };
     let launch: () => Promise<RunResult>;
     if (place === "docker-exec") {
       const socket = (o.socket ?? dockerSocket)();
       if (!socket) return { ok: false, reason: "docker_missing" };
-      launch = () => (o.exec ?? dockerExec)(socket, decision.target, decision.argv.slice(3));
+      launch = () => (o.exec ?? dockerExec)(socket, decision.target, decision.argv.slice(3),
+        deadline.mayStart ?? (() => Date.now() < deadline.startBefore));
     } else {
       const bin = (o.find ?? findRemoteTool)(remote);
       if (!bin) return { ok: false, reason: "program_missing" };
