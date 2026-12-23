@@ -308,7 +308,7 @@ it("checks a draft folder without login or network, with the key the user names"
   });
   expect(r.status, r.err).toBe(0);
   expect(r.out).toContain("Its signature was not checked");
-  expect(r.out).toContain("the reviewer also set up an agent");
+  expect(r.out).toContain("the reviewer also set up or changed an agent");
   expect(r.out).toContain("no record of who created this job");
   expect(r.out).toContain("It does not cover the text of SKILL.md");
   const check = (args: string[], env = {}) => {

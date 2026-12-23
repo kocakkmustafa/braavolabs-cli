@@ -31,7 +31,7 @@ A workspace with one person cannot pass rule 2. That is intended.
   them every run is refused.
 - What this command reads itself: the job's last 10 edits, and not who created the job or changed its agents. An edit by the
   reviewer after the run also refuses it: the check does not compare times. The platform's statement goes further: every
-  recorded edit and the recorded creator count, and it says whether the reviewer set up an agent of the run.
+  recorded edit and the recorded creator count, and it says whether the reviewer set up or changed an agent of the run.
 - One person with two accounts is not detected.
 - An ordered-review verdict (`orderedReview.APPROVED`, `orderedReview.REJECTED`) is a yes or no and leaves the reviewer
   independent; choosing the reviewers does not. An older platform shows these names as `unknown`. An `unknown` action by
@@ -96,7 +96,7 @@ from its own records and signs with its registry key. `from-run` compares it wit
   is then what the platform answered to the signed-in user: evidence for a reviewer, not proof to a third party.
 
 This build pins no key, so the signature is stored but reported as not checked. The pin is Braavolabs' own, so the statement
-of a self-hosted platform is also reported as not checked. The statement also says when the reviewer set up an agent of the
+of a self-hosted platform is also reported as not checked. The statement also says when the reviewer set up or changed an agent of the
 run, and when nobody is recorded as the one who made the agent or the job; the command prints these as notes.
 
 `braavo skills check-draft <folder> [--platform-key <base64>] [--json]` checks a draft folder without login or network: files,
