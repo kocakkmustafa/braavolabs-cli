@@ -28,6 +28,7 @@ import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionU
 import { signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
+import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
 import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, type CostConsent } from "./forge/run-cost-consent";
@@ -3441,7 +3442,16 @@ async function main(): Promise<void> {
     case "approve": {
       requireAuth(cfg);
       const id = positionals[0];
-      if (!id) usage("usage: braavo approve <approvalId> [--deny] [--yes]");
+      const approveUsage = "usage: braavo approve <approvalId> [--deny] [--yes] | <approvalId> --advice [--json]";
+      if (!id) usage(approveUsage);
+      if (Object.keys(flags).some(k => k.startsWith("advice"))) { // ONY-07: reads only, also as --advice=...; never together with a decision.
+        if (flags.advice !== true || flags.deny !== undefined || flags.yes !== undefined || flags.reason !== undefined) usage(approveUsage);
+        const response = await apiFetch(`/approvals/${encodeURIComponent(id)}/advice`, { cfg, raw: true });
+        const advice = response.status === 200 ? parseApprovalAdvice(id, response.body) : null;
+        if (advice) return void emit(flags, advice, () => approvalAdviceText(advice));
+        if (![200, 404, 409].includes(response.status)) throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText);
+        throw new ApiError(response.status === 200 ? 502 : response.status, t("No advice is available for this approval."));
+      }
       const decision = has(flags, "deny") ? "REJECTED" : "APPROVED";
       requireConfirmation(flags, getLocale() === "en" ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}` : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id));
       let d;

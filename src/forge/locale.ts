@@ -1,4 +1,5 @@
 import { pairingRows } from "./locale-pairing";
+import { adviceRows } from "./locale-advice";
 /** Authored CLI text only. Values, protocol tokens, provider output and JSON stay verbatim. */
 import { EXTRA_LOCALES, extraRows } from "./locale-extra";
 import { approvalRows } from "./locale-approval";
@@ -702,6 +703,8 @@ for (const row of keychainRows) { const all = [...columns, ...EXTRA_LOCALES]; al
 for (const row of skillDraftRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // EK3-02: shared policy revision, same shape.
 for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// ONY-07: advice on a waiting approval, same shape.
+for (const row of adviceRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of memberRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 export function t(source: string, ...values: unknown[]): string {
   const template = catalogue[active][source] ?? catalogue.en[source] ?? source;
