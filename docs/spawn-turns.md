@@ -71,15 +71,15 @@ OFF by default; only `BRAAVO_RELAY_RECEIPTS=1` turns it on. Off: no new event is
 
 - Events (ids only): `turn` after registration and whenever the current turn changes (`null`: none open, or the run ended; posted one at a time, latest value wins); `command-receipt` with `written`, `signalled`, `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid` or `write_failed`. Best effort; at the end of a run braavo waits at most 2 s for posts still on their way.
 - A `steer` with `turnId` is delivered only while that turn is current. A `steer` with a malformed `commandId` or `turnId` is ignored; a Stop is never refused for them.
-- A `commandId` is executed once; a repeat gets the stored receipt again. The last 500 ids are remembered, for the life of the braavo process.
+- A `commandId` is executed once; a repeat gets the stored receipt again. A Stop counts as a repeat only of an earlier Stop, never of a steer with the same id. The last 500 ids are remembered, for the life of the braavo process.
 
 ### braavo as the `codex app-server` client
 
 With the switch on, `braavo spawn --bridge codex app-server` (stdio only; not its subcommands, not `--listen` with another transport) is driven by braavo: `initialize`, `initialized`, `thread/start`. A steer is `turn/steer` with the official `threadId` and `expectedTurnId` while a turn is active, else `turn/start`; a Stop sends `turn/interrupt` for the active turn without waiting and then ends the process group as before. A bare text line never enters the JSON-RPC stream. Shapes are from `codex app-server generate-json-schema` (codex-cli 0.169.0).
 
-- Thread settings: `sandbox: read-only`, `approvalPolicy: untrusted` (only codex's own known-safe read commands run without asking; `never` would run any command in the sandbox unasked), `approvalsReviewer: user` (no automatic reviewer). Consequence: the agent cannot change files.
-- braavo has no approval gate: command and file approvals are answered `decline` (legacy `denied`), a permissions request grants nothing, an elicitation is declined, every other request of the server gets a JSON-RPC error. Never an approval.
-- A `turn/steer` the server refuses is never retried as a new turn (`refused_stale_turn` if the turn is gone, else `refused_invalid`). No answer within 2.5 s: `write_failed`.
+- Thread settings: `sandbox: read-only`, `approvalPolicy: untrusted` (only codex's own known-safe read commands run without asking; `never` would run any command in the sandbox unasked), `approvalsReviewer: user` (no automatic reviewer). Consequence: the agent cannot change files. The answer to `thread/start` must confirm all three; if one differs or is missing, every instruction is refused and stderr names it.
+- braavo has no approval gate: command and file approvals are answered `decline` (legacy `{denied: {rejection}}`), a permissions request grants nothing, an elicitation is declined, every other request of the server gets a JSON-RPC error. Never an approval.
+- A `turn/steer` the server refuses is never retried as a new turn (`refused_stale_turn` if the turn is gone, else `refused_invalid`). One deadline of 2.5 s covers the whole delivery; after it: `write_failed`. A turn that starts later is still recorded, and until that start is answered a new one is `refused_busy`. A slow program start has no limit: instructions work once it has answered.
 - `turn/completed` closes the turn: the run then has no current turn until the next one, so a command naming the finished turn is stale, and `steer --queue` answers `refused_not_running` while idle.
 - The terminal and the relay mirror still show the server's raw output, as before. braavo keeps ids only.
 

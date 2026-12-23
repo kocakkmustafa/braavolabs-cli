@@ -359,16 +359,20 @@ export class RelayBridge {
     this.track(this.receive(cmd, cmd.commandId));
   }
 
-  /** v2: one execution per `commandId`; each delivery of it gets the (stored) receipt. */
+  /**
+   * v2: one execution per `commandId`; each delivery of it gets the (stored) receipt. A Stop must never be lost, so only
+   * an earlier Stop with the same id counts as its repeat, never another command that happens to carry that id.
+   */
   private async receive(cmd: RelayCommand, commandId: string): Promise<void> {
-    let handled = this.seen.get(commandId);
+    const key = `${cmd.type} ${commandId}`;
+    let handled = this.seen.get(key) ?? (cmd.type === "kill" ? undefined : this.seen.get(`kill ${commandId}`));
     if (!handled) {
       handled = this.runHandler(cmd).then((outcome) => {
         if (!outcome) return null;
         const turnId = this.handlers.currentTurnId?.();
         return { outcome, ...(turnId ? { turnId } : {}) };
       });
-      this.seen.set(commandId, handled);
+      this.seen.set(key, handled);
       if (this.seen.size > MAX_SEEN_COMMANDS) this.seen.delete(this.seen.keys().next().value as string);
     }
     const receipt = await handled;

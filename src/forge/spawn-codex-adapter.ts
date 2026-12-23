@@ -103,13 +103,30 @@ export function drivesCodexAppServer(args: readonly string[]): boolean {
  */
 export const CODEX_THREAD_SETTINGS = { approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only" } as const;
 
+/** The settings the server did NOT confirm in its answer to `thread/start` (a user or managed config may override a request). */
+function unconfirmedSettings(result: Record<string, unknown> | null): string[] {
+  const sandbox = obj(result?.sandbox); // SandboxPolicy: `networkAccess` may be left out, its default is false
+  return [
+    ...(result?.approvalPolicy === CODEX_THREAD_SETTINGS.approvalPolicy ? [] : ["approvalPolicy"]),
+    ...(result?.approvalsReviewer === CODEX_THREAD_SETTINGS.approvalsReviewer ? [] : ["approvalsReviewer"]),
+    ...(sandbox?.type === "readOnly" && (sandbox.networkAccess === undefined || sandbox.networkAccess === false) ? [] : ["sandbox"]),
+  ];
+}
+
+/** codex-cli's words for a `turn/steer` whose turn is over (the schema has no code for it). */
+const TURN_OVER = /no active turn|expected active turn id/i;
+/** The schema's own error for a turn that is running but takes no steer. */
+const notSteerable = (error: unknown): boolean => !!obj(obj(obj(error)?.data)?.codexErrorInfo)?.activeTurnNotSteerable;
+/** After another `turn/steer` error: how long `turn/completed` may take to show that the turn had ended. */
+const TURN_OVER_GRACE_MS = 500;
+
 /** The refusal for a request the server sends to its client; `null`: answered with a JSON-RPC error. Never an approval. */
 function refusalFor(method: string): Record<string, unknown> | null {
   switch (method) {
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": return { decision: "decline" };
     case "execCommandApproval":
-    case "applyPatchApproval": return { decision: "denied" };
+    case "applyPatchApproval": return { decision: { denied: { rejection: "refused: braavo has no approval gate" } } };
     case "item/permissions/requestApproval": return { permissions: {}, scope: "turn" }; // nothing granted
     case "mcpServer/elicitation/request": return { action: "decline" };
     default: return null;
@@ -122,16 +139,18 @@ export interface CodexClientOptions {
   cwd: string;
   version: string;
   onThread(id: string): void;
-  /** A turn the server started that braavo did not get as the answer to its own request. */
+  /** A turn that did start but was not the result of a `deliver` (also one that is already over: `onTurnEnded` came first). */
   onTurnStarted(id: string): void;
   onTurnEnded(id: string): void;
-  /** The session could not be set up (initialize or thread/start failed or stayed unanswered). */
-  onSetupFailed(): void;
-  /** How long one request may stay unanswered (default 2500 ms, below the run record's own write limit). */
+  /** The session could not be set up: a request failed, or (`unconfirmed`) the server did not confirm these thread settings. */
+  onSetupFailed(unconfirmed?: string[]): void;
+  /** The one deadline of a whole `deliver` (default 2500 ms, below the run record's own write limit). */
   timeoutMs?: number;
 }
 
 type Reply = { result?: unknown; error?: unknown } | null;
+/** The `turn/start` that has no answer yet. `seen`: the turn announced meanwhile; `givenUp`: its `deliver` has returned. */
+interface PendingStart { seen?: string; givenUp: boolean }
 
 const MAX_CLIENT_LINE = 8 * 1024 * 1024; // larger than the reader above: an oversized request would stay unanswered
 
@@ -143,57 +162,90 @@ export class CodexAppServerClient {
   private readonly waiting = new Map<string, (reply: Reply) => void>();
   private threadId: string | undefined;
   private activeTurn: string | undefined;
-  private starting = false;
+  private starting: PendingStart | undefined;
+  private settingsRefused = false;
+  private readonly endWaits = new Set<{ turn: string; done: () => void }>();
   private closed = false;
   private readonly completed = new Set<string>();
   private ready: Promise<boolean> = Promise.resolve(false);
 
   constructor(private readonly o: CodexClientOptions) {}
 
+  /** Without a time limit: a slow cold start is ready whenever the answers arrive. */
   start(): void {
     this.ready = (async () => {
       const hello = await this.request("initialize", { clientInfo: { name: "braavo", version: this.o.version } });
       if (!hello || hello.error !== undefined) return false;
       this.send({ method: "initialized" });
       const started = await this.request("thread/start", { cwd: this.o.cwd, ...CODEX_THREAD_SETTINGS });
-      const id = idOf(obj(started?.result)?.thread);
+      const result = obj(started?.result);
+      const id = idOf(result?.thread);
       if (!id) return false;
+      const unconfirmed = unconfirmedSettings(result);
+      if (unconfirmed.length) { this.settingsRefused = true; this.o.onSetupFailed(unconfirmed); return false; }
       this.threadId = id;
       this.o.onThread(id);
       return true;
-    })().then((ok) => { if (!ok && !this.closed) this.o.onSetupFailed(); return ok; }, () => false);
+    })().then((ok) => { if (!ok && !this.closed && !this.settingsRefused) this.o.onSetupFailed(); return ok; }, () => false);
   }
 
-  /** A steer: `turn/steer` into the active turn, else a new turn. A refused `turn/steer` is never retried as a new turn. */
+  /**
+   * A steer: `turn/steer` into the active turn, else a new turn. A refused `turn/steer` is never retried as a new turn.
+   * One deadline covers it all. `failed`: not sent; `unconfirmed`: sent, but the server did not answer in time.
+   */
   async deliver(message: string): Promise<DeliverResult> {
+    const deadline = Date.now() + (this.o.timeoutMs ?? 2_500);
+    const left = () => Math.max(0, deadline - Date.now());
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), this.timeout); timer.unref?.(); });
+    const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), left()); timer.unref?.(); });
     const ready = await Promise.race([this.ready, late]);
     clearTimeout(timer);
+    if (this.settingsRefused) return "refused";
     if (!ready || this.closed || !this.threadId) return "failed";
     const input = [{ type: "text", text: message }];
     const expected = this.activeTurn;
     if (expected) {
-      const reply = await this.request("turn/steer", { threadId: this.threadId, expectedTurnId: expected, input });
-      if (!reply) return "failed";
-      if (reply.error !== undefined) return this.activeTurn === expected ? "refused" : "stale";
-      return { providerTurnId: expected };
+      const reply = await this.request("turn/steer", { threadId: this.threadId, expectedTurnId: expected, input }, { timeoutMs: left() });
+      if (!reply) return "unconfirmed";
+      if (reply.error === undefined) return { providerTurnId: expected };
+      return await this.turnIsOver(expected, reply.error, left()) ? "stale" : "refused";
     }
-    this.starting = true;
-    let abandoned = false;
-    const reply = await this.request("turn/start", { threadId: this.threadId, input }, (answer) => {
-      // handled as the line is read, so the notifications that follow it in the same chunk already see the turn
-      this.starting = false;
-      const turn = obj(obj(answer?.result)?.turn);
-      const id = idOf(turn);
-      if (!id) return;
-      if (turn?.status !== undefined && turn.status !== "inProgress") this.ended(id);
-      else if (!this.completed.has(id)) this.activeTurn = id;
-      if (abandoned) this.o.onTurnStarted(id); // answered after the caller gave up: record the turn that did start
+    if (this.starting) return "busy"; // that start may still become a turn: a second one must not run beside it
+    const start: PendingStart = { givenUp: false };
+    this.starting = start;
+    const reply = await this.request("turn/start", { threadId: this.threadId, input }, {
+      timeoutMs: left(),
+      onReply: (answer) => {
+        // handled as the line is read, so the notifications that follow it in the same chunk already see the turn
+        this.starting = undefined;
+        const turn = obj(obj(answer?.result)?.turn);
+        const id = idOf(turn);
+        if (start.seen && start.seen !== id && !start.givenUp) this.o.onTurnStarted(start.seen); // announced, but not the answer
+        if (!id) return;
+        if (turn?.status !== undefined && turn.status !== "inProgress") this.ended(id);
+        else if (!this.completed.has(id)) this.activeTurn = id;
+        if (start.givenUp && start.seen !== id) this.o.onTurnStarted(id); // answered late: record the turn that did start
+      },
     });
-    if (!reply) { abandoned = true; this.starting = false; return "failed"; }
+    if (!reply) {
+      start.givenUp = true;
+      return start.seen ? { providerTurnId: start.seen } : "unconfirmed"; // turn/started is proof enough
+    }
     const id = idOf(obj(reply.result)?.turn);
     return id ? { providerTurnId: id } : "refused";
+  }
+
+  /** Whether a `turn/steer` error means that its turn had ended; the error may be read before `turn/completed`. */
+  private async turnIsOver(turn: string, error: unknown, leftMs: number): Promise<boolean> {
+    const text = obj(error)?.message;
+    if (this.activeTurn !== turn || (typeof text === "string" && TURN_OVER.test(text))) return true;
+    if (notSteerable(error)) return false;
+    return new Promise<boolean>((resolve) => {
+      const wait = { turn, done: () => { clearTimeout(timer); this.endWaits.delete(wait); resolve(true); } };
+      const timer = setTimeout(() => { this.endWaits.delete(wait); resolve(false); }, Math.min(TURN_OVER_GRACE_MS, leftMs));
+      timer.unref?.();
+      this.endWaits.add(wait);
+    });
   }
 
   /** Best effort and never waited for: the hard stop of the process group follows at once. */
@@ -217,19 +269,17 @@ export class CodexAppServerClient {
     if (this.buf.length > MAX_CLIENT_LINE) { this.buf = ""; this.dropping = true; }
   }
 
-  private get timeout() { return this.o.timeoutMs ?? 2_500; }
-
   private send(msg: Record<string, unknown>): boolean {
     try { return this.o.write(`${JSON.stringify(msg)}\n`); } catch { return false; }
   }
 
-  /** `onReply` runs for the answer whenever it comes, also after the wait has run out. */
-  private request(method: string, params: Record<string, unknown>, onReply?: (reply: Reply) => void): Promise<Reply> {
+  /** Without `timeoutMs` the wait has no limit. `onReply` runs for the answer whenever it comes, also after the wait has run out. */
+  private request(method: string, params: Record<string, unknown>, o: { timeoutMs?: number; onReply?: (reply: Reply) => void } = {}): Promise<Reply> {
     const id = `braavo-${++this.nextId}`;
     return new Promise<Reply>((resolve) => {
-      const timer = setTimeout(() => resolve(null), this.timeout);
-      timer.unref?.();
-      this.waiting.set(id, (reply) => { this.waiting.delete(id); clearTimeout(timer); onReply?.(reply); resolve(reply); });
+      const timer = o.timeoutMs === undefined ? undefined : setTimeout(() => resolve(null), o.timeoutMs);
+      timer?.unref?.();
+      this.waiting.set(id, (reply) => { this.waiting.delete(id); clearTimeout(timer); o.onReply?.(reply); resolve(reply); });
       if (!this.send({ id, method, params })) this.waiting.get(id)?.(null);
     });
   }
@@ -237,6 +287,7 @@ export class CodexAppServerClient {
   private ended(id: string) {
     this.completed.add(id);
     if (this.activeTurn === id) this.activeTurn = undefined;
+    for (const wait of [...this.endWaits]) if (wait.turn === id) wait.done();
     this.o.onTurnEnded(id);
   }
 
@@ -259,8 +310,11 @@ export class CodexAppServerClient {
     if (!p || !this.threadId || p.threadId !== this.threadId) return; // another thread's turns are not this run's
     const turn = idOf(p.turn);
     if (!turn) return;
-    if (msg.method === "turn/started" && !this.completed.has(turn) && this.activeTurn !== turn && !this.starting) {
+    if (msg.method === "turn/started" && !this.completed.has(turn) && this.activeTurn !== turn) {
       this.activeTurn = turn;
+      const start = this.starting;
+      if (start && !start.givenUp && !start.seen) { start.seen = turn; return; } // most likely braavo's own: `deliver` tells it
+      if (start) start.seen ??= turn;
       this.o.onTurnStarted(turn);
     } else if (msg.method === "turn/completed") this.ended(turn);
   }

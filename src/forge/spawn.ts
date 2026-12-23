@@ -373,10 +373,15 @@ export function makeSpawnBridgeHandlers(
       if (codex) {
         // JSON-RPC: a bare text line must never enter this stream
         void codex.deliver(message).then((result) => {
-          if (result !== "failed" && result !== "refused" && result !== "stale") { confirm(result); return; }
+          if (typeof result === "object") {
+            // given up on meanwhile (input closed by a Stop): the turn did start, so it is still recorded
+            if (!state.pending.has(report)) turns?.report({ kind: "turn", id: result.providerTurnId, source: "codex-app-server-turn-id" });
+            confirm(result);
+            return;
+          }
           if (!state.pending.delete(report)) return;
           finish(result); // first: report() below would settle it as "failed"
-          report();
+          if (result !== "stale" && result !== "busy") report(); // onSteer tells the phone about these two
         });
         return outcome;
       }
@@ -532,7 +537,12 @@ export function spawnVendorBridged(
         onThread: (id) => { turns.report({ kind: "session", id, source: "codex-app-server-thread-id" }); },
         onTurnStarted: (id) => { turns.report({ kind: "turn", id, source: "codex-app-server-turn-id" }); },
         onTurnEnded: (id) => { turns.providerTurnEnded(id); },
-        onSetupFailed: () => { process.stderr.write(`· ${t("The codex app-server session could not be started. Instructions cannot be delivered.")}\n`); },
+        onSetupFailed: (unconfirmed) => {
+          const why = unconfirmed
+            ? t("The codex app-server did not confirm the restricted settings ({0}). Every instruction is refused.", unconfirmed.join(", "))
+            : t("The codex app-server session could not be started. Instructions cannot be delivered.");
+          process.stderr.write(`· ${why}\n`);
+        },
       })
       : undefined;
     childRef.codex = codex;

@@ -151,9 +151,10 @@ export interface OpResult {
 
 /**
  * What happened to one line. An object: written into the program's official turn with this id (codex app-server).
- * `stale`: the program no longer has the turn the line was meant for.
+ * `stale`: the program no longer has the turn the line was meant for. `busy`: an earlier start is still unanswered, not sent.
+ * `unconfirmed`: sent, but not answered in time.
  */
-export type DeliverResult = "written" | "failed" | "refused" | "stale" | { providerTurnId: string };
+export type DeliverResult = "written" | "failed" | "refused" | "stale" | "busy" | "unconfirmed" | { providerTurnId: string };
 
 /** How a run delivers a line to the program and ends it. Bound by `makeSpawnBridgeHandlers`. */
 export interface RunDriver {
@@ -302,12 +303,13 @@ export class RunTurns {
       const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), this.writeTimeoutMs); timer.unref?.(); });
       const result = await Promise.race([this.driver.deliver(message), timedOut]);
       clearTimeout(timer);
-      if (result === "timeout") {
+      if (result === "timeout" || result === "unconfirmed") {
         // The pipe did not confirm in time. The line may still be written later and is not retried; no turn is opened.
         return rec("write_failed", this.snap.currentTurnId, { detail: "write unconfirmed in time; it may still be written later, not retried" });
       }
       if (result === "refused") return rec("refused_invalid", this.snap.currentTurnId);
       if (result === "failed") return rec("write_failed", this.snap.currentTurnId, { detail: "stdin write failed or backpressure; not retried" });
+      if (result === "busy") return rec("refused_busy", this.snap.currentTurnId, { detail: "an earlier instruction has no answer yet; not sent" });
       if (result === "stale") return rec("refused_stale_turn", this.snap.currentTurnId, { detail: "the program no longer has that turn; not written elsewhere" });
       if (this.snap.state === "ended") return rec("written", this.snap.currentTurnId, { detail: "written while the program ended; no new turn, execution is not confirmed" });
       const previous = this.snap.currentTurnId;
@@ -349,6 +351,8 @@ export class RunTurns {
       this.save();
       return this.record("report", "accepted", target, this.snap.currentTurnId, { idSource: source });
     }
+    // recorded, but a turn that is already over never becomes the current one
+    if (this.endedProviderTurns.has(r.id)) return this.record("report", "accepted", target, this.snap.currentTurnId, { idSource: source, detail: `turn ${r.id} had started and is already completed; not tracked` });
     const cur = this.currentTurn();
     if (cur && cur.providerTurnId === r.id) return this.record("report", "accepted", target, cur.turnId, { idSource: source, detail: "already recorded" });
     if (cur && !cur.providerTurnId && cur.state === "open") {

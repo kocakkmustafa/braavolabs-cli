@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeChildRef, makeSpawnBridgeHandlers, spawnVendorBridged, type BridgedChildLike } from "../spawn";
 import { RelayBridge, type RelayTransport } from "../relay-bridge";
 import { parseControlCommand, type SessionEventInput } from "../relay-protocol";
+import { createRelayTransport } from "../relay-transport";
 import { RunTurns } from "../spawn-turns";
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -113,6 +114,21 @@ describe("spawn --bridge with receipts ON", () => {
     expect(r.turns.operations.filter((o) => o.kind === "stop")).toHaveLength(1);
     r.fake.exit(0); await r.done;
   });
+
+  it("a Stop that reuses a steer's commandId still stops; a steer that reuses a Stop's id is not run", async () => {
+    const r = run(true);
+    await tick();
+    await r.send({ type: "steer", message: "go", commandId: "cmd_00000007" });
+    await r.send({ type: "kill", commandId: "cmd_00000007" });
+    await r.send({ type: "kill", commandId: "cmd_00000007" });
+    expect(r.of("command-receipt").map((c) => c.outcome)).toEqual(["written", "signalled", "signalled"]);
+    expect(r.turns.operations.filter((o) => o.kind === "stop")).toHaveLength(1);
+    await r.send({ type: "kill", commandId: "cmd_00000008" });
+    const ops = r.turns.operations.length;
+    await r.send({ type: "steer", message: "late", commandId: "cmd_00000008" });
+    expect(r.turns.operations).toHaveLength(ops);
+    r.fake.exit(0); await r.done;
+  });
 });
 
 describe("spawn --bridge with receipts OFF", () => {
@@ -142,5 +158,43 @@ describe("old run records are pruned before the child can report", () => {
     const done = spawnVendorBridged("/bin/claude", [], { bridge, childRef, turns, runsDir: dir, killImpl: () => {}, spawnImpl: () => { oldPresentAtStart = existsSync(old); return fake.child; } });
     fake.exit(0); await done;
     expect(oldPresentAtStart).toBe(false);
+  });
+});
+
+describe("the real relay transport", () => {
+  const wire = async (receipts: boolean) => {
+    const frame = (seq: number, command: object) => `id: ${seq}\ndata: ${JSON.stringify({ sessionId: "sess_1", seq, ts: "2026-12-23T00:00:00.000Z", ...command })}\n\n`;
+    const text = frame(1, { type: "steer", message: "go", commandId: "cmd_00000001", turnId: "turn_wire" }) + frame(2, { type: "kill", commandId: "cmd_00000002" });
+    const posted: any[] = [];
+    const json = (status: number, body: unknown) => ({ status, ok: true, statusText: "", json: async () => body });
+    const fetchImpl = async (url: string, init: any) => {
+      if (url.includes("/commands")) {
+        let sent = false;
+        const body = new ReadableStream({ pull(c) { if (!sent) { sent = true; const b = new TextEncoder().encode(text); c.enqueue(b.slice(0, 70)); c.enqueue(b.slice(70)); } } });
+        return { ...json(200, {}), body };
+      }
+      if (url.endsWith("/events")) posted.push(JSON.parse(init.body));
+      return json(200, { sessionId: "sess_1" });
+    };
+    const onSteer = vi.fn(async (_message: string, _opts?: { turnId?: string }) => "written" as const);
+    const onKill = vi.fn(async () => "signalled" as const);
+    const transport = createRelayTransport({ cfg: { apiUrl: "https://braavolabs.com/api/v1", token: "tok" }, fetchImpl, receipts });
+    const bridge = new RelayBridge(transport, { onSteer, onKill, async onApprove() {}, async onReject() {} }, { receipts });
+    await bridge.start({ surface: "cli" });
+    await vi.waitFor(() => expect(onKill).toHaveBeenCalledOnce());
+    await bridge.stop();
+    return { onSteer, receipts: posted.filter((p) => p.type === "command-receipt") };
+  };
+
+  it("ON: commandId and turnId survive from the SSE frame to the handler and the receipt", async () => {
+    const w = await wire(true);
+    expect(w.onSteer.mock.calls).toEqual([["go", { turnId: "turn_wire" }]]);
+    expect(w.receipts).toEqual([{ type: "command-receipt", commandId: "cmd_00000001", outcome: "written" }, { type: "command-receipt", commandId: "cmd_00000002", outcome: "signalled" }]);
+  });
+
+  it("OFF: both are dropped", async () => {
+    const w = await wire(false);
+    expect(w.onSteer.mock.calls).toEqual([["go"]]);
+    expect(w.receipts).toEqual([]);
   });
 });
