@@ -119,6 +119,18 @@ describe("compiled CLI version and exit contract", () => {
     expect(f.calls()).toEqual([]);
   });
 
+  it("repair exists only with its switch on (KOD-04)", () => {
+    const f = fixture(authenticated);
+    const args = ["repair", "org/app#7", "--dir", tmpdir(), "--model", "OLLAMA/qwen3"];
+    const off = f.run(args);
+    expect(off.status).toBe(EXIT.USAGE);
+    expect(off.stdout).not.toContain("git checkout");
+    const on = f.run(args, { BRAAVO_PR_REPAIR: "1" });
+    expect(on.stdout).toBe("This folder is not a git checkout.\n");
+    expect(f.run(["repair", "--wach"], { BRAAVO_PR_REPAIR: "1" }).stderr).toContain("braavo repair [<owner/repo#n>]");
+    expect(f.calls()).toEqual([]);
+  });
+
   for (const args of [
     ["unknown-contract-command"], ["local"], ["direct"], ["direct", "unknown", "question"],
     ["cascade"], ["ask"], ["run"], ["steer"], ["watch"], ["approve"], ["stop"],

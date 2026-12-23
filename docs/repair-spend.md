@@ -1,7 +1,7 @@
 # Spend in automatic PR repair rounds (KOD-04, BRA-466)
 
-Nothing starts a repair round yet: no command, daemon route or flag calls
-`repairSession`. This page describes what holds when one does.
+Rounds are started by `braavo repair` (docs/pr-repair.md), off unless
+`BRAAVO_PR_REPAIR=1`. This page describes what a round may spend.
 
 | Route | Rule |
 |---|---|
@@ -33,24 +33,34 @@ A failed model call ends the round as `provider_error` and stays charged.
 
 One file, `repair-spend-v1.sqlite`, in the shared folder the caller passes as
 `spendDir` (required, outside the checkout, the same for every checkpoint
-folder). It counts per pull request for its whole life, and per company and UTC
-month over all pull requests. Spend counts while no budget is set. A turn
+folder). It counts per pull request for its whole life, and per UTC
+month for the company, the tenant and a named agent over all pull requests. Spend counts while no budget is set. A turn
 without a known price is counted as unknown: once a budget is set, it stops the
 repair instead of passing as zero. An identity file beside it makes a deleted,
 replaced or emptied counter an error instead of a new start from zero; deleting
 both files does start again. A folder or file others may write is refused.
 
-## The company budget
+## The platform's budgets
 
-`GET /companies/:id/budget/projects`, readable by every member of the company. The
-repair stops when the answer does not prove the budget: an error, another
-company, an odd value, a project whose runs all lack a cost this month, or a list
-cut at 200 projects. Compared with the limit: the platform's month total (platform runs)
-plus this computer's repair spend of that month.
+`GET /companies/:id/budget/projects`, readable by every member of the company, has a
+`ledger`: the company's and the tenant's limit with everything spent this month
+(runs, steps, open and settled holds, and what computers reported). With
+`--agent`, `GET /agents/:id/budget` adds the agent's limit and month. Every limit
+is enforced; no limit passes and 0 turns paid calls off.
 
-With an agent id, `GET /companies/:id/agents` is read too. No agent budget passes
-and 0 turns paid calls off. A positive agent budget stops the repair, because no
-route tells this client what the agent spent this month.
+The repair stops when the answer does not prove the budgets: an error, another
+company, an odd value, a stored limit that does not parse, or an older platform
+without the ledger. While any limit is set it also stops when spend of unknown
+size exists: a run that called something and has no cost, or a report without a
+known cost.
+
+## Reports to the platform
+
+With `BRAAVO_USAGE_REPORTS=1` every paid call of a round is reported
+(`repair-usage.ts`, own file `repair-usage.db`), so another computer counts it.
+Before each reading what waits is sent. The platform's sum then holds these calls
+and so does the counter here, so the reported part is taken off once, never more
+than was counted here. Without reports only this computer knows its repair spend.
 
 ## Raising a budget
 
@@ -62,12 +72,8 @@ route tells this client what the agent spent this month.
 
 ## Known limits
 
-- A run without a cost beside priced runs of the same project is not visible in
-  the platform's answer, so that month total can be too low. The other way round,
-  a project whose only run has no cost yet stops the repair until it has one.
-- The tenant-wide budget (`PATCH /billing/budget`) is not read or enforced here.
-- The agent list holds the newest 100 agents; an older agent stops the repair.
-- The platform returns "no limit" for a stored company budget it cannot parse,
-  so this client cannot tell that case from "no budget".
-- Repair spend on another computer is not in the platform's month total and is
-  not counted here.
+- With usage reports off, repair spend of another computer is not counted.
+- A report names no agent, so an agent's limit counts repair spend of this
+  computer only. The company and tenant limits count all of it.
+- Two computers can decide at the same moment: each may start one more call.
+- The platform's sums leave out research and compare calls outside a run.
