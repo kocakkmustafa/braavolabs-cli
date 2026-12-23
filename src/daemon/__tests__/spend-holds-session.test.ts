@@ -72,4 +72,7 @@ it("keeps the company of the start for the whole run, and sends nothing of a cal
   save("t2", 1);
   await late({ kind: "usage", inputTokens: 1, outputTokens: 1 });
   expect(sent).toHaveLength(3);
+  // The company was chosen under the first account; the second one is not asked with it.
+  await gate.reserve(size, undefined, signal());
+  expect(sent[3]).toEqual({ path: "reserve", companyId: undefined });
 });

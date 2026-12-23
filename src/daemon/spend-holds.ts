@@ -192,6 +192,10 @@ export function daemonHolds(load: () => Config, link: (companyId: string) => Usa
 /** The gate of one `braavo code` run, against the company chosen with `braavo use` when it starts; undefined while the switch is off. */
 export function codeHolds(sessionId: string, load: () => Config, options: { env?: NodeJS.ProcessEnv; fetchImpl?: FetchLike } = {}): CallGate | undefined {
   if (!spendHoldsEnabled(options.env)) return undefined;
-  const companyId = load().defaultCompany || undefined; // once per run, like the run's usage reports
-  return platformHolds(`code.${sessionId}`, () => ({ request: holdRequest(load, options.fetchImpl), companyId }));
+  // Once per run, like the run's usage reports, and only for the account it was chosen under.
+  const start = load(); const account = JSON.stringify([start.apiUrl, accountOf(start)]);
+  return platformHolds(`code.${sessionId}`, () => {
+    const now = load();
+    return { request: holdRequest(load, options.fetchImpl), companyId: JSON.stringify([now.apiUrl, accountOf(now)]) === account ? start.defaultCompany || undefined : undefined };
+  });
 }

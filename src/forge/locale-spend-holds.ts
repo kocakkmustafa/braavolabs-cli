@@ -51,7 +51,7 @@ export const spendHoldRows = [
   [
     "The platform holds back paid calls until an administrator states the cost of an earlier one. This call was not sent.",
     "Platform, bir yönetici önceki bir çağrının maliyetini bildirene kadar ücretli çağrıları bekletiyor. Bu çağrı gönderilmedi.",
-    "La plataforma retiene las llamadas de pago hasta que un administrador indique el coste de una anterior. Esta llamada no se envió.",
+    "La plataforma retiene las llamadas de pago hasta que un administrador indique el costo de una anterior. Esta llamada no se envió.",
     "A plataforma retém as chamadas pagas até que um administrador informe o custo de uma anterior. Esta chamada não foi enviada.",
     "Die Plattform hält kostenpflichtige Aufrufe zurück, bis ein Administrator die Kosten eines früheren Aufrufs angibt. Dieser Aufruf wurde nicht gesendet.",
     "La plateforme retient les appels payants jusqu'à ce qu'un administrateur indique le coût d'un appel précédent. Cet appel n'a pas été envoyé.",
