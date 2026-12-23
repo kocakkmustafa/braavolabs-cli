@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
 import { catalogue, LOCALES, setLocale } from "../../forge/locale";
 import { executorRows } from "../../forge/locale-executor";
@@ -54,9 +54,16 @@ describe("remote effect", () => {
     expect(reason(prepare(ssh, ["docker-run:deploy@build.example"]))).toBe("target_not_allowed_here");
     expect(reason(prepare(docker))).toBe("ALLOW");
     expect(reason(prepare(docker, ["ssh:web"]))).toBe("target_not_allowed_here");
-    // The docker client's exit code does not prove how an exec ended.
+    // An image and a container may share a name: each is its own target.
     const exec = { ...docker, operations: ["docker exec web ls"], command: "docker exec web ls" };
-    for (const t of ["docker-run:web", "docker-exec:web"]) expect(reason(prepare(exec, [t]))).toBe("docker_exec_unproven");
+    expect(reason(prepare(exec, ["docker-run:web"], { socket: () => "/s" }))).toBe("target_not_allowed_here");
+    expect(reason(prepare(docker, ["docker-exec:web"]))).toBe("target_not_allowed_here");
+    expect(reason(prepare(exec, ["docker-exec:web"], { socket: () => undefined }))).toBe("docker_missing");
+    expect(reason(prepare(exec, ["docker-exec:web"], { socket: () => "/s" }))).toBe("ALLOW");
+    // What the phone could not show as itself is no input of this format.
+    for (const command of ["ssh deploy@build.example uptime\n", "ssh deploy@build.example up\u202etime", "ssh deploy@build.example up\ttime"]) {
+      expect(reason(prepare({ ...ssh, command }))).toBe("unsupported_step");
+    }
     expect(reason(prepare({ ...ssh, command: "ssh deploy@build.example reboot" }))).toBe("operation_not_granted");
     expect(reason(prepare({ ...ssh, command: "ssh root@build.example uptime" }))).toBe("target_not_granted");
     expect(reason(prepare({ ...ssh, command: "ssh deploy@build.example uptime; id" }))).toBe("compound");
@@ -67,6 +74,22 @@ describe("remote effect", () => {
     expect(reason(prepare("ssh deploy@build.example uptime"))).toBe("unsupported_step");
     expect(reason(prepare(ssh, undefined, { find: () => undefined }))).toBe("program_missing");
     expect(started).toEqual([]);
+  });
+
+  it("runs docker exec through the daemon's API only, and takes the end from the daemon's record", async () => {
+    const seen: unknown[] = [];
+    const input = { ...docker, operations: ["docker exec web ls -l /app"], command: "docker exec web ls -l /app" };
+    const outcome = async (r: Partial<RunResult>) => {
+      const p = prepare(input, ["docker-exec:web"], { socket: () => "/s", exec: async (...a: unknown[]) => { seen.push(a); return { ...ok, ...r }; } });
+      return p.ok ? (await p.start()).outcome : p.reason;
+    };
+    expect(await outcome({})).toBe("succeeded");
+    expect(seen).toEqual([["/s", "web", ["ls", "-l", "/app"]]]);
+    expect(await outcome({ code: 1, stderr: "ls: no such file" })).toBe("failed");
+    expect(await outcome({ code: 137 })).toBe("failed");
+    expect(await outcome({ code: null })).toBe("unknown");
+    expect(await outcome({ started: false, code: null })).toBe("failed");
+    expect(started).toEqual([]); // never the docker client
   });
 
   it("consumes the gate once per effect", () => {
@@ -123,7 +146,7 @@ describe("executor command, end to end against the stub", () => {
   it("needs --yes to change the enrollment and exact arguments", async () => {
     expect(await cmd(["enroll"], { yes: false })).toBe(4);
     expect(await cmd(["revoke"], { yes: false })).toBe(4);
-    for (const args of [[], ["enroll", "x"], ["run"], ["run", "run_1"], ["run", "run_1", "build.example"], ["run", "run_1", "docker-exec:web"], ["run", "../x", target]]) expect(await cmd(args)).toBe(2);
+    for (const args of [[], ["enroll", "x"], ["run"], ["run", "run_1"], ["run", "run_1", "build.example"], ["run", "run_1", "podman-exec:web"], ["run", "../x", target]]) expect(await cmd(args)).toBe(2);
     expect(stub.calls).toEqual([]);
   });
 
@@ -139,6 +162,27 @@ describe("executor command, end to end against the stub", () => {
     expect(await cmd(["run", "run_1", target])).toBe(1); // nothing offered any more
     expect(ran).toBe(1);
   });
+
+  it("asks the phone through the daemon, with one request id however often an answer is lost", async () => {
+    await cmd(["enroll"]);
+    stub.grantAfter = 9;
+    const asks: string[][] = [], answers = ["unavailable", "lost", "refused", "sent"] as const;
+    let clock = 0;
+    const mono = vi.spyOn(performance, "now").mockImplementation(() => (clock += 700));
+    try {
+      expect(await cmd(["run", "run_1", target], { offerWaitMs: 1e9, ask: async (...a) => {
+        asks.push(a);
+        const x = answers[asks.length - 1];
+        if (x === "lost") throw new Error("lost");
+        return x ?? "sent";
+      } })).toBe(1); // the test clock outruns the start limit: nothing may start
+    } finally { mono.mockRestore(); }
+    expect(new Set(asks.map(a => a[0]))).toEqual(new Set([stub.assignment!.id]));
+    expect(new Set(asks.map(a => a[1])).size).toBe(1);
+    expect(asks.length).toBeGreaterThanOrEqual(2);
+    expect(lines.filter(l => l.includes("no phone link is open"))).toHaveLength(1);
+    expect(lines.join("\n")).toContain("BRAAVO_PAIRING_OWNER=1 braavo daemon run --relay --pair-owner");
+  }, 30_000);
 
   it("does not exit 0 for an unknown result, and says so again on recover", async () => {
     await cmd(["enroll"]);

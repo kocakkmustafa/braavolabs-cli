@@ -3,7 +3,7 @@ import { pairingRows } from "./locale-pairing";
 import { EXTRA_LOCALES, extraRows } from "./locale-extra";
 import { approvalRows } from "./locale-approval";
 import { summaryRows } from "./locale-summary";
-import { executorRows } from "./locale-executor";
+import { executorRows, runInputRows } from "./locale-executor";
 import { keychainRows } from "./locale-keychain";
 import { skillDraftRows } from "./locale-skill-draft";
 import { runAccountRows } from "./locale-run-accounts";
@@ -695,7 +695,7 @@ for (const row of extraRows) EXTRA_LOCALES.forEach((locale, index) => { catalogu
 // BRA-228: one row per key, all fourteen columns (en first, then the locale columns above, then EXTRA_LOCALES).
 for (const row of [...approvalRows, ...pairingRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // EK2-04 b: computer execution, same shape.
-for (const row of executorRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...executorRows, ...runInputRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // BRA-236: approval card summary, same shape.
 for (const row of summaryRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // YENI-19: session keychain warnings, same shape.

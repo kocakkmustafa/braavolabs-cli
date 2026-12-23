@@ -4,9 +4,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
 import { setLocale } from "../../forge/locale";
-import { canonical, executorClient, type EffectOutcome, type ExecutorClientOptions } from "../executor-client";
+import { canonical, executorClient, verifyWork, type EffectOutcome, type ExecutorClientOptions } from "../executor-client";
 import { effectJournal } from "../executor-journal";
 import { apiExecutorRequest, executorKeyStore, type ExecutorIdentity } from "../executor-key-store";
+import { remoteEffects } from "../executor-remote";
+import { RemoteExecGate } from "../remote-exec-authority";
+import vectors from "./fixtures/dispatch-proof.v2.json";
 import { executorStub, keyPair, tenantId, token, userId, type ExecutorStub } from "./executor-stub";
 
 // Every negative case is "the command does not run and nothing is settled".
@@ -85,6 +88,10 @@ describe("executor client", () => {
     ["inherited key id", w => { w.proof.kid = "constructor"; }, "unknown_key"],
     ["computer field", w => { w.computerId = w.effectId; }, "other_computer"],
     ["extra field", w => { w.extra = 1; }, "malformed"],
+    ["proof version", w => { w.proof.version = 1; }, "other_version"],
+    ["proof without a version", w => { delete w.proof.version; }, "other_version"],
+    ["grant", w => { w.grant.approvalId = "approval_2"; }, "bad_signature"],
+    ["start window", w => { w.grant.startWithinMs += 1; }, "bad_signature"],
     ["status", w => { w.status = "settled"; }, "malformed"],
     ["zero start window", w => { w.grant.startWithinMs = 0; }, "malformed"],
   ])("refuses a changed %s", async (_name, change, reason) => {
@@ -341,6 +348,32 @@ describe("executor client", () => {
     expect(canonical({ b: [1, { d: null, c: "é" }], a: true })).toBe('{"a":true,"b":[1,{"c":"é","d":null}]}');
     expect(() => canonical({ a: undefined })).toThrow();
     expect(() => canonical(Number.NaN)).toThrow();
+  });
+});
+
+// The platform's own vectors, copied byte for byte from its executor-contract.
+describe("dispatch proof v2 vectors", () => {
+  const check = (work: any) => verifyWork(work, { actor: vectors.actor, computerId: "11111111-1111-8111-8111-111111111111",
+    assignmentId: "22222222-2222-4222-8222-222222222222", pins: { [vectors.kid]: vectors.publicKey }, now: vectors.nowMs,
+    offer: { runId: "run_1", stepId: "step_1", attempt: "2025-12-22T00:00:00.000Z", sessionId: "44444444-4444-4444-8444-444444444444", revision: 1 } });
+  const decide = (work: any) => remoteEffects({ computerId: work.computerId, gate: new RemoteExecGate(work.computerId), targets: ["ssh:x"], find: () => "/x" })(work, { startBefore: Date.now() + 9_000 });
+
+  it.each(vectors.accepted.map(v => [v.name, v] as const))("verifies %s, and still never runs a screen action here", (_name, v) => {
+    expect(canonical((v.work as any).step)).toBe(v.canonical);
+    expect(check(v.work).ok).toBe(true);
+    expect(decide(v.work)).toEqual({ ok: false, reason: "unsupported_step" });
+  });
+  it.each(vectors.refused.map(v => [v.name, v] as const))("runs nothing for: %s", (_name, v) => {
+    const r = check(v.work);
+    // A genuinely signed but wrong screen action is refused as a step this client cannot do.
+    if (r.ok) expect(decide(v.work)).toEqual({ ok: false, reason: "unsupported_step" });
+    else expect(r.reason).toMatch(/^(malformed|other_version|bad_signature|proof_time|step_changed)$/);
+  });
+  it("tells another version apart and refuses it before the signature", () => {
+    const reasons = Object.fromEntries(vectors.refused.map(v => { const r = check(v.work); return [v.name, r.ok ? "ok" : r.reason]; }));
+    expect(reasons).toMatchObject({ "the old proof: signed as version 1, no version": "other_version", "signed as version 1 but called version 2": "bad_signature",
+      "signed as version 2 but called version 1": "other_version", "a version nobody knows": "other_version", "another grant than the signed one": "bad_signature",
+      "a longer start window than the signed one": "bad_signature", "no grant": "malformed", "no proof": "malformed", "a window longer than 60 s": "proof_time" });
   });
 });
 

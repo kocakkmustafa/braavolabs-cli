@@ -23,6 +23,8 @@ const ms = z.number().int().positive().max(8_640_000_000_000_000);
 
 export const offerSchema = z.strictObject({
   runId: rowId, stepId: rowId, attempt: instant, sessionId: uuid, revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  // For a person to read before the start (BIL-02). Unsigned: it decides nothing here.
+  about: z.strictObject({ task: z.string(), step: z.string(), effect: z.strictObject({ app: z.string(), op: z.string() }).nullable() }).optional(),
 });
 export type Offer = z.infer<typeof offerSchema>;
 
@@ -34,7 +36,7 @@ const workSchema = z.strictObject({
   status: z.literal("unknown"), ...base,
   step: z.strictObject({ stepIndex: z.number().int().nonnegative(), name: z.string(), input: z.unknown() }),
   proof: z.strictObject({
-    alg: z.literal("ES256"), kid: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), stepDigest: hex64, issuedAtMs: ms, expiresAtMs: ms,
+    version: z.literal(2), alg: z.literal("ES256"), kid: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), stepDigest: hex64, issuedAtMs: ms, expiresAtMs: ms,
     signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
   }),
   // Required here even though the server omits it while EXECUTION_GRANTS is
@@ -59,7 +61,7 @@ export function canonical(value: unknown): string {
 }
 
 export type WorkRefusal =
-  | "malformed" | "unknown_key" | "bad_signature" | "other_computer" | "other_assignment" | "other_attempt"
+  | "malformed" | "other_version" | "unknown_key" | "bad_signature" | "other_computer" | "other_assignment" | "other_attempt"
   | "proof_time" | "step_changed";
 
 /** Every check of the contract's "Dispatch proof" section. Pure. Returns the work only when all hold. */
@@ -67,14 +69,18 @@ export function verifyWork(body: unknown, expected: {
   actor: ExecutorActor; computerId: string; assignmentId: string; offer: Offer; pins: Readonly<Record<string, string>>; now: number;
 }): { ok: true; work: Work } | { ok: false; reason: WorkRefusal } {
   const no = (reason: WorkRefusal) => ({ ok: false as const, reason });
+  // Before the signature, and never a fall back to version 1: its text did not name the grant.
+  const version = z.object({ proof: z.object({ version: z.unknown() }) }).safeParse(body);
+  if (version.success && version.data.proof.version !== 2) return no("other_version");
   const parsed = workSchema.safeParse(body);
   if (!parsed.success) return no("malformed");
   const w = parsed.data, p = w.proof, { actor, offer } = expected;
   const pin = Object.hasOwn(expected.pins, p.kid) ? expected.pins[p.kid] : undefined;
   if (!pin || !/^04[0-9a-f]{128}$/.test(pin)) return no("unknown_key");
   // Tenant, user and computer are this enrollment's own values, never the reply's.
-  const statement = JSON.stringify(["braavo.executor-dispatch", 1, "ES256", p.kid, actor.tenantId, actor.userId, expected.computerId,
-    w.assignmentId, w.effectId, w.effectHash, w.runId, w.stepId, w.attempt, w.sessionId, p.stepDigest, p.issuedAtMs, p.expiresAtMs]);
+  const statement = JSON.stringify(["braavo.executor-dispatch", 2, "ES256", p.kid, actor.tenantId, actor.userId, expected.computerId,
+    w.assignmentId, w.effectId, w.effectHash, w.runId, w.stepId, w.attempt, w.sessionId, p.stepDigest,
+    w.grant.approvalId, w.grant.startWithinMs, p.issuedAtMs, p.expiresAtMs]);
   try {
     const point = Buffer.from(pin, "hex");
     const key = createPublicKey({ format: "jwk", key: { kty: "EC", crv: "P-256",
@@ -86,7 +92,7 @@ export function verifyWork(body: unknown, expected: {
   if (w.computerId !== expected.computerId) return no("other_computer");
   if (w.assignmentId !== expected.assignmentId) return no("other_assignment");
   if (w.runId !== offer.runId || w.stepId !== offer.stepId || w.attempt !== offer.attempt || w.sessionId !== offer.sessionId) return no("other_attempt");
-  if (p.expiresAtMs !== p.issuedAtMs + 60_000 || expected.now > p.expiresAtMs || p.issuedAtMs > expected.now + 5_000) return no("proof_time");
+  if (p.expiresAtMs !== p.issuedAtMs + Math.min(60_000, w.grant.startWithinMs) || expected.now > p.expiresAtMs || p.issuedAtMs > expected.now + 5_000) return no("proof_time");
   try {
     if (createHash("sha256").update(canonical({ stepIndex: w.step.stepIndex, name: w.step.name, input: w.step.input }), "utf8").digest("hex") !== p.stepDigest) {
       return no("step_changed");

@@ -72,13 +72,15 @@ export async function executorStub() {
   };
   function work() {
     const issuedAtMs = Date.now();
-    const c = { kid: "kid-1", tenantId, userId, ...facts(), stepDigest: sha(sorted(s.step)), issuedAtMs, expiresAtMs: issuedAtMs + 60_000 };
+    const c = { kid: "kid-1", tenantId, userId, ...facts(), stepDigest: sha(sorted(s.step)),
+      grantApprovalId: "approval_1", startWithinMs: s.startWithinMs, issuedAtMs, expiresAtMs: issuedAtMs + Math.min(60_000, s.startWithinMs) };
     s.claims?.(c);
-    const signature = sign("sha256", Buffer.from(JSON.stringify(["braavo.executor-dispatch", 1, "ES256", c.kid, c.tenantId, c.userId, c.computerId,
-      c.assignmentId, c.effectId, c.effectHash, c.runId, c.stepId, c.attempt, c.sessionId, c.stepDigest, c.issuedAtMs, c.expiresAtMs])),
+    const signature = sign("sha256", Buffer.from(JSON.stringify(["braavo.executor-dispatch", 2, "ES256", c.kid, c.tenantId, c.userId, c.computerId,
+      c.assignmentId, c.effectId, c.effectHash, c.runId, c.stepId, c.attempt, c.sessionId, c.stepDigest,
+      c.grantApprovalId, c.startWithinMs, c.issuedAtMs, c.expiresAtMs])),
     { key: platform.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
     const w = { status: "unknown", ...facts(), step: s.step,
-      proof: { alg: "ES256", kid: c.kid, stepDigest: c.stepDigest, issuedAtMs: c.issuedAtMs, expiresAtMs: c.expiresAtMs, signature },
+      proof: { version: 2, alg: "ES256", kid: c.kid, stepDigest: c.stepDigest, issuedAtMs: c.issuedAtMs, expiresAtMs: c.expiresAtMs, signature },
       grant: { approvalId: "approval_1", startBy: new Date(Date.now() + s.startWithinMs).toISOString(), startWithinMs: s.startWithinMs } };
     return s.tamper ? s.tamper(structuredClone(w)) : w;
   }
@@ -101,7 +103,7 @@ export async function executorStub() {
         c.revoked = true;
         return [200, { status: "revoked" }];
       }
-      case "offers": return [200, { offers: a || url.searchParams.get("runId") !== s.offer.runId ? [] : [s.offer] }];
+      case "offers": return [200, { offers: a || url.searchParams.get("runId") !== s.offer.runId ? [] : [{ ...s.offer, about: { task: "Release", step: "Deploy", effect: null } }] }];
       case "claim": {
         const f = s.offer;
         if (a || !exact(b, ["runId", "stepId", ...identity]) || b.runId !== f.runId || b.stepId !== f.stepId ||

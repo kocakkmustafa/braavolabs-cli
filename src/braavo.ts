@@ -23,7 +23,7 @@ import { t, getLocale, setLocale, localeArgs, numberText, moneyText, dateText, s
 import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
 import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
@@ -142,6 +142,14 @@ export interface ParsedArgs {
   // value that happens to be the literal string "true" (e.g. `--cmd true`,
   // running the `true` command) survive — see `flag()` / `has()`.
   flags: Record<string, string | boolean>;
+}
+
+/** `--input`: the run's input, as JSON or `@file` with JSON in it. Anything else starts nothing. */
+export function runInput(value: string | boolean): unknown {
+  try {
+    if (typeof value !== "string") throw new Error();
+    return JSON.parse(value.startsWith("@") ? readFileSync(value.slice(1), "utf8") : value);
+  } catch { throw new Error(t("--input needs JSON, or @ and the name of a JSON file. Nothing was started.")); }
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -530,8 +538,9 @@ async function main(): Promise<void> {
     const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     const { executorCommand } = await import("./daemon/executor-command");
+    const { daemonGrantAsk } = await import("./daemon/executor-ask");
     process.exitCode = await executorCommand({ cfg, configDir: CONFIG_DIR, args: positionals, yes: flags.yes === true,
-      print: line => console.log(line), signal: stop.signal });
+      print: line => console.log(line), signal: stop.signal, ask: daemonGrantAsk() });
     return;
   }
   if (cmd === "company" && language.argv[1] === "team-defaults") {
@@ -1911,7 +1920,8 @@ async function main(): Promise<void> {
     case "run": {
       requireAuth(cfg);
       const id = positionals[0];
-      if (!id) usage("usage: braavo run <pipelineId> --yes [--approve-cost <limit|unknown>] [--json]");
+      if (!id) usage("usage: braavo run <pipelineId> --yes [--input <json|@file>] [--approve-cost <limit|unknown>] [--json]");
+      const input = flags.input === undefined ? {} : runInput(flags.input);
       requireConfirmation(flags, t("start run for pipeline {0}", id));
       // MAL-02 (flag OFF): show the cost offer and send the exact approval with the start.
       let costConsent: CostConsent | undefined;
@@ -1932,7 +1942,7 @@ async function main(): Promise<void> {
         });
       }
       const d = await apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
-        method: "POST", body: costConsent ? { input: {}, costConsent } : { input: {} }, cfg,
+        method: "POST", body: costConsent ? { input, costConsent } : { input }, cfg,
       }).catch(err => { throw costConsent ? explainStartRefusal(err) : err; });
       if (typeof d?.id !== "string" || !d.id.trim()) {
         throw new ApiError(502, t("Invalid run response; inspect recent runs before retrying."));
@@ -3242,6 +3252,7 @@ async function main(): Promise<void> {
           conversationId => daemon?.emit({ type: "conversation.changed", conversationId }));
         // Findings reach the user as a macOS notification (osascript, argv only — no shell) and over the relay.
         let relayAudit: ((text: string) => void) | undefined;
+        let ownerGrant: import("./daemon/server").DaemonOptions["askGrant"];
         const notifyLocal = (title: string, body: string) => {
           if (process.platform === "darwin") {
             const q = (v: string) => `"${v.slice(0, 240).replace(/[\\"]/g, m => `\\${m}`)}"`;
@@ -3306,6 +3317,9 @@ async function main(): Promise<void> {
           interactiveGithub: { keys, config: cfg },
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
           ...(outbox ? { usage: { outbox, account: () => accountOf(loadConfig()) } } : {}),
+          // EK2-04: the phone link lives in this process, so `braavo executor run` asks through it.
+          ...(process.env.BRAAVO_EXECUTOR === "1" ? { askGrant: async (assignmentId: string, requestId: string) =>
+            ownerGrant ? ownerGrant(assignmentId, requestId) : "unavailable" as const } : {}),
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
           onStop: r => relayAudit?.(stopAuditText(r)),
           runRoutine: routineId => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }),
@@ -3384,6 +3398,7 @@ async function main(): Promise<void> {
             }
           };
           const transport = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined });
+          ownerGrant = transport.askGrant;
           const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
             onSessionId: id => { if (id) sessionStore.save(id, 0, cfg.apiUrl); else sessionStore.clear(); },

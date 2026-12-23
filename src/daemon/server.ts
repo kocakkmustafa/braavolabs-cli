@@ -1,6 +1,7 @@
 import { postureHash, reviewBudget, reviewPosture } from "./goal-review-budget";
 import type { Account, UsageOutbox } from "./usage-outbox";
 import type { Config } from "../forge/config";
+import type { GrantAsk } from "../forge/relay-owner";
 import { bindGithubClient, type InteractiveGithubSession } from "./github-client";
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -88,6 +89,8 @@ export interface DaemonOptions {
   skills?: SkillRegistry;
   /** Usage reports to the platform (EK2-02 d); usage routes answer 404 without it. `account` = who is signed in now. */
   usage?: { outbox: UsageOutbox; account(): Account | null };
+  /** Computer execution (EK2-04): asks the owner's phone for one effect; the route answers 404 without it. */
+  askGrant?: (assignmentId: string, requestId: string) => Promise<GrantAsk>;
 }
 
 export type DaemonEvent =
@@ -289,6 +292,11 @@ export class Daemon {
           beat.unref?.();
           req.on("close", () => { clearInterval(beat); this.subscribers.delete(res); });
           return;
+        }
+        case "POST /executor/grant": {
+          const body = await readJson(req);
+          if (!this.o.askGrant) throw new HttpError(404, "computer execution is off (the daemon runs without BRAAVO_EXECUTOR=1)");
+          return this.json(res, 200, { result: await this.o.askGrant(str(body, "assignmentId"), str(body, "requestId")) });
         }
         case "GET /stop":
           return this.json(res, 200, { stopped: store.stoppedAt() !== null, stoppedAt: store.stoppedAt() });

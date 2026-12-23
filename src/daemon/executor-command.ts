@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Config } from "../forge/config";
 import { t } from "../forge/locale";
+import type { GrantAsk } from "../forge/relay-owner";
 import type { SecretBackend } from "../forge/secret-store";
 import type { CompletionAuthority } from "./code-completion";
 import { apiCompletionRequest, closureDigest, codingCompletionEnabled, httpCompletionAuthority } from "./code-completion-http";
@@ -10,12 +12,14 @@ import { DISPATCH_PINS } from "./executor-dispatch-pins";
 import { effectJournal } from "./executor-journal";
 import { executorClient, type ExecutorResult, type Offer } from "./executor-client";
 import { apiExecutorRequest, executorEnabled, executorKeyStore, ExecutorError, sessionActor } from "./executor-key-store";
-import { remoteEffects, type RemoteRun } from "./executor-remote";
+import { remoteEffects, type ContainerRun, type RemoteRun } from "./executor-remote";
 import { RemoteExecGate } from "./remote-exec-authority";
 import { textDigest } from "./turn-rewind";
 
 // EK2-04 b: `braavo executor ...`, reachable only with BRAAVO_EXECUTOR=1.
-export const EXECUTOR_SYNTAX = "braavo executor status | enroll --yes | revoke --yes | recover | run <runId> <ssh:target|docker-run:image>...";
+/** The window that holds the phone link. Its daemon asks the phone; this command never sees the link's credential. */
+export const PHONE_LINK = "BRAAVO_EXECUTOR=1 BRAAVO_PAIRING_OWNER=1 braavo daemon run --relay --pair-owner";
+export const EXECUTOR_SYNTAX = "braavo executor status | enroll --yes | revoke --yes | recover | run <runId> <ssh:target|docker-run:image|docker-exec:container>...";
 
 type Fetch = Parameters<typeof apiExecutorRequest>[1];
 export interface ExecutorCommandOptions {
@@ -31,6 +35,10 @@ export interface ExecutorCommandOptions {
   pins?: Readonly<Record<string, string>>;
   run?: RemoteRun;
   find?: () => string | undefined;
+  exec?: ContainerRun;
+  socket?: () => string | undefined;
+  /** Asks the owner's phone through the daemon that holds the phone link (EK2-04). */
+  ask?: (assignmentId: string, requestId: string) => Promise<GrantAsk>;
   /** How long to wait for the run's step to be offered. */
   offerWaitMs?: number;
 }
@@ -48,10 +56,11 @@ function refusal(reason: string): string {
       return t("Nothing was run: the connection was lost or the server ended the assignment. ({0})", reason);
     case "no_grant": case "too_late": case "expired":
       return t("Nothing was run: the approval did not come in time or expired. ({0})", reason);
-    case "malformed": case "unknown_key": case "bad_signature": case "other_computer": case "other_assignment": case "other_attempt": case "step_changed": case "proof_time":
+    case "malformed": case "other_version": case "unknown_key": case "bad_signature": case "other_computer": case "other_assignment": case "other_attempt": case "step_changed": case "proof_time":
       return t("Nothing was run: the step from the server could not be verified. ({0})", reason);
     case "target_not_allowed_here": return t("Nothing was run: the step's target is not one you named here. ({0})", reason);
     case "program_missing": return t("Nothing was run: ssh or docker is not installed in a standard place. ({0})", reason);
+    case "docker_missing": return t("Nothing was run: Docker is not running on this computer. ({0})", reason);
     case "journal_unavailable": return t("Nothing was run: the local safety record could not be written. ({0})", reason);
     default: return t("Nothing was run: this computer does not accept the step's command. ({0})", reason);
   }
@@ -72,7 +81,7 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   if (!executorEnabled(o.env)) { print(t("Computer execution is off.")); return 1; }
   const [action, runId, ...targets] = o.args;
   if (!["status", "enroll", "revoke", "recover", "run"].includes(action) || (action !== "run" && o.args.length !== 1) ||
-      (action === "run" && (!/^[A-Za-z0-9_-]{1,64}$/.test(runId ?? "") || !targets.length || !targets.every(x => /^(ssh|docker-run):./.test(x))))) {
+      (action === "run" && (!/^[A-Za-z0-9_-]{1,64}$/.test(runId ?? "") || !targets.length || !targets.every(x => /^(ssh|docker-run|docker-exec):./.test(x))))) {
     print(t("Usage: {0}", EXECUTOR_SYNTAX));
     return 2;
   }
@@ -95,9 +104,22 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
     return 0;
   }
   const journal = effectJournal(join(o.configDir, "executor", identity.computerId));
+  // One request id for the one assignment of this start: the server prompts once for it, so an ask whose answer was
+  // lost is repeated with the same id and can never reach the phone twice.
+  const requestId = randomUUID();
+  let told = false;
+  const askGrant = o.ask && (async (assignmentId: string) => {
+    const asked = await o.ask!(assignmentId, requestId).catch((): GrantAsk => "lost");
+    if (asked === "sent") { print(t("Your phone was asked. Read the command there and approve it.")); return "sent" as const; }
+    if (asked === "unavailable" && !told) {
+      told = true;
+      print(t("Your phone was not asked: no phone link is open on this computer. Stop a running daemon and open the link in another window: {0}", PHONE_LINK));
+    }
+    return "retry" as const;
+  });
   const client = executorClient({
-    identity, request, pins, journal, signal: o.signal,
-    prepare: remoteEffects({ computerId: identity.computerId, gate: new RemoteExecGate(identity.computerId), targets, run: o.run, find: o.find,
+    askGrant, identity, request, pins, journal, signal: o.signal,
+    prepare: remoteEffects({ computerId: identity.computerId, gate: new RemoteExecGate(identity.computerId), targets, run: o.run, find: o.find, exec: o.exec, socket: o.socket,
       onStart: command => print(`${t("Running: {0}", visible(command))}\n${t("Ctrl-C does not stop it any more.")}`),
       // Marked line by line, so remote output cannot pass for this command's own verdict.
       onOutput: text => { if (text) print(visible(text).trimEnd().split("\n").map(l => `| ${l}`).join("\n")); } }),

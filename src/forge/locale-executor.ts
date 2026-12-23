@@ -182,4 +182,28 @@ export const executorRows = [
     "Sessione locale terminata. Lavoro non verificato. Avviso di completamento: esito sconosciuto; non viene reinviato.", "Sesi lokal selesai. Pekerjaan belum diverifikasi. Hasil pemberitahuan penyelesaian tidak diketahui; tidak dikirim lagi.",
     "로컬 세션이 끝났습니다. 작업은 검증되지 않았습니다. 완료 알림의 결과를 알 수 없으며 다시 보내지 않습니다.", "Sesja lokalna zakończona. Praca niezweryfikowana. Wynik powiadomienia o zakończeniu nieznany; nie zostanie wysłane ponownie.",
     "स्थानीय सत्र समाप्त। कार्य असत्यापित। पूर्णता सूचना का परिणाम अज्ञात है; इसे दोबारा नहीं भेजा जाता।", "本地会话已结束。工作未验证。完成通知结果未知；不会再次发送。"],
+  // ── phone approval and docker exec (EK2-04) ──
+  ["Your phone was asked. Read the command there and approve it.", "Telefonunuza soruldu. Komutu orada okuyup onaylayın.", "Se preguntó a tu teléfono. Lee el comando allí y apruébalo.", "Seu telefone recebeu o pedido. Leia o comando nele e aprove.",
+    "Dein Telefon wurde gefragt. Lies den Befehl dort und genehmige ihn.", "Votre téléphone a reçu la demande. Lisez-y la commande et approuvez-la.", "スマートフォンに確認を送りました。そこでコマンドを読んで承認してください。", "أُرسل الطلب إلى هاتفك. اقرأ الأمر هناك ووافق عليه.",
+    "La richiesta è stata inviata al telefono. Leggi lì il comando e approvalo.", "Ponsel Anda sudah ditanya. Baca perintahnya di sana lalu setujui.", "휴대폰으로 요청을 보냈습니다. 휴대폰에서 명령을 읽고 승인하세요.", "Wysłano pytanie na telefon. Przeczytaj tam polecenie i zatwierdź je.",
+    "आपके फ़ोन पर अनुरोध भेजा गया। वहाँ कमांड पढ़ें और स्वीकृत करें।", "已向您的手机发出请求。请在手机上阅读命令并批准。"],
+  ["Your phone was not asked: no phone link is open on this computer. Stop a running daemon and open the link in another window: {0}", "Telefonunuza sorulmadı: bu bilgisayarda açık bir telefon bağlantısı yok. Çalışan arka plan hizmetini durdurun ve bağlantıyı başka bir pencerede açın: {0}",
+    "No se preguntó a tu teléfono: no hay ningún enlace con el teléfono abierto en este equipo. Detén el servicio en ejecución y abre el enlace en otra ventana: {0}", "Seu telefone não foi consultado: não há ligação com o telefone aberta neste computador. Pare o serviço em execução e abra a ligação em outra janela: {0}",
+    "Dein Telefon wurde nicht gefragt: Auf diesem Computer ist keine Telefonverbindung offen. Beende einen laufenden Dienst und öffne die Verbindung in einem anderen Fenster: {0}", "Votre téléphone n’a pas reçu de demande : aucune liaison avec le téléphone n’est ouverte sur cet ordinateur. Arrêtez le service en cours et ouvrez la liaison dans une autre fenêtre : {0}",
+    "スマートフォンには確認していません：このコンピューターで開いている接続がありません。実行中のデーモンを停止し、別のウィンドウで接続を開いてください：{0}", "لم يُرسل طلب إلى هاتفك: لا يوجد اتصال مفتوح بالهاتف على هذا الحاسوب. أوقف الخدمة العاملة وافتح الاتصال في نافذة أخرى: {0}",
+    "Al telefono non è stato chiesto nulla: su questo computer non è aperto alcun collegamento con il telefono. Ferma il servizio in esecuzione e apri il collegamento in un’altra finestra: {0}", "Ponsel Anda belum ditanya: tidak ada tautan ponsel yang terbuka di komputer ini. Hentikan layanan yang berjalan dan buka tautan di jendela lain: {0}",
+    "휴대폰에 요청하지 않았습니다. 이 컴퓨터에 열린 휴대폰 연결이 없습니다. 실행 중인 데몬을 중지하고 다른 창에서 연결을 여세요: {0}", "Nie zapytano telefonu: na tym komputerze nie ma otwartego połączenia z telefonem. Zatrzymaj działającą usługę i otwórz połączenie w innym oknie: {0}",
+    "आपके फ़ोन से नहीं पूछा गया: इस कंप्यूटर पर फ़ोन का कोई कनेक्शन खुला नहीं है। चल रही सेवा रोकें और दूसरी विंडो में कनेक्शन खोलें: {0}", "未向您的手机发出请求：此计算机上没有打开的手机连接。请停止正在运行的守护进程，并在另一个窗口中打开连接：{0}"],
+  ["Nothing was run: Docker is not running on this computer. ({0})", "Hiçbir şey çalıştırılmadı: Docker bu bilgisayarda çalışmıyor. ({0})", "No se ejecutó nada: Docker no está en funcionamiento en este equipo. ({0})", "Nada foi executado: o Docker não está em execução neste computador. ({0})",
+    "Nichts wurde ausgeführt: Docker läuft auf diesem Computer nicht. ({0})", "Rien n’a été exécuté : Docker n’est pas démarré sur cet ordinateur. ({0})", "何も実行していません：このコンピューターで Docker が動作していません。({0})", "لم يُنفّذ شيء: ‏Docker لا يعمل على هذا الحاسوب. ({0})",
+    "Non è stato eseguito nulla: Docker non è in esecuzione su questo computer. ({0})", "Tidak ada yang dijalankan: Docker tidak berjalan di komputer ini. ({0})", "아무것도 실행하지 않았습니다: 이 컴퓨터에서 Docker가 실행 중이 아닙니다. ({0})", "Nic nie uruchomiono: Docker nie działa na tym komputerze. ({0})",
+    "कुछ नहीं चलाया गया: इस कंप्यूटर पर Docker नहीं चल रहा है। ({0})", "未运行任何内容：此计算机上的 Docker 未运行。({0})"],
+] as const;
+
+/** `braavo run --input` (EK2-04). Same columns. */
+export const runInputRows = [
+  ["--input needs JSON, or @ and the name of a JSON file. Nothing was started.", "--input için JSON ya da @ ile bir JSON dosyasının adı gerekir. Hiçbir şey başlatılmadı.", "--input necesita JSON, o @ y el nombre de un archivo JSON. No se inició nada.", "--input precisa de JSON, ou @ e o nome de um arquivo JSON. Nada foi iniciado.",
+    "--input braucht JSON oder @ und den Namen einer JSON-Datei. Nichts wurde gestartet.", "--input attend du JSON, ou @ et le nom d’un fichier JSON. Rien n’a été lancé.", "--input には JSON、または @ と JSON ファイル名が必要です。何も開始していません。", "يحتاج --input إلى JSON، أو @ واسم ملف JSON. لم يبدأ شيء.",
+    "--input richiede JSON, oppure @ e il nome di un file JSON. Non è stato avviato nulla.", "--input memerlukan JSON, atau @ dan nama berkas JSON. Tidak ada yang dimulai.", "--input에는 JSON 또는 @와 JSON 파일 이름이 필요합니다. 아무것도 시작하지 않았습니다.", "--input wymaga JSON albo @ i nazwy pliku JSON. Nic nie uruchomiono.",
+    "--input के लिए JSON, या @ और JSON फ़ाइल का नाम चाहिए। कुछ भी शुरू नहीं किया गया।", "--input 需要 JSON，或 @ 加 JSON 文件名。未启动任何内容。"],
 ] as const;
