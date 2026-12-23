@@ -1349,19 +1349,30 @@ describe("approval advice (ONY-07)", () => {
       expect(result.calls).toEqual([]);
     });
 
-  it.each([["--deny", "too-expensive"], ["--deny=true"], ["--deny=false"], ["deny"], ["-deny"], ["--Deny"], ["--reject"], ["advice"], ["--advise"], ["--json", "deny"]].map(args => ({ args })))("never approves when a refusal was meant: $args", ({ args }) => {
+  it.each([["--deny", "too-expensive"], ["--deny=true"], ["--deny=false"], ["deny"], ["-deny"], ["--Deny"], ["--reject"], ["advice"], ["--advise"], ["--json", "deny"], ["--allow-custom-host", "deny"]].map(args => ({ args })))("never approves when a refusal was meant: $args", ({ args }) => {
     const result = run(["approve", "approval1", ...args, "--yes"], []);
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
   });
 
-  it.each([["--deny", "too-expensive"], ["--deny=true"], ["deny"]].map(args => ({ args })))("a worker approval is not allowed either when a refusal was meant: $args", ({ args }) => {
+  it.each([["--deny", "too-expensive"], ["--deny=true"], ["deny"], ["--advice"], ["--reject"], ["--json", "deny"], ["--yes", "deny"]].map(args => ({ args })))("a worker approval is not allowed either when a refusal was meant: $args", ({ args }) => {
     const result = run(["company", "approve", "ap_12345678", ...args], [], true, home => {
       mkdirSync(join(home, ".braavo", "daemon"), { recursive: true }); // a daemon that looks alive; it must not be asked
       writeFileSync(join(home, ".braavo", "daemon", "state.json"), JSON.stringify({ pid: process.pid, port: 12345 }));
     });
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
+  });
+
+  it.each([[[], "allow"], [["--yes"], "allow"], [["--deny"], "reject"], [["--deny", "--json"], "reject"]] as const)("a worker approval is still decided: %j", (args, decision) => {
+    const result = run(["company", "approve", "ap_12345678", "--company", "company1", ...args], [{ body: { approval: { id: "ap_12345678", status: "decided", title: "Write a file" } } }], true, home => {
+      mkdirSync(join(home, ".braavo", "daemon"), { recursive: true });
+      writeFileSync(join(home, ".braavo", "daemon", "state.json"), JSON.stringify({ pid: process.pid, port: 12345 }));
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0].path).toMatch(/\/approvals\/ap_12345678$/);
+    expect(result.calls[0].body).toEqual({ decision });
   });
 
   it.each([[404, { error: "Approval advice unavailable" }, EXIT.NOT_FOUND], [409, { error: "x" }, EXIT.API],

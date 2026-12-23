@@ -2469,8 +2469,9 @@ async function main(): Promise<void> {
       };
       const sub = positionals[0] ?? "show";
       const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|codex|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
-      // "deny", "--deny too-expensive" or "--deny=true" must not end as an approval; refused before the daemon is asked anything.
-      if (sub === "approve" && (positionals.length !== 2 || (!has(flags, "deny") && Object.keys(flags).some(k => /^-*deny/i.test(k))))) usage(companyUsage);
+      // This command sends "allow" at once: a word or flag it does not know ("deny", "--reject", "--advice", "--deny=true") must not end as an approval.
+      if (sub === "approve" && (positionals.length !== 2 || Object.keys(flags).some(k => !["deny", "json", "company", "yes", "api", "allow-custom-host"].includes(k)) ||
+          ["deny", "json", "yes", "allow-custom-host"].some(k => flags[k] !== undefined && !has(flags, k)))) usage(companyUsage);
       /** Comma list or @file (every http(s) URL in it, e.g. a KAYNAKLAR.md), deduplicated, at most 20. */
       const urlList = async (value: string | undefined): Promise<string[]> => {
         if (!value) return [];
@@ -3448,7 +3449,7 @@ async function main(): Promise<void> {
       if (!id) usage(approveUsage);
       // Read strictly: a word or flag this command does not know ("deny", "--reject", "--deny=true") must not end as an approval.
       if (positionals.length !== 1 || Object.keys(flags).some(k => !["deny", "yes", "reason", "approval", "advice", "json", "api", "allow-custom-host"].includes(k)) ||
-          (flags.deny !== undefined && !has(flags, "deny")) || (flags.json !== undefined && !has(flags, "json"))) usage(approveUsage);
+          ["deny", "json", "allow-custom-host"].some(k => flags[k] !== undefined && !has(flags, k))) usage(approveUsage);
       if (flags.advice !== undefined) { // ONY-07: reads only, never together with a decision.
         if (flags.advice !== true || flags.deny !== undefined || flags.yes !== undefined || flags.reason !== undefined) usage(approveUsage);
         const response = await apiFetch(`/approvals/${encodeURIComponent(id)}/advice`, { cfg, raw: true });
