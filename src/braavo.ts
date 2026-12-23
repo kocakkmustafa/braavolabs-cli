@@ -32,7 +32,7 @@ import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecisio
 import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
-import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, type CostConsent } from "./forge/run-cost-consent";
+import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
 import { makeUi, Ui } from "./forge/ui";
@@ -1912,18 +1912,24 @@ async function main(): Promise<void> {
     case "run": {
       requireAuth(cfg);
       const id = positionals[0];
-      if (!id) usage("usage: braavo run <pipelineId> --yes [--approve-cost <limit|unknown>] [--json]");
+      if (!id) usage("usage: braavo run <pipelineId> --yes [--budget <usd>] [--approve-cost <limit|unknown>] [--json]");
       requireConfirmation(flags, t("start run for pipeline {0}", id));
       // MAL-02 (flag OFF): show the cost offer and send the exact approval with the start.
       let costConsent: CostConsent | undefined;
       if (!runCostConsentEnabled() && flags["approve-cost"] !== undefined) {
         usage("--approve-cost needs BRAAVO_RUN_COST_CONSENT=1; nothing was started.");
       }
+      // A bare, repeated or `--budget=5` flag must not read as "no budget".
+      const budgetFlags = process.argv.filter(a => a === "--budget" || a.startsWith("--budget=")).length;
+      if (budgetFlags && !runCostConsentEnabled()) usage(t("--budget needs BRAAVO_RUN_COST_CONSENT=1; nothing was started."));
+      const budget = budgetFlags === 1 ? parseRunBudget(flag(flags, "budget") ?? "") : null;
+      if (budgetFlags && !budget) usage(t("--budget needs one positive USD amount with at most 6 decimal places, for example 2.50; nothing was started."));
+      const limits = budget ? { budget } : {};
       if (runCostConsentEnabled()) {
         costConsent = await obtainCostConsent({
           pipelineId: id,
           approveFlag: flags["approve-cost"],
-          fetchQuote: () => apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: {}, cfg }),
+          fetchQuote: () => apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: limits, cfg }),
           print: line => (flags.json ? console.error(line) : console.log(line)),
           ask: process.stdin.isTTY && process.stderr.isTTY ? q => new Promise<string>(resolve => {
             const rl = createInterface({ input: process.stdin, output: process.stderr });
@@ -1933,7 +1939,7 @@ async function main(): Promise<void> {
         });
       }
       const d = await apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
-        method: "POST", body: costConsent ? { input: {}, costConsent } : { input: {} }, cfg,
+        method: "POST", body: { input: {}, ...limits, ...(costConsent ? { costConsent } : {}) }, cfg,
       }).catch(err => { throw costConsent ? explainStartRefusal(err) : err; });
       if (typeof d?.id !== "string" || !d.id.trim()) {
         throw new ApiError(502, t("Invalid run response; inspect recent runs before retrying."));
