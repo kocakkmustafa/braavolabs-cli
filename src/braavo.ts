@@ -29,6 +29,7 @@ import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginM
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
+import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
 import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, type CostConsent } from "./forge/run-cost-consent";
@@ -2537,6 +2538,9 @@ async function main(): Promise<void> {
       };
       const sub = positionals[0] ?? "show";
       const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
+      // This command sends "allow" at once: a word or flag it does not know ("deny", "--reject", "--advice", "--deny=true") must not end as an approval.
+      if (sub === "approve" && (positionals.length !== 2 || Object.keys(flags).some(k => !["deny", "json", "company", "yes", "api", "allow-custom-host"].includes(k)) ||
+          ["deny", "json", "yes", "allow-custom-host"].some(k => flags[k] !== undefined && !has(flags, k)))) usage(companyUsage);
       /** Comma list or @file (every http(s) URL in it, e.g. a KAYNAKLAR.md), deduplicated, at most 20. */
       const urlList = async (value: string | undefined): Promise<string[]> => {
         if (!value) return [];
@@ -3515,7 +3519,19 @@ async function main(): Promise<void> {
     case "approve": {
       requireAuth(cfg);
       const id = positionals[0];
-      if (!id) usage("usage: braavo approve <approvalId> [--deny] [--yes]");
+      const approveUsage = "usage: braavo approve <approvalId> [--deny] [--yes] | <approvalId> --advice [--json]";
+      if (!id) usage(approveUsage);
+      // Read strictly: a word or flag this command does not know ("deny", "--reject", "--deny=true") must not end as an approval.
+      if (positionals.length !== 1 || Object.keys(flags).some(k => !["deny", "yes", "reason", "approval", "advice", "json", "api", "allow-custom-host"].includes(k)) ||
+          ["deny", "json", "allow-custom-host"].some(k => flags[k] !== undefined && !has(flags, k))) usage(approveUsage);
+      if (flags.advice !== undefined) { // ONY-07: reads only, never together with a decision.
+        if (flags.advice !== true || flags.deny !== undefined || flags.yes !== undefined || flags.reason !== undefined) usage(approveUsage);
+        const response = await apiFetch(`/approvals/${encodeURIComponent(id)}/advice`, { cfg, raw: true });
+        const advice = response.status === 200 ? parseApprovalAdvice(id, response.body) : null;
+        if (advice) return void emit(flags, advice, () => approvalAdviceText(advice));
+        if (![200, 404, 409].includes(response.status)) throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText);
+        throw new ApiError(response.status === 200 ? 502 : response.status, t("No advice is available for this approval."));
+      }
       const decision = has(flags, "deny") ? "REJECTED" : "APPROVED";
       requireConfirmation(flags, getLocale() === "en" ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}` : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id));
       let d;
@@ -3573,6 +3589,35 @@ async function main(): Promise<void> {
         throw new ApiError(502, t("Invalid stop response; inspect the run before retrying."));
       }
       emit(flags, { id, action: "stop", result: d }, () => t("Stopped {0}", id));
+      return;
+    }
+
+    case "stop-all": {
+      // ONY-05: the server's global Stop and agent locks. The server decides who may and what is in scope.
+      const stops = await import("./forge/scope-stop");
+      // The scope stands right after the command: `--reason release team` (its text forgotten) must not stop what it should release.
+      const words = process.argv.slice(process.argv.indexOf("stop-all", 2) + 1);
+      const action = positionals.every((p, i) => words[i] === p) ? stops.parseStopArgs(positionals) : undefined;
+      if (!action || !stops.stopFlagsValid(flags, action)) {
+        return usage("usage: braavo stop-all [list] | team|company <id>|agent <id> [--reason <text>] --yes | release team|company <id>|agent <id> --yes");
+      }
+      requireAuth(cfg);
+      if (action.kind === "list") {
+        const latches = await stops.listStops({ cfg });
+        emit(flags, { latches }, () => latches.length ? latches.map(stops.latchText).join("\n") : t("No stop is on for your team, your companies or their agents."));
+        return;
+      }
+      // On stderr: --json keeps stdout to one document.
+      if (action.kind === "stop" && flags.yes !== true) console.error(t("Running work ends at its next check. Nothing new starts until the stop is released."));
+      requireConfirmation(flags, stops.describeAction(action));
+      if (action.kind === "release") {
+        const released = await stops.releaseStop({ cfg }, action.target);
+        emit(flags, { action: "release", ...action.target, released }, () => stops.releaseResultText(released));
+        return;
+      }
+      const result = await stops.engageStop({ cfg }, action.target, flag(flags, "reason")?.trim());
+      emit(flags, { action: "stop", ...action.target, ...result }, () => stops.stopResultText(result));
+      if (result.failed.length) process.exitCode = EXIT.GENERAL;
       return;
     }
 
