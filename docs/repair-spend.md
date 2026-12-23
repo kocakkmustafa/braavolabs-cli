@@ -13,7 +13,7 @@ Nothing starts a repair round yet: no command, daemon route or flag calls
 
 1. The company budget is read again from the platform (`repair-budget.ts`).
 2. The worst case of the exact request is quoted: input at length/2 tokens (an
-   estimate, as in the session and goal budgets), output at the call's maximum.
+   estimate), output at the call's maximum.
 3. In one database transaction the turn is checked against the pull request
    budget and the company's month, and its hold is recorded (`repair-ledger.ts`).
 

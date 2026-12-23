@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAIProvider } from "../core/providers";
-import { BUDGET_STOP_NOTE } from "./goal-spend";
+import { BUDGET_STOP_NOTE, USER_STOP_NOTE } from "./goal-spend";
 import { budgetLine, monthStart } from "./budget";
 import type { DaemonStore, GoalRow, TaskRow } from "./store";
 import type { UsageOutbox } from "./usage-outbox";
@@ -8,8 +8,12 @@ import type { UsageOutbox } from "./usage-outbox";
 type Line = (string | number | null)[];
 const LOCAL = ["OLLAMA", "LMSTUDIO"];
 
+/** Notes of a goal step that was closed before its call: budget, a user Stop, or a goal gate (goal-spend.ts GoalBlocked). All are planned again on resume. */
+const closedBeforeCall = (note: string | null) => note !== null &&
+  (note === USER_STOP_NOTE || [`${BUDGET_STOP_NOTE}: `, "not started: ", "not run: "].some(start => note.startsWith(start)));
+
 function neverSent(store: DaemonStore, task: TaskRow): boolean {
-  if (task.status !== "CANCELLED" || !task.note?.startsWith(BUDGET_STOP_NOTE) || task.result || task.conversation_id || task.locked_by_run_id) return false;
+  if (task.status !== "CANCELLED" || !closedBeforeCall(task.note) || task.result || task.conversation_id || task.locked_by_run_id) return false;
   // A dispatch record means a call may have been sent; its run id then also names any cost rows.
   return !store.db.prepare("SELECT 1 FROM task_dispatch WHERE task_id = ?").get(task.id);
 }
@@ -54,7 +58,7 @@ function budgetLines(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now: s
   for (const task of tasks) {
     if (!task.assignee_agent_id || task.company_id !== company || task.origin !== "goal" ||
         task.created_by !== goal.manager_agent_id) return null;
-    // A step the budget stopped before anything was sent (CANCELLED with the budget note, no result, no conversation,
+    // A step the budget or the user stopped before anything was sent (CANCELLED with that note, no result, no conversation,
     // no dispatch record, so no cost row) never ran: it does not block review. A step that ran or cost money keeps every check below.
     if (neverSent(store, task)) { skipped++; continue; }
     // A completed task can be reopened or reassigned. Charge the original

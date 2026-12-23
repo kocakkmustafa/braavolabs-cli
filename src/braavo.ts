@@ -2322,7 +2322,9 @@ async function main(): Promise<void> {
         ? await import("./daemon/code-accounts").then(m => m.startRun(CONFIG_DIR, sessionId, task, loadConfig))
           .catch(() => { console.error(t("This run cannot be recorded. Its calls will not be reported.")); return undefined; }) : undefined;
       const usageDeps = runAccount ? { usage: runAccount.sink } : {};
-      const deps = { keys, credentials, maxTokens: CODE_MAX_TOKENS, ...usageDeps };
+      // KOD-10, OFF: undefined unless BRAAVO_SPEND_HOLDS=1. Coder and reviewer calls then share the budgets on the platform too.
+      const holdDeps = { gate: (await import("./daemon/spend-holds")).codeHolds(sessionId, loadConfig) };
+      const deps = { keys, credentials, maxTokens: CODE_MAX_TOKENS, ...usageDeps, ...holdDeps };
       const rawCall = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
         localId || track || reviewId ? { ...goalProvider(deps), requireFinish: true } : deps);
       if (!rawCall.ok) die(rawCall.message);
@@ -2331,7 +2333,7 @@ async function main(): Promise<void> {
       const reviewFlag = flag(flags, "review-model");
       const reviewTarget = reviewFlag ? parseModelFlag(reviewFlag) : undefined;
       if (reviewFlag && !reviewTarget) usage(codeUsage);
-      const rawReviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS, ...usageDeps }) : undefined;
+      const rawReviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS, ...usageDeps, ...holdDeps }) : undefined;
       if (rawReviewer && !rawReviewer.ok) die(rawReviewer.message);
       const reviewer = rawReviewer?.ok ? spend.meter(rawReviewer, "reviewer", reviewTarget!, REVIEW_MAX_TOKENS) : undefined;
       const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY));
@@ -3254,7 +3256,9 @@ async function main(): Promise<void> {
         try { if (usageReportsEnabled()) outbox = new UsageOutbox(`${paths.dir}/usage-reports.db`); }
         catch { console.error("usage reports: file cannot be opened; calls are NOT reported"); }
         const usageFor = (companyId: string | null | undefined) => (companyId ? outbox?.forCompany(companyId) : undefined);
-        const chat = new ChatService(store, { runs, usageFor, keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
+        // KOD-11: paid calls are also reserved on the platform, only with BRAAVO_SPEND_HOLDS=1 (docs/spend-holds.md).
+        const gateFor = (await import("./daemon/spend-holds")).daemonHolds(loadConfig, companyId => outbox?.getLink(companyId));
+        const chat = new ChatService(store, { runs, usageFor, gateFor, keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
           conversationId => daemon?.emit({ type: "conversation.changed", conversationId }));
         // Findings reach the user as a macOS notification (osascript, argv only — no shell) and over the relay.
         let relayAudit: ((text: string) => void) | undefined;
@@ -3285,9 +3289,9 @@ async function main(): Promise<void> {
         };
         // Plan 4.5: goals run through the manager's ledger; steps go through the same task runner.
         const { runGoal } = await import("./daemon/ledger");
-        const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs, checkGoal });
+        const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), gate: gateFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs, checkGoal });
         const goals = (goalId: string) => runGoal(store, goalId, {
-          keys, usage: usageFor(store.getGoal(goalId)?.company_id), memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
+          keys, usage: usageFor(store.getGoal(goalId)?.company_id), gate: gateFor(store.getGoal(goalId)?.company_id), memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
           onChange: id => { const g = store.getGoal(id); if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id }); },
         });
         // Plan 5.4: rss / web-change / folder triggers open tasks (staggered polls, folder watches).
@@ -3328,9 +3332,9 @@ async function main(): Promise<void> {
             ownerGrant ? ownerGrant(assignmentId, requestId) : "unavailable" as const } : {}),
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
           onStop: r => relayAudit?.(stopAuditText(r)),
-          runRoutine: routineId => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }),
+          runRoutine: routineId => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), gate: gateFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }),
           runTask: async taskId => {
-            const result = await runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs });
+            const result = await runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), gate: gateFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs });
             void replyToSlack(taskId).catch(() => undefined);
             return result;
           },

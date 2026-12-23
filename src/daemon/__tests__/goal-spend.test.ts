@@ -42,6 +42,27 @@ describe("goal spend gate (KOD-11)", () => {
     expect(block(world("ANTHROPIC", "claude-haiku-4-5", { agent: 0.001 }))).toContain("cannot cover");
     expect(block(world("ANTHROPIC", "claude-haiku-4-5", { agent: 5 }), 40_000_000)).toContain("cannot cover");
   });
+  it("counts the bytes of the whole call, so text of several bytes per character cannot pass as small", () => {
+    const text = "語".repeat(100_000); // 300 kB: up to 0.3 USD of input at 1 USD per million tokens
+    const w = world("ANTHROPIC", "claude-haiku-4-5", { agent: 0.2 });
+    expect(block(w, text.length)).toBeNull();
+    expect(block(w, Buffer.byteLength(text))).toContain("cannot cover");
+  });
+  it("counts calls that run now, of the whole company, until their cost is booked", async () => {
+    const w = world("ANTHROPIC", "claude-haiku-4-5", { company: 1 });
+    const other = w.store.createAgent({ companyId: w.co.id, name: "Other", role: "cto", provider: "ANTHROPIC", model: "claude-haiku-4-5" }).id;
+    const end = w.store.callHolds.add(w.co.id, other, 0.99);
+    expect(block(w)).toContain("cannot cover");
+    end(true);
+    expect(block(w)).toContain("cannot cover"); // ended, its cost row is not there yet
+    w.store.recordCost({ companyId: w.co.id, agentId: other, provider: "ANTHROPIC", model: "claude-haiku-4-5", inputTokens: 1, outputTokens: 1 });
+    expect(block(w)).toBeNull();
+    w.store.callHolds.add(w.co.id, other, 0.99)(true);
+    await new Promise(resolve => setImmediate(resolve)); // no cost row came: the hold does not stay
+    expect(block(w)).toBeNull();
+    w.store.callHolds.add(w.co.id, other, null);
+    expect(block(w)).toContain("no known price");
+  });
   it("unknown usage under a set budget stops the goal", () => {
     const w = world("ANTHROPIC", "claude-haiku-4-5", { agent: 5 });
     w.store.recordCost({ companyId: w.co.id, agentId: w.agent.id, provider: "ANTHROPIC", model: "unpriced-model", inputTokens: 1, outputTokens: 1 });
@@ -49,6 +70,6 @@ describe("goal spend gate (KOD-11)", () => {
   });
   it("charges the worst case, never zero, when a customer call reports no usage", () => {
     expect(unknownUsage({ provider: "OLLAMA", model: "x" }, 1000)).toEqual({ inputTokens: 0, outputTokens: 0 });
-    expect(unknownUsage({ provider: "ANTHROPIC", model: "claude-haiku-4-5" }, 1000)).toEqual({ inputTokens: 500, outputTokens: 4096 });
+    expect(unknownUsage({ provider: "ANTHROPIC", model: "claude-haiku-4-5" }, 1000)).toEqual({ inputTokens: 1000 + 2 * 64 + 1024, outputTokens: 4096 });
   });
 });
