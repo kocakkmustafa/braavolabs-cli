@@ -72,7 +72,7 @@ function readSkill(dir: string, maxChars?: number) {
 export interface SkillsConfig { projects: string[] }
 
 export class SkillRegistry {
-  constructor(private readonly userDir: string, private readonly configFile: string) {}
+  constructor(readonly userDir: string, private readonly configFile: string) {}
 
   config(): SkillsConfig {
     try {

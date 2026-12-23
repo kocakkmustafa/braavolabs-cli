@@ -10,6 +10,7 @@ import { DaemonStore, TASK_STATUSES } from "./store";
 import { firstFireAt, isSupportedRrule, planTick, TICK_MS, type TickAction } from "./scheduler";
 import { ChatError, type ChatEvent, type ChatService } from "./chat";
 import { MemoryError, type CompanyMemory } from "./memory";
+import { installVerdicts } from "./skill-market";
 import { isSkillName, SkillError, type SkillRegistry } from "./skills";
 import { BrowseError, type BrowserPolicy, type Page } from "./browse";
 import { APPROVAL_POLICIES, isWorkerEngine } from "./acp";
@@ -662,7 +663,7 @@ export class Daemon {
           return this.json(res, 200, { page: await this.browser().read(str(body.url, "url", 2000)) });
         }
         case "GET /skills":
-          return this.json(res, 200, { skills: this.skills().list(), projects: this.skills().config().projects });
+          return this.json(res, 200, { skills: this.skills().list(), projects: this.skills().config().projects, community: installVerdicts(this.skills().userDir) });
         case "GET /skills/:id": {
           const skill = isSkillName(parts[2]) ? this.skills().get(parts[2]) : null;
           if (!skill) throw new HttpError(404, "skill not found");

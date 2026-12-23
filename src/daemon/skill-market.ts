@@ -416,6 +416,21 @@ export function installed(skillsDir: string): Map<string, Lock> {
   return out;
 }
 
+export type InstallVerdict = "verified" | "changed" | "revoked" | "unchecked";
+/**
+ * What this computer can say about each community skill (ENT-03), for the list in the app: signed by the
+ * registry and unchanged, changed since, revoked, or not checkable without a registry key. The version
+ * and publisher are named only when the signature covers them.
+ */
+export function installVerdicts(skillsDir: string, key = registryKey()): Array<{ name: string; verdict: InstallVerdict; version?: string; publisher?: string }> {
+  return [...installed(skillsDir)].map(([name, lock]) => {
+    if (lock.revoked) return { name, verdict: "revoked" as const };
+    if (!marketAvailable(key)) return { name, verdict: "unchecked" as const };
+    const found = signedSkill(join(skillsDir, name), name, key);
+    return found ? { name, verdict: "verified" as const, version: found.lock.version, publisher: found.lock.publisher } : { name, verdict: "changed" as const };
+  });
+}
+
 // ── revocations ─────────────────────────────────────────────────────────────
 
 const timestamp = (value: unknown) => {

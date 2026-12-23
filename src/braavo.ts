@@ -1236,6 +1236,9 @@ async function main(): Promise<void> {
         if (!process.stdin.isTTY) die(t("Confirmation needed: run in a terminal or pass --yes."));
         return /^(y|yes|e|evet)$/i.test(await prompt(`${question} [y/N] `));
       };
+      // Text from the registry goes to a terminal: no control characters and no reversed reading order. `line` also keeps it on one line.
+      const display = (text: unknown) => String(text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "�");
+      const line = (text: unknown) => display(text).replace(/\s+/g, " ");
       const installFromRegistry = async (name: string, version?: string, previous?: string) => {
         const info = await pub(`/skills/${encodeURIComponent(name)}`);
         const v = version ?? info.latest?.version;
@@ -1243,7 +1246,6 @@ async function main(): Promise<void> {
         const pkg = await pub(`/skills/${encodeURIComponent(name)}/versions/${encodeURIComponent(v)}`);
         const verified = market.verifyPackage(pkg, { name, version: v });
         const { manifest, files } = verified;
-        const display = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "�");
         const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? String(n) : "?";
         const skillSource = files.find(f => f.path === "SKILL.md")!.content;
         const skillMd = display(skillSource);
@@ -1399,14 +1401,14 @@ async function main(): Promise<void> {
         }
         if (action === "search") {
           const { skills } = await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`) as { skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }> };
-          emit(flags, skills, () => skills.length ? skills.map(s => `${`${s.name}@${s.latest}`.padEnd(32)} ${s.trust.padEnd(10)} ${s.description.replace(/\s+/g, " ").slice(0, 90)}`).join("\n") : t("No community skills found."));
+          emit(flags, skills, () => skills.length ? skills.map(s => `${line(`${s.name}@${s.latest}`).padEnd(32)} ${line(s.trust).padEnd(10)} ${line(s.description).slice(0, 90)}`).join("\n") : t("No community skills found."));
           return;
         }
         if (action === "info") {
           if (!positionals[1]) usage(skillsUsage);
           const info = await pub(`/skills/${encodeURIComponent(positionals[1])}`);
-          emit(flags, info, () => [`${info.name} · ${info.trust} · ${info.publisher?.handle ?? "?"} · ${t("downloads: {0}", String(info.downloads))} · ${t("open reports: {0}", String(info.openReports))}`, info.description,
-            `versions: ${info.versions.map((v: { version: string }) => v.version).join(", ")}`, `files: ${(info.latest?.files ?? []).map((f: { path: string }) => f.path).join(", ")}`, "", info.latest?.skillMd ?? ""].join("\n"));
+          emit(flags, info, () => [line(`${info.name} · ${info.trust} · ${info.publisher?.handle ?? "?"} · ${t("downloads: {0}", String(info.downloads))} · ${t("open reports: {0}", String(info.openReports))}`), line(info.description),
+            line(`versions: ${info.versions.map((v: { version: string }) => v.version).join(", ")}`), line(`files: ${(info.latest?.files ?? []).map((f: { path: string }) => f.path).join(", ")}`), "", display(info.latest?.skillMd)].join("\n"));
           return;
         }
         if (action === "install") {
