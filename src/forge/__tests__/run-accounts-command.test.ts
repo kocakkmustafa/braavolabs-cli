@@ -35,6 +35,8 @@ globalThis.fetch = async (url, init = {}) => {
   if (at.host === "api.groq.com") {
     if (turn && process.env.TEST_CUT === "fail") return json(400, { error: { message: "synthetic" } });
     if (turn && process.env.TEST_CUT === "stop") return hang();
+    if (turn && process.env.TEST_CUT === "silent") return new Response("data: " + JSON.stringify({ choices: [{ delta: { content: "Do" } }] }) + "\\n\\n",
+      { status: 200, headers: { "Content-Type": "text/event-stream" } });
     const delta = turn++ ? { content: "Done." } : { tool_calls: [{ index: 0, id: "c1", function: { name: "write_file", arguments: JSON.stringify({ path: "a.txt", content: process.env.TEST_CONTENT }) } }] };
     return new Response(["data: " + JSON.stringify({ choices: [{ delta, finish_reason: turn > 1 ? "stop" : "tool_calls" }] }), "data: " + JSON.stringify({ choices: [], usage: { prompt_tokens: 20, completion_tokens: 5 } }), "data: [DONE]", ""].join("\\n\\n"),
       { status: 200, headers: { "Content-Type": "text/event-stream" } });
@@ -143,6 +145,13 @@ it("never proves a run that failed or was interrupted", () => {
   expect(short.stderr).toContain("Usage reports: 1 reported · 0 not reported");
   const again = braavo(dir, ["code", "--compare-runs", plain.id, "left", short.id, "right", "--json"], ON);
   expect(JSON.parse(again.stdout).accounting.reasons, again.stderr).toEqual({ left: "not-finished", right: "not-finished" });
+}, 300000);
+
+it("never proves a run whose last answer ended without its end", () => {
+  const dir = home();
+  const whole = code(dir, "left", ON); const cut = code(dir, "right", { ...ON, TEST_CUT: "silent" });
+  const r = braavo(dir, ["code", "--compare-runs", whole.id, "left", cut.id, "right", "--json"], ON);
+  expect(JSON.parse(r.stdout).accounting, r.stderr).toMatchObject({ source: "caller-supplied", reasons: { left: null, right: "not-finished" } });
 }, 300000);
 
 it("runs on when the record cannot be written", () => {

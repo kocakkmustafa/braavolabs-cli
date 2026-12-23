@@ -49,7 +49,7 @@ Otherwise `reasons` names why:
 | Reason | Meaning |
 |---|---|
 | `no-record` | this computer has no record of the run (switch off, other computer) |
-| `not-finished` | the run failed, was interrupted or stopped early, or a call was not recorded |
+| `not-finished` | the run failed, was interrupted or stopped early, a call was not recorded, or a provider's answer ended without a sign that it was whole (also when a provider sends no final counts) |
 | `no-calls` | no charged call |
 | `local-model` | a local model was used; local calls are kept here (cost 0) and never reported |
 | `not-reported` | a report is waiting or was refused |

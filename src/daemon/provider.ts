@@ -19,8 +19,11 @@ export interface UsageSink {
   local?: true;
   begin(target: { provider: string; model: string }): UsageEnd | undefined;
 }
-/** `callId` names the report, so a reservation of the same call can carry the same id. */
-export interface UsageEnd { (outcome: CallOutcome): void; callId?: string }
+/**
+ * `whole` = the stream proved its own end; without it the answer may have been cut, whatever its stop reason says.
+ * `callId` names the report, so a reservation of the same call can carry the same id.
+ */
+export interface UsageEnd { (outcome: CallOutcome, whole?: boolean): void; callId?: string }
 
 /** What one paid call can cost at most, by size only (KOD-10; docs/spend-holds.md). Never content. */
 export interface CallSize { provider: string; model: string; inputBytes: number; messageCount: number; maxOutputTokens: number }
@@ -117,10 +120,10 @@ async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink | un
   let end: UsageEnd | undefined; let outcome: CallOutcome | undefined;
   try { end = sink?.begin({ provider: size.provider, model: size.model }); } catch { /* the call goes on; the sink keeps its own record of what it lost */ }
   const callId = end?.callId;
-  const settle = (result: CallOutcome) => {
+  const settle = (result: CallOutcome, whole = false) => {
     outcome ??= result;
     const report = end; end = undefined;
-    try { report?.(result); } catch { /* same */ }
+    try { report?.(result, whole); } catch { /* same */ }
   };
   let release: Reservation;
   try { const asked = gate?.reserve(size, callId, signal); release = asked instanceof Promise ? await asked : asked; }
@@ -131,7 +134,7 @@ async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink | un
       started = true;
       if (event.type === "usage") {
         usage = event.inputTokens > 0 && event.outputTokens > 0 ? { kind: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens } : { kind: "unknown" };
-      } else if (event.type === "done") settle(complete() ? usage : { kind: "unknown" });
+      } else if (event.type === "done") settle(complete() ? usage : { kind: "unknown" }, complete());
       yield event;
     }
   } catch (error) {

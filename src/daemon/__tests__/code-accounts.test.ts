@@ -41,9 +41,9 @@ const load = () => cfg;
 const never = new AbortController().signal;
 
 /** One run with these calls; `undefined` = the call never ended. */
-async function record(task: string, outcomes: Array<CallOutcome | undefined>, o: { provider?: string; model?: string; finish?: boolean; completed?: boolean } = {}) {
+async function record(task: string, outcomes: Array<CallOutcome | undefined>, o: { provider?: string; model?: string; finish?: boolean; completed?: boolean; whole?: boolean } = {}) {
   const id = randomUUID(); const run = startRun(dir, id, task, load, { env, fetchImpl })!;
-  for (const outcome of outcomes) { const end = run.sink.begin({ provider: o.provider ?? "GROQ", model: o.model ?? "m" }); if (outcome) end!(outcome); }
+  for (const outcome of outcomes) { const end = run.sink.begin({ provider: o.provider ?? "GROQ", model: o.model ?? "m" }); if (outcome) end!(outcome, o.whole ?? true); }
   if (o.finish !== false) await run.finish(never, o.completed ?? true);
   return id;
 }
@@ -103,6 +103,8 @@ it("never proves a run that is unknown, cut, empty or local", async () => {
   expect(await reason(randomUUID())).toBe("no-record");
   expect(await reason(await record("t", [used], { finish: false }))).toBe("not-finished");
   expect(await reason(await record("t", [used, undefined]))).toBe("not-finished");
+  // The answer stopped without its own end: the run may have gone on elsewhere, whatever it said.
+  expect(await reason(await record("t", [{ kind: "unknown" }], { whole: false }))).toBe("not-finished");
   expect(await reason(await record("t", []))).toBe("no-calls");
   expect(await reason(await record("t", [{ kind: "no-charge" }]))).toBe("no-calls");
   const before = stored.size;
@@ -221,27 +223,35 @@ it("does not call a run finished when one of its calls could not be recorded", a
   db.exec("CREATE TRIGGER full BEFORE INSERT ON report WHEN NEW.state = 'open' BEGIN SELECT RAISE(ABORT, 'full'); END");
   expect(run.sink.begin({ provider: "GROQ", model: "m" })).toBeUndefined();
   db.exec("DROP TRIGGER full"); db.close();
-  run.sink.begin({ provider: "GROQ", model: "m" })!(used);
+  run.sink.begin({ provider: "GROQ", model: "m" })!(used, true);
   await run.finish(never, true);
   expect(await reason(id)).toBe("not-finished");
+});
+
+it("hands on the id of the stored call, so a reservation of the same call is counted once", async () => {
+  const id = randomUUID(); const run = startRun(dir, id, "t", load, { env, fetchImpl })!;
+  const end = run.sink.begin({ provider: "GROQ", model: "m" })!;
+  expect(end.callId).toMatch(new RegExp(`^r1\\.${id}\\.`));
+  end(used, true); await run.finish(never, true);
+  expect([...stored.keys()]).toEqual([end.callId]);
 });
 
 it("keeps the running call of another session open", async () => {
   const first = randomUUID(); const run = startRun(dir, first, "t", load, { env, fetchImpl })!;
   const end = run.sink.begin({ provider: "GROQ", model: "m" })!;
   await record("t", [used]);
-  end(used); await run.finish(never, true);
+  end(used, true); await run.finish(never, true);
   expect((await check(first))[0]).toMatchObject({ reason: null, record: { calls: [{ inputTokens: 10 }] } });
 });
 
 it("stops sending when the user interrupts, and the end of the run never throws", async () => {
   const id = randomUUID(); const run = startRun(dir, id, "t", load, { env, fetchImpl })!;
-  run.sink.begin({ provider: "GROQ", model: "m" })!(used);
+  run.sink.begin({ provider: "GROQ", model: "m" })!(used, true);
   const stop = new AbortController(); stop.abort();
   expect(await run.finish(stop.signal, true)).toEqual({ reported: 0, notReported: 1 });
   expect(requests).toEqual([]);
   const broken = startRun(dir, randomUUID(), "t", load, { env, fetchImpl })!;
-  broken.sink.begin({ provider: "GROQ", model: "m" })!(used);
+  broken.sink.begin({ provider: "GROQ", model: "m" })!(used, true);
   cfg = undefined as never;
   expect(await broken.finish(never, true)).toEqual({ reported: 0, notReported: 1 });
   expect((await checkRuns(dir, [id, id], () => { throw new Error("private"); }, { env, fetchImpl }))!.map(c => c.reason)).toEqual(["unreadable", "unreadable"]);
