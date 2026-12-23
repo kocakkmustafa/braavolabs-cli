@@ -365,7 +365,7 @@ describe("CLI employees over the loopback API", () => {
     const before = store.listAgents(co.id).length;
     for (const body of [{ engine: "codex", workdir, approvalPolicy: "readonly" }, { engine: "codex" }]) {
       const refused = await call("POST", `/v1/companies/${co.id}/workers`, body);
-      expect(refused.status).toBe(409);
+      expect(refused.status).toBe(400); // the desktop reads a 409 as "busy, try again"
       expect(JSON.stringify(refused.body)).toContain("The codex employee route is not available yet");
     }
     expect(store.listAgents(co.id)).toHaveLength(before);

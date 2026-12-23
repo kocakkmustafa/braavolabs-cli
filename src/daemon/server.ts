@@ -338,12 +338,13 @@ export class Daemon {
           return this.json(res, 201, { agent });
         }
         case "POST /companies/:id/workers": {
-          // Plan 3.1: hire the user's own Claude Code, Codex or Gemini CLI as an employee.
+          // Plan 3.1: hire the user's own Claude Code or Gemini CLI as an employee (Codex: not available yet).
           if (!store.getCompany(id)) throw new HttpError(404, "company not found");
           const body = await readJson(req);
-          if (!isWorkerEngine(body.engine)) throw new HttpError(400, "engine must be claude-code, codex or gemini");
+          if (!isWorkerEngine(body.engine)) throw new HttpError(400, "engine must be claude-code or gemini");
           // MAL-10: refused first, before anything about the folder is asked; every task would only wait.
-          if (body.engine === "codex") throw new HttpError(409, codexEmployeeUnavailable(), "ENGINE_UNAVAILABLE");
+          // 400, because the desktop reads a 409 as "busy, try again".
+          if (body.engine === "codex") throw new HttpError(400, codexEmployeeUnavailable(), "ENGINE_UNAVAILABLE");
           if (typeof body.workdir !== "string" || !isAbsolute(body.workdir) || !existsSync(body.workdir)) throw new HttpError(400, "workdir must be an existing absolute folder");
           const policy = body.approvalPolicy ?? "ask";
           if (!(APPROVAL_POLICIES as readonly unknown[]).includes(policy)) throw new HttpError(400, "approvalPolicy must be ask, edits or readonly");
@@ -352,7 +353,7 @@ export class Daemon {
             const m = store.getAgent(String(manager));
             if (!m || m.company_id !== id) throw new HttpError(400, "reportsToAgentId must be an agent of this company");
           }
-          const names: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", gemini: "Gemini CLI" };
+          const names: Record<string, string> = { "claude-code": "Claude Code", gemini: "Gemini CLI" };
           const agent = store.createAgent({
             companyId: id, name: typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : names[body.engine],
             role: typeof body.role === "string" && body.role.trim() ? body.role.trim().slice(0, 80) : "engineer", title: typeof body.title === "string" ? body.title.slice(0, 80) : undefined,
