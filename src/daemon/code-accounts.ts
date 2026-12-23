@@ -41,7 +41,7 @@ export class CodeAccounts extends UsageOutbox {
     return createHmac("sha256", Buffer.from(key, "hex")).update(task).digest("hex").slice(0, 32);
   }
 
-  /** The meter of one session. `seal` states how many calls a finished run made; without it the record never counts as whole. */
+  /** The meter of one session. `seal` states how many calls a finished run made; without it the record never counts as whole. A billable call whose answer may have been cut forbids it. */
   forRun(sessionId: string, task: string, target?: { account: Account; companyId?: string }): { sink: UsageSink; seal(): void } {
     const taskId = this.taskId(task);
     this.db.prepare("INSERT INTO run(session_id, task_id, api_url, owner) VALUES (?, ?, ?, ?)")
@@ -49,10 +49,13 @@ export class CodeAccounts extends UsageOutbox {
     this.db.prepare("INSERT INTO source(company_id, source) VALUES (?, ?)").run(sessionId, `r1.${sessionId}.${taskId}`);
     if (target?.companyId) this.setLink(sessionId, { platformCompanyId: target.companyId, ...target.account });
     const inner = this.forCompany(sessionId);
-    let calls = 0;
+    let calls = 0; let cut = false;
     return {
-      sink: { local: true, begin: t => { calls++; return inner.begin(t); } },
-      seal: () => { this.db.prepare("UPDATE run SET calls = ? WHERE session_id = ?").run(calls, sessionId); },
+      sink: { local: true, begin: t => {
+        calls++; const end = inner.begin(t);
+        return end && ((outcome, whole) => { if (!whole && outcome.kind !== "no-charge") cut = true; end(outcome); });
+      } },
+      seal: () => { if (!cut) this.db.prepare("UPDATE run SET calls = ? WHERE session_id = ?").run(calls, sessionId); },
     };
   }
 

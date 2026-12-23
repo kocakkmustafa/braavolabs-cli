@@ -17,7 +17,8 @@ export type CallOutcome = { kind: "usage"; inputTokens: number; outputTokens: nu
 export interface UsageSink {
   /** Also told of local-model calls (kept in the run account, never sent; EK2-08). */
   local?: true;
-  begin(target: { provider: string; model: string }): ((outcome: CallOutcome) => void) | undefined;
+  /** `whole` = the stream proved its own end; without it the answer may have been cut, whatever its stop reason says. */
+  begin(target: { provider: string; model: string }): ((outcome: CallOutcome, whole?: boolean) => void) | undefined;
 }
 
 export interface ProviderDeps {
@@ -95,11 +96,11 @@ export function refusedUnbilled(error: unknown): boolean {
 /** Reports one call to the sink: known usage only from a stream that ended normally with input and output counts. */
 async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, target: { provider: string; model: string }, complete: () => boolean,
     began: () => boolean = () => false): AsyncGenerator<StreamEvent> {
-  let end: ((outcome: CallOutcome) => void) | undefined;
+  let end: ReturnType<UsageSink["begin"]>;
   try { end = sink.begin(target); } catch { /* the call goes on; the sink keeps its own record of what it lost */ }
-  const settle = (outcome: CallOutcome) => {
+  const settle = (outcome: CallOutcome, whole = false) => {
     const report = end; end = undefined;
-    try { report?.(outcome); } catch { /* same */ }
+    try { report?.(outcome, whole); } catch { /* same */ }
   };
   let usage: CallOutcome = { kind: "unknown" }; let started = false;
   try {
@@ -107,7 +108,7 @@ async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, tar
       started = true;
       if (event.type === "usage") {
         usage = event.inputTokens > 0 && event.outputTokens > 0 ? { kind: "usage", inputTokens: event.inputTokens, outputTokens: event.outputTokens } : { kind: "unknown" };
-      } else if (event.type === "done") settle(complete() ? usage : { kind: "unknown" });
+      } else if (event.type === "done") settle(complete() ? usage : { kind: "unknown" }, complete());
       yield event;
     }
   } catch (error) {
