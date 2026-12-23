@@ -27,7 +27,14 @@ let turn = 0;
 globalThis.fetch = async (url, init = {}) => {
   const at = new URL(url); const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   fs.appendFileSync(join(process.env.TEST_HOME, "calls.log"), (init.method ?? "GET") + " " + at.host + at.pathname + "\\n");
+  const hang = () => new Promise((_, reject) => { // until the Ctrl-C it sends itself arrives
+    const alive = setTimeout(() => process.exit(99), 5000);
+    init.signal.addEventListener("abort", () => { clearTimeout(alive); reject(init.signal.reason); });
+    setImmediate(() => process.kill(process.pid, "SIGINT"));
+  });
   if (at.host === "api.groq.com") {
+    if (turn && process.env.TEST_CUT === "fail") return json(400, { error: { message: "synthetic" } });
+    if (turn && process.env.TEST_CUT === "stop") return hang();
     const delta = turn++ ? { content: "Done." } : { tool_calls: [{ index: 0, id: "c1", function: { name: "write_file", arguments: JSON.stringify({ path: "a.txt", content: process.env.TEST_CONTENT }) } }] };
     return new Response(["data: " + JSON.stringify({ choices: [{ delta, finish_reason: turn > 1 ? "stop" : "tool_calls" }] }), "data: " + JSON.stringify({ choices: [], usage: { prompt_tokens: 20, completion_tokens: 5 } }), "data: [DONE]", ""].join("\\n\\n"),
       { status: 200, headers: { "Content-Type": "text/event-stream" } });
@@ -35,11 +42,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (at.host !== "braavolabs.com" || at.pathname !== "/api/v1/spend/usage-reports") throw new Error("Unexpected request");
   const stored = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
   if (init.method === "POST") {
-    if (process.env.TEST_INTERRUPT) return new Promise((_, reject) => {
-      const alive = setTimeout(() => process.exit(99), 5000);
-      init.signal.addEventListener("abort", () => { clearTimeout(alive); reject(init.signal.reason); });
-      setImmediate(() => process.kill(process.pid, "SIGINT"));
-    });
+    if (process.env.TEST_INTERRUPT) return hang();
     const b = JSON.parse(init.body);
     stored.push({ callId: b.callId, route: b.route, provider: b.provider, model: b.model, inputTokens: String(b.inputTokens), outputTokens: String(b.outputTokens), costMicros: "300" });
     fs.writeFileSync(file, JSON.stringify(stored));
@@ -118,6 +121,20 @@ it("keeps the result of the run when the user stops the sending, and keeps --evi
   expect(JSON.parse(b.stdout)).toMatchObject({ run: "completed" });
   const compared = braavo(dir, ["code", "--compare-runs", a.id, "left", b.id, "right", "--json"], ON);
   expect(JSON.parse(compared.stdout).accounting.reasons).toEqual({ left: null, right: null });
+}, 300000);
+
+it("never proves a run that failed or was interrupted", () => {
+  const dir = home();
+  const cut = (side: string, how: string, extra: string[] = []) => {
+    const r = braavo(dir, ["code", "Write the file", "--model", "GROQ/m", "--dir", side, "--yes", ...extra], { ...ON, TEST_CUT: how });
+    expect(r.status, r.stdout + r.stderr).not.toBe(99);
+    return { ...r, id: readFileSync(join(dir, ".braavo", "checkpoints", "last"), "utf8").trim() };
+  };
+  const failed = cut("left", "fail", ["--evidence"]); const stopped = cut("right", "stop");
+  expect(failed.status, failed.stderr).toBe(1);
+  expect(JSON.parse(failed.stdout).run).not.toBe("completed");
+  const r = braavo(dir, ["code", "--compare-runs", failed.id, "left", stopped.id, "right", "--json"], ON);
+  expect(JSON.parse(r.stdout).accounting.reasons, r.stderr).toEqual({ left: "not-finished", right: "not-finished" });
 }, 300000);
 
 it("runs on when the record cannot be written", () => {

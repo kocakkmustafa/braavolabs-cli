@@ -22,13 +22,20 @@ task, model and cost are unverified. The platform needs its own switch for the r
   call id `r1.<session>.<task>.<uuid>`. `<session>` is the checkpoint session. `<task>` is
   a digest of the task text, keyed with a random key that stays in the file: equal task
   texts on this computer give equal ids, and the platform cannot guess the text from it.
-- When the run ends, the number of calls is written down. A run that was cut before that,
-  or a call that could not be recorded, never counts as whole.
-- Then the reports are sent (`docs/usage-reports.md`: same body, same answers). This takes
-  at most about 30 seconds, Ctrl-C stops only the sending, and it never changes the result
-  of the run. What is left is sent after the next run or at the comparison.
-- The reports go to the company chosen with `braavo use`. Once one may be stored, the run
-  stays with that company and account.
+  It can see that two runs had the same task, also when two accounts were used here.
+- When the run comes to its own end, the number of calls is written down. A run that
+  failed, was interrupted or reached its turn limit, or a call that could not be recorded,
+  never counts as whole. Its calls are still reported.
+- Then, after everything local is finished, the reports are sent (`docs/usage-reports.md`:
+  same body, same answers). This takes at most about 30 seconds, Ctrl-C stops only the
+  sending, and it never changes the result of the run. What is left is sent after the next
+  run. Reports answered 404, and runs made without a chosen company, wait for the
+  comparison of that session.
+- The reports go to the company chosen with `braavo use`. A run belongs to the account that
+  was signed in when it started and is never sent to another; one made signed out goes to
+  the first account that compares it. Once a report may be stored, its company stays too.
+- With the switch on, the Anthropic SDK's hidden retries are off, so that one row is one
+  call: a 429 or 5xx reaches the run at once.
 
 ## When a run counts as proven
 
@@ -42,11 +49,11 @@ Otherwise `reasons` names why:
 | Reason | Meaning |
 |---|---|
 | `no-record` | this computer has no record of the run (switch off, other computer) |
-| `not-finished` | the run was cut, or a call was not recorded |
+| `not-finished` | the run failed, was interrupted or reached its turn limit, or a call was not recorded |
 | `no-calls` | no charged call |
 | `local-model` | a local model was used; local calls are kept here (cost 0) and never reported |
 | `not-reported` | a report is waiting or was refused |
-| `signed-out` | the account that reported the run is not signed in |
+| `signed-out` | the account the run belongs to is not signed in |
 | `unreadable` | the file or the platform's answer could not be read |
 | `mismatch` | the platform holds something else |
 

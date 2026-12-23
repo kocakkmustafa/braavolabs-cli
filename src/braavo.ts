@@ -2283,6 +2283,7 @@ async function main(): Promise<void> {
       const CODE_MAX_TOKENS = 16_000, REVIEW_MAX_TOKENS = 400;
       const sessionId = (await import("node:crypto")).randomUUID();
       // EK2-08, OFF: undefined unless BRAAVO_USAGE_REPORTS=1. Whatever goes wrong here, the run itself goes on.
+      // On, it does turn off the Anthropic SDK's hidden retries (docs/run-accounting.md).
       const runAccount = process.env.BRAAVO_USAGE_REPORTS === "1"
         ? await import("./daemon/code-accounts").then(m => m.startRun(CONFIG_DIR, sessionId, task, loadConfig))
           .catch(() => { console.error(t("This run cannot be recorded. Its calls will not be reported.")); return undefined; }) : undefined;
@@ -2421,20 +2422,10 @@ async function main(): Promise<void> {
         if (!evidence && !session && !store) throw error;
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
-      }).finally(async () => {
+      }).finally(() => {
         saved?.close();
         // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
         if (reviewer || spend.budgetUsd !== null) { try { spend.write(checkpointDir, sessionId); } catch { /* best effort */ } }
-        if (!runAccount) return;
-        // EK2-08: Ctrl-C while the reports go out stops only the sending; the run has already ended.
-        const sending = new AbortController();
-        const stopSending = () => sending.abort();
-        const ended = controller.signal.aborted;
-        if (ended) sending.abort();
-        else { process.off("SIGINT", interrupt); process.on("SIGINT", stopSending); }
-        const sent = await runAccount.finish(sending.signal);
-        if (!ended) { process.off("SIGINT", stopSending); process.once("SIGINT", interrupt); }
-        if (!evidence && sent && sent.reported + sent.notReported) console.error(t("Usage reports: {0} reported · {1} not reported", sent.reported, sent.notReported));
       });
       if (store && draft) {
         let published = false;
@@ -2461,6 +2452,18 @@ async function main(): Promise<void> {
           console.error(t("Session incomplete. Resume with the same task, model and directory if turns remain.") + " --resume-code " + localId);
         }
         if (edited) console.error("braavo code undo --session " + sessionId);
+      }
+      if (runAccount) {
+        // EK2-08: after everything local is finished; Ctrl-C now stops only the sending. A run that failed or
+        // was cut is reported too, but never counts as a finished one.
+        const sending = new AbortController();
+        const stopSending = () => sending.abort();
+        const cut = controller.signal.aborted;
+        if (cut) sending.abort();
+        else { process.off("SIGINT", interrupt); process.on("SIGINT", stopSending); }
+        const sent = await runAccount.finish(sending.signal, !cut && result?.stopReason === "end_turn");
+        if (!cut) { process.off("SIGINT", stopSending); process.once("SIGINT", interrupt); }
+        if (!evidence && sent && sent.reported + sent.notReported) console.error(t("Usage reports: {0} reported · {1} not reported", sent.reported, sent.notReported));
       }
       if (!result || evidence) return;
       if (result.stopReason === "sandbox_unavailable") die(result.text);

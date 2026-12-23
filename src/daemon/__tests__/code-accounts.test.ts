@@ -41,10 +41,10 @@ const load = () => cfg;
 const never = new AbortController().signal;
 
 /** One run with these calls; `undefined` = the call never ended. */
-async function record(task: string, outcomes: Array<CallOutcome | undefined>, o: { provider?: string; model?: string; finish?: boolean } = {}) {
+async function record(task: string, outcomes: Array<CallOutcome | undefined>, o: { provider?: string; model?: string; finish?: boolean; completed?: boolean } = {}) {
   const id = randomUUID(); const run = startRun(dir, id, task, load, { env, fetchImpl })!;
   for (const outcome of outcomes) { const end = run.sink.begin({ provider: o.provider ?? "GROQ", model: o.model ?? "m" }); if (outcome) end!(outcome); }
-  if (o.finish !== false) await run.finish(never);
+  if (o.finish !== false) await run.finish(never, o.completed ?? true);
   return id;
 }
 const check = async (a: string, b = a) => (await checkRuns(dir, [a, b], load, { env, fetchImpl }))!;
@@ -152,7 +152,11 @@ it.each<[string, () => void]>([
   ["a repeated report", () => { alter = p => ({ ...p, reports: [...p.reports, p.reports[0]] }); }],
   ["a cost that is no amount", () => { alter = p => ({ ...p, reports: p.reports.map(r => ({ ...r, costMicros: "-1" })) }); }],
   ["a missing cost field", () => { alter = p => ({ ...p, reports: p.reports.map(({ costMicros: _, ...r }) => r) }); }],
-  ["a page that never ends", () => { alter = p => ({ ...p, next: p.reports[0]?.callId ?? "x" }); }],
+  ["a next page that names nothing seen", () => { alter = p => ({ ...p, next: "x" }); }],
+  ["a next page that starts where this one did", () => {
+    let first: string | undefined; // the second page is empty, so only its start can give it away
+    alter = p => { const again = first; first ??= p.reports[0].callId; return { ...p, reports: again ? [] : p.reports, next: first }; };
+  }],
   ["no next field", () => { alter = ({ next: _, ...p }) => p; }],
 ])("does not trust an answer with %s", async (_name, change) => {
   const id = await record("t", [used]);
@@ -179,11 +183,48 @@ it("reports to the company chosen later, and never moves a stored report to anot
   expect(stored.size).toBe(1);
 });
 
+it("reports a run that failed or was interrupted, and never proves it", async () => {
+  const id = await record("t", [used, used], { completed: false });
+  expect(stored.size).toBe(2);
+  expect(await reason(id)).toBe("not-finished");
+});
+
+it("never sends a run to another account, whatever company that account chose", async () => {
+  cfg.defaultCompany = "cmp_wrong"; const refused = await record("t", [used]);
+  delete cfg.defaultCompany; const unlinked = await record("t", [used]);
+  const own = cfg.token; const url = cfg.apiUrl; const before = requests.length;
+  cfg.token = jwt({ tenantId: "other", userId: "someone" }); cfg.defaultCompany = "cmp_1";
+  expect([await reason(refused), await reason(unlinked)]).toEqual(["signed-out", "signed-out"]);
+  cfg.token = own; cfg.apiUrl = "https://elsewhere.test/api/v1";
+  expect([await reason(refused), await reason(unlinked)]).toEqual(["signed-out", "signed-out"]);
+  expect(requests.length).toBe(before);
+  cfg.apiUrl = url;
+  expect([await reason(refused), await reason(unlinked)]).toEqual([null, null]);
+});
+
+it("gives a run made signed out to the first account that compares it, and to no other", async () => {
+  const own = cfg.token; delete cfg.token; const id = await record("t", [used]);
+  expect(await reason(id)).toBe("not-reported");
+  cfg.token = own; expect(await reason(id)).toBeNull();
+  cfg.token = jwt({ tenantId: "other", userId: "someone" }); expect(await reason(id)).toBe("signed-out");
+});
+
+it("does not call a run finished when one of its calls could not be recorded", async () => {
+  const id = randomUUID(); const run = startRun(dir, id, "t", load, { env, fetchImpl })!;
+  const db = new DatabaseSync(join(dir, "run-accounts.db"));
+  db.exec("CREATE TRIGGER full BEFORE INSERT ON report WHEN NEW.state = 'open' BEGIN SELECT RAISE(ABORT, 'full'); END");
+  expect(run.sink.begin({ provider: "GROQ", model: "m" })).toBeUndefined();
+  db.exec("DROP TRIGGER full"); db.close();
+  run.sink.begin({ provider: "GROQ", model: "m" })!(used);
+  await run.finish(never, true);
+  expect(await reason(id)).toBe("not-finished");
+});
+
 it("keeps the running call of another session open", async () => {
   const first = randomUUID(); const run = startRun(dir, first, "t", load, { env, fetchImpl })!;
   const end = run.sink.begin({ provider: "GROQ", model: "m" })!;
   await record("t", [used]);
-  end(used); await run.finish(never);
+  end(used); await run.finish(never, true);
   expect((await check(first))[0]).toMatchObject({ reason: null, record: { calls: [{ inputTokens: 10 }] } });
 });
 
@@ -191,12 +232,12 @@ it("stops sending when the user interrupts, and the end of the run never throws"
   const id = randomUUID(); const run = startRun(dir, id, "t", load, { env, fetchImpl })!;
   run.sink.begin({ provider: "GROQ", model: "m" })!(used);
   const stop = new AbortController(); stop.abort();
-  expect(await run.finish(stop.signal)).toEqual({ reported: 0, notReported: 1 });
+  expect(await run.finish(stop.signal, true)).toEqual({ reported: 0, notReported: 1 });
   expect(requests).toEqual([]);
   const broken = startRun(dir, randomUUID(), "t", load, { env, fetchImpl })!;
   broken.sink.begin({ provider: "GROQ", model: "m" })!(used);
   cfg = undefined as never;
-  expect(await broken.finish(never)).toEqual({ reported: 0, notReported: 1 });
+  expect(await broken.finish(never, true)).toEqual({ reported: 0, notReported: 1 });
   expect((await checkRuns(dir, [id, id], () => { throw new Error("private"); }, { env, fetchImpl }))!.map(c => c.reason)).toEqual(["unreadable", "unreadable"]);
 });
 

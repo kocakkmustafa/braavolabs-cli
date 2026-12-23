@@ -45,7 +45,7 @@ export interface Row {
   call_id: string; company_id: string; provider: string; model: string; state: "open" | "pending" | "reported" | "refused" | "no-charge";
   input_tokens: number | null; output_tokens: number | null; started_at: string; finished_at: string | null;
   body: string | null; attempts: number; next_at: string | null; reason: string | null; cost_micros: string | null;
-  /** 1 = the server has this report, or may have it although nobody confirmed it. */
+  /** Sends after which the server has this report, or may have it although nobody confirmed it. A count: two processes may send at once. */
   uncertain: number;
 }
 /** The signed-in platform account. */
@@ -140,7 +140,7 @@ export class UsageOutbox {
   setLink(companyId: string, link: UsageLink): boolean {
     const old = this.getLink(companyId);
     if (old && old.platformCompanyId === link.platformCompanyId && old.apiUrl === link.apiUrl && old.owner === link.owner) return true;
-    if (this.db.prepare("SELECT 1 FROM report WHERE company_id = ? AND uncertain = 1 LIMIT 1").get(companyId)) return false;
+    if (this.db.prepare("SELECT 1 FROM report WHERE company_id = ? AND uncertain > 0 LIMIT 1").get(companyId)) return false;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare("UPDATE report SET body = NULL, next_at = NULL WHERE company_id = ? AND (state = 'pending' OR reason = 'http 404')").run(companyId);
@@ -191,13 +191,13 @@ export class UsageOutbox {
         if (!row) continue; // linked to another account since the pass began
         const body = this.freeze(row, this.getLink(row.company_id)!);
         // Written first: a crash during the send leaves a report that may be stored.
-        this.db.prepare("UPDATE report SET uncertain = 1 WHERE call_id = ?").run(row.call_id);
+        this.db.prepare("UPDATE report SET uncertain = uncertain + 1 WHERE call_id = ?").run(row.call_id);
         let status = 0; let sent = true; let reply = null as { status?: unknown; costMicros?: unknown } | null;
         try { const r = await current.send(JSON.parse(body)); status = r.status; reply = r.body as typeof reply; }
         catch (error) { sent = !neverConnected(error); /* no answer: may or may not be stored, so the same body goes again */ }
         const cost = reply?.costMicros;
         // Never sent, or turned away before anything was written. Every other answer leaves it open whether the report is stored.
-        if (!sent || [400, 401, 403, 404, 429].includes(status)) this.db.prepare("UPDATE report SET uncertain = ? WHERE call_id = ?").run(row.uncertain, row.call_id);
+        if (!sent || [400, 401, 403, 404, 429].includes(status)) this.db.prepare("UPDATE report SET uncertain = uncertain - 1 WHERE call_id = ?").run(row.call_id);
         const stored = (status === 201 && reply?.status === "recorded") || (status === 200 && reply?.status === "duplicate");
         if (stored && (cost === null || (typeof cost === "string" && /^(0|[1-9][0-9]{0,17})$/.test(cost)))) {
           this.db.prepare("UPDATE report SET state = 'reported', cost_micros = ?, reason = NULL, next_at = NULL WHERE call_id = ? AND state = 'pending'").run(cost, row.call_id);
