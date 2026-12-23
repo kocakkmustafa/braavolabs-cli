@@ -701,8 +701,9 @@ for (const row of executorRows) { const all = [...columns, ...EXTRA_LOCALES]; al
 for (const row of summaryRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // YENI-19: session keychain warnings, same shape.
 for (const row of keychainRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
-// EK2-08: run accounts, same shape.
+// KOD-11: reserved spend, same shape.
 for (const row of spendHoldRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// EK2-08: run accounts, same shape.
 for (const row of runAccountRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
 for (const row of [...skillDraftRows, ...signInRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
