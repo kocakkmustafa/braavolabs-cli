@@ -1349,8 +1349,14 @@ describe("approval advice (ONY-07)", () => {
       expect(result.calls).toEqual([]);
     });
 
-  it.each([["--deny", "too-expensive"], ["--deny=true"], ["--deny=false"]].map(args => ({ args })))("never approves when a refusal was meant: $args", ({ args }) => {
+  it.each([["--deny", "too-expensive"], ["--deny=true"], ["--deny=false"], ["deny"], ["-deny"], ["--Deny"], ["--reject"], ["advice"], ["--advise"], ["--json", "deny"]].map(args => ({ args })))("never approves when a refusal was meant: $args", ({ args }) => {
     const result = run(["approve", "approval1", ...args, "--yes"], []);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
+  });
+
+  it.each([["--deny", "too-expensive"], ["--deny=true"], ["deny"]].map(args => ({ args })))("a worker approval is not allowed either when a refusal was meant: $args", ({ args }) => {
+    const result = run(["company", "approve", "ap_12345678", ...args], []);
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
   });
