@@ -37,7 +37,10 @@ export function held(store: DaemonStore, scope: HoldScope, deps: ProviderDeps): 
     const blocked = localBlock(store, scope, size, platform !== undefined);
     if (blocked) throw new SpendHoldRefused(blocked);
     const end = store.callHolds.add(scope.companyId, scope.agentId, worstCaseUsd(store, size));
-    const ended = (outcome: CallOutcome) => end(outcome.kind !== "no-charge");
+    // A goal books its own cut calls at the worst case (goal-spend.ts); with the switch on, so does everything else.
+    const cut = platform && !scope.goal ? () => { store.recordCost({ companyId: scope.companyId, agentId: scope.agentId, provider: size.provider, model: size.model,
+      inputTokens: worstCaseTokens(size.inputBytes, size.messageCount), outputTokens: size.maxOutputTokens, standIn: true }); } : undefined;
+    const ended = (outcome: CallOutcome) => end(outcome.kind !== "no-charge", outcome.kind === "unknown" ? cut : undefined);
     if (!platform) return ended; // nothing to wait for: the call leaves as promptly as without a reservation
     return (async () => {
       let release: Reservation;
@@ -81,10 +84,11 @@ export interface HoldTarget { request: HoldRequest | null; companyId?: string }
 const REASONS: Record<string, () => string> = {
   "company-needed": () => t("The platform must know which company this call belongs to. It was not sent. Choose one with braavo use, or link the local company with braavo company usage link."),
   unpriced: () => t("The platform cannot work out what this call may cost. It was not sent."),
+  "unknown-cost": () => t("The platform holds back paid calls until an administrator states the cost of an earlier one. This call was not sent."),
   quota: () => t("Too many calls are reserved on the platform. This call was not sent. Try again later."),
   budget: () => t("The budget on the platform does not cover this call. It was not sent."),
 };
-const SAME: Record<string, keyof typeof REASONS> = { halted: "budget", "unknown-cost": "unpriced", "budget-unreadable": "unpriced", "open-limit": "quota", "unknown-scope": "company-needed" };
+const SAME: Record<string, keyof typeof REASONS> = { halted: "budget","budget-unreadable": "unpriced", "open-limit": "quota", "unknown-scope": "company-needed" };
 const unclear = () => new SpendHoldRefused(t("The platform did not confirm the budget for this call. It was not sent."));
 const wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 
@@ -100,22 +104,27 @@ export function platformHolds(sessionId: string, target: () => HoldTarget): Call
       // A close is sent on its own time: Ctrl-C or Stop ends the call, not the bookkeeping.
       const close = async (action: "settle" | "cancel", body: object) => {
         for (let attempt = 0; attempt < 2; attempt++) {
-          try { if ((await request(`/spend/session-holds/${encodeURIComponent(id)}/${action}`, body, AbortSignal.timeout(CLOSE_LIMIT_MS))).status < 500) return; }
-          catch { /* once more; after that the platform's sweep closes it */ }
+          if (attempt) await wait(500);
+          try {
+            const { status } = await request(`/spend/session-holds/${encodeURIComponent(id)}/${action}`, body, AbortSignal.timeout(CLOSE_LIMIT_MS));
+            // 401: another call may just have renewed the sign-in. 404 to a cancel: the reservation may still be on its way.
+            if (status < 500 && status !== 401 && status !== 429 && !(status === 404 && lost)) return;
+          } catch { /* once more; after that the platform's sweep closes it */ }
         }
       };
       const cancel = () => close("cancel", { hold });
 
-      let answer: Awaited<ReturnType<HoldRequest>> | undefined; let asked = false;
-      /** The platform may hold it although we got no clear answer. */
-      const maybeStored = () => asked && (!answer || answer.status >= 500 || answer.status === 201);
+      let answer: Awaited<ReturnType<HoldRequest>> | undefined;
+      /** A request went out and its answer never came: the platform may hold the call whatever a later answer says. */
+      let lost = false;
+      const maybeStored = () => lost || answer?.status === 201;
       // The same id twice is one reservation, so a lost answer may be asked for again.
       for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
         if (attempt) await wait(250);
-        asked = true;
         try { answer = await request("/spend/session-holds", hold, AbortSignal.any([signal, AbortSignal.timeout(RESERVE_LIMIT_MS)])); }
         catch { answer = undefined; }
         if (answer && answer.status < 500) break;
+        lost = true;
       }
       const body = (answer?.body ?? null) as { status?: unknown; reason?: unknown } | null;
       const reserved = answer?.status === 201 && body?.status === "reserved";
@@ -124,6 +133,7 @@ export function platformHolds(sessionId: string, target: () => HoldTarget): Call
         throw new SpendHoldRefused(t("Stopped before the call was sent."));
       }
       if (reserved) {
+        lost = false;
         return async (outcome: CallOutcome) => {
           if (outcome.kind === "no-charge") return cancel();
           // Unknown usage stays reserved: the usage report or the platform's sweep decides what it cost.
@@ -135,7 +145,7 @@ export function platformHolds(sessionId: string, target: () => HoldTarget): Call
       if (typeof reason === "string") {
         const known = Object.hasOwn(SAME, reason) ? SAME[reason] : reason;
         const text = Object.hasOwn(REASONS, known) ? REASONS[known] : undefined;
-        if (text) throw new SpendHoldRefused(text());
+        if (text) { if (lost) await cancel(); throw new SpendHoldRefused(text()); }
       } else if (answer?.status === 404) return undefined; // this platform has no reservations (switched off there)
       if (maybeStored()) await cancel();
       throw unclear();
@@ -143,10 +153,29 @@ export function platformHolds(sessionId: string, target: () => HoldTarget): Call
   };
 }
 
-/** Requests as the signed-in account, read again for every call; null when signed out. */
+let latest: Config | undefined;
+/** One object while the stored sign-in is the same: calls side by side then share one renewal of it (client.ts), which works only once. */
+function signIn(load: () => Config): Config {
+  const cfg = load();
+  return latest && JSON.stringify(latest) === JSON.stringify(cfg) ? latest : (latest = cfg);
+}
+
+/** Requests of one call as the account signed in now; null when signed out. After a change of account nothing more is sent for it. */
 export function holdRequest(load: () => Config, fetchImpl?: FetchLike): HoldRequest | null {
-  if (!load().token) return null;
-  return (path, body, signal) => apiFetch(path, { cfg: load(), raw: true, method: "POST", body, signal, ...(fetchImpl ? { fetchImpl } : {}) }) as Promise<{ status: number; body: unknown }>;
+  const first = load();
+  if (!first.token) return null;
+  const owner = JSON.stringify(accountOf(first)); const { apiUrl } = first;
+  return async (path, body, signal) => {
+    const send = async () => {
+      const cfg = signIn(load);
+      if (cfg.apiUrl !== apiUrl || JSON.stringify(accountOf(cfg)) !== owner) throw new Error("account changed");
+      const { token } = cfg;
+      return { token, answer: await apiFetch(path, { cfg, raw: true, method: "POST", body, signal, ...(fetchImpl ? { fetchImpl } : {}) }) as { status: number; body: unknown } };
+    };
+    const { token, answer } = await send();
+    // Another process may have renewed the sign-in at the same moment.
+    return answer.status === 401 && load().token && load().token !== token ? (await send()).answer : answer;
+  };
 }
 
 /** The gates of the daemon's calls. A local company counts against the platform company its usage reports are linked to. */
@@ -160,8 +189,9 @@ export function daemonHolds(load: () => Config, link: (companyId: string) => Usa
   });
 }
 
-/** The gate of one `braavo code` run, against the company chosen with `braavo use`; undefined while the switch is off. */
+/** The gate of one `braavo code` run, against the company chosen with `braavo use` when it starts; undefined while the switch is off. */
 export function codeHolds(sessionId: string, load: () => Config, options: { env?: NodeJS.ProcessEnv; fetchImpl?: FetchLike } = {}): CallGate | undefined {
   if (!spendHoldsEnabled(options.env)) return undefined;
-  return platformHolds(`code.${sessionId}`, () => ({ request: holdRequest(load, options.fetchImpl), companyId: load().defaultCompany || undefined }));
+  const companyId = load().defaultCompany || undefined; // once per run, like the run's usage reports
+  return platformHolds(`code.${sessionId}`, () => ({ request: holdRequest(load, options.fetchImpl), companyId }));
 }

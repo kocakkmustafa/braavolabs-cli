@@ -556,12 +556,12 @@ export class DaemonStore {
   }
 
   // ─── Cost ──────────────────────────────────────────────────────────────
-  /** Records tokens and, when the model is priced, USD; returns the USD (null when unpriced). */
-  recordCost(input: { companyId?: string; agentId?: string; runId?: string; provider: string; model: string; inputTokens: number; outputTokens: number; usd?: number }): number | null {
+  /** Records tokens and, when the model is priced, USD; returns the USD (null when unpriced). `standIn`: written for a call that is no longer held. */
+  recordCost(input: { companyId?: string; agentId?: string; runId?: string; provider: string; model: string; inputTokens: number; outputTokens: number; usd?: number; standIn?: true }): number | null {
     const usd = input.usd ?? usdFor(input.provider, input.model, input.inputTokens, input.outputTokens, this.priceOverrides);
     this.db.prepare("INSERT INTO cost_event(id, company_id, agent_id, run_id, provider, model, input_tokens, output_tokens, usd, priced, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(`ce_${randomUUID()}`, input.companyId ?? null, input.agentId ?? null, input.runId ?? null, input.provider, input.model, input.inputTokens, input.outputTokens, usd ?? 0, usd === null ? 0 : 1, this.now());
-    if (input.companyId) this.callHolds.booked(input.companyId, input.agentId); // the cost row replaces the ended call's worst case
+    if (input.companyId && !input.standIn) this.callHolds.booked(input.companyId, input.agentId, !input.inputTokens && !input.outputTokens); // the cost row replaces the ended call's worst case
     return usd;
   }
   /** Priced USD and unpriced call count since `sinceIso`, for a company or one agent. */

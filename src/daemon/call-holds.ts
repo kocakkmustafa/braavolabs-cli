@@ -13,26 +13,35 @@ const FRAME_TOKENS_FIXED = 1_024;
 export const worstCaseTokens = (inputBytes: number, messageCount = 2): number =>
   inputBytes + messageCount * FRAME_TOKENS_PER_MESSAGE + FRAME_TOKENS_FIXED;
 
-interface Hold { companyId: string; agentId?: string; usd: number | null; ended: boolean }
+interface Hold { companyId: string; agentId?: string; usd: number | null; ended: boolean; unbooked?: () => void }
 
 export class CallHolds {
   private readonly holds = new Set<Hold>();
 
-  /** `usd` null = no known price. Returns how to end it: `costly` false drops it at once, since no cost row follows. */
-  add(companyId: string, agentId: string | undefined, usd: number | null): (costly: boolean) => void {
+  /**
+   * `usd` null = no known price. Returns how to end it: `costly` false drops it at once, since no cost row follows.
+   * `unbooked` is called when the caller wrote no cost row with tokens in it (a cut call).
+   */
+  add(companyId: string, agentId: string | undefined, usd: number | null): (costly: boolean, unbooked?: () => void) => void {
     const hold: Hold = { companyId, agentId, usd, ended: false };
     this.holds.add(hold);
-    return costly => {
+    return (costly, unbooked) => {
       if (!costly) { this.holds.delete(hold); return; }
       // The cost row is written right after the stream ends. Until then the hold stands, so no other call slips in between.
-      hold.ended = true;
-      setImmediate(() => this.holds.delete(hold));
+      hold.ended = true; hold.unbooked = unbooked;
+      setImmediate(() => {
+        if (!this.holds.delete(hold)) return;
+        try { hold.unbooked?.(); } catch { /* the store was closed meanwhile */ }
+      });
     };
   }
 
-  /** A cost row was written: it replaces the oldest ended call of the same agent. */
-  booked(companyId: string, agentId: string | undefined): void {
-    for (const hold of this.holds) if (hold.ended && hold.companyId === companyId && hold.agentId === agentId) { this.holds.delete(hold); return; }
+  /** A cost row was written: it replaces the oldest ended call of the same agent. A row without tokens says nothing about a cut call. */
+  booked(companyId: string, agentId: string | undefined, empty: boolean): void {
+    for (const hold of this.holds) {
+      if (!hold.ended || hold.companyId !== companyId || hold.agentId !== agentId || (empty && hold.unbooked)) continue;
+      this.holds.delete(hold); return;
+    }
   }
 
   /** Worst case of the running calls of a company, or of one of its agents. */

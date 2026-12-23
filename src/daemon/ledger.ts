@@ -155,6 +155,8 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     ledger.turns++;
     store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) });
   };
+  /** A call that was held back is not an attempt: waiting for budget never uses up the goal's turns. */
+  const giveBack = () => { ledger.turns--; store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) }); };
   const ask = async (system: string, user: string) => {
     const inputBytes = Buffer.byteLength(system) + Buffer.byteLength(user);
     consume(manager, inputBytes);
@@ -164,7 +166,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     try {
       r = await collectStream(call.stream({ system, messages: [{ role: "user", content: user }] }, gate ? AbortSignal.any([timeout, gate.signal]) : timeout));
     } catch (error) {
-      if (error instanceof SpendHoldRefused) throw new GoalBudgetStop(error.message); // WAITING, never a failed goal
+      if (error instanceof SpendHoldRefused) { giveBack(); throw new GoalBudgetStop(error.message); } // WAITING, never a failed goal
       if (!refusedUnbilled(error)) charge(unknownUsage(manager, inputBytes)); throw error;
     } // a broken stream may still have been billed; a refusal before any output was not
     charge(r.inputTokens || r.outputTokens ? r : unknownUsage(manager, inputBytes)); // no usage report is never zero spend
@@ -261,7 +263,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
       // No goal-linked task stays OPEN (nothing runs it later: a goal task only runs through its goal); a stopped or budget-stopped step is planned again on resume; a waiting or skipped one stays recorded as a failed step.
       const left = store.getTask(task.id);
       if (left?.status === "OPEN") store.updateTask(task.id, { status: "CANCELLED", note: `step did not run${run.note ? `: ${run.note}` : ""}`.slice(0, 300), endedAt: now() });
-      if (run.outcome === STOPPED_BUDGET) { if (stopped()) return halt(); throw new GoalBudgetStop(run.note || "goal budget stop"); } // parked WAITING, not a failed step
+      if (run.outcome === STOPPED_BUDGET) { giveBack(); if (stopped()) return halt(); throw new GoalBudgetStop(run.note || "goal budget stop"); } // parked WAITING, not a failed step
       if (stopped() && run.outcome !== "done") return halt();
       const finished = store.getTask(task.id)!;
       if (finished.result) results.push(`Step ${step + 1} (${assignee.name}): ${finished.result.slice(0, 1_500)}`);

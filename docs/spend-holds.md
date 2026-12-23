@@ -31,12 +31,13 @@ every paid call of `braavo code` (coder and `--review-model`) and of the daemon 
 reserved against the tenant and company budget before it is sent. A second computer,
 or an agent run on the platform, then sees that money as taken.
 
-Sent: a random call id, a session id, provider, model, byte count, message count and
+Sent: a call id, a session id, provider, model, byte count, message count and
 output limit. Never sent: text, a key or an amount. With `BRAAVO_USAGE_REPORTS=1`
 the reservation and the usage report carry the same call id, so one call is counted
-once.
+once. The id is random without reports; with them it is the report's id, which for
+`braavo code` also holds the session id and a keyed digest of the task (run-accounting.md).
 
-Company: `braavo code` uses the one chosen with `braavo use`. The daemon uses the
+Company: `braavo code` uses the one chosen with `braavo use` when the run starts. The daemon uses the
 platform company that the local company is linked with
 (`braavo company usage link`, which needs `BRAAVO_USAGE_REPORTS=1`), and only for
 the account it was linked under.
@@ -54,11 +55,15 @@ Signed out, nothing is asked and calls run as before.
 |---|---|
 | with final counts | settled at the real cost |
 | certainly not billed (a 4xx before any output, never connected) | cancelled |
-| unknown (cut stream, timeout, 5xx, crash) | stays; the usage report or the platform's 24-hour sweep closes it |
+| unknown (cut stream, timeout, 5xx, crash) | stays; the usage report or the platform's 24-hour sweep closes it, both at the reserved amount |
+
+A close is tried twice. If it does not get through, or the account was changed in the
+meantime, the 24-hour sweep counts the reserved amount, also for a call that cost less.
 
 A call that is not sent costs nothing and leaves no dispatch record:
 
-- a goal step or manager call: the goal waits and can be run again;
+- a goal step or manager call: the goal waits and can be run again, and the call does
+  not use up one of the goal's turns;
 - a plain task: failed with the reason; it can be opened again;
 - a routine: `skipped-budget`; a page or feed routine keeps its finding without a summary;
 - a chat turn: an error with code `budget`;
@@ -66,9 +71,13 @@ A call that is not sent costs nothing and leaves no dispatch record:
 - the coder in `braavo code`: the run ends with the reason.
 
 With the switch on, the monthly budgets kept in the daemon are also held for
-routines, tasks and chats, in the same way as for goals.
+routines, tasks and chats, in the same way as for goals. A cut call of theirs is then
+booked at its worst case; without the switch it leaves no cost, as before.
 
 ## Limits
+
+- A platform that takes requests but never answers holds up each call for up to about
+  30 seconds before it is refused, and the end of a sent one for up to about 9.
 
 - The daemon's prices and the platform's prices are two tables. Each side holds its
   own budget by its own prices.

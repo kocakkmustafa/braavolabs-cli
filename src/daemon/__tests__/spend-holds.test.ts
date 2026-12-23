@@ -77,6 +77,9 @@ describe("the platform's reservation", () => {
     [{ status: 200, body: { status: "refused", reason: "budget" } }, "budget on the platform"],
     [{ status: 200, body: { status: "refused", reason: "halted" } }, "budget on the platform"],
     [{ status: 200, body: { status: "refused", reason: "unpriced" } }, "cannot work out"],
+    [{ status: 200, body: { status: "refused", reason: "budget-unreadable" } }, "cannot work out"],
+    [{ status: 200, body: { status: "refused", reason: "unknown-cost" } }, "until an administrator states the cost"],
+    [{ status: 200, body: { status: "refused", reason: "quota" } }, "Too many calls"],
     [{ status: 200, body: { status: "refused", reason: "open-limit" } }, "Too many calls"],
     [{ status: 200, body: { status: "refused", reason: "company-needed" } }, "which company"],
     [{ status: 404, body: { status: "unknown-scope" } }, "which company"],
@@ -103,6 +106,26 @@ describe("the platform's reservation", () => {
     await expect(call(down.gate, send)()).rejects.toThrow("did not confirm");
     expect(send).not.toHaveBeenCalled();
     expect(down.paths()).toEqual(["reserve", "reserve", "/ID/cancel"]);
+  });
+
+  it.each([401, 403, 409, 429])("takes back a reservation whose answer was lost, also when the second answer is %d", async status => {
+    const p = platform(n => (n === 1 ? new Error("reset") : { status, body: {} })); const send = vi.fn(async () => reply());
+    await expect(call(p.gate, send)()).rejects.toThrow("did not confirm");
+    expect(send).not.toHaveBeenCalled();
+    expect(p.paths()).toEqual(["reserve", "reserve", "/ID/cancel"]);
+  });
+
+  it("asks a second time to close when the first was turned away or came before the reservation", async () => {
+    const statuses = [429, 200, 404, 200]; const paths: string[] = []; const stop = new AbortController();
+    let onReserve = async () => ({ status: 201, body: { status: "reserved" } });
+    const gate = platformHolds("s1", () => ({ request: async path => {
+      paths.push(path.replace(/.*session-holds/, "").replace(/\/.*\//, "/") || "reserve");
+      return path === "/spend/session-holds" ? onReserve() : { status: statuses.shift()!, body: {} };
+    } }));
+    await call(gate, async () => reply())();
+    onReserve = async () => { stop.abort(); throw new Error("aborted"); };
+    await expect(call(gate, async () => reply())(stop.signal)).rejects.toThrow("Stopped before");
+    expect(paths).toEqual(["reserve", "/settle", "/settle", "reserve", "/cancel", "/cancel"]);
   });
 
   it("does not send a call stopped during the reservation, and takes the reservation back", async () => {
@@ -205,6 +228,39 @@ describe("the daemon", () => {
     expect(await runRoutine(store, routine(), { keys, gate: p.gate, fetchImpl: send as never })).toMatchObject({ outcome: "skipped-budget", note: expect.stringContaining("monthly budget") });
     expect(p.sent).toEqual([]);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("with the switch a cut routine, task or chat call is booked once at its worst case; without it nothing changes", async () => {
+    const send = (async () => cut()) as never; const booked = () => new Promise(resolve => setImmediate(resolve));
+    const chat = async (gate?: CallGate) => {
+      const service = new ChatService(store, { keys, keyProviders: () => ["groq"], gateFor: () => gate, fetchImpl: send });
+      await service.send(store.createConversation({ companyId, agentId: worker, provider: "GROQ", model: MODEL }), "hello", () => {});
+    };
+    const paid = () => store.costEvents(companyId).filter(c => c.output_tokens > 0);
+    for (const run of [(gate?: CallGate) => runRoutine(store, routine(), { keys, gate, fetchImpl: send }),
+      (gate?: CallGate) => runTask(store, task(), { keys, gate, fetchImpl: send }), chat]) {
+      const before = paid().length;
+      await run(); await booked();
+      expect(paid()).toHaveLength(before);
+      await run(platform().gate); await booked();
+      expect(paid()).toHaveLength(before + 1);
+      expect(paid()[before]).toMatchObject({ agent_id: worker, output_tokens: expect.any(Number) });
+      expect(paid()[before].input_tokens).toBeGreaterThan(1_024);
+      expect(store.callHolds.open(companyId)).toEqual({ usd: 0, unpriced: 0 });
+    }
+  });
+
+  it("waiting for budget does not use up the goal's turns", async () => {
+    store.createGoal({ id: GOAL, companyId, managerAgentId: manager, title: "Check", body: "" });
+    const turns = () => JSON.parse(store.getGoal(GOAL)!.ledger!).turns;
+    const plan = JSON.stringify({ facts: [], assumptions: [], plan: [{ assignee: "worker", instruction: "Do it" }] });
+    await runGoal(store, GOAL, { keys, gate: refusing(), runTask: async () => ({ outcome: "done" }) });
+    expect(turns()).toBe(0);
+    const step = (id: string, checkGoal: (inputBytes?: number) => void) => runTask(store, id, { keys, gate: refusing(), checkGoal });
+    for (let i = 0; i < 3; i++) {
+      expect(await runGoal(store, GOAL, { keys, fetchImpl: (async () => reply(plan)) as never, runTask: step })).toMatchObject({ status: "WAITING" });
+      expect(turns()).toBe(1); // the plan
+    }
   });
 
   it("a held-back goal step is parked as a budget stop with nothing spent and no dispatch record", async () => {
