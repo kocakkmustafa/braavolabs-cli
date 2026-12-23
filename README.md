@@ -947,7 +947,7 @@ braavo stop run_xyz --yes      # Request pipeline cancellation
 
 ### stop-all
 
-The server's Stop: it lasts until it is released. Only administrators can set or release it, and the server decides. While the feature is switched off on the server, the command says that the server does not offer it.
+The server's Stop: it lasts until it is released. Only administrators can set or release it, and the server decides. While the feature is switched off on the server, the command says that the server does not offer it. For a company or an agent the server gives the same answer when it does not know the id, so the command then names both reasons.
 
 ```bash
 braavo stop-all                                    # What is stopped, by whom, since when

@@ -70,12 +70,19 @@ describe("stop and release", () => {
     expect(JSON.parse(fetchImpl.mock.calls[0]![1].body)).toEqual({ scope: "tenant" });
     expect(releaseResultText([])).toMatch(/^Nothing was stopped/);
   });
-  it.each([[403, "Insufficient permissions"], [404, "Company not found"], [409, "x"]])("passes the refusal %i on as it is", async (status, error) => {
+  it.each([[403, "Insufficient permissions"], [409, "x"]])("passes the refusal %i on as it is", async (status, error) => {
     await expect(engageStop({ cfg, fetchImpl: answer({ error }, status) }, { scope: "company", id: "c" })).rejects.toMatchObject({ status, message: error });
     await expect(releaseStop({ cfg, fetchImpl: answer({ error }, status) }, { scope: "company", id: "c" })).rejects.toMatchObject({ status, message: error });
   });
   it("says that the server does not offer it when the team cannot be found", async () => {
     await expect(engageStop({ cfg, fetchImpl: answer({ error: "Not found" }, 404) }, { scope: "tenant" })).rejects.toMatchObject({ status: 404, message: "This server does not offer the global Stop." });
+  });
+  it.each(["Not found", "Company not found", "Agent not found"])("has one wording for a company or an agent when the server answers 404 (%s)", async (error) => {
+    const expected = { status: 404, message: "This server does not offer the global Stop, or it does not know this company or agent." };
+    for (const scope of ["company", "agent"] as const) {
+      await expect(engageStop({ cfg, fetchImpl: answer({ error }, 404) }, { scope, id: "x" })).rejects.toMatchObject(expected);
+      await expect(releaseStop({ cfg, fetchImpl: answer({ error }, 404) }, { scope, id: "x" })).rejects.toMatchObject(expected);
+    }
   });
   it("an untrusted host is refused as such, before anything is sent", async () => {
     const fetchImpl = answer({}); const d = { cfg: { ...cfg, apiUrl: "https://elsewhere.example/api/v1" }, fetchImpl };
