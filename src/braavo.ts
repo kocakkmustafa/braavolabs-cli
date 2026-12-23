@@ -1363,20 +1363,24 @@ async function main(): Promise<void> {
           return;
         }
         // Registry commands stop here, before any network request, while this build has no registry key.
+        if (action === "store" && !(await import("./daemon/skill-catalog")).skillStoreEnabled()) die(t("The skill catalog is switched off in this version."));
         if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
         market.gateSkillsAction(action);
         if (action === "store") {
           // EK3-03: the whole curated catalog, or the full chain of up to five named skills. Read only; installs nothing.
           const catalog = await import("./daemon/skill-catalog");
-          if (!catalog.skillStoreEnabled()) die(t("The skill catalog is switched off in this version."));
-          const names = positionals.slice(1);
-          if (Object.keys(flags).some(k => !["verify", "json", "api", "allow-custom-host"].includes(k)) || names.length > 5) return usage("usage: braavo skills store [--verify] | store <name> [<name> ...] [--json]");
+          const names = [...new Set(positionals.slice(1))];
+          // `--verify name` would take the name as the value of the flag.
+          if (typeof flags.verify === "string" || typeof flags.json === "string" || Object.keys(flags).some(k => !["verify", "json", "api", "allow-custom-host"].includes(k)) || names.length > 5) return usage("usage: braavo skills store [--verify] | store <name> [<name> ...] [--json]   (options come last)");
           const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
           const revoked = market.saveRevocations(skillsDir, list);
-          const { issuedAt, skills } = catalog.openCatalog(await pub("/skills/catalog"), revoked);
+          const answer: unknown = await pub("/skills/catalog");
+          let opened: ReturnType<typeof catalog.openCatalog>;
+          try { opened = catalog.openCatalog(answer, revoked); } catch (e) { die((e as Error).message, EXIT.VERIFICATION_FAILED); }
+          const { issuedAt, skills } = opened;
           const load = (s: { name: string; version: string }) => pub(`/skills/${encodeURIComponent(s.name)}/versions/${encodeURIComponent(s.version)}`) as Promise<import("./daemon/skill-market").RegistryPackage>;
           if (names.length) {
-            const rows = names.map(name => skills.find(s => s.name === name) ?? die(t("Not in the catalog: {0}", name.replace(/[^\x20-\x7e]/g, "?"))));
+            const rows = names.map(name => skills.find(s => s.name === name) ?? die(t("Not in the catalog: {0}", name.replace(/[^\x20-\x7e]/g, "?")), EXIT.NOT_FOUND));
             const { sampleProvenance } = await import("./daemon/sample-provenance");
             const report = sampleProvenance(rows.map(({ license: _license, ...row }) => row), await Promise.all(rows.map(load)), list, market.registryKey());
             if (!report.ok) process.exitCode = EXIT.VERIFICATION_FAILED;
@@ -1388,7 +1392,7 @@ async function main(): Promise<void> {
           }
           // One package after the other: the registry counts each reading as a download, so this runs only when it is asked for.
           const checked: Array<import("./daemon/skill-catalog").CatalogSkill & { verified?: boolean }> = [];
-          for (const s of skills) checked.push(has(flags, "verify") ? { ...s, verified: await load(s).then(pkg => catalog.checkCatalogSkill(s, pkg, list), () => false) } : s);
+          for (const s of skills) checked.push(has(flags, "verify") ? { ...s, verified: catalog.checkCatalogSkill(s, await load(s), list) } : s);
           if (checked.some(s => s.verified === false)) process.exitCode = EXIT.VERIFICATION_FAILED;
           emit(flags, { issuedAt, skills: checked }, () => [
             t("Skills in the catalog: {0}. The registry signed this list on {1}.", String(checked.length), dateText(issuedAt)),
