@@ -15,7 +15,7 @@ import {
   type AnySealedFrame, type SealedCrypto, type SealedFrame, type SealedKeyFrame, type SealedPeer, type SealedSigner,
 } from "../relay-sealed-core";
 
-export interface ShownEvent { ctr: number; event: Record<string, unknown> }
+export interface ShownEvent { epoch: number; ctr: number; event: Record<string, unknown> }
 /** `waiting`: no key from the computer yet. `locked`: the owner did not confirm on this phone; `join()` asks again. */
 export type SealedPhoneState = "waiting" | "locked" | "announced" | "open";
 
@@ -155,7 +155,7 @@ export class SealedPhone {
   private eventFrame(frame: SealedFrame): void {
     const { crypto: c, sessionId, me, host } = this.o;
     const at = this.at!;
-    if (!at.content || !at.mine) return this.hold(frame);
+    if (!at.content || !at.mine) { this.hold(frame); return; }
     if (this.shown.has(frame.ctr)) return;
     let p: string, mac: string | undefined, digest: Uint8Array;
     try {
@@ -175,13 +175,13 @@ export class SealedPhone {
     this.shown.add(frame.ctr);
     const inner = JSON.parse(p) as Record<string, unknown>;
     const out: ShownEvent[] = [];
-    if (inner.type !== "vouch") out.push({ ctr: frame.ctr, event: inner });
+    if (inner.type !== "vouch") out.push({ epoch: at.epoch, ctr: frame.ctr, event: inner });
     else for (const v of (inner.frames as Array<{ ctr: number; digest: string }>).slice(0, RELAY_BUFFER).sort((a, b) => a.ctr - b.ctr)) {
       const held = this.unproven.get(v.digest);
       if (!held || held.ctr !== v.ctr || v.ctr >= frame.ctr || this.shown.has(v.ctr)) continue;
       this.unproven.delete(v.digest);
       this.shown.add(v.ctr);
-      out.push({ ctr: v.ctr, event: JSON.parse(held.p) as Record<string, unknown> });
+      out.push({ epoch: at.epoch, ctr: v.ctr, event: JSON.parse(held.p) as Record<string, unknown> });
     }
     for (const { event } of out) this.note(event);
     if (out.length) this.o.onEvents(out);
