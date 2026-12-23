@@ -118,10 +118,11 @@ describe("executor client", () => {
     } }).run(stub.offer)).toEqual({ status: "not_run", reason: "stopped", stuck: true });
   });
 
-  it("gives the step back also when the local safety record is what stopped it", async () => {
+  it.each(["written", "read"])("gives the step back also when the local safety record cannot be %s", async (fault) => {
     let back = 0;
     const broken = () => { throw new Error("not private"); };
-    const r = await client({ onGiveBack: () => { back++; }, journal: { begin: broken, has: () => false, finish: broken, close: () => undefined, open: broken } }).run(stub.offer);
+    const has = fault === "read" ? broken : () => false;
+    const r = await client({ onGiveBack: () => { back++; }, journal: { begin: broken, has, finish: broken, close: () => undefined, open: broken } }).run(stub.offer);
     expect(r).toEqual({ status: "not_run", reason: "journal_unavailable" });
     expect(stub.effect!.abandoned).toBe(true);
     expect(back).toBe(1);

@@ -255,7 +255,7 @@ export function executorClient(o: ExecutorClientOptions) {
     const r = await attempt("POST", `/effects/${effect.effectId}/abandon`, { effectHash: effect.effectHash });
     const seen = readbackSchema.safeParse(r?.status === 200 ? r.body : (await attempt("GET", `/effects/${effect.effectId}`))?.body);
     const done = seen.success && seen.data.effectId === effect.effectId && seen.data.status === "abandoned";
-    if (done && journal.has(effect.effectId)) journal.close(effect.effectId, "abandoned");
+    try { if (done && journal.has(effect.effectId)) journal.close(effect.effectId, "abandoned"); } catch { /* the server's answer counts */ }
     return done;
   }
 
@@ -349,7 +349,10 @@ export function executorClient(o: ExecutorClientOptions) {
           const limit = Math.min(work.grant.startWithinMs, LEASE_MS);
           const blocked = () => (o.signal?.aborted ? "stopped" : beats.lost() ? "lease_lost"
             : elapsed() >= limit || now() > work.proof.expiresAtMs ? "too_late" : undefined);
-          if (ran.has(effectId) || journal.has(effectId)) return { status: "unknown", effectId };
+          // Only this connection can be given this effect, so what it began itself is in `ran` also without the folder.
+          let begun = ran.has(effectId);
+          try { begun ||= journal.has(effectId); } catch { return no("journal_unavailable"); }
+          if (begun) return { status: "unknown", effectId };
           const early = blocked();
           if (early) return no(early);
           const prepared = o.prepare(work, { startBefore: now() + limit - elapsed(), mayStart: () => !blocked() });

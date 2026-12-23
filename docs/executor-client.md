@@ -39,7 +39,9 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
 Otherwise nothing runs and nothing is settled. A step this computer took and
 will not run (no approval in time, Ctrl-C, a refused command) is given back at
 once (up to a minute when the server does not answer): the CLI ends the assignment and releases the effect as its owner, so the
-step ends and its run can be retried. If the server cannot be reached for that,
+step ends and its run can be retried. Given back before the server had
+dispatched it, the step ends only when its time to be claimed is over (two
+minutes by default). If the server cannot be reached for that,
 the message names `braavo executor release`. That command first reports what the
 journal knows: a recorded result is settled, never released. It cannot see
 whether another window still runs the command, and says so. It finds only steps

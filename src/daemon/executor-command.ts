@@ -162,6 +162,7 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
     if (!open.length) { print(t("This computer holds no open step of this run.")); return 0; }
     const reported = (id: string) => t("Not released: this computer knows the result, but the server has not taken it yet. Try again later: {0}", id);
     for (const e of open) print(client.known(e.effectId) ? reported(e.effectId) : t("Open step, result unknown: {0}", e.effectId));
+    if (open.every(e => client.known(e.effectId))) return 1; // nothing that --yes could release
     if (!o.yes) {
       print(t("Releasing does not undo anything: the command may already have run or may still be running. Check the target first, then repeat with --yes: {0}", again));
       return 4;

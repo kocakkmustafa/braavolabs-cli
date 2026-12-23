@@ -265,6 +265,9 @@ describe("executor command, end to end against the stub", () => {
     stub.fault.settle = ["500", "500", "500"];
     expect(await cmd(["release", "run_1"])).toBe(1);
     expect(lines.at(-1)).toContain("this computer knows the result");
+    stub.fault.settle = ["500", "500", "500"];
+    expect(await cmd(["release", "run_1"], { yes: false })).toBe(1); // no word that --yes would help
+    expect(lines.at(-1)).toContain("this computer knows the result");
     expect(stub.effect!.abandoned).toBeUndefined();
     expect(await cmd(["release", "run_1"])).toBe(0); // the server answers again
     expect(stub.effect!.settled).toMatchObject({ outcome: "succeeded" });
