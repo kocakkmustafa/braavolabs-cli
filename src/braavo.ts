@@ -65,6 +65,8 @@ import {
   renderImageResult,
   decodeAudio,
 } from "./forge/media";
+import { callerGrantsCommand } from "./forge/caller-grants";
+import { callerIdentityEnabled } from "./forge/caller-proof";
 import { makeKeyStore } from "./forge/keys";
 import {
   resolveOllamaHost,
@@ -540,7 +542,14 @@ async function main(): Promise<void> {
     process.once("SIGINT", () => stop.abort());
     const { executorCommand } = await import("./daemon/executor-command");
     const { daemonGrantAsk } = await import("./daemon/executor-ask");
-    process.exitCode = await executorCommand({ cfg, configDir: CONFIG_DIR, args: positionals, yes: flags.yes === true,
+    // Ctrl-C and a closed input both answer "": the enrollment then stays open for --code.
+    const askCode = process.stdin.isTTY && process.stdout.isTTY ? (question: string) => new Promise<string>(resolve => {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      rl.once("close", () => resolve(""));
+      rl.once("SIGINT", () => rl.close());
+      rl.question(question, answer => { resolve(answer.trim()); rl.close(); });
+    }) : undefined;
+    process.exitCode = await executorCommand({ cfg, configDir: CONFIG_DIR, args: positionals, yes: flags.yes === true, code: flags.code, askCode,
       print: line => console.log(line), signal: stop.signal, ask: daemonGrantAsk() });
     return;
   }
@@ -1015,6 +1024,9 @@ async function main(): Promise<void> {
       // keychain) because media generation bills the server-stored key.
       requireAuth(cfg);
       const sub = positionals[0];
+      if (callerIdentityEnabled() && (sub === "grants" || sub === "grant" || sub === "revoke")) {
+        return await callerGrantsCommand(cfg, positionals, flags, usage);
+      }
       if (sub === "list") {
         const cat = await mediaCatalog(cfg);
         console.log(ui.primary(`── ${t("media provider keys")} ──`));

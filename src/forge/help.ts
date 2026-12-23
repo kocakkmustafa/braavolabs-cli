@@ -1,6 +1,8 @@
 import { t, getLocale, LOCALES } from "./locale";
 import type { Ui } from "./ui";
 import { wrapTerminalText } from "./terminal-text";
+import { CALLER_GRANTS_SYNTAX } from "./caller-grants";
+import { callerIdentityEnabled } from "./caller-proof";
 /** Command tokens and option syntax stay stable in every language. */
 export const COMMAND_HELP = [
 ["login", "braavo login [--api <url>] [--token <jwt> | --email <e> --password <p>]", "Sign in"],
@@ -59,7 +61,10 @@ export function renderHelp(ui: Ui, command?: string, width = process.stdout.isTT
   for (const [_name, usage, description] of commands) {
     const text = width ? wrapTerminalText(t(description), Math.max(4, width - 2)) : t(description);
     lines.push(ui.primary(usage), text.split("\n").map(line => `  ${line}`).join("\n"));
-    if (_name === "audit") lines.push(ui.primary("braavo audit evidence --run <runId> [--json]"),
+    // EK1-06, OFF: listed only when the commands exist.
+    if (_name === "media-key" && callerIdentityEnabled()) lines.push(ui.primary(CALLER_GRANTS_SYNTAX),
+      `  ${t("See, add or revoke the models a connected app may use")}`);
+    if (_name === "audit")lines.push(ui.primary("braavo audit evidence --run <runId> [--json]"),
       "  Show matched server receipts and evidence sources (no independent verification).");
   }
   lines.push("", ui.primary(t("Options")), `--lang <${LOCALES.join("|")}> · BRAAVO_LOCALE`, "--help · --version · --json · NO_COLOR · BRAAVO_REDUCED_MOTION", "BRAAVO_THEME=light|dark|system · COLORFGBG", "",
