@@ -121,7 +121,20 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
   it("keeps the server's own unknown, and the model comparison when only the reason is missing", () => {
     expect(read({ causes: causes({ status: "unknown", unpricedMicroUsd: null, unexplainedMicroUsd: null }) }).slice(-2))
       .toEqual(["Whether every cost is explained is not known", "Model by model: matched"]);
-    expect(read({ match: differs() }).slice(-2)).toEqual(["The reason for the difference is not known", "Model by model: matched"]);
+    const named = (otherMicroUsd: string, recorded = "47") => causes({ agents: [{ agentId: "a", models: [model("m", "47", recorded)], otherMicroUsd }] });
+    expect(read({ match: differs(), causes: named("10") }).slice(-2)).toEqual(["The reason for the difference is not known", "Model by model: matched"]);
+    // "Matched" beside recorded cost that no line names, or names twice, is not believed.
+    for (const other of ["0", "9", "11"]) {
+      expect(read({ match: differs(), causes: named(other) }).slice(-1), other).toEqual(["Model by model: not known"]);
+    }
+    expect(read({ causes: named("900") }).slice(-1)).toEqual(["Model by model: not known"]);
+    // The estimate of a call without a known price can round by one micro.
+    const rounded = coverage({ covered: false, unpricedCalls: 1, toolCharges: 1, outsideMicroUsd: "10" });
+    expect(read({ coverage: rounded, match: differs(), causes: named("11") }).slice(-1)).toEqual(["Model by model: matched"]);
+  });
+
+  it("does not read a run as covered beside the cost of a call without a known price", () => {
+    expect(read({ causes: causes({ status: "expected", unpricedMicroUsd: "5" }) })[0]).toBe("Coverage unavailable");
   });
 
   it("gives --json only checked, known fields", () => {

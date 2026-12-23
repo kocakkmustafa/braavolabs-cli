@@ -1088,6 +1088,11 @@ Missing, unrecognized or unavailable evidence returns `unknown`. A denied
 request exits with an error. This lookup never starts a job or identifies
 a device. It cannot determine whether a computer should stay awake.
 
+Use `braavo runs --receipts <runId> [--json]` to see what a run's receipts
+cover and whether they match its recorded cost, per agent and per model. The
+amounts are the server's own. A server that sends no receipts for the run is
+said so; nothing is estimated. This lookup is read only.
+
 ```
 COMPLETED     run_abc123def456  pipeline_web_scraper
 PENDING       run_xyz789uv      pipeline_email_summarize

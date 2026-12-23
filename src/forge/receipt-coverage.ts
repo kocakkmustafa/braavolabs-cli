@@ -184,13 +184,26 @@ export function matchLines(m: RunMatch | null): string[] {
   return lines;
 }
 
-/** Causes are read only beside a finished comparison, and only when they agree with it. Null = nothing usable. */
-function agreeingCauses(match: RunMatch | null, sent: unknown): RunCauses | null {
+/**
+ * Causes are read only beside a finished comparison, and only when they agree with it. Null = nothing usable.
+ * `rounded`: calls without a known price; the estimate of each one can round by one micro.
+ */
+function agreeingCauses(match: RunMatch | null, sent: unknown, rounded: number): RunCauses | null {
   const causes = parseRunCauses(sent);
   if (!causes || !match || !("agents" in match)) return null;
   const paid = new Map(match.agents.map(a => [a.agentId, BigInt(a.settledMicroUsd)]));
   for (const id of new Set([...paid.keys(), ...causes.settled.keys()])) {
     if ((paid.get(id) ?? ZERO) !== (causes.settled.get(id) ?? ZERO)) return null;
+  }
+  // "Matched" leaves no recorded cost unnamed: the models and the cost without a model are the agent's recorded cost.
+  if (causes.modelStatus === "matched") {
+    for (const id of new Set([...paid.keys(), ...causes.settled.keys()])) {
+      const recorded = match.agents.find(a => a.agentId === id)?.recordedMicroUsd ?? "0";
+      const named = [...causes.models.filter(m => m.agentId === id).map(m => m.recordedMicroUsd),
+        ...causes.others.filter(o => o.agentId === id).map(o => o.otherMicroUsd)].reduce((n, v) => n + BigInt(v), ZERO);
+      const gap = named - BigInt(recorded);
+      if (gap < ZERO || gap > BigInt(rounded)) return null;
+    }
   }
   return causes;
 }
@@ -230,8 +243,8 @@ export function causeLines(c: RunCauses | null, differs: boolean): string[] {
 
 /** A covered run was compared, and any cost beyond receipts is a short step's own lost row write (never more than it is short). */
 function deniesCoverage(match: RunMatch, causes: RunCauses | null): boolean {
-  // A paid tool, or a model that cost more than its receipts, is outside them.
-  if (causes && ((causes.toolMicroUsd ?? "0") !== "0" || causes.models.some(m => m.outsideMicroUsd !== "0"))) return true;
+  // A paid tool, a call without a price, or a model that cost more than its receipts, is outside them.
+  if (causes && ((causes.toolMicroUsd ?? "0") !== "0" || (causes.unpricedMicroUsd ?? "0") !== "0" || causes.models.some(m => m.outsideMicroUsd !== "0"))) return true;
   if (match.status === "pending") return true;
   if (!("agents" in match)) return false;
   const sum = (key: "outsideMicroUsd" | "shortMicroUsd") => match.agents.reduce((n, a) => n + BigInt(a[key]), ZERO);
@@ -254,7 +267,7 @@ function agreeing(usage: Row) {
   let match = parseRunMatch(usage.match);
   if (match && (settledTotal === null || calls === null || open === null ||
       match.settledMicroUsd !== settledTotal || ("agents" in match && open > 0))) match = null;
-  if (coverage?.covered && match && deniesCoverage(match, agreeingCauses(match, usage.causes))) coverage = null;
+  if (coverage?.covered && match && deniesCoverage(match, agreeingCauses(match, usage.causes, 0))) coverage = null;
   return { coverage, match };
 }
 
@@ -267,7 +280,7 @@ export function receiptLines(runId: string, detail: unknown): string[] {
   const lines = [...coverageLines(coverage), ...matchLines(match)];
   // An older server sends no causes; without a finished comparison there is nothing to explain.
   if (match && "agents" in match && usage.causes !== undefined && usage.causes !== null) {
-    lines.push(...causeLines(agreeingCauses(match, usage.causes), match.status === "differs"));
+    lines.push(...causeLines(agreeingCauses(match, usage.causes, coverage?.unpricedCalls ?? 0), match.status === "differs"));
   }
   return lines;
 }
@@ -339,7 +352,7 @@ export function receiptJson(runId: string, detail: unknown) {
       ...pick(sent.coverage, ["toolCharges", "outsideMicroUsd", "covered"]) },
     match: match && { ...pick(sent.match, ["version", "status", "settledMicroUsd", "runRecordedMicroUsd", "unassignedMicroUsd", "stepsOverRunMicroUsd"]),
       agents: sent.match.agents.map(a => pick(a, ["agentId", ...AMOUNTS, "matched"])) },
-    causes: agreeingCauses(match, usage.causes) && {
+    causes: agreeingCauses(match, usage.causes, coverage?.unpricedCalls ?? 0) && {
       ...pick(sent.causes, ["version", "status", "toolMicroUsd", "unpricedMicroUsd", "unexplainedMicroUsd", "modelStatus"]),
       agents: sent.causes.agents.map(a => ({ agentId: a.agentId, models: a.models.map(m => pick(m, ["model", ...AMOUNTS])), otherMicroUsd: a.otherMicroUsd })),
       manager: sent.causes.manager && pick(sent.causes.manager, ["agentId", "ownMicroUsd", "runLevelMicroUsd"]),
