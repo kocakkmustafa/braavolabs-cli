@@ -148,6 +148,8 @@ export async function enrollOwner(options: {
   }
   return {
     deadline,
+    /** The proven phone, as every owner request must name it. */
+    phone: { deviceId: row.deviceId, keyId: row.keyId, challengeHash },
     verify: () => verify(deadline),
     async manage(disarm: () => void) {
       let choice = await ask(label(row) + "\nREVIEW <pipeline ID> / " + t("Pair verified. Type REVOKE to unlink or STOP to end this session."), deadline);

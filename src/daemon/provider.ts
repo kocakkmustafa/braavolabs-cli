@@ -17,13 +17,31 @@ export type CallOutcome = { kind: "usage"; inputTokens: number; outputTokens: nu
 export interface UsageSink {
   /** Also told of local-model calls (kept in the run account, never sent; EK2-08). */
   local?: true;
-  /** `whole` = the stream proved its own end; without it the answer may have been cut, whatever its stop reason says. */
-  begin(target: { provider: string; model: string }): ((outcome: CallOutcome, whole?: boolean) => void) | undefined;
+  begin(target: { provider: string; model: string }): UsageEnd | undefined;
 }
+/**
+ * `whole` = the stream proved its own end; without it the answer may have been cut, whatever its stop reason says.
+ * `callId` names the report, so a reservation of the same call can carry the same id.
+ */
+export interface UsageEnd { (outcome: CallOutcome, whole?: boolean): void; callId?: string }
+
+/** What one paid call can cost at most, by size only (KOD-10; docs/spend-holds.md). Never content. */
+export interface CallSize { provider: string; model: string; inputBytes: number; messageCount: number; maxOutputTokens: number }
+/** Asked before a paid call leaves; throws SpendHoldRefused when it may not. The answer is told once how the call ended. */
+export interface CallGate {
+  /** The gate counts single requests: hidden SDK retries are off. */
+  single?: true;
+  reserve(size: CallSize, callId: string | undefined, signal: AbortSignal): Reservation | Promise<Reservation>;
+}
+export type Reservation = ((outcome: CallOutcome) => Promise<void> | void) | undefined;
+/** The call was held back and certainly never sent. The message is ours: no provider text, no key. */
+export class SpendHoldRefused extends Error {}
 
 export interface ProviderDeps {
   /** Usage reports of the company this call belongs to (EK2-02 d); absent = not reported. */
   usage?: UsageSink;
+  /** Reservation of paid calls (KOD-10/KOD-11); local models are never asked for. */
+  gate?: CallGate;
   /** Local BYOK store; account names are lower-case provider ids ("anthropic", "groq"). */
   credentials?: ReturnType<typeof credentialScope>;
   keys: { get(provider: string): string | undefined };
@@ -92,18 +110,26 @@ const unbilled = new WeakSet<object>();
  * no-charge. Every other failure may have been billed and keeps its estimate.
  */
 export function refusedUnbilled(error: unknown): boolean {
-  return typeof error === "object" && error !== null && unbilled.has(error);
+  return error instanceof SpendHoldRefused || (typeof error === "object" && error !== null && unbilled.has(error));
 }
 
-/** Reports one call to the sink: known usage only from a stream that ended normally with input and output counts. */
-async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, target: { provider: string; model: string }, complete: () => boolean,
-    began: () => boolean = () => false): AsyncGenerator<StreamEvent> {
-  let end: ReturnType<UsageSink["begin"]>;
-  try { end = sink.begin(target); } catch { /* the call goes on; the sink keeps its own record of what it lost */ }
-  const settle = (outcome: CallOutcome, whole = false) => {
+/**
+ * Reports one call to the sink: known usage only from a stream that ended normally with input and output counts.
+ * With a gate the call is reserved first, under the report's id, and the reservation is closed with the same outcome.
+ */
+async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink | undefined, gate: CallGate | undefined, size: CallSize, signal: AbortSignal,
+    complete: () => boolean, began: () => boolean): AsyncGenerator<StreamEvent> {
+  let end: UsageEnd | undefined; let outcome: CallOutcome | undefined;
+  try { end = sink?.begin({ provider: size.provider, model: size.model }); } catch { /* the call goes on; the sink keeps its own record of what it lost */ }
+  const callId = end?.callId;
+  const settle = (result: CallOutcome, whole = false) => {
+    outcome ??= result;
     const report = end; end = undefined;
-    try { report?.(outcome, whole); } catch { /* same */ }
+    try { report?.(result, whole); } catch { /* same */ }
   };
+  let release: Reservation;
+  try { const asked = gate?.reserve(size, callId, signal); release = asked instanceof Promise ? await asked : asked; }
+  catch (error) { settle({ kind: "no-charge" }); throw error; } // nothing was sent
   let usage: CallOutcome = { kind: "unknown" }; let started = false;
   try {
     for await (const event of source) {
@@ -116,7 +142,10 @@ async function* metered(source: AsyncIterable<StreamEvent>, sink: UsageSink, tar
   } catch (error) {
     if (!started && !began() && notCharged(error)) settle({ kind: "no-charge" });
     throw error;
-  } finally { settle({ kind: "unknown" }); }
+  } finally {
+    settle({ kind: "unknown" });
+    try { await release?.(outcome!); } catch { /* an unclosed reservation keeps its amount until the server's sweep */ }
+  }
 }
 
 /** Some providers echo the rejected credential in error text; never let it reach a note or a client. */
@@ -137,6 +166,9 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
   if (credentials.mask(target.model) !== target.model) return { ok: false, code: "unsupported", message: "Invalid model identifier" };
   // Per-agent effort: exact profiles only; anything else falls back to the provider default.
   const effort = target.effort ? planAgentEffort({ provider, model: target.model }, target.effort, { rounding: target.effortRounding ?? undefined }) : undefined;
+  // Only paid calls are reserved: a "cloud" model behind a local runtime is billed upstream.
+  const gate = apiKey || /cloud/i.test(target.model) ? deps.gate : undefined;
+  const single = Boolean(deps.usage || deps.singleRequest || gate?.single);
   const extra = effort?.status === "applied" ? { extraBody: effort.wire } : {};
   return {
     ok: true, mask: credentials.mask, effort,
@@ -147,8 +179,8 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         let complete = false; // set only by a stream that proved its counts are final
         // A reported call is one request: a hidden SDK retry could bill twice and show only its last answer.
         const client = async () => {
-          const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, deps.usage || deps.singleRequest ? 0 : undefined));
-          return watchStop(c, () => { if (deps.usage) complete = true; }, () => { started = true; });
+          const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, single ? 0 : undefined));
+          return watchStop(c, () => { if (single) complete = true; }, () => { started = true; });
         };
         const source = provider === "ANTHROPIC"
           ? streamAnthropic(await client(), target.model, full, { signal })
@@ -156,13 +188,16 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         // Local models cost nothing: only calls on the customer's own key are reported.
         // Same line as the usage report: an error is unbilled only when the provider sent nothing at all before it.
         const watched = (async function* () { for await (const event of source) { started = true; yield event; } })();
-        yield* credentials.filter(deps.usage && (apiKey || deps.usage.local) ? metered(watched, deps.usage, { provider, model: target.model }, () => complete, () => started) : watched);
+        const sink = deps.usage && (apiKey || deps.usage.local) ? deps.usage : undefined;
+        const size = { provider, model: target.model, inputBytes: Buffer.byteLength(JSON.stringify(full)), messageCount: full.messages.length + 1, maxOutputTokens: full.maxTokens };
+        yield* credentials.filter(sink || gate ? metered(watched, sink, gate, size, signal, () => complete, () => started) : watched);
       } catch (error) {
+        if (error instanceof SpendHoldRefused) throw error;
         // Provider bodies can be truncated mid-secret before reaching us.
         // Preserve status for diagnosis, never forward the body or SDK cause.
         const redacted = error instanceof ProviderHttpError ? new ProviderHttpError(error.status, provider, "[redacted]") : new Error("Provider request failed [redacted]");
-        // The SDK retries on its own unless the reports built it with maxRetries 0: then the last refusal can hide a billed first attempt.
-        if (!started && notCharged(error) && (provider !== "ANTHROPIC" || deps.usage)) unbilled.add(redacted);
+        // The SDK retries on its own unless reports or reservations built it with maxRetries 0: then the last refusal can hide a billed first attempt.
+        if (!started && notCharged(error) && (provider !== "ANTHROPIC" || single)) unbilled.add(redacted);
         throw redacted;
       }
     },

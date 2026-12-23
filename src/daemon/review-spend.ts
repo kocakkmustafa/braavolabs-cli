@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LOCAL_PROVIDERS, type StreamEvent } from "../core/providers";
 import { priceFor, type PriceOverrides } from "./pricing";
-import type { PreparedCall } from "./provider";
+import { refusedUnbilled, type PreparedCall } from "./provider";
+import { worstCaseTokens } from "./call-holds";
 
 /**
  * Shared spend ledger for one `braavo code` session (KOD-10).
@@ -15,7 +16,8 @@ import type { PreparedCall } from "./provider";
  * are never a client route and are refused; an unpriced cloud model is refused
  * while a budget is set (never guessed as zero) and allowed, recorded unpriced,
  * when none is set. A call is held at its worst case before it is sent and
- * settled from reported usage; no usage report keeps the held amount. The input side is estimated (length/2 tokens), so one call can overshoot a set budget; the next call is then refused.
+ * settled from reported usage; no usage report keeps the held amount, except for a call
+ * that certainly was not billed. The input side is bounded by bytes, so a call does not overshoot a set budget.
  */
 
 export type SpendRole = "coder" | "reviewer";
@@ -25,7 +27,6 @@ export interface ReviewRecord { path: string; verdict: "ok" | "risky"; reason: s
 export class SpendRefused extends Error {}
 
 const PLATFORM = /^(PLATFORM|SYSTEM|TRIAL)$/i;
-const estimateTokens = (text: string) => Math.ceil(text.length / 2);
 
 export class SessionSpend {
   readonly entries: SpendEntry[] = [];
@@ -53,7 +54,7 @@ export class SessionSpend {
         const entry: SpendEntry = { role, provider, model: target.model, inputTokens: 0, outputTokens: 0, usd: local ? 0 : null };
         let hold = 0;
         if (!local && ledger.budgetUsd !== null) {
-          const inputEstimate = estimateTokens(JSON.stringify(request));
+          const inputEstimate = worstCaseTokens(Buffer.byteLength(JSON.stringify(request)), request.messages.length + 1);
           // An Ollama/LM Studio "cloud" model is a metered cloud route: only an explicit user price counts.
           const price = LOCAL_PROVIDERS.has(provider as never)
             ? ledger.overrides[`${provider}/${target.model}`] ?? null
@@ -79,6 +80,9 @@ export class SessionSpend {
             }
             yield ev;
           }
+        } catch (error) {
+          if (!reported && refusedUnbilled(error)) { reported = true; entry.usd = 0; }
+          throw error;
         } finally {
           ledger.held -= hold;
           // No usage report under a budget: keep the held worst case as the charge (fail closed).

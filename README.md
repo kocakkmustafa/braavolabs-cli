@@ -947,7 +947,7 @@ braavo stop run_xyz --yes      # Request pipeline cancellation
 
 ### stop-all
 
-The server's Stop: it lasts until it is released. Only administrators can set or release it, and the server decides. While the feature is switched off on the server, the command says that the server does not offer it.
+The server's Stop: it lasts until it is released. Only administrators can set or release it, and the server decides. While the feature is switched off on the server, the command says that the server does not offer it. For a company or an agent the server answers with the same status (404) when it does not know the id, so the command then names both reasons.
 
 ```bash
 braavo stop-all                                    # What is stopped, by whom, since when
@@ -1087,6 +1087,11 @@ lookup. Only an explicit server claim for a running job returns `server`.
 Missing, unrecognized or unavailable evidence returns `unknown`. A denied
 request exits with an error. This lookup never starts a job or identifies
 a device. It cannot determine whether a computer should stay awake.
+
+Use `braavo runs --receipts <runId> [--json]` to see what a run's receipts
+cover and whether they match its recorded cost, per agent and per model. The
+amounts are the server's own. A server that sends no receipts for the run is
+said so; nothing is estimated. This lookup is read only.
 
 ```
 COMPLETED     run_abc123def456  pipeline_web_scraper

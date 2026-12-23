@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { LOCAL_PROVIDERS } from "../core/providers";
 import { apiFetch, type FetchLike } from "../forge/client";
 import type { Config } from "../forge/config";
-import type { UsageSink } from "./provider";
+import type { CallOutcome, UsageSink } from "./provider";
 import { accountOf, UsageOutbox, usageReportsEnabled, type Account, type Row, type Session } from "./usage-outbox";
 
 /**
@@ -24,7 +24,7 @@ const MICROS = /^(0|[1-9]\d{0,18})$/;
 const MAX_PAGES = 200;
 
 export type Unproven = "no-record" | "not-finished" | "no-calls" | "local-model" | "not-reported" | "signed-out" | "unreadable" | "mismatch";
-/** `record` is run-account.v1. `reason` null = the platform's stored reports are exactly this record. */
+/** `record` is run-account.v1. `reason` null = the platform's stored reports, as far as this account may see them (a member: their own), are exactly this record. */
 export interface CheckedRun { record: unknown; reason: Unproven | null; unbilledCalls: number }
 export type ReadReports = (query: { companyId: string; source: string; after?: string } | { companyId: string; callId: string }) => Promise<{ status: number; body: unknown }>;
 
@@ -53,7 +53,8 @@ export class CodeAccounts extends UsageOutbox {
     return {
       sink: { local: true, begin: t => {
         calls++; const end = inner.begin(t);
-        return end && ((outcome, whole) => { if (!whole && outcome.kind !== "no-charge") cut = true; end(outcome); });
+        // The id stays on it: a reservation of this call must carry the same one, or the platform counts the call twice.
+        return end && Object.assign((outcome: CallOutcome, whole?: boolean) => { if (!whole && outcome.kind !== "no-charge") cut = true; end(outcome); }, { callId: end.callId });
       } },
       seal: () => { if (!cut) this.db.prepare("UPDATE run SET calls = ? WHERE session_id = ?").run(calls, sessionId); },
     };
