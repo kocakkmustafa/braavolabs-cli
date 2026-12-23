@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
+import { LOCAL_PROVIDERS } from "../core/providers";
 import { DEFAULT_MAX_TOKENS, neverConnected, type CallOutcome, type UsageSink } from "./provider";
 
 /**
@@ -61,20 +62,23 @@ export function accountOf(cfg: { apiUrl: string; token?: string }): Account | nu
 }
 
 export class UsageOutbox {
-  private readonly db: DatabaseSync;
+  protected readonly db: DatabaseSync;
   private sending = false;
   /** Calls whose row could not be written. They can never be reported, and that is never hidden. */
   private readonly lost: Array<{ companyId: string; provider: string; model: string; at: string }> = [];
 
-  constructor(path: string, private readonly now: () => Date = () => new Date()) {
+  /** `openLimitMs`: how old an open call must be to count as cut by a crash; 0 = every one (only one process uses the file). */
+  constructor(path: string, private readonly now: () => Date = () => new Date(), openLimitMs = 0) {
     this.db = new DatabaseSync(path);
     try {
       if (path !== ":memory:") chmodSync(path, 0o600);
       this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.db.exec(SCHEMA);
       // Only one daemon runs at a time, so a call still open here was cut by a crash: it may have been billed.
-      const at = this.now().toISOString();
-      this.db.prepare("UPDATE report SET state = 'pending', finished_at = ?, input_tokens = NULL, output_tokens = NULL WHERE state = 'open'").run(at);
+      const at = this.now();
+      this.db.prepare(`UPDATE report SET state = CASE WHEN provider IN ('OLLAMA', 'LMSTUDIO', 'CUSTOM') THEN 'no-charge' ELSE 'pending' END,
+        finished_at = ?, input_tokens = NULL, output_tokens = NULL WHERE state = 'open' AND (? = 0 OR started_at < ?)`)
+        .run(at.toISOString(), openLimitMs, new Date(at.getTime() - openLimitMs).toISOString());
     } catch (error) { this.db.close(); throw error; }
   }
   close(): void { this.db.close(); }
@@ -88,7 +92,7 @@ export class UsageOutbox {
           const callId = `${this.source(companyId)}.${randomUUID()}`;
           this.db.prepare("INSERT INTO report(call_id, company_id, provider, model, state, started_at) VALUES (?, ?, ?, ?, 'open', ?)")
             .run(callId, companyId, provider, model, this.now().toISOString());
-          return outcome => this.finish(callId, outcome);
+          return outcome => this.finish(callId, outcome, LOCAL_PROVIDERS.has(provider as never));
         } catch {
           // The provider call goes on; the missing report stays visible and blocks the budget evidence.
           this.lost.push({ companyId, provider, model, at: this.now().toISOString() });
@@ -108,11 +112,12 @@ export class UsageOutbox {
     }
   }
 
-  private finish(callId: string, outcome: CallOutcome): void {
+  /** A local-model call keeps its counts and is never sent. */
+  private finish(callId: string, outcome: CallOutcome, local: boolean): void {
     const known = outcome.kind === "usage" && count(outcome.inputTokens) && count(outcome.outputTokens) && outcome.inputTokens + outcome.outputTokens > 0;
     // A row that cannot be updated stays open and becomes an unknown-usage report at the next start.
     this.db.prepare("UPDATE report SET state = ?, finished_at = ?, input_tokens = ?, output_tokens = ? WHERE call_id = ? AND state = 'open'")
-      .run(outcome.kind === "no-charge" ? "no-charge" : "pending", this.now().toISOString(),
+      .run(local || outcome.kind === "no-charge" ?"no-charge" : "pending", this.now().toISOString(),
         known ? outcome.inputTokens : null, known ? outcome.outputTokens : null, callId);
   }
 

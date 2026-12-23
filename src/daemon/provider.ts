@@ -14,7 +14,11 @@ import { planAgentEffort, type AgentEffortPlan } from "../core/effort";
 /** How one provider call ended, for the usage report (docs/usage-reports.md). */
 export type CallOutcome = { kind: "usage"; inputTokens: number; outputTokens: number } | { kind: "unknown" } | { kind: "no-charge" };
 /** Told before a customer-key call goes out and once when it ends. Nothing it does can stop or repeat the call. */
-export interface UsageSink { begin(target: { provider: string; model: string }): ((outcome: CallOutcome) => void) | undefined }
+export interface UsageSink {
+  /** Also told of local-model calls (kept in the run account, never sent; EK2-08). */
+  local?: true;
+  begin(target: { provider: string; model: string }): ((outcome: CallOutcome) => void) | undefined;
+}
 
 export interface ProviderDeps {
   /** Usage reports of the company this call belongs to (EK2-02 d); absent = not reported. */
@@ -149,7 +153,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         // Local models cost nothing: only calls on the customer's own key are reported.
         // Same line as the usage report: an error is unbilled only when the provider sent nothing at all before it.
         const watched = (async function* () { for await (const event of source) { started = true; yield event; } })();
-        yield* credentials.filter(deps.usage && apiKey ? metered(watched, deps.usage, { provider, model: target.model }, () => complete, () => started) : watched);
+        yield* credentials.filter(deps.usage && (apiKey || deps.usage.local) ? metered(watched, deps.usage, { provider, model: target.model }, () => complete, () => started) : watched);
       } catch (error) {
         // Provider bodies can be truncated mid-secret before reaching us.
         // Preserve status for diagnosis, never forward the body or SDK cause.

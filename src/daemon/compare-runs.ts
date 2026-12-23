@@ -74,9 +74,10 @@ function inspect(folder: string, id: string, root: string) {
 // Compare recorded text effects only. Neither a cost receipt nor a task/model
 // binding exists in the local undo journal. Never publish paths, bytes or hashes.
 // Optional `accounting` carries the two run-account.v1 records (task, model and settled
-// cost per call). Without it the result is unchanged and cost stays unverified.
+// cost per call); `proven` only when both equal the platform's stored reports. Without it
+// the result is unchanged and cost stays unverified.
 export function compareRuns(dir: string, a: string, leftDir: string, b: string, rightDir: string,
-    accounting?: { left: unknown; right: unknown }) {
+    accounting?: { left: unknown; right: unknown; proven?: boolean }) {
   if (![a, b].every(id => /^[a-zA-Z0-9_-]{1,80}$/.test(id)) || a === b || !leftDir.trim() || !rightDir.trim()) refuse();
   const folder = realpathSync(dir);
   const left = realpathSync(leftDir);
@@ -98,5 +99,5 @@ export function compareRuns(dir: string, a: string, leftDir: string, b: string, 
   second.check();
   const base = { scope: "checkpointed_text", verification: "unverified", left: first.counts, right: second.counts, shared } as const;
   if (!accounting) return base;
-  return { ...base, accounting: compareAccounts(accountRun(accounting.left, a), accountRun(accounting.right, b)) };
+  return { ...base, accounting: compareAccounts(accountRun(accounting.left, a), accountRun(accounting.right, b), accounting.proven === true) };
 }

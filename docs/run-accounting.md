@@ -1,7 +1,65 @@
 # Run accounting (EK2-08, BRA-465)
 
-Read-only, offline, off the command path. `src/daemon/run-accounting.ts` turns one
-`run-account.v1` record into an account of a run and compares two of them.
+What a `braavo code` run used and cost, and whether the platform confirms it.
+Off by default. `BRAAVO_USAGE_REPORTS=1` turns it on, for the run and for the comparison:
+
+```
+braavo login && braavo use <platform-company-id>       # once
+BRAAVO_USAGE_REPORTS=1 braavo code "<task>" --dir <dirA>
+BRAAVO_USAGE_REPORTS=1 braavo code "<task>" --dir <dirB>
+BRAAVO_USAGE_REPORTS=1 braavo code --compare-runs <sessionA> <dirA> <sessionB> <dirB>
+```
+
+With the switch off nothing is written or sent and the comparison says, as before, that
+task, model and cost are unverified. The platform needs its own switch for the routes
+(`PROVIDER_SPEND_CAP`); without it the reports wait on this computer.
+
+## How a run is recorded
+
+`src/daemon/code-accounts.ts` keeps `~/.braavo/run-accounts.db` (0600).
+
+- Every call of the coder and of the review model gets a row before it leaves, under the
+  call id `r1.<session>.<task>.<uuid>`. `<session>` is the checkpoint session. `<task>` is
+  a digest of the task text, keyed with a random key that stays in the file: equal task
+  texts on this computer give equal ids, and the platform cannot guess the text from it.
+- When the run ends, the number of calls is written down. A run that was cut before that,
+  or a call that could not be recorded, never counts as whole.
+- Then the reports are sent (`docs/usage-reports.md`: same body, same answers). This takes
+  at most about 30 seconds, Ctrl-C stops only the sending, and it never changes the result
+  of the run. What is left is sent after the next run or at the comparison.
+- The reports go to the company chosen with `braavo use`. Once one may be stored, the run
+  stays with that company and account.
+
+## When a run counts as proven
+
+The comparison reads `GET /api/v1/spend/usage-reports` for the prefix `r1.<session>.<task>`.
+The platform never changes a stored report. A side is proven only when its stored reports
+are exactly the recorded calls: the same ids, provider, model and token counts, none
+missing, none extra. The cost is then the platform's, with later settlements; it may still
+be unknown. Only when both sides are proven does the result say `source: "platform"`.
+Otherwise `reasons` names why:
+
+| Reason | Meaning |
+|---|---|
+| `no-record` | this computer has no record of the run (switch off, other computer) |
+| `not-finished` | the run was cut, or a call was not recorded |
+| `no-calls` | no charged call |
+| `local-model` | a local model was used; local calls are kept here (cost 0) and never reported |
+| `not-reported` | a report is waiting or was refused |
+| `signed-out` | the account that reported the run is not signed in |
+| `unreadable` | the file or the platform's answer could not be read |
+| `mismatch` | the platform holds something else |
+
+Limits: the token counts come from this computer's own calls, so "proven" means "equal to
+what was reported at the time and priced by the platform", not "confirmed by the provider".
+A 4xx before any output is not billed; it is counted as `unbilledCalls`. The same task
+given in other words is a different task. Calls are left open for 24 hours before they
+count as cut, because several sessions share the file.
+
+## The record
+
+`src/daemon/run-accounting.ts` turns one `run-account.v1` record into an account of a run
+and compares two of them. It is pure: no network and no file access.
 
 Record (strict, extra fields refused; the record carries no prompt, reply or key):
 
@@ -12,7 +70,8 @@ Record (strict, extra fields refused; the record carries no prompt, reply or key
 ```
 
 `costMicros` has the platform `usage-report.v1` meaning (MAL-01 #741): settled micro-USD
-as an integer string, or `null` = unknown.
+as an integer string, or `null` = unknown. Both token counts are `null` for a call that ended
+without a readable usage.
 
 Rules:
 - A model total, the run total and a cost difference are exact (BigInt) and exist only when
@@ -24,11 +83,6 @@ Rules:
 - `compareRuns(..., accounting?)` adds `accounting` to its result only when records are
   passed: `sameTask`, `sameModels`, `costDeltaMicroUsd` (right minus left).
 
-The record is the caller's declaration (`source: "caller-supplied"`): nothing checks it against a
-platform report, so a delta is never a verified cost and `compareRuns` keeps `verification: "unverified"`.
-A cost delta is given only for the same task id.
-
-Not done (remaining gap): nothing on the CLI writes these records yet. That needs the per-call
-usage reports from the executor (MAL-04 / platform route storing `UsageReport` per callId,
-spend-policy gap 6), a task id bound to a checkpoint session, and wiring in `braavo.ts`.
-`braavo code --compare-runs` therefore still says task, model and cost are unverified.
+Without the check above a record is only the caller's declaration (`source: "caller-supplied"`).
+`verification: "unverified"` stays in every result: it speaks of the compared files, whose tests
+and quality nothing here checks. A cost delta is given only for the same task id.

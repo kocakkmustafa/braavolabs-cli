@@ -600,14 +600,26 @@ async function main(): Promise<void> {
     const { compareRuns } = await import("./daemon/compare-runs");
     const { join } = await import("node:path");
     try {
-      const result = compareRuns(join(CONFIG_DIR, "checkpoints"), left, leftDir, right, rightDir);
+      const folder = join(CONFIG_DIR, "checkpoints");
+      // Refused input stops here, before anything is read from the platform.
+      const result = compareRuns(folder, left, leftDir, right, rightDir);
+      // EK2-08, OFF: null unless BRAAVO_USAGE_REPORTS=1.
+      const checked = process.env.BRAAVO_USAGE_REPORTS === "1"
+        ? await (await import("./daemon/code-accounts")).checkRuns(CONFIG_DIR, [left, right], loadConfig) : null;
+      const accounted = checked && compareRuns(folder, left, leftDir, right, rightDir,
+        { left: checked[0].record, right: checked[1].record, proven: checked.every(c => c.reason === null) });
+      const accounting = accounted && "accounting" in accounted ? accounted.accounting : undefined;
+      const { accountLines } = await import("./forge/run-accounts-view");
       const line = (side: string, r: typeof result.left) =>
         t("{0} · created {1}, modified {2}, unchanged {3}, unverified {4}", side, r.created, r.modified, r.unchanged, r.unverified);
       const s = result.shared;
-      emit(flags, result, () => [
+      emit(flags, checked && accounting ? { ...result, accounting: { ...accounting,
+        reasons: { left: checked[0].reason, right: checked[1].reason },
+        unbilledCalls: { left: checked[0].unbilledCalls, right: checked[1].unbilledCalls } } } : result, () => [
         line("A", result.left), line("B", result.right),
         t("Shared paths · same {0}, different {1}, different base {2}, unverified {3}", s.same, s.different, s.differentBase, s.unverified),
-        t("Checkpointed text only. Task identity, model and cost are unverified."),
+        ...(checked && accounting ? accountLines(accounting, ...checked)
+          : [t("Checkpointed text only. Task identity, model and cost are unverified.")]),
       ].join("\n"));
     } catch { die(t("Cannot compare these sessions. Check both IDs and their separate worktrees.")); }
     return;
@@ -2269,7 +2281,13 @@ async function main(): Promise<void> {
       const { SessionSpend } = await import("./daemon/review-spend");
       const spend = new SessionSpend(budgetUsd, (await import("./daemon/pricing")).loadPriceOverrides(join(CONFIG_DIR, "prices.json")));
       const CODE_MAX_TOKENS = 16_000, REVIEW_MAX_TOKENS = 400;
-      const deps = { keys, credentials, maxTokens: CODE_MAX_TOKENS };
+      const sessionId = (await import("node:crypto")).randomUUID();
+      // EK2-08, OFF: undefined unless BRAAVO_USAGE_REPORTS=1. Whatever goes wrong here, the run itself goes on.
+      const runAccount = process.env.BRAAVO_USAGE_REPORTS === "1"
+        ? await import("./daemon/code-accounts").then(m => m.startRun(CONFIG_DIR, sessionId, task, loadConfig))
+          .catch(() => { console.error(t("This run cannot be recorded. Its calls will not be reported.")); return undefined; }) : undefined;
+      const usageDeps = runAccount ? { usage: runAccount.sink } : {};
+      const deps = { keys, credentials, maxTokens: CODE_MAX_TOKENS, ...usageDeps };
       const rawCall = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
         localId || track || reviewId ? { ...goalProvider(deps), requireFinish: true } : deps);
       if (!rawCall.ok) die(rawCall.message);
@@ -2278,13 +2296,14 @@ async function main(): Promise<void> {
       const reviewFlag = flag(flags, "review-model");
       const reviewTarget = reviewFlag ? parseModelFlag(reviewFlag) : undefined;
       if (reviewFlag && !reviewTarget) usage(codeUsage);
-      const rawReviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS }) : undefined;
+      const rawReviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS, ...usageDeps }) : undefined;
       if (rawReviewer && !rawReviewer.ok) die(rawReviewer.message);
       const reviewer = rawReviewer?.ok ? spend.meter(rawReviewer, "reviewer", reviewTarget!, REVIEW_MAX_TOKENS) : undefined;
       const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY));
       const promptOutput = evidence ? process.stderr : process.stdout;
       const controller = new AbortController();
-      process.once("SIGINT", () => controller.abort());
+      const interrupt = () => controller.abort();
+      process.once("SIGINT", interrupt);
       const askApproval = (question: string, review = false) => new Promise<string>((resolve, reject) => {
         controller.signal.throwIfAborted();
         const rl = createInterface({ input: process.stdin, output: promptOutput });
@@ -2336,7 +2355,6 @@ async function main(): Promise<void> {
         const answer = await askApproval(`\n${t("File undo cannot reverse this command or its side effects.")}\n$ ${command}\n${t("Run this command in the sandbox? [y]es / [n]o")} `);
         return /^y/i.test(answer.trim());
       };
-      const sessionId = (await import("node:crypto")).randomUUID();
       // KOD-09, OFF: undefined unless BRAAVO_CODING_COMPLETION=1; then it needs a signed-in, enrolled computer.
       const completion = localId && process.env.BRAAVO_CODING_COMPLETION === "1"
         ? await import("./daemon/executor-command").then(m => { const cfg = loadConfig(); requireAuth(cfg);
@@ -2403,10 +2421,20 @@ async function main(): Promise<void> {
         if (!evidence && !session && !store) throw error;
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
-      }).finally(() => {
+      }).finally(async () => {
         saved?.close();
         // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
         if (reviewer || spend.budgetUsd !== null) { try { spend.write(checkpointDir, sessionId); } catch { /* best effort */ } }
+        if (!runAccount) return;
+        // EK2-08: Ctrl-C while the reports go out stops only the sending; the run has already ended.
+        const sending = new AbortController();
+        const stopSending = () => sending.abort();
+        const ended = controller.signal.aborted;
+        if (ended) sending.abort();
+        else { process.off("SIGINT", interrupt); process.on("SIGINT", stopSending); }
+        const sent = await runAccount.finish(sending.signal);
+        if (!ended) { process.off("SIGINT", stopSending); process.once("SIGINT", interrupt); }
+        if (!evidence && sent && sent.reported + sent.notReported) console.error(t("Usage reports: {0} reported · {1} not reported", sent.reported, sent.notReported));
       });
       if (store && draft) {
         let published = false;
