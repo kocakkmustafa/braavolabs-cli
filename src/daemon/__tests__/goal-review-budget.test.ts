@@ -175,12 +175,12 @@ it("compares the manager's own metered goal calls too", () => {
 });
 
 // A task the budget stopped before anything was sent never ran; one that ran or cost money keeps every check (KOD-11 b return).
-function withStopped(variant: "unsent" | "cost" | "result" | "other-note" | "only" | "conversation" | "dispatch-only") {
+function withStopped(variant: "unsent" | "cost" | "result" | "other-note" | "only" | "conversation" | "dispatch-only", note = "stopped by budget: goal budget used") {
   const s = setup("OLLAMA", "local", null, null, true);
   const goal = s.store.getGoal("goal")!;
   const stopped = s.store.createTask({ companyId: s.companyId, createdBy: goal.manager_agent_id, assigneeAgentId: s.worker, title: "Stopped", origin: "goal" });
   s.store.setTaskGoal(stopped.id, goal.id);
-  s.store.updateTask(stopped.id, { status: "CANCELLED", note: variant === "other-note" ? "stopped by user" : "stopped by budget: goal budget used", endedAt: "2026-01-01T00:00:00Z" });
+  s.store.updateTask(stopped.id, { status: "CANCELLED", note: variant === "other-note" ? "step did not run: worker is paused" : note, endedAt: "2026-01-01T00:00:00Z" });
   if (variant === "conversation") s.store.updateTask(stopped.id, { conversationId: s.store.createConversation({ companyId: s.companyId, agentId: s.worker, provider: "OLLAMA", model: "local" }) });
   if (variant === "cost" || variant === "dispatch-only") {
     const runId = `tr_${stopped.id}`;
@@ -194,8 +194,9 @@ function withStopped(variant: "unsent" | "cost" | "result" | "other-note" | "onl
   return s;
 }
 
-it("review skips a budget-stopped task that sent nothing", () => {
-  const s = withStopped("unsent");
+const CLOSED = ["stopped by budget: goal budget used", "stopped by user", "not started: goal or agent unavailable", "not run: goal or agent unavailable"];
+it.each(CLOSED)("review skips a task closed before its call: %s", note => {
+  const s = withStopped("unsent", note);
   try {
     const hash = s.read();
     expect(hash).toMatch(/^[a-f0-9]{64}$/);
@@ -207,5 +208,14 @@ it("review skips a budget-stopped task that sent nothing", () => {
 
 it.each(["cost", "result", "other-note", "only", "conversation", "dispatch-only"] as const)("review still refuses a cancelled task that %s", variant => {
   const s = withStopped(variant);
+  try { expect(s.read()).toBeNull(); } finally { s.store.close(); }
+});
+
+it.each(["cost", "result", "conversation", "dispatch-only", "only"] as const)("review refuses a task the user stopped that %s", variant => {
+  const s = withStopped(variant, "stopped by user");
+  try { expect(s.read()).toBeNull(); } finally { s.store.close(); }
+});
+it("review refuses a note that only looks like a user stop", () => {
+  const s = withStopped("unsent", "stopped by user agent error");
   try { expect(s.read()).toBeNull(); } finally { s.store.close(); }
 });

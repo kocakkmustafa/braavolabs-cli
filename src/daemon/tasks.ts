@@ -3,12 +3,13 @@ import type { DaemonStore } from "./store";
 import { budgetBlock, checkBudgets } from "./budget";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
-import { goalProvider, prepareCall, redact, refusedUnbilled } from "./provider";
+import { goalProvider, prepareCall, redact, refusedUnbilled, SpendHoldRefused } from "./provider";
 import type { RunnerDeps } from "./runner";
 import { withMemory } from "./memory";
 import { UNTRUSTED_NOTE, untrusted, urlsIn } from "./browse";
 import { runWorkerTask } from "./workers";
-import { BUDGET_STOP_NOTE, GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, unknownUsage } from "./goal-spend";
+import { BUDGET_STOP_NOTE, GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, unknownUsage, USER_STOP_NOTE } from "./goal-spend";
+import { held } from "./spend-holds";
 
 /**
  * Tasks (plan 2.3): one-off work for one agent, outside routines and pipelines.
@@ -27,7 +28,7 @@ const MAX_RESULT = 20_000;
 
 export interface TaskRunResult { outcome: "done" | "failed" | "waiting" | "skipped" | "stopped" | typeof STOPPED_BUDGET; note?: string }
 
-export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDeps & { checkGoal?: (inputChars?: number) => void }, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
+export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDeps & { checkGoal?: (inputBytes?: number) => void }, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
   const task = store.getTask(taskId);
   if (!task) return { outcome: "failed", note: "task not found" };
   if (task.status !== "OPEN") return { outcome: "skipped", note: `task is ${task.status}` };
@@ -61,7 +62,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   const blocked = budgetBlock(store, task.company_id, agent.id, now());
   if (blocked && task.origin === "goal") { store.updateTask(task.id, { status: "CANCELLED", note: `${BUDGET_STOP_NOTE}: ${blocked}`.slice(0, 300), endedAt: now() }); return { outcome: STOPPED_BUDGET, note: blocked }; }
   if (blocked) return wait(blocked);
-  const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, task.origin === "goal" ? goalProvider(deps) : deps);
+  const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, held(store, { companyId: task.company_id, agentId: agent.id, goal: task.origin === "goal" }, task.origin === "goal" ? goalProvider(deps) : deps));
   if (!call.ok) return wait(call.message);
 
   const runId = `tr_${randomUUID()}`;
@@ -73,7 +74,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
   let prompt = call.mask(original);
   // Hard Stop: a slow page read or memory search must not keep a stopped task RUNNING, and no further read may start after Stop.
   // The browser has its own time limit and takes no signal, so the wait is raced against the run's abort (the read itself ends by its limit).
-  const stoppedError = () => new Error("stopped by user");
+  const stoppedError = () => new Error(USER_STOP_NOTE);
   const unlessStopped = <T,>(p: Promise<T>): Promise<T> => {
     if (!run) return p;
     return new Promise<T>((resolve, reject) => {
@@ -117,16 +118,23 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const signal = run ? AbortSignal.any([timeout, run.signal]) : timeout;
     const system = withMemory(agent.system_prompt, snapshot, related, skills);
-    deps.checkGoal?.((system?.length ?? 0) + prompt.length);
+    const inputBytes = Buffer.byteLength(system ?? "") + Buffer.byteLength(prompt); // pages, memory and skills included
+    deps.checkGoal?.(inputBytes);
     store.beginTaskDispatch(task.id, runId);
     let result;
     try {
       result = await collectStream(call.stream({ system, messages: [{ role: "user", content: prompt }] }, signal));
-    } catch (error) { // a broken goal stream may still have been billed: charge the worst case, never zero; a refusal before any output was not
-      if (task.origin === "goal" && !refusedUnbilled(error)) store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, ...unknownUsage(agent, (system?.length ?? 0) + prompt.length) });
+    } catch (error) {
+      if (error instanceof SpendHoldRefused) { // held back before it left: the dispatch never happened, so the task may run again
+        store.withdrawTaskDispatch(task.id, runId);
+        if (task.origin === "goal") throw new GoalBudgetStop(error.message);
+        throw error;
+      }
+      // a broken goal stream may still have been billed: charge the worst case, never zero; a refusal before any output was not
+      if (task.origin === "goal" && !refusedUnbilled(error)) store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, ...unknownUsage(agent, inputBytes) });
       throw error;
     }
-    if (task.origin === "goal" && !result.inputTokens && !result.outputTokens) result = { ...result, ...unknownUsage(agent, (system?.length ?? 0) + prompt.length) };
+    if (task.origin === "goal" && !result.inputTokens && !result.outputTokens) result = { ...result, ...unknownUsage(agent, inputBytes) };
     if (task.origin === "goal" && (run?.signal.aborted || store.stoppedAt())) {
       store.recordCost({ companyId: task.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
       throw stoppedError();
@@ -150,9 +158,9 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     return done ? { outcome: "done" } : { outcome: "failed", note: "empty answer" };
   } catch (error) {
     if (run?.signal.aborted) {
-      store.updateTask(task.id, { status: "CANCELLED", note: "stopped by user", endedAt: now(), lockedByRunId: null });
+      store.updateTask(task.id, { status: "CANCELLED", note: USER_STOP_NOTE, endedAt: now(), lockedByRunId: null });
       store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
-      return { outcome: "stopped", note: "stopped by user" };
+      return { outcome: "stopped", note: USER_STOP_NOTE };
     }
     if (error instanceof GoalBudgetStop) { // the worker-side budget check stopped the call before it was sent: not a failed step
       store.updateTask(task.id, { status: "CANCELLED", note: `${BUDGET_STOP_NOTE}: ${error.message}`.slice(0, 300), endedAt: now(), lockedByRunId: null });

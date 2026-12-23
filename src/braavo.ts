@@ -23,7 +23,7 @@ import { t, getLocale, setLocale, localeArgs, numberText, moneyText, dateText, s
 import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
 import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
@@ -143,6 +143,14 @@ export interface ParsedArgs {
   // value that happens to be the literal string "true" (e.g. `--cmd true`,
   // running the `true` command) survive — see `flag()` / `has()`.
   flags: Record<string, string | boolean>;
+}
+
+/** `--input`: the run's input, as JSON or `@file` with JSON in it. Anything else starts nothing. */
+export function runInput(value: string | boolean): unknown {
+  try {
+    if (typeof value !== "string") throw new Error();
+    return JSON.parse(value.startsWith("@") ? readFileSync(value.slice(1), "utf8") : value);
+  } catch { throw new Error(t("--input needs JSON, or @ and the name of a JSON file. Nothing was started.")); }
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -531,8 +539,9 @@ async function main(): Promise<void> {
     const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     const { executorCommand } = await import("./daemon/executor-command");
+    const { daemonGrantAsk } = await import("./daemon/executor-ask");
     process.exitCode = await executorCommand({ cfg, configDir: CONFIG_DIR, args: positionals, yes: flags.yes === true,
-      print: line => console.log(line), signal: stop.signal });
+      print: line => console.log(line), signal: stop.signal, ask: daemonGrantAsk() });
     return;
   }
   if (cmd === "company" && language.argv[1] === "team-defaults") {
@@ -1914,7 +1923,8 @@ async function main(): Promise<void> {
     case "run": {
       requireAuth(cfg);
       const id = positionals[0];
-      if (!id) usage("usage: braavo run <pipelineId> --yes [--approve-cost <limit|unknown>] [--json]");
+      if (!id) usage("usage: braavo run <pipelineId> --yes [--input <json|@file>] [--approve-cost <limit|unknown>] [--json]");
+      const input = flags.input === undefined ? {} : runInput(flags.input);
       requireConfirmation(flags, t("start run for pipeline {0}", id));
       // MAL-02 (flag OFF): show the cost offer and send the exact approval with the start.
       let costConsent: CostConsent | undefined;
@@ -1935,7 +1945,7 @@ async function main(): Promise<void> {
         });
       }
       const d = await apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
-        method: "POST", body: costConsent ? { input: {}, costConsent } : { input: {} }, cfg,
+        method: "POST", body: costConsent ? { input, costConsent } : { input }, cfg,
       }).catch(err => { throw costConsent ? explainStartRefusal(err) : err; });
       if (typeof d?.id !== "string" || !d.id.trim()) {
         throw new ApiError(502, t("Invalid run response; inspect recent runs before retrying."));
@@ -2312,7 +2322,9 @@ async function main(): Promise<void> {
         ? await import("./daemon/code-accounts").then(m => m.startRun(CONFIG_DIR, sessionId, task, loadConfig))
           .catch(() => { console.error(t("This run cannot be recorded. Its calls will not be reported.")); return undefined; }) : undefined;
       const usageDeps = runAccount ? { usage: runAccount.sink } : {};
-      const deps = { keys, credentials, maxTokens: CODE_MAX_TOKENS, ...usageDeps };
+      // KOD-10, OFF: undefined unless BRAAVO_SPEND_HOLDS=1. Coder and reviewer calls then share the budgets on the platform too.
+      const holdDeps = { gate: (await import("./daemon/spend-holds")).codeHolds(sessionId, loadConfig) };
+      const deps = { keys, credentials, maxTokens: CODE_MAX_TOKENS, ...usageDeps, ...holdDeps };
       const rawCall = prepareCall({ ...target!, effort: preset?.effort ?? flag(flags, "effort") },
         localId || track || reviewId ? { ...goalProvider(deps), requireFinish: true } : deps);
       if (!rawCall.ok) die(rawCall.message);
@@ -2321,7 +2333,7 @@ async function main(): Promise<void> {
       const reviewFlag = flag(flags, "review-model");
       const reviewTarget = reviewFlag ? parseModelFlag(reviewFlag) : undefined;
       if (reviewFlag && !reviewTarget) usage(codeUsage);
-      const rawReviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS, ...usageDeps }) : undefined;
+      const rawReviewer = reviewTarget ? prepareCall(reviewTarget, { keys, credentials, maxTokens: REVIEW_MAX_TOKENS, ...usageDeps, ...holdDeps }) : undefined;
       if (rawReviewer && !rawReviewer.ok) die(rawReviewer.message);
       const reviewer = rawReviewer?.ok ? spend.meter(rawReviewer, "reviewer", reviewTarget!, REVIEW_MAX_TOKENS) : undefined;
       const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && (!evidence || process.stderr.isTTY));
@@ -3244,10 +3256,13 @@ async function main(): Promise<void> {
         try { if (usageReportsEnabled()) outbox = new UsageOutbox(`${paths.dir}/usage-reports.db`); }
         catch { console.error("usage reports: file cannot be opened; calls are NOT reported"); }
         const usageFor = (companyId: string | null | undefined) => (companyId ? outbox?.forCompany(companyId) : undefined);
-        const chat = new ChatService(store, { runs, usageFor, keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
+        // KOD-11: paid calls are also reserved on the platform, only with BRAAVO_SPEND_HOLDS=1 (docs/spend-holds.md).
+        const gateFor = (await import("./daemon/spend-holds")).daemonHolds(loadConfig, companyId => outbox?.getLink(companyId));
+        const chat = new ChatService(store, { runs, usageFor, gateFor, keys, keyProviders: () => keys.list().map(e => e.provider), memory, skills },
           conversationId => daemon?.emit({ type: "conversation.changed", conversationId }));
         // Findings reach the user as a macOS notification (osascript, argv only — no shell) and over the relay.
         let relayAudit: ((text: string) => void) | undefined;
+        let ownerGrant: import("./daemon/server").DaemonOptions["askGrant"];
         const notifyLocal = (title: string, body: string) => {
           if (process.platform === "darwin") {
             const q = (v: string) => `"${v.slice(0, 240).replace(/[\\"]/g, m => `\\${m}`)}"`;
@@ -3274,9 +3289,9 @@ async function main(): Promise<void> {
         };
         // Plan 4.5: goals run through the manager's ledger; steps go through the same task runner.
         const { runGoal } = await import("./daemon/ledger");
-        const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs, checkGoal });
+        const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), gate: gateFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs, checkGoal });
         const goals = (goalId: string) => runGoal(store, goalId, {
-          keys, usage: usageFor(store.getGoal(goalId)?.company_id), memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
+          keys, usage: usageFor(store.getGoal(goalId)?.company_id), gate: gateFor(store.getGoal(goalId)?.company_id), memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
           onChange: id => { const g = store.getGoal(id); if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id }); },
         });
         // Plan 5.4: rss / web-change / folder triggers open tasks (staggered polls, folder watches).
@@ -3312,11 +3327,14 @@ async function main(): Promise<void> {
           interactiveGithub: { keys, config: cfg },
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
           ...(outbox ? { usage: { outbox, account: () => accountOf(loadConfig()) } } : {}),
+          // EK2-04: the phone link lives in this process, so `braavo executor run` asks through it.
+          ...(process.env.BRAAVO_EXECUTOR === "1" ? { askGrant: async (assignmentId: string, requestId: string) =>
+            ownerGrant ? ownerGrant(assignmentId, requestId) : "unavailable" as const } : {}),
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
           onStop: r => relayAudit?.(stopAuditText(r)),
-          runRoutine: routineId => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }),
+          runRoutine: routineId => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), gate: gateFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }),
           runTask: async taskId => {
-            const result = await runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs });
+            const result = await runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), gate: gateFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs });
             void replyToSlack(taskId).catch(() => undefined);
             return result;
           },
@@ -3390,6 +3408,7 @@ async function main(): Promise<void> {
             }
           };
           const transport = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined });
+          ownerGrant = transport.askGrant;
           const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
             onSessionId: id => { if (id) sessionStore.save(id, 0, cfg.apiUrl); else sessionStore.clear(); },

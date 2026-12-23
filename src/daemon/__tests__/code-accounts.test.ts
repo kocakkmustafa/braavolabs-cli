@@ -228,6 +228,14 @@ it("does not call a run finished when one of its calls could not be recorded", a
   expect(await reason(id)).toBe("not-finished");
 });
 
+it("hands on the id of the stored call, so a reservation of the same call is counted once", async () => {
+  const id = randomUUID(); const run = startRun(dir, id, "t", load, { env, fetchImpl })!;
+  const end = run.sink.begin({ provider: "GROQ", model: "m" })!;
+  expect(end.callId).toMatch(new RegExp(`^r1\\.${id}\\.`));
+  end(used, true); await run.finish(never, true);
+  expect([...stored.keys()]).toEqual([end.callId]);
+});
+
 it("keeps the running call of another session open", async () => {
   const first = randomUUID(); const run = startRun(dir, first, "t", load, { env, fetchImpl })!;
   const end = run.sink.begin({ provider: "GROQ", model: "m" })!;
