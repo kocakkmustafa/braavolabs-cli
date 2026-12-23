@@ -1,0 +1,97 @@
+import { apiFetch, ApiError } from "./client";
+import type { Config } from "./config";
+import { t } from "./locale";
+import type { RelayTransport, SessionGone } from "./relay-bridge";
+import type { SessionEventInput, SessionRegistration } from "./relay-protocol";
+import { isSealedPayload, type SealedPeer, type SealedSigner } from "./relay-sealed-core";
+import { SealedHost } from "./relay-sealed-host";
+import { nodeSealedCrypto } from "./relay-sealed-node";
+
+/** ONY-15: sealed relay sessions. OFF unless BRAAVO_SEALED_RELAY is literally "1". */
+export const sealedRelayEnabled = (env: NodeJS.ProcessEnv = process.env) => env.BRAAVO_SEALED_RELAY === "1";
+
+const TIMEOUT_MS = 10_000;
+
+export interface SealedTransportOptions {
+  cfg: Config;
+  identity: { computerId: string; keyId: string; sign: SealedSigner["sign"] };
+  allowed(kid: string): string | undefined;
+  onUnknownPhone?(peer: SealedPeer): void;
+  fetchImpl?: NonNullable<Parameters<typeof apiFetch>[1]>["fetchImpl"];
+}
+
+/**
+ * A RelayTransport whose content the relay cannot read. It wraps the plain
+ * transport (built with `sealed: true`), which keeps doing requests, streams,
+ * login and owner routing. There is no way back to a readable session: when a
+ * session cannot be sealed, starting it fails.
+ */
+export function sealTransport<T extends RelayTransport>(plain: T, o: SealedTransportOptions): T {
+  const hosts = new Map<string, SealedHost>();
+  const kid = `executor.${o.identity.computerId}.${o.identity.keyId}`;
+  const api = (path: string, init: { method?: string; body?: unknown } = {}) =>
+    apiFetch(path, { ...init, cfg: o.cfg, fetchImpl: o.fetchImpl, timeoutMs: TIMEOUT_MS });
+  const path = (id: string, end: string) => `/relay/sessions/${encodeURIComponent(id)}/${end}`;
+
+  const subscribeCommands: RelayTransport["subscribeCommands"] = (sessionId, onCmd, options = {}) => {
+    let over = false;
+    let detach = () => {};
+    const close = () => {
+      over = true;
+      host.stop();
+      detach();
+      if (hosts.get(sessionId) === host) hosts.delete(sessionId);
+    };
+    const finish = (why: SessionGone) => {
+      if (over) return;
+      close();
+      options.onGone?.(why);
+    };
+    const host = new SealedHost({
+      sessionId, crypto: nodeSealedCrypto, identity: { kid, sign: o.identity.sign },
+      allowed: o.allowed, onUnknownPhone: o.onUnknownPhone,
+      async post(frame) { await api(path(sessionId, "events"), { method: "POST", body: frame }); },
+      async peers() {
+        const res = await api(path(sessionId, "sealed-peers"));
+        if (res?.host?.kid !== kid || !Array.isArray(res.phones)) throw new ApiError(404, t("Invalid relay registration response"));
+        return res.phones as SealedPeer[];
+      },
+      onCommand: onCmd,
+      onEnd: why => finish(why === "gone" ? "404" : "auth"),
+    });
+    hosts.get(sessionId)?.stop();
+    hosts.set(sessionId, host);
+    // Listen only after the first key frame: before it there is no epoch a phone could answer.
+    void host.start().then(() => {
+      if (over) return;
+      detach = plain.subscribeCommands(sessionId, raw => {
+        if (isSealedPayload(raw)) void host.receive(raw);
+        else host.readable(raw as Record<string, unknown>);
+      }, { ...options, onGone: finish });
+    }, (error: unknown) => finish((error as { status?: unknown } | null)?.status === 404 ? "404" : "transient"));
+    return close;
+  };
+
+  return {
+    ...plain,
+    async register(reg: SessionRegistration) {
+      // No label and no folder: they would be readable.
+      const { computerId, keyId } = o.identity;
+      const res = await api("/relay/sessions", { method: "POST", body: { surface: reg.surface, sealed: { computerId, keyId } } });
+      if (typeof res?.sessionId !== "string" || !res.sessionId.trim()) throw new ApiError(502, t("Invalid relay registration response"));
+      if (res.sealed !== true) {
+        try { await plain.postEvent(res.sessionId, { type: "status", state: "ended" }); } catch { /* it expires by itself */ }
+        throw new ApiError(501, t("This server cannot seal relay sessions. Nothing was sent."));
+      }
+      return { sessionId: res.sessionId };
+    },
+    async postEvent(sessionId: string, ev: SessionEventInput) {
+      if (ev.type === "status" || (ev.type === "approval-request" && ev.kind === "command-review.v1")) return plain.postEvent(sessionId, ev);
+      const host = hosts.get(sessionId);
+      if (!host) throw new Error("sealed session is not open");
+      if (ev.type === "approval-request") return plain.postEvent(sessionId, await host.approval(ev.actionId, ev.kind, ev.dialogText));
+      return host.event(ev);
+    },
+    subscribeCommands,
+  };
+}

@@ -544,6 +544,14 @@ async function main(): Promise<void> {
       print: line => console.log(line), signal: stop.signal, ask: daemonGrantAsk() });
     return;
   }
+  // ONY-15, OFF: without the flag the command does not exist.
+  if (cmd === "relay-phones" && process.env.BRAAVO_SEALED_RELAY === "1") {
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const { relayPhonesCommand } = await import("./forge/relay-sealed-setup");
+    process.exitCode = await relayPhonesCommand(cfg, CONFIG_DIR, positionals, line => console.log(line));
+    return;
+  }
   if (cmd === "company" && language.argv[1] === "team-defaults") {
     const { teamDefaults } = await import("./team-defaults");
     const cfg = loadConfig();
@@ -1599,7 +1607,13 @@ async function main(): Promise<void> {
         // zod + the relay contract load only on this opt-in path (and `daemon run --relay`).
         const { createRelayTransport } = await import("./forge/relay-transport");
         const { RelayBridge } = await import("./forge/relay-bridge");
-        const transport = createRelayTransport({ cfg, receipts });
+        // ONY-15, OFF: with BRAAVO_SEALED_RELAY=1 the session is sealed or it is not started.
+        const { sealedRelayEnabled, sealTransport } = await import("./forge/relay-sealed-transport");
+        const sealed = sealedRelayEnabled();
+        const plain = createRelayTransport({ cfg, receipts, sealed });
+        const transport = sealed ? sealTransport(plain, await import("./forge/relay-sealed-setup")
+          .then(m => m.openSealedRelay(cfg, CONFIG_DIR, line => console.error(line)))
+          .catch((error: Error) => die(error.message))) : plain;
         const bridge = new RelayBridge(transport, handlers, { receipts, onOutputDropped: () => ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")) });
         lastLook();
         try {
@@ -3407,12 +3421,19 @@ async function main(): Promise<void> {
               process.stdout.write("\x1b[2J\x1b[H\x1b[?1049l");
             }
           };
-          const transport = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined });
+          const { sealedRelayEnabled, sealTransport } = await import("./forge/relay-sealed-transport");
+          const sealed = sealedRelayEnabled();
+          const plain = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined, sealed });
+          const transport = sealed ? sealTransport(plain, await import("./forge/relay-sealed-setup")
+            .then(m => m.openSealedRelay(cfg, CONFIG_DIR, line => console.log(line)))
+            .catch((error: Error) => die(error.message))) : plain;
+          // A stored readable session is never resumed as a sealed one, nor the other way round.
+          const relayScope = sealed ? `${cfg.apiUrl}#sealed` : cfg.apiUrl;
           ownerGrant = transport.askGrant;
           const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
-            onSessionId: id => { if (id) sessionStore.save(id, 0, cfg.apiUrl); else sessionStore.clear(); },
-            onCommandSeq: (id, seq) => sessionStore.save(id, seq, cfg.apiUrl),
+            onSessionId: id => { if (id) sessionStore.save(id, 0, relayScope); else sessionStore.clear(); },
+            onCommandSeq: (id, seq) => sessionStore.save(id, seq, relayScope),
             onRegistered: () => pushSnapshot(),
           });
           relayChat.attach(bridge);
@@ -3437,7 +3458,7 @@ async function main(): Promise<void> {
           const label = `Braavo chat · ${hostname().replace(/\.local$/, "").slice(0, 60)}`;
           let stopped = false; let retry: NodeJS.Timeout | undefined;
           const connect = async (delayS: number): Promise<void> => {
-            const stored = sessionStore.load(cfg.apiUrl);
+            const stored = sessionStore.load(relayScope);
             try { await bridge.start({ surface: "cli", label }, { resumeSessionId: stored?.sessionId ?? null, resumeAfterSeq: stored?.commandSeq ?? 0 }); console.log(t("Relay chat on · {0}", label)); }
             catch {
               if (stopped) return;
