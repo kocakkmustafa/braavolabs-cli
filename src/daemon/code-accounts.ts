@@ -15,7 +15,7 @@ import { accountOf, UsageOutbox, usageReportsEnabled, type Account, type Row, ty
  * it gives back for that prefix can prove or disprove the local record.
  */
 const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS run (session_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, calls INTEGER);
+  CREATE TABLE IF NOT EXISTS run (session_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, calls INTEGER, api_url TEXT, owner TEXT);
   CREATE TABLE IF NOT EXISTS task_key (one INTEGER PRIMARY KEY CHECK (one = 1), key TEXT NOT NULL);`;
 /** Several sessions share the file: an open call is only taken for a cut one when no provider call can still run. */
 const OPEN_LIMIT_MS = 86_400_000;
@@ -41,12 +41,13 @@ export class CodeAccounts extends UsageOutbox {
     return createHmac("sha256", Buffer.from(key, "hex")).update(task).digest("hex").slice(0, 32);
   }
 
-  /** The meter of one session. `seal` states how many calls it made; without it the record never counts as whole. */
-  forRun(sessionId: string, task: string, target?: { account: Account; companyId: string }): { sink: UsageSink; seal(): void } {
+  /** The meter of one session. `seal` states how many calls a finished run made; without it the record never counts as whole. */
+  forRun(sessionId: string, task: string, target?: { account: Account; companyId?: string }): { sink: UsageSink; seal(): void } {
     const taskId = this.taskId(task);
-    this.db.prepare("INSERT INTO run(session_id, task_id) VALUES (?, ?)").run(sessionId, taskId);
+    this.db.prepare("INSERT INTO run(session_id, task_id, api_url, owner) VALUES (?, ?, ?, ?)")
+      .run(sessionId, taskId, target?.account.apiUrl ?? null, target?.account.owner ?? null);
     this.db.prepare("INSERT INTO source(company_id, source) VALUES (?, ?)").run(sessionId, `r1.${sessionId}.${taskId}`);
-    if (target) this.setLink(sessionId, { platformCompanyId: target.companyId, ...target.account });
+    if (target?.companyId) this.setLink(sessionId, { platformCompanyId: target.companyId, ...target.account });
     const inner = this.forCompany(sessionId);
     let calls = 0;
     return {
@@ -74,11 +75,21 @@ export class CodeAccounts extends UsageOutbox {
     return { taskId: run.task_id, whole: run.calls === rows.length, rows, billable, hasLocal: rows.some(isLocal), calls, unbilledCalls: rows.length - billable.length };
   }
 
+  /** The account a run belongs to: where its reports go, else who was signed in when it started. Null = nobody was, and it is still free. */
+  private home(sessionId: string): Account | null {
+    const link = this.getLink(sessionId);
+    if (link) return link;
+    const run = this.db.prepare("SELECT api_url, owner FROM run WHERE session_id = ?").get(sessionId) as { api_url: string | null; owner: string | null } | undefined;
+    return run?.api_url && run.owner ? { apiUrl: run.api_url, owner: run.owner } : null;
+  }
+
   /** Sends what waits for this session, also after a 404 that the user may have put right since. */
   private async sendAgain(sessionId: string, session: () => Session | null, companyId?: string): Promise<void> {
-    const account = session(); const link = this.getLink(sessionId);
+    const account = session(); const link = this.getLink(sessionId); const home = this.home(sessionId);
+    // A run never moves to another account; only its company can be put right.
+    if (!account || (home && !sameAccount(home, account))) return;
     const turnedAway = this.status(sessionId).refused > 0;
-    if (account && companyId && (!link || turnedAway)) this.setLink(sessionId, { platformCompanyId: companyId, apiUrl: account.apiUrl, owner: account.owner });
+    if (companyId && (!link || turnedAway)) this.setLink(sessionId, { platformCompanyId: companyId, apiUrl: account.apiUrl, owner: account.owner });
     this.retry(sessionId);
     this.db.prepare("UPDATE report SET next_at = NULL WHERE company_id = ? AND state = 'pending'").run(sessionId);
     await this.send(session);
@@ -98,12 +109,12 @@ export class CodeAccounts extends UsageOutbox {
     const local = this.local(sessionId)!;
     const record = { version: "run-account.v1", runId: sessionId, taskId: local.taskId, calls: local.calls };
     const no = (reason: Unproven): CheckedRun => ({ record, reason, unbilledCalls: local.unbilledCalls });
-    if (!local.whole || local.rows.some(r => r.state === "open")) return no("not-finished");
+    if (!local.whole || local.rows.some(r => r.state === "open" || r.reason === "not recorded")) return no("not-finished");
     if (!local.billable.length) return no("no-calls");
     if (local.hasLocal) return no("local-model");
-    if (local.billable.some(r => r.state !== "reported")) return no("not-reported");
-    const link = this.getLink(sessionId); const account = session();
-    if (!link || !account || account.apiUrl !== link.apiUrl || account.owner !== link.owner) return no("signed-out");
+    const link = this.getLink(sessionId); const account = session(); const home = this.home(sessionId);
+    if (home && !(account && sameAccount(home, account))) return no("signed-out");
+    if (!link || local.billable.some(r => r.state !== "reported")) return no("not-reported");
     const source = `r1.${sessionId}.${local.taskId}`;
     const stored = await storedReports(read, link.platformCompanyId, source);
     if (!stored) return no("unreadable");
@@ -120,6 +131,8 @@ export class CodeAccounts extends UsageOutbox {
     return { record: { ...record, calls }, reason: null, unbilledCalls: local.unbilledCalls };
   }
 }
+
+const sameAccount = (a: Account, b: Account) => a.apiUrl === b.apiUrl && a.owner === b.owner;
 
 type Stored = { route: unknown; provider: unknown; model: unknown; inputTokens: unknown; outputTokens: unknown; costMicros: string | null };
 /** Every page, or null when any part of the answer cannot be read. */
@@ -150,7 +163,11 @@ export function openCodeAccounts(configDir: string, env: NodeJS.ProcessEnv = pro
   return new CodeAccounts(join(configDir, "run-accounts.db"));
 }
 
-/** Records one `braavo code` run. `finish` never throws: what was not sent stays in the file for the next run or comparison. */
+/**
+ * Records one `braavo code` run. `finish` never throws. `completed` = the run came to its own
+ * end; only then can its record count as whole. What was not sent stays in the file: the next
+ * run sends it, or, after a 404 or without a chosen company, the comparison of this session.
+ */
 export function startRun(configDir: string, sessionId: string, task: string, load: () => Config, options: { env?: NodeJS.ProcessEnv; fetchImpl?: FetchLike } = {}) {
   const accounts = openCodeAccounts(configDir, options.env);
   if (!accounts) return undefined;
@@ -158,9 +175,9 @@ export function startRun(configDir: string, sessionId: string, task: string, loa
   try { run = accounts.forRun(sessionId, task, runTarget(load)); } catch (error) { accounts.close(); throw error; }
   return {
     sink: run.sink,
-    async finish(signal: AbortSignal): Promise<{ reported: number; notReported: number } | null> {
+    async finish(signal: AbortSignal, completed: boolean): Promise<{ reported: number; notReported: number } | null> {
       try {
-        run.seal();
+        if (completed) run.seal();
         try { await accounts.send(platformSession(load, { signal, fetchImpl: options.fetchImpl }).session, signal); } catch { /* sent later */ }
         const { reported, notReported } = accounts.status(sessionId);
         return { reported, notReported };
@@ -169,11 +186,11 @@ export function startRun(configDir: string, sessionId: string, task: string, loa
   };
 }
 
-/** Where a run's reports go: the signed-in account and the company chosen with `braavo use`. Undefined = decided later. */
-function runTarget(load: () => Config): { account: Account; companyId: string } | undefined {
+/** The signed-in account and the company chosen with `braavo use`. What is missing is decided at the comparison. */
+function runTarget(load: () => Config): { account: Account; companyId?: string } | undefined {
   try {
     const cfg = load(); const account = accountOf(cfg);
-    return account && cfg.defaultCompany ? { account, companyId: cfg.defaultCompany } : undefined;
+    return account ? { account, companyId: cfg.defaultCompany } : undefined;
   } catch { return undefined; }
 }
 
