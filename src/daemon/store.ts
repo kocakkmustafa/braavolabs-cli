@@ -1,3 +1,4 @@
+import { CallHolds } from "./call-holds";
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -222,6 +223,8 @@ function reference(version: number) {
 export class DaemonStore {
   /** User price overrides (~/.braavo/prices.json); built-in prices cover Anthropic and local runtimes. */
   priceOverrides: PriceOverrides = {};
+  /** Paid calls running now, in memory only: a restart ends them all (KOD-11). */
+  readonly callHolds = new CallHolds();
   readonly db: DatabaseSync;
   readonly migrationReport: { from: number; to: number; applied: number[] };
   constructor(path: string, private readonly now: () => string = () => new Date().toISOString()) {
@@ -553,11 +556,12 @@ export class DaemonStore {
   }
 
   // ─── Cost ──────────────────────────────────────────────────────────────
-  /** Records tokens and, when the model is priced, USD; returns the USD (null when unpriced). */
-  recordCost(input: { companyId?: string; agentId?: string; runId?: string; provider: string; model: string; inputTokens: number; outputTokens: number; usd?: number }): number | null {
+  /** Records tokens and, when the model is priced, USD; returns the USD (null when unpriced). `standIn`: written for a call that is no longer held. */
+  recordCost(input: { companyId?: string; agentId?: string; runId?: string; provider: string; model: string; inputTokens: number; outputTokens: number; usd?: number; standIn?: true }): number | null {
     const usd = input.usd ?? usdFor(input.provider, input.model, input.inputTokens, input.outputTokens, this.priceOverrides);
     this.db.prepare("INSERT INTO cost_event(id, company_id, agent_id, run_id, provider, model, input_tokens, output_tokens, usd, priced, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(`ce_${randomUUID()}`, input.companyId ?? null, input.agentId ?? null, input.runId ?? null, input.provider, input.model, input.inputTokens, input.outputTokens, usd ?? 0, usd === null ? 0 : 1, this.now());
+    if (input.companyId && !input.standIn) this.callHolds.booked(input.companyId, input.agentId, !input.inputTokens && !input.outputTokens); // the cost row replaces the ended call's worst case
     return usd;
   }
   /** Priced USD and unpriced call count since `sinceIso`, for a company or one agent. */
@@ -610,6 +614,10 @@ export class DaemonStore {
       throw new Error(prior?.completed ? "Task already completed. Dispatch suppressed." :
         "Task dispatch unconfirmed. Check the external result before creating another task.");
     }
+  }
+  /** Takes back the record of a dispatch that certainly never left (SpendHoldRefused); never a completed one or another run's. */
+  withdrawTaskDispatch(id: string, runId: string): void {
+    this.db.prepare("DELETE FROM task_dispatch WHERE task_id = ? AND run_id = ? AND completed = 0").run(id, runId);
   }
   completeTaskDispatch(id: string, runId: string): void {
     this.db.prepare("UPDATE task_dispatch SET completed = 1 WHERE task_id = ? AND run_id = ?").run(id, runId);

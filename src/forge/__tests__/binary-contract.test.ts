@@ -442,6 +442,8 @@ describe("stop-all", () => {
     expect(elsewhere.status).toBe(EXIT.UNTRUSTED_HOST); expect(elsewhere.stderr).not.toContain("may or may not");
     const off = f.run(["stop-all"], { BRAAVO_TEST_STATUS: "404" });
     expect(off.status).toBe(EXIT.NOT_FOUND); expect(off.stderr).toContain("does not offer");
+    const either = f.run(["stop-all", "company", "cmp_1", "--yes"], { BRAAVO_TEST_STATUS: "404", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Not found" }) });
+    expect(either.status).toBe(EXIT.NOT_FOUND); expect(either.stderr).toContain("does not offer the global Stop, or it does not know this company");
   });
 });
 

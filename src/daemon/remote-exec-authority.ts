@@ -90,6 +90,8 @@ export function decideRemoteExec(command: string, grant: unknown, ctx: { now: nu
   const [cmd] = cmds;
   if (cmd.redirects.length) return deny("unsupported_syntax");
   if (cmd.args.some(w => w.hasSubst)) return deny("unsupported_syntax");
+  // A comment or a trailing `&` or `;` is shown to the person but never sent: what is shown must be what runs.
+  if (parsed.toks.some(tok => tok.type !== "word")) return deny("unsupported_syntax");
   const words: string[] = [];
   for (const w of cmd.args) { const p = plain(command.slice(w.start, w.end)); if (p === null) return deny("unsupported_syntax"); words.push(p); }
   const head = words[0]?.toLowerCase();
@@ -113,6 +115,9 @@ export function decideRemoteExec(command: string, grant: unknown, ctx: { now: nu
     const rest = words.slice(i + 1);
     if (rest[0]?.startsWith("-")) return deny("forbidden_option", kind); // OpenSSH reads options after the host too
     if (!rest.length) return deny("no_remote_command", kind); // an interactive login is open-ended execution
+    // ssh joins the words with spaces and the server's shell reads them again WITHOUT these quotes:
+    // `rm "/a b"` would remove `/a` and `b`. Quotes with a meaning may only enclose the whole remote command.
+    if (rest.length > 1 && rest.some(w => !SAFE_BARE.test(w))) return deny("unsupported_syntax", kind);
     operation = norm(rest.join(" "));
     // The accepted flags are part of the target identity: another port or login is another target.
     const flagsText = words.slice(1, i).join(" ");

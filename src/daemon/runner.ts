@@ -5,7 +5,8 @@ import { consolidateMemory } from "./compaction";
 import { budgetBlock, checkBudgets } from "./budget";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
-import { effortNote, prepareCall, redact, type ProviderDeps } from "./provider";
+import { effortNote, prepareCall, redact, SpendHoldRefused, type ProviderDeps } from "./provider";
+import { held } from "./spend-holds";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -86,7 +87,7 @@ export interface RunResult { outcome: string; note?: string }
  */
 async function runConsolidation(store: DaemonStore, routine: { company_id: string }, agent: AgentRow, deps: RunnerDeps, noModel: string | null): Promise<RunResult> {
   if (!deps.memory) return { outcome: "skipped-preflight-unsupported", note: "company memory is not enabled" };
-  const call = noModel ? null : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, deps);
+  const call = noModel ? null : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, held(store, { companyId: routine.company_id, agentId: agent.id }, deps));
   const summarize = call?.ok ? async (_owner: AgentRow, text: string) => {
     const r = await collectStream(call.stream({ system: CONSOLIDATE_SYSTEM, messages: [{ role: "user", content: call.mask(text).slice(-60_000) }] }, inferenceSignal(deps)));
     store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
@@ -140,7 +141,7 @@ async function runRoutineBody(store: DaemonStore, routineId: string, deps: Runne
   if (setupNeeded) return { outcome: "failed", note: SETUP_NOTE };
   if (preflight.type !== "none") return { outcome: "skipped-preflight-unsupported", note: `preflight ${String(preflight.type)} not implemented` };
 
-  const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, deps);
+  const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, held(store, { companyId: routine.company_id, agentId: agent.id }, deps));
   if (!call.ok) return { outcome: "failed", note: call.message };
   const provider = agent.provider;
 
@@ -149,6 +150,7 @@ async function runRoutineBody(store: DaemonStore, routineId: string, deps: Runne
   try {
     result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: routine.prompt }] }, signal));
   } catch (error) {
+    if (error instanceof SpendHoldRefused) return { outcome: "skipped-budget", note: error.message };
     return { outcome: "failed", note: redact(error instanceof Error ? error.message : String(error), call.mask) };
   }
 
@@ -210,7 +212,7 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   if (!fresh.length) { commitSeen(); return { outcome: failed.length === urls.length ? "failed" : "no-change", note: counts }; }
 
   const prompt = [routine.prompt, "", UNTRUSTED_NOTE, ...shown.map(i => untrusted({ url: i.link || i.feed, title: i.title, text: i.summary, truncated: false }))].join("\n");
-  const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, deps);
+  const call = prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, held(store, { companyId: routine.company_id, agentId: agent.id }, deps));
   let summary: string | undefined; let note: string | undefined;
   if (call.ok) {
     try {
@@ -288,7 +290,7 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
     ? { ok: false as const, code: "missing-key" as const, message: SETUP_NOTE }
     : budgetBlocked
     ? { ok: false as const, code: "missing-key" as const, message: budgetBlocked }
-    : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, deps);
+    : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, held(store, { companyId: routine.company_id, agentId: agent.id }, deps));
   const prompt = [routine.prompt, "", ...changed.map(o => summaryPrompt(defs.get(o.url)!, o))].join("\n");
   if (call.ok) {
     try {

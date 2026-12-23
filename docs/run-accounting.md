@@ -42,7 +42,8 @@ task, model and cost are unverified. The platform needs its own switch for the r
 The comparison reads `GET /api/v1/spend/usage-reports` for the prefix `r1.<session>.<task>`.
 The platform never changes a stored report. A side is proven only when its stored reports
 are exactly the recorded calls: the same ids, provider, model and token counts, none
-missing, none extra. The cost is then the platform's, with later settlements; it may still
+missing, none extra. A member is shown only the reports they sent, so for them "none extra"
+speaks of their own reports; an administrator sees everybody's. The cost is then the platform's, with later settlements; it may still
 be unknown. Only when both sides are proven does the result say `source: "platform"`.
 Otherwise `reasons` names why:
 

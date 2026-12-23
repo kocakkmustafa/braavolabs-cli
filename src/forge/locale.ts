@@ -4,11 +4,12 @@ import { adviceRows } from "./locale-advice";
 import { EXTRA_LOCALES, extraRows } from "./locale-extra";
 import { approvalRows } from "./locale-approval";
 import { summaryRows } from "./locale-summary";
-import { executorRows } from "./locale-executor";
+import { executorRows, runInputRows } from "./locale-executor";
 import { keychainRows } from "./locale-keychain";
 import { skillDraftRows } from "./locale-skill-draft";
 import { runAccountRows } from "./locale-run-accounts";
 import { receiptRows } from "./locale-receipts";
+import { spendHoldRows } from "./locale-spend-holds";
 import { scopeStopRows } from "./locale-scope-stop";
 import { signInRows } from "./locale-signin";
 import { bundlePolicyRows } from "./locale-bundle-policy";
@@ -698,17 +699,19 @@ for (const row of extraRows) EXTRA_LOCALES.forEach((locale, index) => { catalogu
 // BRA-228: one row per key, all fourteen columns (en first, then the locale columns above, then EXTRA_LOCALES).
 for (const row of [...approvalRows, ...pairingRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // EK2-04 b: computer execution, same shape.
-for (const row of executorRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...executorRows, ...runInputRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // BRA-236: approval card summary, same shape.
 for (const row of summaryRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // YENI-19: session keychain warnings, same shape.
 for (const row of keychainRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
-// MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
-for (const row of [...skillDraftRows, ...signInRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// KOD-11: reserved spend, same shape.
+for (const row of spendHoldRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // EK2-08: run accounts, same shape.
 for (const row of runAccountRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-03: receipt coverage and match, same shape.
 for (const row of receiptRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
+for (const row of [...skillDraftRows, ...signInRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // ONY-05: global Stop, same shape.
 for (const row of scopeStopRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 // EK3-02: shared policy revision, same shape.

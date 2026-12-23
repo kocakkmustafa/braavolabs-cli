@@ -1,0 +1,1492 @@
+{
+  "note": "Executor dispatch proof v2 and supervised effect input v2 (executor-contract.md). Copy this file byte for byte into every executor's tests. Made with a throwaway key whose private half was never exported or stored.",
+  "dispatchVersion": 2,
+  "effectInputVersion": 2,
+  "kid": "test-1",
+  "publicKey": "04e027b08c92827afdd2985435cb8e3d1886f56244e6453073cc4576cc6985cd2a2c9688f3f0b82f8814ae3449ad88958a17d2a661485f48a766e311680d03571a",
+  "actor": {
+    "tenantId": "tenant_1",
+    "userId": "user_1"
+  },
+  "nowMs": 1766361600000,
+  "accepted": [
+    {
+      "name": "click with the approved picture",
+      "statement": "[\"braavo.executor-dispatch\",2,\"ES256\",\"test-1\",\"tenant_1\",\"user_1\",\"11111111-1111-8111-8111-111111111111\",\"22222222-2222-4222-8222-222222222222\",\"33333333-3333-4333-8333-333333333333\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"run_1\",\"step_1\",\"2025-12-22T00:00:00.000Z\",\"44444444-4444-4444-8444-444444444444\",\"2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179\",\"p16_2\",15000,1766361600000,1766361615000]",
+      "canonical": "{\"input\":{\"actionHash\":\"v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"app\":\"com.apple.Notes\",\"approvalId\":\"p16_1\",\"kind\":\"computer.effect\",\"op\":\"click\",\"pngSha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"v\":2,\"value\":\"7\",\"x\":3,\"y\":4},\"name\":\"Write \\\"note\\\"\",\"stepIndex\":2}",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "TXgcOfQ8lAoPqeJahOrdQ3O1kJbK54pxl1ZVnZgiTyJauKJaWJSTI7VD3hD-Jl8AHyUpCGI4qlW4Rik7jocHTw"
+        }
+      }
+    },
+    {
+      "name": "type, text with escapes",
+      "statement": "[\"braavo.executor-dispatch\",2,\"ES256\",\"test-1\",\"tenant_1\",\"user_1\",\"11111111-1111-8111-8111-111111111111\",\"22222222-2222-4222-8222-222222222222\",\"33333333-3333-4333-8333-333333333333\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"run_1\",\"step_1\",\"2025-12-22T00:00:00.000Z\",\"44444444-4444-4444-8444-444444444444\",\"9cf25758dd8ba01629a804b3beec7ffeac9a8a8b7fb929b89bf398d46eb56a27\",\"p16_2\",15000,1766361600000,1766361615000]",
+      "canonical": "{\"input\":{\"actionHash\":null,\"app\":\"com.apple.Notes\",\"approvalId\":null,\"kind\":\"computer.effect\",\"op\":\"type\",\"pngSha256\":null,\"v\":2,\"value\":\"Merhaba dünya \\n\\t\\u0001  / \\\\ \\\" 😀\",\"x\":null,\"y\":null},\"name\":\"Write \\\"note\\\"\",\"stepIndex\":2}",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "type",
+            "x": null,
+            "y": null,
+            "value": "Merhaba dünya \n\t\u0001  / \\ \" 😀",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "9cf25758dd8ba01629a804b3beec7ffeac9a8a8b7fb929b89bf398d46eb56a27",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "A1naWzEYD-Cogny0daYgualS2tYB4Bnuw5d4O2K4WgJt0b-f_ZcjbUfVIOzXSfN9Xapdmr1qWd_VeLsbts8-Gw"
+        }
+      }
+    },
+    {
+      "name": "key",
+      "statement": "[\"braavo.executor-dispatch\",2,\"ES256\",\"test-1\",\"tenant_1\",\"user_1\",\"11111111-1111-8111-8111-111111111111\",\"22222222-2222-4222-8222-222222222222\",\"33333333-3333-4333-8333-333333333333\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"run_1\",\"step_1\",\"2025-12-22T00:00:00.000Z\",\"44444444-4444-4444-8444-444444444444\",\"dc9b874a752ae8bc63d7f16234ea8af9bc0326c86b6de78540ea1e8d8f638a9f\",\"p16_2\",15000,1766361600000,1766361615000]",
+      "canonical": "{\"input\":{\"actionHash\":null,\"app\":\"com.apple.Notes\",\"approvalId\":null,\"kind\":\"computer.effect\",\"op\":\"key\",\"pngSha256\":null,\"v\":2,\"value\":\"cmd+s\",\"x\":null,\"y\":null},\"name\":\"Write \\\"note\\\"\",\"stepIndex\":2}",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "key",
+            "x": null,
+            "y": null,
+            "value": "cmd+s",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "dc9b874a752ae8bc63d7f16234ea8af9bc0326c86b6de78540ea1e8d8f638a9f",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "vyjfc81dXBD9v3iIJNgKDoDUAfHZNUNearX4wpNdyazwRn2KreX1Ea30znOtOr1j-otCO89ciEjKWeS7HtUNnw"
+        }
+      }
+    },
+    {
+      "name": "scroll",
+      "statement": "[\"braavo.executor-dispatch\",2,\"ES256\",\"test-1\",\"tenant_1\",\"user_1\",\"11111111-1111-8111-8111-111111111111\",\"22222222-2222-4222-8222-222222222222\",\"33333333-3333-4333-8333-333333333333\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"run_1\",\"step_1\",\"2025-12-22T00:00:00.000Z\",\"44444444-4444-4444-8444-444444444444\",\"0ee32388060dc7a7ef41b6cfabbf812bce7f4bb53c84b1671ff1af485450c614\",\"p16_2\",15000,1766361600000,1766361615000]",
+      "canonical": "{\"input\":{\"actionHash\":null,\"app\":\"com.apple.Notes\",\"approvalId\":null,\"kind\":\"computer.effect\",\"op\":\"scroll\",\"pngSha256\":null,\"v\":2,\"value\":\"0,-120\",\"x\":10,\"y\":20},\"name\":\"Write \\\"note\\\"\",\"stepIndex\":2}",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "scroll",
+            "x": 10,
+            "y": 20,
+            "value": "0,-120",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "0ee32388060dc7a7ef41b6cfabbf812bce7f4bb53c84b1671ff1af485450c614",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "rN6Xk_8V1wKQ7ZNCgZR9EnXqebifo8nN_On89qpcvgR8_LdOfLTPdmaj0Z3hcFh8d__IOiKBXAFQFmxYCxfwfA"
+        }
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "the old proof: signed as version 1, no version",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "M6q7A9Xepe6888qjx31EIigeB4HYXtQKyJKQwz9p1UrKoDFEhLzx8tR9P6ZuoGabCq4hSl3ZtAPv4utDSoNNgA"
+        }
+      }
+    },
+    {
+      "name": "signed as version 1 but called version 2",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "HQbeqchEaBl6OGvjRXTXXPOMa72HgOobuQKqik4Q5GBvXrtGaiH_7k3D-s95Pgg7-jA9wsQW-ch_notgtGuX1g"
+        }
+      }
+    },
+    {
+      "name": "signed as version 2 but called version 1",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 1,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "hG4acaVJ8fi69liqkS22P3WFmXo_3oMoRix7BzZgG6y1NETVMisQPhs73HqZKZT_QDq9Pr1wiFw5TRPmC_NmvQ"
+        }
+      }
+    },
+    {
+      "name": "signed as version 2 without saying so",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "LmgE3Zv7n7uT4aUSyr8IIKdRUG5hgm9__Knlysrbt-N1qUX-JSY7lPXKXzXFjydulPqqpKaNNbJHkeY4EKfNQg"
+        }
+      }
+    },
+    {
+      "name": "a version nobody knows",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 3,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "7LEm564VfUct3Qxo9ro82hqDEQ7l5q1hxIp1SeSEiKaezOnNFlSQDKl5MwK8aP4o6KTfJWP-O10_R1T6P3ugAA"
+        }
+      }
+    },
+    {
+      "name": "another grant than the signed one",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_3",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "4FTgyWARUkfoR6TNOMf5vfH0GnfbE2VbZjrPMqCZWe1dpLCDx6KVhV3tWRNgkgQxp6lEj5hgQ5Mfur3sDTABoA"
+        }
+      }
+    },
+    {
+      "name": "a longer start window than the signed one",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 60000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "LKUqwqwVZJ-cGVdUipe0173YTNAXSlzdMwREOV2IiaABOP0vVSUiZhj3Lp2iYfVQs7lp28xrWf0H0c0yE_gHVw"
+        }
+      }
+    },
+    {
+      "name": "no grant",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "sO1MbOm_WKLXXElmetNQtxwKS0WOTwUxBqRV_gJRw8sxGLpscC1mkFSj4ChNiy62dznkkNqWx6ezB8Wo0PDKUQ"
+        }
+      }
+    },
+    {
+      "name": "signed with a grant that has no time left",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 0
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "6a6OqzRn-nCTsSDclGW80uUECwhABYCGUs9c2CJoEjzjKWz-Xa5I10tazYe4hm719ROsRr5DgjcE4j4Bdr4Nfw"
+        }
+      }
+    },
+    {
+      "name": "another picture than the signed one",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "ppti4fpFIWPgJ3PNwln02aK2pqpVF8ij45t1ZJzQrrJZWsz44uz7-K9fM7cGMFL2vUa0gIQBBDyeZ8nBAcTYVQ"
+        }
+      }
+    },
+    {
+      "name": "signed old step input: no version, no picture",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "4d31b39d8453a873ce3e88f10e9de9fe52caaf3c3d059dfc260875a786acc8de",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "zqjFZQI88BPEsE9FyHF4XvBYuGDhIH8nkLy118WzeJc6aMfh8cuI7a30x9OYMFVbc-2NDr4elRWMyEObZIINoQ"
+        }
+      }
+    },
+    {
+      "name": "signed step input of version 1",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 1,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "543d29d46b3ec1fdf0129ccc721f88b2ecd7bfdd7d67396f35ec177f12176636",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "AeMgeSeOtNfUz3GhUyvcWq698tU4y3xVhAkUYuyPmYHefVmb_w7R0idB1FMNdU67eSMpnBikCv8A_acQ5uAM0g"
+        }
+      }
+    },
+    {
+      "name": "signed click without a picture",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "afb927ffff48900caa9e73020c3e4281016493d3c37016c6551ce2f71726a33a",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "HBuap8zmAJO47RzEXlvqnc6FUKLbRbt3ybG2AZhgay50Xvxj9MkYdIrVsPEpzgH08ZedBOvC-FOqL1mE0Ium7w"
+        }
+      }
+    },
+    {
+      "name": "signed typing with a picture",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "type",
+            "x": null,
+            "y": null,
+            "value": "Merhaba dünya \n\t\u0001  / \\ \" 😀",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "45b9e58e5b0f83c202403b096e10543adf6b6006705065ad29ce3e41de53b5e2",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "jmIpZI3OfoPEEKy3r_i1fa6CjV58NG3twPIjhygK_lpGfPC4Gq3qETn8mGpYlvSH8y-qtx9RKSlHffDWtdx8sw"
+        }
+      }
+    },
+    {
+      "name": "signed scroll without a point",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "scroll",
+            "x": null,
+            "y": null,
+            "value": "0,-120",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "28735b82de29c331a71317ee941f1393b7503f8c23fea03eacdc300d49ad2e6f",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "xrJJSML5pvQo1r3Lee--v-5634pWbvvNRP0M4s0lKe18nv3lsrKhXKjCgEPk2n8QFVbJHJ3iihLylpYrZ0awmQ"
+        }
+      }
+    },
+    {
+      "name": "signed typing without a text",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "type",
+            "x": null,
+            "y": null,
+            "value": null,
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "ab50cbfeb02402adc73a15d567e7e29a5b45f7e090e3d34d43eac8d13137b28a",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "KlSCijeIBYTzCAQWNuV69TeoIEve3p7opbnKe2hOJRpAQvTrOJnffbgGAJuJ9h6832Mm3PHvD1DVuiAy9JS-sA"
+        }
+      }
+    },
+    {
+      "name": "signed log out",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "key",
+            "x": null,
+            "y": null,
+            "value": "cmd+alt+shift+q",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "309735785f990bc190033cab197e842baafc88191bce7c905af317c8483a4e34",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "KQmfl_2aP8KmMHD5F9m6hntwJhe93_QqsxOx6K6TGeQ7wUuF90RH-JbU9ao3MCOF-uM-gKmM2y078QynxngDbw"
+        }
+      }
+    },
+    {
+      "name": "signed log out in another order",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "key",
+            "x": null,
+            "y": null,
+            "value": "alt+cmd+shift+q",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "1acd409cdf92522939743f0e0852895aa85d1a9cf1a12dd125769b8b6cfa6109",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "VnVpnrKtVtsg1jrmfAhEkh6KQD7V3qfo2aiJgZO3QnRJfHTDA5RbssnrEzcJ3FQVmisklCOIpf0rvLQG4tMoOg"
+        }
+      }
+    },
+    {
+      "name": "signed key nobody knows",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "key",
+            "x": null,
+            "y": null,
+            "value": "cmd+launchpad",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "57eee6fdf99023383a91450f79939ca34dd6925e6c1d1cde06d43722eec739b6",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "skTdWqjVE0WicFBDhHbl73uhVlNPk1fJa0Qy4BuWINHAbM-rklmHcHt6TAXb7QPVBbOQlJWeV7WEmuKdggr8cA"
+        }
+      }
+    },
+    {
+      "name": "signed scroll farther than 5000",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "scroll",
+            "x": 1,
+            "y": 2,
+            "value": "0,-5001",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "53f2c938dc438f9e131b8c2824cf4640257ca257efcdc08324aae77e5dce1ed6",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "hIXcFePEIV-DKoKQb47ePXIW3WLLEsKeb9nIIG-tzy_w9p1bVk1kQZOxlwLDTMZ1HwynkyAXJczRMXX9IkWwFw"
+        }
+      }
+    },
+    {
+      "name": "signed scroll that is no pair of numbers",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "scroll",
+            "x": 1,
+            "y": 2,
+            "value": "1",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "4a75fcc5d875e1c6461fe98efce1efa53b4e769ce50a2f48e6bbb8dea509e4a1",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "tmdb-OlV7D_xM3BJ3ztxMZ4gFulnsSvGE_dOHTh8vENHQwVPHC9gR-z0iJTrZJWHRiwmwwUqjI_PnGOs0HJdZQ"
+        }
+      }
+    },
+    {
+      "name": "signed click without a preview revision",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "a",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "5897a87f6561a26c3e3b82ba71eb559266cc106d6d97fff843dff104ab0594bd",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "wgPTNWSOKypzmA8p2n9caHssdoiwz2G4wZqNR-ln9R_4W86Ih__gVCxbMkA81omK7hqeVfLo3JdYF91GGtYluQ"
+        }
+      }
+    },
+    {
+      "name": "signed click outside every screen",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 65536,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "4675fd113d1e81be1ce692027c29583f79a629f1620f311bc385482fda17c300",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "R3cqxC5MP0HU8TmWoTCFAFpGNdzwUT0WzDeAQKG9GCyE__f7qVoSbGSExiegi38inwU3wqeQNQDnUpJnxAz4zA"
+        }
+      }
+    },
+    {
+      "name": "signed picture hash in capitals",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "4290fb7c1cf68a2c44c09fe13fbd6481b39114aa7c8e7c2f783bdc068ab52307",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "NGFeUv2_5l6ZrGRtwjBDIdgDNOB8IMO67sqkeMckaJ1pEs9W2eDYatIBIbqs-dJ5Qt1KFI7l0EJUw9z70SIsDQ"
+        }
+      }
+    },
+    {
+      "name": "signed step input with a field nobody knows",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "selector": "x"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "6815797a704497ce71c3be7852b23bd13bbc4152285dc7b74053c888be6c8257",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "DAsrRrf-k0hGReBfx3aElpCZnxNQRYFofBclFa1_gQX_8xKxXJW_2_nGnSsh19yOjk6RPU3EHzDIKNaVVr3AZg"
+        }
+      }
+    },
+    {
+      "name": "signed typing that names another approval",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "type",
+            "x": null,
+            "y": null,
+            "value": "Merhaba dünya \n\t\u0001  / \\ \" 😀",
+            "pngSha256": null
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "d830527231295484314c8ed45b630ee52ffe4ae55fbf4b3b011abfa68ae46373",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "rybJsmLDs7afk9hhjOzoGN6HJRtemHAocwp-vFxo4IzTRXBu_rzE9ZfSdCKlr3zOKWQBV8MUx-rW7Dw5jg8E6w"
+        }
+      }
+    },
+    {
+      "name": "signed click without its approval",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": null,
+            "actionHash": null,
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "eeaee2d3082c6371c671fadbae192da8d7b62ff049b840045f6a0d90d3ebe22f",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361615000,
+          "signature": "USMSTNBr0SpYGBsf8lHrxePt46s3SYUeBUGHNoPZEXWniHA5jbR18exEPdEP1leg3HF-CM5ndOMG5kpc0csW2w"
+        }
+      }
+    },
+    {
+      "name": "a window longer than 60 s",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        },
+        "proof": {
+          "version": 2,
+          "alg": "ES256",
+          "kid": "test-1",
+          "stepDigest": "2659c3bf2956d63d5980b3040bc152135737ff3d6f1217db1b2fcfc107f02179",
+          "issuedAtMs": 1766361600000,
+          "expiresAtMs": 1766361660001,
+          "signature": "iJfdjfDGysmfbcPREd3dg3d-StZBWxjYcN3L7tZ56WZPk3-Ozyf87gu4LeUR4pQZArvWf3xg1k4UHVXPUXScsw"
+        }
+      }
+    },
+    {
+      "name": "no proof",
+      "work": {
+        "status": "unknown",
+        "effectId": "33333333-3333-4333-8333-333333333333",
+        "effectHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "assignmentId": "22222222-2222-4222-8222-222222222222",
+        "computerId": "11111111-1111-8111-8111-111111111111",
+        "runId": "run_1",
+        "stepId": "step_1",
+        "attempt": "2025-12-22T00:00:00.000Z",
+        "sessionId": "44444444-4444-4444-8444-444444444444",
+        "dispatchedAt": "2025-12-22T00:00:01.000Z",
+        "step": {
+          "stepIndex": 2,
+          "name": "Write \"note\"",
+          "input": {
+            "kind": "computer.effect",
+            "v": 2,
+            "approvalId": "p16_1",
+            "actionHash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "app": "com.apple.Notes",
+            "op": "click",
+            "x": 3,
+            "y": 4,
+            "value": "7",
+            "pngSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "grant": {
+          "approvalId": "p16_2",
+          "startBy": "2025-12-22T00:00:15.000Z",
+          "startWithinMs": 15000
+        }
+      }
+    }
+  ]
+}
