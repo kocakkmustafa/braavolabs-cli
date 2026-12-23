@@ -24,7 +24,7 @@ const MICROS = /^(0|[1-9]\d{0,18})$/;
 const MAX_PAGES = 200;
 
 export type Unproven = "no-record" | "not-finished" | "no-calls" | "local-model" | "not-reported" | "signed-out" | "unreadable" | "mismatch";
-/** `record` is run-account.v1. `reason` null = the platform's stored reports are exactly this record. */
+/** `record` is run-account.v1. `reason` null = the platform's stored reports, as far as this account may see them (a member: their own), are exactly this record. */
 export interface CheckedRun { record: unknown; reason: Unproven | null; unbilledCalls: number }
 export type ReadReports = (query: { companyId: string; source: string; after?: string }) => Promise<{ status: number; body: unknown }>;
 
