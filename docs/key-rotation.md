@@ -21,10 +21,11 @@ After a verified rotation only the standby verifies manifests and revocation lis
 
 ## How it reaches people
 
-With both pins built in, `braavo skills search|info|install|update|recover|check` and the daily check of the daemon first read `GET /skills/key-rotation` (404: no change). A statement that verifies is stored and used at once; the registry is not asked again after that. A statement that does not verify, or an unclear answer, stops the command and changes nothing. A build that has already taken the standby as its active key ignores the old statement. Without both pins no request is made. `braavo skills rotate <file>` stays for computers without a network. The server side is described in the platform repository, `docs/skill-registry-key-change.md`.
+With both pins built in, `braavo skills search|info|install|update|recover|check` and the daily check of the daemon first read `GET /skills/key-rotation` (404: no change). A statement that verifies is stored and used at once; the registry is not asked again after that. A statement that does not verify, or an unclear answer, stops the command and changes nothing; the daemon still reads the revocation list with the key it trusts. `skills from-run` reads the change too, because the platform signs its statement about a run with the same key. A build that has already taken the standby as its active key ignores the old statement. Without both pins no request is made. `braavo skills rotate <file>` stays for computers without a network. The server side is described in the platform repository, `docs/skill-registry-key-change.md`.
 
 ## Not in this change (gaps)
 
+- A draft made with `from-run` before the change carries a statement of the retired key, so `check-draft` refuses it: make the draft again, or, if the old key was not stolen, name it with `--platform-key`.
 - Skills installed before a rotation carry signatures of the old key: updates keep a backup with the "local changes" notice, and `recover` of a pre-rotation interrupted install is refused, until they are reinstalled under the new key.
 - Custody and the checklist are in the vault note `reference/ek3-01-key-custody-options.md` (not in this repo).
 - Real pin values (founder).

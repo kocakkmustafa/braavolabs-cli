@@ -881,7 +881,7 @@ describe("standby key rotation (EK3-01 J)", () => {
   });
 
   it("ignores the change a newer build has already absorbed, and repairs a damaged file from a good answer", async () => {
-    pinKey = STANDBY; standbyPin = KEY;
+    pinKey = STANDBY; standbyPin = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
     await syncKeyRotation(dir, async () => rotation);
     expect(builtinPin()).toBe(STANDBY);
     pinKey = KEY; standbyPin = STANDBY;
@@ -898,6 +898,17 @@ describe("standby key rotation (EK3-01 J)", () => {
     const byStandby = { issuedAt: "", entries: [], signedList: list, signature: sign(null, Buffer.from(list), standbyPair.privateKey).toString("base64") };
     const deps = { skillsDir: dir, notify: vi.fn(), store: { listCompanies: () => [], listAgents: () => [], agentSkills: () => [], setAgentSkills: vi.fn() }, fetchList: async () => byStandby };
     await expect(refreshRevocations(deps)).rejects.toThrow("signature does not verify");
+    const askList = vi.fn(async () => byStandby);
+    await expect(refreshRevocations({ ...deps, fetchList: askList, fetchKeyChange: async () => { throw new Error("503"); } })).rejects.toThrow("signature does not verify");
+    expect(askList).toHaveBeenCalledTimes(1);
     await expect(refreshRevocations({ ...deps, fetchKeyChange: async () => rotation })).resolves.toEqual([]);
+  });
+
+  it("is asked by the commands and by the daemon", () => {
+    const src = readFileSync(join(__dirname, "..", "..", "braavo.ts"), "utf8");
+    expect(src).toMatch(/REGISTRY_ACTIONS\.includes\(action\)\) await syncKey\(\);\s+market\.gateSkillsAction/);
+    expect(src).toMatch(/action === "check"\) \{\s+await syncKey\(\)/);
+    expect(src).toMatch(/await syncKey\(\);[^\n]*\n\s+const \{? ?[^\n]*loadReviewedRun/);
+    expect(src).toContain("fetchKeyChange: () => skillMarket.fetchKeyRotation(");
   });
 });

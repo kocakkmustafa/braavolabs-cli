@@ -1220,6 +1220,7 @@ async function main(): Promise<void> {
       const skillsDir = `${CONFIG_DIR}/skills`;
       market.loadKeyRotation(skillsDir);
       const pub = (path: string) => apiFetch(path, { cfg, auth: false });
+      const syncKey = () => market.syncKeyRotation(skillsDir, () => market.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })));
       const freshRevocations = async () => {
         // Installing wants a list at most an hour old; otherwise fetch and verify a new one.
         const cached = market.cachedRevocations(skillsDir, 60 * 60_000);
@@ -1329,6 +1330,7 @@ async function main(): Promise<void> {
           const { RequestTimeoutError } = await import("./forge/request-scope");
           draft.checkRequest({ name, version, description });
           requireAuth(cfg);
+          await syncKey(); // the platform signs its statement about the run with the registry key
           const source = await draft.loadReviewedRun(
             path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }).catch(e => {
               // No connection, or one lost while the answer was read; a time limit has its own translated text.
@@ -1360,7 +1362,6 @@ async function main(): Promise<void> {
           return;
         }
         // Registry commands stop here, before any network request, while this build has no registry key.
-        const syncKey = () => market.syncKeyRotation(skillsDir, () => market.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })));
         if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
         market.gateSkillsAction(action);
         if (action === "search") {

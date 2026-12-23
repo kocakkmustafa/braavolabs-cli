@@ -510,8 +510,9 @@ export interface RevocationDeps {
  */
 export async function refreshRevocations(d: RevocationDeps): Promise<string[]> {
   // A rotation applied while the daemon runs takes effect at once; a published one is fetched.
-  if (d.fetchKeyChange) await syncKeyRotation(d.skillsDir, d.fetchKeyChange);
-  else loadKeyRotation(d.skillsDir);
+  // An unclear answer about the key must not hold back a revocation the trusted key has signed.
+  loadKeyRotation(d.skillsDir);
+  if (d.fetchKeyChange) await syncKeyRotation(d.skillsDir, d.fetchKeyChange).catch(() => undefined);
   const key = d.key ?? registryKey();
   if (!marketAvailable(key)) return [];
   const list = await d.fetchList();

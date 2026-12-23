@@ -80,7 +80,7 @@ export function rotationFileInvalid(skillsDir: string, pins: PinList = builtinPi
 export function absorbed(rotation: KeyRotation, pins: PinList): boolean {
   try {
     const d = JSON.parse(rotation.signedRotation);
-    return d?.version === 1 && d.kind === "registry-key-rotation" && d.to === pins.active && verifySignature(rotation.signedRotation, rotation.signature, pins.active);
+    return d?.version === 1 && d.kind === "registry-key-rotation" && d.to === pins.active && d.from !== pins.standby && verifySignature(rotation.signedRotation, rotation.signature, pins.active);
   } catch { return false; }
 }
 function superseded(skillsDir: string, pins: PinList): boolean {
