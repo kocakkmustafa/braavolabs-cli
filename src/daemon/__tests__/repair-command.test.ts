@@ -257,6 +257,17 @@ const never = () => new AbortController().signal;
 const base = (sha: string) => ({ repo: "org/app", ref: "main", sha });
 const ignore = (root: string, text: string) => { mkdirSync(join(root, ".git", "info"), { recursive: true }); writeFileSync(join(root, ".git", "info", "exclude"), text); };
 
+it("begins and undoes a merge where git was never told a name", async () => {
+  const w = world();
+  // An empty name in the repository hides one this computer may have: git then refuses to start a merge.
+  git(w.root, "config", "user.name", ""); git(w.root, "config", "user.email", "");
+  const at = (await checkout(w.root))!;
+  const merge = await startMerge(at, base(w.base), never());
+  if (merge.state !== "conflict") throw new Error(merge.state);
+  expect(await abandonMerge(at, merge.merge)).toBe(true);
+  expect(execFileSync("git", ["config", "user.name"], { cwd: w.root, encoding: "utf8" }).trim()).toBe("");
+});
+
 it("never lets a renamed folder carry a base file over one git ignores here", async () => {
   const w = world();
   const put = (path: string, text: string) => { mkdirSync(join(w.root, path, ".."), { recursive: true }); writeFileSync(join(w.root, path), text); };

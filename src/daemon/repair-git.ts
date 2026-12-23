@@ -12,6 +12,9 @@ import { parseRepo } from "./github";
  */
 const SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "rerere.enabled=false", "-c", "submodule.recurse=false"];
 
+/** git starts no merge without a name, though this one is never committed: the name is written nowhere. */
+const NOBODY = ["-c", "user.name=braavo", "-c", "user.email=braavo@example.invalid"];
+
 /** A repository named by the environment would not be the one the command runs in. */
 const gitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/.test(k) || k === "GIT_SSH_COMMAND" || k === "GIT_SSH")),
   GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" });
@@ -182,7 +185,7 @@ export async function startMerge(at: Checkout, base: { repo: string; ref: string
   if (!asBefore(await checkout(root, signal), head)) return { state: "open" };
   signal.throwIfAborted();
   // Without directory renames: they would write a file of the base branch to a path nobody looked at above.
-  const { code } = await git(root, ["-c", "merge.directoryRenames=false", "merge", "--no-commit", "--no-ff", "--no-edit", "--no-squash", "--no-autostash", sha]);
+  const { code } = await git(root, [...NOBODY, "-c", "merge.directoryRenames=false", "merge", "--no-commit", "--no-ff", "--no-edit", "--no-squash", "--no-autostash", sha]);
   // Any other code: git refused or was killed. What stands here may then be a person's own merge, so it is not touched.
   if (code !== 0 && code !== 1) return { state: asBefore(await checkout(root), head) ? "unavailable" : "open" };
   try {
