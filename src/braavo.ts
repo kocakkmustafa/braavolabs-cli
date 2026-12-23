@@ -1270,7 +1270,7 @@ async function main(): Promise<void> {
             : d.platformCheck === "unchecked" ? t("The platform signed a statement about this run. Its signature was not checked: there is no key for it here.")
             : t("The platform signed no statement about this run."),
           ...(d.platformCheck === "none" ? [] : [t("That statement is about the run. It does not cover the text of SKILL.md.")]),
-          ...(d.reviewerSetUpAgents ? [t("Note: the reviewer also set up an agent that worked in this run.")] : []),
+          ...(d.reviewerSetUpAgents ? [t("Note: the reviewer also set up or changed an agent that worked in this run.")] : []),
           ...(d.platformCheck !== "none" && d.reviewerSetUpAgents === null ? [t("Note: the platform has no record of who set up an agent that worked in this run.")] : []),
           ...(d.jobCreatorUnknown ? [t("Note: the platform has no record of who created this job.")] : []),
         ];

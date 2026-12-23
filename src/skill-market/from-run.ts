@@ -329,7 +329,7 @@ export type PlatformCheck = "verified" | "unchecked" | "none";
 export interface RunSource {
   provenance: Provenance;
   platformCheck: PlatformCheck;
-  /** The platform says that the reviewer also set up an agent that worked in the run; null when it does not know. */
+  /** The platform says that the reviewer also set up or changed an agent that worked in the run; null when it does not know. */
   reviewerSetUpAgents: boolean | null;
   /** The platform has no record of who created the job (for example a template), so the reviewer may have. */
   jobCreatorUnknown: boolean | null;
