@@ -133,6 +133,11 @@ describe("run receipts in the CLI (MAL-03, GOZ-04)", () => {
     expect(read({ coverage: rounded, match: differs(), causes: named("11") }).slice(-1)).toEqual(["Model by model: matched"]);
   });
 
+  it("does not read models as matched beside cost that no record explains", () => {
+    expect(read({ match: differs(), causes: causes({ status: "unexplained", unexplainedMicroUsd: "10",
+      agents: [{ agentId: "a", models: [model("m", "47", "47")], otherMicroUsd: "10" }] }) }).slice(-1)).toEqual(["Model by model: not known"]);
+  });
+
   it("does not read a run as covered beside the cost of a call without a known price", () => {
     expect(read({ causes: causes({ status: "expected", unpricedMicroUsd: "5" }) })[0]).toBe("Coverage unavailable");
   });

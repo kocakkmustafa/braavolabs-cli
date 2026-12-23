@@ -113,6 +113,8 @@ export function parseRunCauses(x: unknown): RunCauses | null {
   // "none" names no amount and "expected" names at least one; anything else explains nothing.
   if ((status === "none" || status === "expected") &&
       (status === "none") !== (x.toolMicroUsd === "0" && x.unpricedMicroUsd === "0")) return null;
+  // Cost on no record is cost on no model.
+  if (status === "unexplained" && modelStatus === "matched") return null;
   const models: RunCauses["models"] = [];
   const others: RunCauses["others"] = [];
   const settled = new Map<string, bigint>();
