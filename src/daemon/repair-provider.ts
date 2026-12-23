@@ -6,8 +6,8 @@ import type { RepairSpendPolicy } from "./repair-spend";
 /**
  * Spend policy and model call for repair rounds from one provider row, so the
  * route and price can never belong to a different model than the one called.
- * Keys come only from the customer's local key store (prepareCall). No command
- * uses this yet: the repair rounds still have no live entry point.
+ * Keys come only from the customer's local key store (prepareCall). Used by
+ * `braavo repair` (repair-command.ts).
  */
 export function repairProvider(target: { provider: string; model: string }, deps: ProviderDeps,
   { budgetMicroUsd = null, overrides = {} }: { budgetMicroUsd?: number | null; overrides?: PriceOverrides } = {}):

@@ -8,7 +8,6 @@
 //   monthly one read from the platform) is enforced before every turn from a
 //   worst-case hold. Spend is counted even while no budget is set. An unknown
 //   price is never treated as zero.
-// The live watcher and conflict handoff live in repair.ts and never read this.
 import type { StreamEvent } from "../core/providers";
 import type { StreamRequest } from "../core/stream";
 
