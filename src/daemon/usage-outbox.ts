@@ -92,7 +92,7 @@ export class UsageOutbox {
           const callId = `${this.source(companyId)}.${randomUUID()}`;
           this.db.prepare("INSERT INTO report(call_id, company_id, provider, model, state, started_at) VALUES (?, ?, ?, ?, 'open', ?)")
             .run(callId, companyId, provider, model, this.now().toISOString());
-          return outcome => this.finish(callId, outcome, LOCAL_PROVIDERS.has(provider as never));
+          return Object.assign((outcome: CallOutcome) => this.finish(callId, outcome, LOCAL_PROVIDERS.has(provider as never)), { callId });
         } catch {
           // The provider call goes on; the missing report stays visible and blocks the budget evidence.
           this.lost.push({ companyId, provider, model, at: this.now().toISOString() });

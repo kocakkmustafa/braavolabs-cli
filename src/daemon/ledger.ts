@@ -4,7 +4,8 @@ import type { CompanyMemory } from "./memory";
 import { GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, goalSpendBlock, unknownUsage } from "./goal-spend";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
-import { goalProvider, prepareCall, refusedUnbilled, type ProviderDeps } from "./provider";
+import { goalProvider, prepareCall, refusedUnbilled, SpendHoldRefused, type ProviderDeps } from "./provider";
+import { held } from "./spend-holds";
 
 /**
  * The manager's ledger (plan 4.5, Magentic-One's orchestrator pattern).
@@ -98,7 +99,7 @@ export function ledgerMarkdown(goal: { id: string; title: string; status: string
 
 export interface LedgerDeps extends ProviderDeps {
   /** Run one task through the daemon's own runner (native agents and CLI employees). */
-  runTask(taskId: string, recheck: (inputChars?: number) => void): Promise<{ outcome: string; note?: string }>;
+  runTask(taskId: string, recheck: (inputBytes?: number) => void): Promise<{ outcome: string; note?: string }>;
   /** Hard Stop (BRA-231): the goal loop registers here; Stop cancels its model calls and ends the loop at the next safe point. */
   runs?: import("./runs").RunRegistry;
   memory?: CompanyMemory;
@@ -125,17 +126,17 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   let ledger: Ledger = goal.ledger ? JSON.parse(goal.ledger) : emptyLedger();
   if (ledger?.awaitingVerification) return wait(UNVERIFIED);
   if (!Number.isSafeInteger(ledger?.turns) || ledger.turns < 0) return wait("goal turn history unavailable");
-  const check = (agent: AgentRow, inputChars = 0) => {
+  const check = (agent: AgentRow, inputBytes = 0) => {
     const live = store.getAgent(agent.id);
     if (store.stoppedAt() !== null || store.getCompany(goal.company_id)?.status !== "ACTIVE" ||
         !live || live.company_id !== goal.company_id || !["idle", "running"].includes(live.status) ||
         live.engine !== "native" || live.provider !== agent.provider || live.model !== agent.model)
       throw new GoalBlocked("goal or agent unavailable");
-    const blocked = goalSpendBlock(store, goal.company_id, live, now(), inputChars);
+    const blocked = goalSpendBlock(store, goal.company_id, live, now(), inputBytes);
     if (blocked) throw new GoalBudgetStop(blocked);
   };
   try { check(manager); } catch (e) { if (e instanceof GoalBlocked) return wait(e.message); throw e; }
-  const call = prepareCall({ provider: manager.provider, model: manager.model, effort: manager.effort, effortRounding: manager.effort_rounding }, goalProvider(deps));
+  const call = prepareCall({ provider: manager.provider, model: manager.model, effort: manager.effort, effortRounding: manager.effort_rounding }, held(store, { companyId: goal.company_id, agentId: manager.id, goal: true }, goalProvider(deps)));
   if (!call.ok) return wait(call.message);
 
   // Hard Stop (BRA-231): a goal started while the gate is closed does nothing; a running one is cancelled at the next safe point.
@@ -143,27 +144,30 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   const STOPPED_NOTE = "stopped by the user; run the goal again after resume";
   if (gate?.signal.aborted) { gate.end(); return wait(STOPPED_NOTE); }
   const stopped = () => gate?.signal.aborted === true || store.stoppedAt() !== null;
-  const recheck = (agent: AgentRow, inputChars = 0) => {
+  const recheck = (agent: AgentRow, inputBytes = 0) => {
     if (stopped()) throw new GoalBlocked(STOPPED_NOTE);
-    check(manager, agent.id === manager.id ? inputChars : 0);
-    if (agent.id !== manager.id) check(agent, inputChars);
+    check(manager, agent.id === manager.id ? inputBytes : 0);
+    if (agent.id !== manager.id) check(agent, inputBytes);
   };
-  const consume = (agent: AgentRow, inputChars = 0) => {
-    recheck(agent, inputChars);
+  const consume = (agent: AgentRow, inputBytes = 0) => {
+    recheck(agent, inputBytes);
     if (ledger.turns >= MAX_GOAL_TURNS) throw new GoalBlocked("goal turn limit reached");
     ledger.turns++;
     store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) });
   };
   const ask = async (system: string, user: string) => {
-    consume(manager, system.length + user.length);
+    const inputBytes = Buffer.byteLength(system) + Buffer.byteLength(user);
+    consume(manager, inputBytes);
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
-    const inputChars = system.length + user.length;
     const charge = (u: { inputTokens: number; outputTokens: number }) => store.recordCost({ companyId: goal.company_id, agentId: manager.id, runId: goal.id, provider: manager.provider, model: manager.model, ...u });
     let r;
     try {
       r = await collectStream(call.stream({ system, messages: [{ role: "user", content: user }] }, gate ? AbortSignal.any([timeout, gate.signal]) : timeout));
-    } catch (error) { if (!refusedUnbilled(error)) charge(unknownUsage(manager, inputChars)); throw error; } // a broken stream may still have been billed; a refusal before any output was not
-    charge(r.inputTokens || r.outputTokens ? r : unknownUsage(manager, inputChars)); // no usage report is never zero spend
+    } catch (error) {
+      if (error instanceof SpendHoldRefused) throw new GoalBudgetStop(error.message); // WAITING, never a failed goal
+      if (!refusedUnbilled(error)) charge(unknownUsage(manager, inputBytes)); throw error;
+    } // a broken stream may still have been billed; a refusal before any output was not
+    charge(r.inputTokens || r.outputTokens ? r : unknownUsage(manager, inputBytes)); // no usage report is never zero spend
     if (stopped()) throw new GoalBlocked(STOPPED_NOTE);
     return r.text;
   };
@@ -253,7 +257,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
         body: `${pending.instruction}\n\nPart of the goal: ${goal.title}${results.length ? `\n\nResults so far:\n${results.join("\n\n").slice(-6_000)}` : ""}`,
       });
       store.setTaskGoal(task.id, goal.id);
-      const run = await deps.runTask(task.id, (inputChars?: number) => recheck(assignee, inputChars));
+      const run = await deps.runTask(task.id, (inputBytes?: number) => recheck(assignee, inputBytes));
       // No goal-linked task stays OPEN (nothing runs it later: a goal task only runs through its goal); a stopped or budget-stopped step is planned again on resume; a waiting or skipped one stays recorded as a failed step.
       const left = store.getTask(task.id);
       if (left?.status === "OPEN") store.updateTask(task.id, { status: "CANCELLED", note: `step did not run${run.note ? `: ${run.note}` : ""}`.slice(0, 300), endedAt: now() });
