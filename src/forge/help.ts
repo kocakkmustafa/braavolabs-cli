@@ -41,7 +41,7 @@ export const COMMAND_HELP = [
 ["company", "braavo company init <name> [--templates all|id,...] [--watch <urls>|@file] | show | tui | memory | hire | set <agent> [--model PROVIDER/model] [--effort <e>] [--pause|--resume] | watch <name> --urls <urls>|@file | run <routine> | findings | prices | platform-template save-or-replace-private <slug> <tenant> <company> <version> <name> <vendor> <description> --confirm | team-file export <tenant> <new.json> <company> --confirm | team-file import <tenant> <file.json> --confirm | platform-template install <slug> <tenant> --confirm | approvals [show <id>] [--risk-labels]", "Run your local company: agents, panel and watch routines"],
 ["chat", "braavo chat [<message>] [--model PROVIDER/model] [--effort low|medium|high] [--continue <id>|last] [--speak] | list | show <id> | search <text> | export <id> [--format md|json] [--out <file>]", "Chat through the local daemon"],
 ["daemon", "braavo daemon run [--relay] [--migration-report] | start [--relay] | stop | status | install [--relay] [--dry-run] | uninstall [--json]", "Run the local daemon: agents, schedules and the local API"],
-["approve", "braavo approve <approvalId> [--deny] [--reason <text>] --yes [--json]", "Approve or reject a pending action"],
+["approve", "braavo approve <approvalId> [--deny] [--reason <text>] --yes [--json] | <approvalId> --advice [--json]", "Approve or reject a pending action"],
 ["pause", "braavo pause <runId> --yes [--json]", "Pause a run"],
 ["stop", "braavo stop <runId> --yes [--json]", "Stop a run"],
 ["cost", "braavo cost [--days <n>] [--json]", "Show usage and costs"],
