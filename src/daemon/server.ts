@@ -67,7 +67,7 @@ export interface DaemonOptions {
   version: string;
   now?: () => Date;
   /** Executes a due routine; resolves to a short note for the ledger. Default: record "ran" with no work. */
-  runRoutine?: (routineId: string, info: { scheduledFor: string; catchUp: boolean }) => Promise<{ outcome: string; note?: string }>;
+  runRoutine?: (routineId: string, info: { scheduledFor: string; catchUp: boolean; signal?: AbortSignal }) => Promise<{ outcome: string; note?: string }>;
   /** Called for every catch-up run so the user is told what ran after a sleep. */
   notify?: (event: DaemonEvent) => void;
   /** Chat engine (plan 1.2); chat routes answer 404 without it. */
@@ -233,19 +233,19 @@ export class Daemon {
     }
   }
 
-  /** Run a routine now, outside its schedule (API "run now"); the schedule itself is unchanged. */
-  async runNow(routineId: string): Promise<{ outcome: string; note?: string }> {
+  /** Run a routine now, outside its schedule (API "run now"); the schedule itself is unchanged. `signal` stops this one run. */
+  async runNow(routineId: string, signal?: AbortSignal): Promise<{ outcome: string; note?: string }> {
     const routine = this.o.store.getRoutine(routineId);
     if (!routine) throw new HttpError(404, "routine not found");
     if (this.o.store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
     if (this.running.has(routineId)) throw new HttpError(409, "routine is already running");
-    return this.execute(routineId, this.now().toISOString(), false, routine.next_fire_at ?? routine.created_at);
+    return this.execute(routineId, this.now().toISOString(), false, routine.next_fire_at ?? routine.created_at, signal);
   }
 
-  private async execute(routineId: string, scheduledFor: string, catchUp: boolean, nextFireAt: string): Promise<{ outcome: string; note?: string }> {
+  private async execute(routineId: string, scheduledFor: string, catchUp: boolean, nextFireAt: string, signal?: AbortSignal): Promise<{ outcome: string; note?: string }> {
     this.running.add(routineId);
     try {
-      const result = this.o.runRoutine ? await this.o.runRoutine(routineId, { scheduledFor, catchUp }) : { outcome: "ran" };
+      const result = this.o.runRoutine ? await this.o.runRoutine(routineId, { scheduledFor, catchUp, ...(signal ? { signal } : {}) }) : { outcome: "ran" };
       // BRA-231: a run the gate refused ("skipped") or that Stop cut ("stopped") did not happen: no execution is recorded and
       // the schedule is not advanced, so after a resume the routine is still due (its catch-up rule applies).
       // "stopped" is never recorded, even when the gate is already open again (a fast Stop → Resume); "skipped" only while it is closed.
