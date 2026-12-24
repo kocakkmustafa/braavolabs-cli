@@ -166,11 +166,21 @@ function requestedCommand(input: unknown): PendingCommand | undefined {
 
 /** An administrator has to be able to read it; a longer request is refused rather than cut. */
 const MAX_MANAGED_REQUEST = 200_000;
-/** A read or a thought that names a command or changes files, or a thought that names files. */
-function moreThanItsLabel(tc: any, req: PermissionRequest): boolean {
-  return (tc.rawInput?.command !== undefined && tc.rawInput.command !== null) ||
-    (tc.content !== undefined && (!Array.isArray(tc.content) || tc.content.some((c: any) => c?.type !== "content"))) ||
-    (req.tool === "think" && req.paths.length > 0);
+/** All earlier updates of one turn together; past it nothing more is asked, because something could be missing. */
+const MAX_SAID = 20_000_000;
+/** What a read or a thought may carry on a managed computer without a question. Everything else in it is asked. */
+const PLAIN_INPUT = new Set(["prompt", "description", "thought", "todos", "subagent_type", "pattern", "query", "glob", "limit", "offset", "head_limit", "output_mode"]);
+const PATH_INPUT = new Set(["path", "file_path", "abs_path", "absolute_path"]);
+function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string): boolean {
+  const { kind, rawInput: input, content, locations } = call ?? {};
+  if (kind !== undefined && kind !== null && kind !== req.tool) return true;
+  if (content !== undefined && content !== null && (!Array.isArray(content) || content.some((c: any) => c?.type !== "content"))) return true;
+  if (locations !== undefined && locations !== null && (!Array.isArray(locations) || (req.tool === "think" && locations.length > 0) ||
+      locations.some((l: any) => typeof l?.path !== "string" || !insideFolder(workdir, l.path)))) return true;
+  if (input === undefined || input === null) return false;
+  if (typeof input !== "object" || Array.isArray(input)) return true;
+  return Object.entries(input).some(([key, value]) => PATH_INPUT.has(key)
+    ? req.tool === "think" || typeof value !== "string" || !insideFolder(workdir, value) : !PLAIN_INPUT.has(key));
 }
 
 export interface WorkerTurn {
@@ -238,6 +248,18 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     send({ jsonrpc: "2.0", id, method, params });
   });
 
+  // ENT-11, managed computers only: a permission request may leave out what an earlier update of the same call said.
+  const said = new Map<string, unknown[]>();
+  let saidLength = 0, saidTooMuch = false;
+  const remember = (update: any) => {
+    if (!t.managed || (update?.sessionUpdate !== "tool_call" && update?.sessionUpdate !== "tool_call_update") || typeof update.toolCallId !== "string") return;
+    // Output of a call that already ran is no part of a question.
+    if (calls.has(update.toolCallId) || update.status === "completed" || update.status === "failed") { said.delete(update.toolCallId); return; }
+    saidLength += JSON.stringify(update).length;
+    if (saidLength > MAX_SAID) { saidTooMuch = true; said.clear(); return; }
+    said.set(update.toolCallId, [...said.get(update.toolCallId) ?? [], update]);
+  };
+
   const decide = async (id: string | number, params: any) => {
     if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.trim() && id.length <= 200))) return cancelled;
     if (requests.has(id)) {
@@ -265,9 +287,11 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     let verdict = policyDecision(t.policy, req.tool, req.paths, t.cwd);
     // ENT-11: the kind is the agent's own label. On a managed computer a request that carries more than its label says
     // does not run on the label, and an administrator reads and signs the request exactly as it was sent, never a cut one.
-    const wholeRequest = t.managed ? JSON.stringify(tc) : undefined;
-    if (wholeRequest && wholeRequest.length > MAX_MANAGED_REQUEST) return cancelled;
-    if (t.managed && verdict === "allow" && moreThanItsLabel(tc, req)) verdict = t.policy === "readonly" ? "reject" : "ask";
+    // With it: what the agent said about this call before, and the option that a yes picks.
+    const before = said.get(tc.toolCallId) ?? [];
+    const wholeRequest = t.managed ? JSON.stringify({ toolCall: tc, saidBefore: before, option: pick(["allow_once"]) ?? null }) : undefined;
+    if (wholeRequest && (saidTooMuch || wholeRequest.length > MAX_MANAGED_REQUEST)) return cancelled;
+    if (t.managed && verdict === "allow" && [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd))) verdict = t.policy === "readonly" ? "reject" : "ask";
     const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
       verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined, wholeRequest) : { decision: verdict, by: "policy" as const };
     let { decision, by } = answer;
@@ -306,6 +330,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     }
     if (msg.method === "session/update") {
       if (!promptOpen || msg.params?.sessionId !== sessionId) return;
+      remember(msg.params?.update);
       turnLog.observe(msg.params?.update); // never throws; reads the RAW update (an event keeps only 8000 characters)
       for (const e of toEvents(msg.params?.update)) {
         if (e.kind === "message") text += e.text;

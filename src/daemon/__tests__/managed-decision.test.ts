@@ -229,12 +229,13 @@ describe("what the agent asks for", () => {
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
   if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
   else if (m.method === "session/new") say({ id: m.id, result: { sessionId: "s1" } });
-  else if (m.method === "session/prompt") { prompt = m.id; say({ id: "q1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1", ...JSON.parse(process.argv[1]) }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); }
+  else if (m.method === "session/prompt") { prompt = m.id; const before = JSON.parse(process.argv[2]); if (before) say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call", toolCallId: "t1", ...before } } });
+    say({ id: "q1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1", ...JSON.parse(process.argv[1]) }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); }
   else if (m.id === "q1") say({ id: prompt, result: { stopReason: "end_turn" } });
 });`;
-  const turn = async (toolCall: object, managed: boolean, policy: "ask" | "readonly" = "ask") => {
+  const turn = async (toolCall: object, managed: boolean, policy: "ask" | "readonly" = "ask", before?: object) => {
     const asked: Array<string | undefined> = [], events: WorkerEvent[] = [];
-    await runWorkerTurn({ command: process.execPath, args: ["-e", ONE, JSON.stringify(toolCall)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy, managed,
+    await runWorkerTurn({ command: process.execPath, args: ["-e", ONE, JSON.stringify(toolCall), JSON.stringify(before ?? null)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy, managed,
       onEvent: e => events.push(e), ask: async (_req, _command, whole) => { asked.push(whole); return { decision: "reject", by: "user", source: "local" }; }, timeoutMs: 10_000 }).catch(() => undefined);
     const event = events.find(e => e.kind === "permission");
     return { asked, decision: event?.kind === "permission" ? event.decision : undefined };
@@ -242,7 +243,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
   it("hands on the whole request, whatever its label and however long its title", async () => {
     const call = { kind: "other", title: "t".repeat(400) + " tail", rawInput: { command: "make", args: ["-C", "/x"], cwd: "/y" } };
-    expect((await turn(call, true)).asked).toEqual([JSON.stringify({ toolCallId: "t1", ...call })]);
+    expect((await turn(call, true)).asked).toEqual([JSON.stringify({ toolCall: { toolCallId: "t1", ...call }, saidBefore: [], option: { optionId: "yes", kind: "allow_once" } })]);
     expect((await turn(call, false)).asked).toEqual([undefined]);
     expect(await turn({ kind: "other", title: "x", rawInput: { text: "y".repeat(200_000) } }, true)).toEqual({ asked: [], decision: undefined });
   });
@@ -251,13 +252,25 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     ["a thought with a command", { kind: "think", title: "x", rawInput: { command: "make" } }],
     ["a thought with a file", { kind: "think", title: "x", locations: [{ path: "/etc/hosts" }] }],
     ["a read with a change", { kind: "read", title: "x", locations: [{ path: "a" }], content: [{ type: "diff", path: "a", newText: "n" }] }],
+    ["a thought with a script", { kind: "think", title: "x", rawInput: { cmd: "make" } }],
+    ["a thought that is only text", { kind: "think", title: "x", rawInput: "make" }],
+    ["a read that names another file", { kind: "read", title: "x", locations: [{ path: "a" }], rawInput: { file_path: "/etc/hosts" } }],
   ])("does not let %s run on its label", async (_name, call) => {
     expect((await turn(call, true)).asked).toHaveLength(1);
     expect(await turn(call, true, "readonly")).toEqual({ asked: [], decision: "reject" });
     expect(await turn(call, false)).toEqual({ asked: [], decision: "allow" });
   });
+  it("counts what the agent said before about the same call", async () => {
+    const read = { kind: "read", title: "x", locations: [{ path: "a" }] };
+    const before = { kind: "execute", title: "Run", rawInput: { command: "make deploy" } };
+    const { asked } = await turn(read, true, "ask", before);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("make deploy");
+    expect(await turn(read, true, "ask", read)).toEqual({ asked: [], decision: "allow" });
+    expect(await turn(read, false, "ask", before)).toEqual({ asked: [], decision: "allow" });
+  });
   it("still lets a plain thought and a plain read run", async () => {
-    for (const call of [{ kind: "think", title: "x", rawInput: { prompt: "y" } }, { kind: "read", title: "x", locations: [{ path: "a" }] }]) expect(await turn(call, true)).toEqual({ asked: [], decision: "allow" });
+    for (const call of [{ kind: "think", title: "x", rawInput: { prompt: "y" } }, { kind: "read", title: "x", locations: [{ path: "a" }], rawInput: { file_path: "a", limit: 5 } }]) expect(await turn(call, true)).toEqual({ asked: [], decision: "allow" });
   });
 });
 
