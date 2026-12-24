@@ -1243,6 +1243,7 @@ async function main(): Promise<void> {
       const skillsDir = `${CONFIG_DIR}/skills`;
       market.loadKeyRotation(skillsDir);
       const pub = (path: string) => apiFetch(path, { cfg, auth: false });
+      const syncKey = () => market.syncKeyRotation(skillsDir, () => market.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })));
       const freshRevocations = async () => {
         // Installing wants a list at most an hour old; otherwise fetch and verify a new one.
         const cached = market.cachedRevocations(skillsDir, 60 * 60_000);
@@ -1352,6 +1353,8 @@ async function main(): Promise<void> {
           const { RequestTimeoutError } = await import("./forge/request-scope");
           draft.checkRequest({ name, version, description });
           requireAuth(cfg);
+          // The official platform signs its statement about the run with the registry key. Without a connection the next request says so.
+          if (classifyApiHost(cfg.apiUrl).kind === "official") await syncKey().catch(e => { if (e instanceof market.MarketError) throw e; });
           const source = await draft.loadReviewedRun(
             path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }).catch(e => {
               // No connection, or one lost while the answer was read; a time limit has its own translated text.
@@ -1383,6 +1386,7 @@ async function main(): Promise<void> {
           return;
         }
         // Registry commands stop here, before any network request, while this build has no registry key.
+        if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
         market.gateSkillsAction(action);
         if (action === "search") {
           const { skills } = await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`) as { skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }> };
@@ -1452,6 +1456,8 @@ async function main(): Promise<void> {
           return;
         }
         if (action === "check") {
+          // An unclear answer about the key must not hold back a revocation that the trusted key has signed.
+          await syncKey().catch(e => console.error(e instanceof Error ? e.message : String(e)));
           market.assertMarketAvailable();
           const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
           const entries = market.saveRevocations(skillsDir, list);
@@ -3384,6 +3390,7 @@ async function main(): Promise<void> {
         const checkSkillRevocations = () => void skillMarket.refreshRevocations({
           skillsDir: `${CONFIG_DIR}/skills`, store, notify,
           fetchList: () => apiFetch("/skills/revocations", { cfg, auth: false }),
+          fetchKeyChange: () => skillMarket.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })),
         }).catch(() => undefined);
         setTimeout(checkSkillRevocations, 60_000).unref();
         setInterval(checkSkillRevocations, skillMarket.REVOCATIONS_MAX_AGE_MS).unref();

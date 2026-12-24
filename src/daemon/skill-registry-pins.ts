@@ -76,13 +76,15 @@ export function rotationFileInvalid(skillsDir: string, pins: PinList = builtinPi
   return loadRotation(skillsDir, pins) === null && !superseded(skillsDir, pins);
 }
 
-/** A stored rotation that a newer build has already absorbed: its target is now the active pin and it is signed by that pin. Harmless, not damage. */
-function superseded(skillsDir: string, pins: PinList): boolean {
+/** A rotation that this build has already absorbed: its target is now the active pin and it is signed by that pin. Harmless, not damage. */
+export function absorbed(rotation: KeyRotation, pins: PinList): boolean {
   try {
-    const raw = JSON.parse(readFileSync(join(skillsDir, ROTATION_FILE), "utf8")) as KeyRotation;
-    const d = JSON.parse(raw.signedRotation);
-    return d?.version === 1 && d.kind === "registry-key-rotation" && d.to === pins.active && verifySignature(raw.signedRotation, raw.signature, pins.active);
+    const d = JSON.parse(rotation.signedRotation);
+    return d?.version === 1 && d.kind === "registry-key-rotation" && d.to === pins.active && d.from !== pins.standby && verifySignature(rotation.signedRotation, rotation.signature, pins.active);
   } catch { return false; }
+}
+function superseded(skillsDir: string, pins: PinList): boolean {
+  try { return absorbed(JSON.parse(readFileSync(join(skillsDir, ROTATION_FILE), "utf8")) as KeyRotation, pins); } catch { return false; }
 }
 
 /** Verify and store a rotation (atomic replace). Throws on an invalid one; storing the same rotation again is fine. */

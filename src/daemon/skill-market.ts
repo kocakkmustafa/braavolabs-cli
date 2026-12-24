@@ -25,7 +25,7 @@ import { isSkillName, parseSkillFile } from "./skills";
  */
 
 import { SKILL_REGISTRY_PUBLIC_KEY } from "./skill-registry-key";
-import { builtinPins, effectivePin, loadRotation, rotationFileInvalid, saveRotation, spkiKey, verifySignature, type KeyRotation } from "./skill-registry-pins";
+import { absorbed, builtinPins, effectivePin, loadRotation, pinsComplete, rotationFileInvalid, saveRotation, spkiKey, verifyRotation, verifySignature, type KeyRotation } from "./skill-registry-pins";
 export { SKILL_REGISTRY_PUBLIC_KEY, verifySignature };
 
 // A verified standby rotation (EK3-01 J) loaded from the skills folder; null means the active pin is in force.
@@ -42,6 +42,30 @@ export function acceptKeyRotation(skillsDir: string, next: KeyRotation): void {
   try { saveRotation(skillsDir, next, builtinPins()); } catch (e) { throw new MarketError((e as Error).message); }
   loadKeyRotation(skillsDir);
   if (rotationBroken || builtinPin() !== builtinPins().standby) throw new MarketError("the key rotation was stored but is not in force; check the skills folder");
+}
+/**
+ * Ask the registry whether its key changed, before anything it signed is used (EK3-01). `fetchChange`
+ * returns the published statement, or null when the registry has none. No request in a build
+ * without both pins, or once the change is in force. A statement this build cannot follow stops the
+ * command: the registry signs with a key that is unknown here.
+ */
+export async function syncKeyRotation(skillsDir: string, fetchChange: () => Promise<unknown>): Promise<void> {
+  loadKeyRotation(skillsDir);
+  const pins = builtinPins();
+  if (rotation || !pinsComplete(pins)) return;
+  const answer = await fetchChange();
+  if (answer === null) return;
+  const next = z.object({ signedRotation: z.string().max(4096), signature: z.string().max(200) }).safeParse(answer);
+  if (next.success && absorbed(next.data, pins)) return;
+  if (!next.success || !verifyRotation(next.data, pins)) throw new MarketError(t("The registry changed its key in a way this version cannot confirm. Update braavo and try again."));
+  acceptKeyRotation(skillsDir, next.data);
+}
+/** The published key change over `get` (path to status and body); null when the registry has none. */
+export async function fetchKeyRotation(get: (path: string) => Promise<{ status: number; body: unknown }>): Promise<unknown> {
+  const { status, body } = await get("/skills/key-rotation");
+  if (status === 404) return null;
+  if (status !== 200) throw new MarketError(t("The registry could not say whether its key changed. Try again later."));
+  return body;
 }
 /** This build's trusted pin now: the standby after a verified rotation, else the active pin; "" while unpinned. */
 export const builtinPin = (): string => rotationBroken ? "" : effectivePin(builtinPins(), rotation);
@@ -475,6 +499,8 @@ export interface RevocationDeps {
   fetchList(): Promise<RevocationList>;
   store: { listCompanies(): Array<{ id: string }>; listAgents(companyId: string): Array<{ id: string; name: string }>; agentSkills(agentId: string): string[]; setAgentSkills(agentId: string, skills: string[]): void };
   notify(title: string, body: string): void;
+  /** The published key change, or null; asked before the list, which the new key signs. */
+  fetchKeyChange?(): Promise<unknown>;
   key?: string;
 }
 
@@ -483,7 +509,10 @@ export interface RevocationDeps {
  * them off every agent and tell the user. A list that does not verify changes nothing.
  */
 export async function refreshRevocations(d: RevocationDeps): Promise<string[]> {
-  loadKeyRotation(d.skillsDir); // a rotation applied while the daemon runs takes effect at once
+  // A rotation applied while the daemon runs takes effect at once; a published one is fetched.
+  // An unclear answer about the key must not hold back a revocation the trusted key has signed.
+  loadKeyRotation(d.skillsDir);
+  if (d.fetchKeyChange) await syncKeyRotation(d.skillsDir, d.fetchKeyChange).catch(() => undefined);
   const key = d.key ?? registryKey();
   if (!marketAvailable(key)) return [];
   const list = await d.fetchList();
