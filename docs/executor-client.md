@@ -137,3 +137,35 @@ computer (enrolling needs `BRAAVO_EXECUTOR=1` once). The flag must be the same w
   exportable by software running as the user.
 - The translations were not read by a native speaker.
 - No real SSH host, Docker daemon, device or live server was used.
+
+## Proof of this computer, enrollment code and model grants (EK1-06)
+
+`BRAAVO_CALLER_IDENTITY=1` (any other value: off). With it every signed-in POST,
+PUT, PATCH and DELETE of the API client, except under `/auth/`,
+`/device-pairing/` and `/executor/v1/`, carries `x-braavo-caller`, signed with
+the enrolled key over the method, path and exact body. Each attempt has its own
+request id. The account is read once per session and the credential store once
+per process and account, so a running daemon sees an enrollment or revocation
+made in another window only after its restart. Without a readable key
+the request goes out without the header and the server decides.
+
+Enrolling with the switch on names the app (`cli`) in the signed text.
+
+A server can ask for a code that it sends to the person's verified e-mail
+address, whatever the switch here says. In a terminal the CLI asks for the 8 digits; otherwise
+finish with `braavo executor enroll --yes --code <8 digits>`. The key that waits
+is kept for that. If the reply to an enrollment was lost, the next
+`enroll` closes that key and starts with a new one, as before. The code is
+never stored or printed; on the command line it is in the shell's history.
+
+With the switch on, `braavo media-key` also has:
+
+| Command | What it does |
+|---|---|
+| `grants [--json]` | Lists your connected apps and the model grants |
+| `grant <applicationId> <provider> <model> [--voice <name>]` | Lets one app use one model. ELEVENLABS needs a voice; for GOOGLE_TTS the model is the voice |
+| `revoke <grantId> --yes` | Ends a grant for good |
+
+The phone link does not use the shared client; its requests, such as the paired
+review that creates a run, are signed by the same rule. The artifact review's
+own requests are not signed: they start no model, run or call.

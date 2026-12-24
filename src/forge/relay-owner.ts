@@ -1,4 +1,5 @@
 import { enrollOwner, type PairingInput } from "./owner-enrollment";
+import { callerIdentityEnabled, callerProof } from "./caller-proof";
 import { captureSession, isCurrentSession } from "./client";
 import { OFFICIAL_API_HOSTS, isConfigOwnerCurrent, type Config } from "./config";
 import type { OwnerLease } from "./artifact-review-client";
@@ -91,14 +92,21 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
     // Revocation retains the management session while cancelling any mirror
     // and status requests that began before the explicit unlink action.
     const delivery = new AbortController();
-    const post = (path: string, body: string, credential?: string) => request(base + path, {
-      method: "POST", redirect: "error", credentials: "omit",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000),
-        ...(path.endsWith("/events") || path.endsWith("/grant") || path.endsWith("/delegation/status") ? [delivery.signal] : [])]),
-      headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json",
-        ...(credential ? { "X-Braavo-Pairing-Handle": credential } : {}) },
-      body,
-    });
+    const post = async (path: string, body: string, credential?: string) => {
+      // EK1-06: a paired review creates a run, and this request does not go through apiFetch.
+      const proof = callerIdentityEnabled()
+        ? await callerProof({ cfg, apiUrl: base, url: base + path, method: "POST", text: body, current }) : undefined;
+      if (proof && !current()) throw new Error();
+      return request(base + path, {
+        method: "POST", redirect: "error", credentials: "omit",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000),
+          ...(path.endsWith("/events") || path.endsWith("/grant") || path.endsWith("/delegation/status") ? [delivery.signal] : [])]),
+        headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json",
+          ...(credential ? { "X-Braavo-Pairing-Handle": credential } : {}),
+          ...(proof ? { "x-braavo-caller": proof } : {}) },
+        body,
+      });
+    };
     try {
       if (!current()) return false;
       const password = await prompt(signal, new URL(base).origin);

@@ -11,7 +11,7 @@ import { apiCompletionRequest, closureDigest, codingCompletionEnabled, httpCompl
 import { DISPATCH_PINS } from "./executor-dispatch-pins";
 import { effectJournal } from "./executor-journal";
 import { executorClient, type ExecutorResult, type Offer } from "./executor-client";
-import { apiExecutorRequest, executorEnabled, executorKeyStore, ExecutorError, sessionActor } from "./executor-key-store";
+import { apiExecutorRequest, enrollmentCode, executorEnabled, executorKeyStore, ExecutorError, sessionActor } from "./executor-key-store";
 import { dockerSocket } from "./executor-docker";
 import { findRemoteTool, remoteEffects, type ContainerRun, type RemoteRun } from "./executor-remote";
 import { RemoteExecGate, type RemoteKind } from "./remote-exec-authority";
@@ -28,6 +28,10 @@ export interface ExecutorCommandOptions {
   configDir: string;
   args: readonly string[];
   yes: boolean;
+  /** `--code`: finishes an enrollment that waits for the e-mailed code. */
+  code?: string | boolean;
+  /** Asks the person for that code; absent without a terminal. */
+  askCode?: (question: string) => Promise<string>;
   print: (line: string) => void;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
@@ -105,6 +109,11 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
     print(t("Usage: {0}", EXECUTOR_SYNTAX));
     return 2;
   }
+  const code = action === "enroll" ? o.code : undefined;
+  if (code !== undefined && (typeof code !== "string" || !enrollmentCode.test(code))) {
+    print(t("Usage: {0}", "braavo executor enroll --yes --code <8 digits>"));
+    return 2;
+  }
   if ((action === "enroll" || action === "revoke") && !o.yes) {
     print(t("This changes which computers may run steps for your account. Repeat with --yes: {0}", `braavo executor ${action} --yes`));
     return 4;
@@ -112,7 +121,7 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   const request = apiExecutorRequest(o.cfg, o.fetchImpl);
   const actor = await sessionActor(o.cfg, o.fetchImpl);
   const keys = executorKeyStore({ apiUrl: o.cfg.apiUrl, actor, request, backend: o.backend });
-  if (action === "enroll") { print(t("This computer is enrolled: {0}", (await keys.enroll()).computerId)); return 0; }
+  if (action === "enroll") { print(t("This computer is enrolled: {0}", (await keys.enroll({ code, ask: o.askCode })).computerId)); return 0; }
   if (action === "revoke") { print(await keys.revoke() ? t("This computer is revoked and its key removed.") : t("This computer is not enrolled.")); return 0; }
 
   const identity = keys.open();
