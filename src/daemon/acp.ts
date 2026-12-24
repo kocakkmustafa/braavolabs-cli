@@ -178,10 +178,15 @@ const PLAIN_INPUT = new Set(["prompt", "description", "thought", "subagent_type"
 const PATH_INPUT = new Set(["path", "file_path", "abs_path", "absolute_path"]);
 /** A search field that can name a place by itself. */
 const PLACE_INPUT = new Set(["pattern", "query", "glob"]);
-const OUTSIDE_PATTERN = /(^|[{,(|])\s*([/\\~$%]|[A-Za-z]:[/\\]|file:|[A-Za-z][A-Za-z0-9+.-]+:\/)|(^|[{,(|/\\])\s*\.\.([/\\,})|]|$)/;
+const OUTSIDE_PATTERN = /(^|[{,(|\s"'`])([/\\~$%]|[A-Za-z]:[/\\]|file:|[A-Za-z][A-Za-z0-9+.-]+:\/)|(^|[{,(|/\\\s"'`])\.\.([/\\,})|\s"'`]|$)/;
+/** Beside a slash these can spell a place in another way (`[.][.]/x`, `.{.,x}/x`, `.?/x`), so a person reads them. */
+const SPELLED_PLACE = /[[\]"'`\s]|\{[^{}]*[./\\{]|(^|[/\\])\.[?*+]/;
+const namesOutside = (v: string) => /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && SPELLED_PLACE.test(v));
+/** Words of an option that sounds like more than this one time. */
+const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
 const onlyKeys = (v: any, keys: string[]) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
-/** A name an agent may expand itself (`~`, `$HOME`, `file:`) says nothing about where it points. */
-const plainPlace = (workdir: string, p: unknown) => typeof p === "string" && !/^\s*([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)/.test(p) && insideFolder(workdir, p);
+/** A name an agent may expand, trim or unquote itself (`~`, `$HOME`, `file:`, `" /x"`) says nothing about where it points. */
+const plainPlace = (workdir: string, p: unknown) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p);
 function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string): boolean {
   if (!onlyKeys(call, [...PLAIN_CALL])) return true;
   const { kind, rawInput: input, content, locations, title, status } = call;
@@ -196,14 +201,19 @@ function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string): b
   return Object.entries(input).some(([key, value]) => {
     if (PATH_INPUT.has(key)) return req.tool === "think" || !plainPlace(workdir, value);
     if (!PLAIN_INPUT.has(key) || (value !== null && !["string", "number", "boolean"].includes(typeof value))) return true;
-    return PLACE_INPUT.has(key) && typeof value === "string" && OUTSIDE_PATTERN.test(value);
+    return PLACE_INPUT.has(key) && typeof value === "string" && namesOutside(value);
   });
 }
 
-/** Does an update say something about the call that the open question does not hold? Its progress alone does not. */
+/** Nothing new for an open question: which call it is, and `_meta`, the protocol's place for an adapter's own notes. */
+const NO_NEWS = new Set(["sessionUpdate", "toolCallId", "_meta"]);
+/** Does an update say something about the call that the open question does not hold? Its progress or an empty field does not. */
 function saysMore(update: any, shown: any[]): boolean {
-  return Object.entries(update).some(([key, value]) => key === "status" ? value === "completed" || value === "failed"
-    : key !== "sessionUpdate" && key !== "toolCallId" && !shown.some(call => isDeepStrictEqual(call?.[key], value)));
+  return Object.entries(update).some(([key, value]) => {
+    if (NO_NEWS.has(key) || value === null || value === undefined || (typeof value === "object" && Object.keys(value).length === 0)) return false;
+    if (key === "status") return value !== "pending" && value !== "in_progress";
+    return !shown.some(call => isDeepStrictEqual(call?.[key], value));
+  });
 }
 
 export interface WorkerTurn {
@@ -278,26 +288,36 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   let saidLength = 0, saidTooMuch = false;
   /** The questions that are open now: what the administrator sees, and the request that waits. */
   const open = new Map<string, { request: string | number; shown: any[] }>();
+  const voidQuestion = (callId: string, question: { request: string | number }) => {
+    if (ambiguous.has(question.request)) return;
+    ambiguous.add(question.request);
+    try { t.onQuestionVoid?.(callId); } catch { /* the yes is refused below all the same */ }
+  };
+  /** Something the agent said is lost: no later question is asked, and no open one may be answered with yes. */
+  const lostTrack = () => {
+    saidTooMuch = true;
+    said.clear();
+    for (const [callId, question] of open) voidQuestion(callId, question);
+  };
   const remember = (update: any) => {
-    if (!t.managed || typeof update?.toolCallId !== "string") return;
-    const id: string = update.toolCallId;
+    if (!t.managed || !["string", "number"].includes(typeof update?.toolCallId)) return;
+    const id = String(update.toolCallId);
     try {
       const question = open.get(id);
       if (question) {
         // The agent changed or already ran what is being asked: a yes to the old text must not reach it.
-        if (!saysMore(update, question.shown) || ambiguous.has(question.request)) return;
-        ambiguous.add(question.request);
-        t.onQuestionVoid?.(id);
+        if (saysMore(update, question.shown)) voidQuestion(id, question);
         return;
       }
       if (calls.has(id)) return; // Already asked once: a second question for it is refused anyway.
+      saidLength += id.length;
       // It ran without a question. Nothing it says afterwards about this call can be a question any more.
       if (update.status === "completed" || update.status === "failed") { calls.add(id); said.delete(id); return; }
       saidLength += JSON.stringify(update).length;
-      if (saidLength > MAX_SAID) { saidTooMuch = true; said.clear(); return; }
+      if (saidLength > MAX_SAID) { lostTrack(); return; }
       const list = said.get(id);
       if (list) list.push(update); else said.set(id, [update]);
-    } catch { saidTooMuch = true; } // It could not be read, so something could be missing.
+    } catch { lostTrack(); } // It could not be read, so something could be missing.
   };
 
   const decide = async (id: string | number, params: any) => {
@@ -329,11 +349,16 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     // does not run on the label, and an administrator reads and signs the request exactly as it was sent, never a cut one.
     // With it: what the agent said about this call before, and the option that a yes picks.
     const before = said.get(tc.toolCallId) ?? [];
-    const wholeRequest = t.managed ? JSON.stringify({ toolCall: tc, saidBefore: before, option: pick(["allow_once"]) ?? null }) : undefined;
-    if (wholeRequest && (saidTooMuch || wholeRequest.length > MAX_MANAGED_REQUEST)) return cancelled;
+    // Fields beside the call are not part of the protocol: they are shown too, and let nothing run on its label.
+    const beside = Object.entries(params).filter(([key]) => !["sessionId", "toolCall", "options", "_meta"].includes(key));
+    const wholeRequest = t.managed ? JSON.stringify({ toolCall: tc, saidBefore: before, option: pick(["allow_once"]) ?? null, ...(beside.length ? { beside: Object.fromEntries(beside) } : {}) }) : undefined;
+    if (wholeRequest && (saidTooMuch || wholeRequest.length > MAX_MANAGED_REQUEST)) {
+      t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision: "reject", by: "policy", source: "policy" });
+      return cancelled;
+    }
     const once = pick(["allow_once"]) as { optionId: string; name?: unknown } | undefined;
     // An option that calls itself lasting is no one-time grant, whatever its kind says: a person reads it.
-    if (t.managed && verdict === "allow" && (/always/i.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd)))) verdict = t.policy === "readonly" ? "reject" : "ask";
+    if (t.managed && verdict === "allow" && (beside.length > 0 || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd)))) verdict = t.policy === "readonly" ? "reject" : "ask";
     if (t.managed && verdict === "ask" && !once) verdict = "reject"; // A yes could pick nothing: nobody is asked for one.
     if (t.managed) open.set(tc.toolCallId, { request: id, shown: [...before, tc] });
     const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
@@ -385,7 +410,10 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (msg.id !== undefined) {
       if (msg.method === "session/request_permission") {
         try {
-          const result = await decide(msg.id, msg.params);
+          const deciding = decide(msg.id, msg.params);
+          // A request that opened no question of its own still said something about its call, also to a question that waits.
+          if (t.managed && open.get(msg.params?.toolCall?.toolCallId)?.request !== msg.id) remember(msg.params?.toolCall);
+          const result = await deciding;
           send({ jsonrpc: "2.0", id: msg.id, result: promptOpen && !ambiguous.has(msg.id) ? result : cancelled });
         }
         catch { send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "cancelled" } } }); }
@@ -408,7 +436,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       if (!line) continue;
       try { void onMessage(JSON.parse(line)); } catch { /* not JSON: ignore (agents may log) */ }
     }
-    if (buffer.length > 4 * 1024 * 1024) { buffer = ""; saidTooMuch = true; } // read only on a managed computer
+    if (buffer.length > 4 * 1024 * 1024) { buffer = ""; lostTrack(); } // matters only on a managed computer
   });
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (c: string) => { stderr = (stderr + c).slice(-2_000); });

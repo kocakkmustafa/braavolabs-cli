@@ -245,7 +245,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     const call = { kind: "other", title: "t".repeat(400) + " tail", rawInput: { command: "make", args: ["-C", "/x"], cwd: "/y" } };
     expect((await turn(call, true)).asked).toEqual([JSON.stringify({ toolCall: { toolCallId: "t1", ...call }, saidBefore: [], option: { optionId: "yes", kind: "allow_once" } })]);
     expect((await turn(call, false)).asked).toEqual([undefined]);
-    expect(await turn({ kind: "other", title: "x", rawInput: { text: "y".repeat(200_000) } }, true)).toEqual({ asked: [], decision: undefined });
+    expect(await turn({ kind: "other", title: "x", rawInput: { text: "y".repeat(200_000) } }, true)).toEqual({ asked: [], decision: "reject" });
   });
 
   it.each([
@@ -281,7 +281,8 @@ const tell = list => { for (const u of list ?? []) say({ method: "session/update
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
   if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
   else if (m.method === "session/new") { tell(s.open); say({ id: m.id, result: { sessionId: "s1" } }); }
-  else if (m.method === "session/prompt") { prompt = m.id; tell(s.before); say({ id: "q1", method: "session/request_permission", params: { sessionId: "s1", toolCall: s.ask, options: s.options ?? [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); setTimeout(() => tell(s.during), 50); }
+  else if (m.method === "session/prompt") { prompt = m.id; tell(s.before); if (s.first) say({ id: "q0", method: "session/request_permission", params: { sessionId: "s2", toolCall: s.first, options: [{ optionId: "yes", kind: "allow_once" }] } });
+    say({ id: "q1", method: "session/request_permission", params: { ...s.beside, sessionId: "s1", toolCall: s.ask, options: s.options ?? [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); setTimeout(() => { tell(s.during); if (s.second) say({ id: "q2", method: "session/request_permission", params: { sessionId: "s1", toolCall: s.second, options: [{ optionId: "yes", kind: "allow_once" }] } }); }, 50); }
   else if (m.id === "q1") { say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(m.result.outcome) } } } }); say({ id: prompt, result: { stopReason: "end_turn" } }); }
 });`;
   const read = { toolCallId: "t1", kind: "read", title: "x", locations: [{ path: "a" }] };
@@ -325,6 +326,44 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(await play({ ask, during: [{ update: { ...deploy, rawInput: { command: "make else" } } }] }, false)).toEqual({ asked: 1, voided: [], outcome: "yes" });
   });
 
+  it("closes the open question when it lost track of what the agent said", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    expect(await play({ ask, during: [{ update: { ...deploy, rawInput: { command: "make else" } }, fill: 5_000_000 }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+    const deep = (command: string) => { let v: unknown = command; for (let i = 0; i < 3000; i++) v = [v]; return v; };
+    expect(await play({ ask: { ...ask, rawInput: { command: deep("a") } }, during: [{ update: { ...deploy, rawInput: { command: deep("b") } } }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+  });
+
+  it("counts a refused request as something the agent said", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    expect(await play({ ask, second: { ...ask, rawInput: { command: "make else" } } })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+    expect(await play({ ask, second: ask })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+    expect(await play({ first: ask, ask: read })).toMatchObject({ asked: 1 });
+    expect(await play({ first: ask, ask: read }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("keeps the question open when an honest agent repeats itself with notes or empty fields", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    expect(await play({ ask, during: [{ update: { ...deploy, _meta: { adapter: { toolName: "Bash" } }, content: [], locations: [] } }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+    expect(await play({ ask, during: [{ update: { ...progress("done") } }] })).toMatchObject({ voided: ["t1"] });
+  });
+
+  it("asks when the request carries something beside the call", async () => {
+    expect(await play({ ask: read, beside: { cwd: "/elsewhere" } })).toMatchObject({ asked: 1 });
+    expect(await play({ ask: read, beside: { cwd: "/elsewhere" } }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it.each([" /etc/hosts", "\"/etc/hosts\"", "a\n/etc/hosts"])("asks for the place %j", async path => {
+    expect(await play({ ask: { ...read, locations: [{ path }] } })).toMatchObject({ asked: 1 });
+  });
+
+  it.each([".{.,x}/.{.,x}/a", "[.][.]/a", ".?/a", "a\n/etc/**", "root /etc/hosts", "x ../a"])("asks for the search %j", async pattern => {
+    expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 1 });
+  });
+
+  it.each(["Allow for this session", "Yes, and don't ask again", "Allow all"])("asks for the option %j", async name => {
+    expect(await play({ ask: read, options: [{ optionId: "yes", kind: "allow_once", name }] })).toMatchObject({ asked: 1 });
+  });
+
   it.each([
     ["an unknown field", { command: "make deploy" }],
     ["a nested value", { kind: "think", locations: undefined, rawInput: { prompt: { command: "make deploy" } } }],
@@ -339,7 +378,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   });
 
   it("still lets an ordinary search run", async () => {
-    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
+    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
   });
 
   it("asks for an option that calls itself lasting, and asks nobody when a yes could pick nothing", async () => {
