@@ -16,6 +16,7 @@ import { receiptRows } from "./locale-receipts";
 import { spendHoldRows } from "./locale-spend-holds";
 import { scopeStopRows } from "./locale-scope-stop";
 import { phoneStopRows } from "./locale-phone-stop";
+import { runPlaceRows } from "./locale-run-place";
 import { sealedRelayRows } from "./locale-sealed-relay";
 import { sessionTotalRows } from "./locale-session-total";
 import { signInRows } from "./locale-signin";
@@ -541,8 +542,6 @@ const rows = [
 ["The system closed this approval.", "Sistem bu onay isteğini kapattı.", "The system closed this approval.", "The system closed this approval.", "The system closed this approval.", "The system closed this approval.", "The system closed this approval.", "The system closed this approval."],
 ["Approval already decided.", "Bu istek için zaten karar verildi.", "Approval already decided.", "Approval already decided.", "Approval already decided.", "Approval already decided.", "Approval already decided.", "Approval already decided."],
 ["Approval expired.", "Onay süresi doldu.", "Approval expired.", "Approval expired.", "Approval expired.", "Approval expired.", "Approval expired.", "Approval expired."],
-["Running on the server.","Sunucuda çalışıyor.","Running on the server.","Running on the server.","Running on the server.","Running on the server.","Running on the server.","Running on the server."],
-["Run location unknown.","Görevin nerede çalıştığı bilinmiyor.","Run location unknown.","Run location unknown.","Run location unknown.","Run location unknown.","Run location unknown.","Run location unknown."],
 ["Could not read the current run location.","Görevin nerede çalıştığı öğrenilemedi.","Could not read the current run location.","Could not read the current run location.","Could not read the current run location.","Could not read the current run location.","Could not read the current run location.","Could not read the current run location."],
 ["Suggested models","Önerilen modeller","Modelos sugeridos","Modelos sugeridos","Vorgeschlagene Modelle","Modèles suggérés","おすすめのモデル","النماذج المقترحة"],
 ["Next: {0}","Sıradaki: {0}","Siguiente: {0}","Próximo: {0}","Weiter: {0}","Ensuite : {0}","次: {0}","التالي: {0}"],
@@ -724,7 +723,7 @@ for (const row of receiptRows) { const all = [...columns, ...EXTRA_LOCALES]; all
 // MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
 for (const row of [...skillDraftRows, ...signInRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // ONY-05: global Stop, same shape.
-for (const row of [...scopeStopRows, ...phoneStopRows, ...sealedRelayRows, ...sessionTotalRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
+for (const row of [...scopeStopRows, ...phoneStopRows, ...sealedRelayRows, ...sessionTotalRows, ...runPlaceRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 // EK3-02: shared policy revision, same shape.
 for (const row of [...signedBundleRows, ...managedRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }

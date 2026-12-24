@@ -1107,9 +1107,12 @@ retrieval            $1.27
 
 Use `braavo runs --execution-host <runId> [--json]` for a fresh location
 lookup. Only an explicit server claim for a running job returns `server`.
+`computer` needs the server's live assignment for the step that is running.
 Missing, unrecognized or unavailable evidence returns `unknown`. A denied
 request exits with an error. This lookup never starts a job or identifies
 a device. It cannot determine whether a computer should stay awake.
+The list says "on the server" or "on your computer" after a running job when
+the server sends it, and nothing otherwise.
 
 Use `braavo runs --receipts <runId> [--json]` to see what a run's receipts
 cover and whether they match its recorded cost, per agent and per model. The

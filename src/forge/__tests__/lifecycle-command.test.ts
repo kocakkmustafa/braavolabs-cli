@@ -6,6 +6,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT } from "../exit-codes";
+import { runPlaceRows } from "../locale-run-place";
+import { runHost } from "../run-place";
 
 // This fixture executes the actual compiled CLI with an isolated home and
 // scripted fetch. It cannot reach a provider, a real config, or the keychain.
@@ -1176,6 +1178,40 @@ describe("opt-in execution host", () => {
     expect(JSON.parse(result.stdout)).toEqual({ executionHost });
     expect(result.stdout + result.stderr).not.toContain("private");
     expect(result.calls).toEqual([{ path: "/api/v1/runs/run_1", method: "GET", cache: "no-store", authorization: "Bearer synthetic-access" }]);
+  });
+
+  it("says computer only with the server's live assignment for the running step, and never which one", () => {
+    const sessionId = "0a1b2c3d-0000-4000-8000-00000000000a";
+    const startedAt = "2026-12-24T10:00:00.000Z";
+    const executionAssignment = { runId: "run_1", stepId: "st_1", startedAt, sessionId, revision: 2, computer: "a1b2c3d4e5f6", ttlMs: 9000 };
+    const workSessionUsage = { version: "work-session-usage.v1", operation: "replace", sessionId, closed: false, revision: 2, jobs: [{ runId: "run_1" }] };
+    const body = { id: "run_1", status: "RUNNING", executionHost: "computer", executionAssignment, workSessionUsage, steps: [{ id: "st_1", status: "RUNNING", startedAt }] };
+    const json = run(args, [{ body }]);
+    expect(JSON.parse(json.stdout)).toEqual({ executionHost: "computer" });
+    const text = run(args.slice(0, -1), [{ body }]);
+    expect(text.stdout).toBe("Running on your computer.\n");
+    expect(json.stdout + text.stdout).not.toContain("a1b2c3d4e5f6");
+    expect(runHost("run_1", body)).toBe("computer");
+    for (const change of [{ id: "other" }, { id: undefined }, { status: "COMPLETED" }, { executionHost: "Computer" }, { steps: [] }, { steps: [...body.steps, ...body.steps] },
+      { steps: [{ ...body.steps[0], startedAt: "2026-12-24T10:00:01.000Z" }] }, { workSessionUsage: null }, { workSessionUsage: { ...workSessionUsage, closed: true } },
+      { workSessionUsage: { ...workSessionUsage, revision: 3 } }, { workSessionUsage: { ...workSessionUsage, jobs: [] } }, { executionAssignment: undefined },
+      { executionAssignment: { ...executionAssignment, runId: "other" } }, { executionAssignment: { ...executionAssignment, stepId: "st_2" } },
+      { executionAssignment: { ...executionAssignment, ttlMs: 0 } }, { executionAssignment: { ...executionAssignment, ttlMs: 15001 } }]) {
+      expect(runHost("run_1", { ...body, ...change }), JSON.stringify(change)).toBe("unknown");
+    }
+  });
+
+  it("marks a running row of the list only for the exact words, and is unchanged otherwise (MOB-04)", () => {
+    const row = (id: string, status: string, more: object = {}) => ({ id, status, pipelineId: "p", ...more });
+    const rows = [row("r1", "RUNNING", { executionHost: "server" }), row("r2", "RUNNING", { executionHost: "computer" }),
+      row("r3", "RUNNING", { executionHost: "unknown" }), row("r4", "RUNNING", { executionHost: "Server" }), row("r5", "RUNNING", { executionHost: ["server"] }),
+      row("r6", "COMPLETED", { executionHost: "server" }), row("r7", "RUNNING")];
+    const marked = run(["runs"], [{ body: { runs: rows } }]);
+    expect(marked.calls.map(c => c.path)).toEqual(["/api/v1/dashboard/runs"]);
+    const old = run(["runs"], [{ body: { runs: rows.map(({ id, status }) => row(id, status)) } }]).stdout.split("\n");
+    expect(old[0]).toMatch(/ r1 {2}p$/);
+    expect(marked.stdout.split("\n")).toEqual([`${old[0]}  on the server`, `${old[1]}  on your computer`, ...old.slice(2)]);
+    for (const cells of runPlaceRows) expect(new Set(cells).size).toBe(14);
   });
 
   it("reports unknown in plain text when the capability is off", () => {

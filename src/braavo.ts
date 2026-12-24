@@ -735,11 +735,10 @@ async function main(): Promise<void> {
     if (result.status !== 200) throw new ApiError(result.status, t("Could not read the current run location."));
     // G21: only an explicit, current API claim is evidence. A missing
     // capability or a completed run cannot identify a computer.
-    const run = result.body;
-    const server = run?.status === "RUNNING" && run.executionHost === "server" &&
-      (run.id === undefined || run.id === id);
-    emit(flags, { executionHost: server ? "server" : "unknown" },
-      () => server ? t("Running on the server.") : t("Run location unknown."));
+    const { runHost } = await import("./forge/run-place");
+    const executionHost = runHost(id, result.body);
+    emit(flags, { executionHost }, () => executionHost === "server" ? t("Running on the server.")
+      : executionHost === "computer" ? t("Running on your computer.") : t("Run location unknown."));
     return;
   }
   if (cmd === "skills" && language.argv.some((a, i) => a === "--import-from=micro-app" ||
@@ -2083,8 +2082,9 @@ async function main(): Promise<void> {
         console.log(t("No runs yet."));
         return;
       }
+      const { rowPlace } = await import("./forge/run-place");
       for (const r of runs) {
-        console.log(`${statusText(r.status).padEnd(10)}  ${r.id}  ${r.pipelineId ?? ""}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}`);
+        console.log(`${statusText(r.status).padEnd(10)}  ${r.id}  ${r.pipelineId ?? ""}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}${rowPlace(r)}`);
       }
       return;
     }
