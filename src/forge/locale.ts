@@ -3,6 +3,7 @@ import { draftReviewRows } from "./locale-draft-review";
 import { adviceRows } from "./locale-advice";
 /** Authored CLI text only. Values, protocol tokens, provider output and JSON stay verbatim. */
 import { EXTRA_LOCALES, extraRows } from "./locale-extra";
+import { runCostRows } from "./locale-run-cost";
 import { approvalRows } from "./locale-approval";
 import { summaryRows } from "./locale-summary";
 import { executorRows, runInputRows } from "./locale-executor";
@@ -728,6 +729,8 @@ for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]
 // ONY-07: advice on a waiting approval, same shape.
 for (const row of adviceRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of memberRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
+// MAL-02: cost limit approval, same shape.
+for (const row of runCostRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 export function t(source: string, ...values: unknown[]): string {
   const template = catalogue[active][source] ?? catalogue.en[source] ?? source;
   return template.replace(/\{(\d+)\}/g, (_match, index) => {

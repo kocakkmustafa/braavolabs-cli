@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../client";
 import { EXIT } from "../exit-codes";
 import {
@@ -20,6 +20,8 @@ import {
   obtainCostConsent,
   offerValue,
   parseCostQuote,
+  parseRunBudget,
+  quoteExpired,
   renderOffer,
   runCostConsentEnabled,
 } from "../run-cost-consent";
@@ -67,6 +69,54 @@ describe("parseCostQuote", () => {
     [{ quote: { ...verified, status: "free" } }],
   ])("refuses a malformed quote %j", (b) => {
     expect(() => parseCostQuote(b)).toThrow(ApiError);
+  });
+});
+
+describe("validUntil", () => {
+  it("ends the offer five minutes after it arrived, whatever the server's time says", () => {
+    for (const validUntil of [undefined, "2020-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"]) {
+      const q = parseCostQuote({ quote: { ...verified, ...(validUntil ? { validUntil } : {}) } }, 1_000);
+      expect(quoteExpired(q, 1_000 + 299_999)).toBe(false);
+      expect(quoteExpired(q, 1_000 + 300_000)).toBe(true);
+    }
+  });
+  it.each([null, "", 1, "soon", "2026-12-23", "2026-12-23T10:00:00", "2026-02-31T10:00:00Z", "2026-13-01T10:00:00Z"])(
+    "refuses the quote on %j",
+    (validUntil) => {
+      expect(() => parseCostQuote({ quote: { ...verified, validUntil } })).toThrow(ApiError);
+    },
+  );
+});
+
+describe("parseRunBudget", () => {
+  it.each([
+    ["5", 5],
+    ["2.50", 2.5],
+    ["0.000001", 0.000001],
+    ["1.005", 1.005],
+    ["1234567.123456", 1234567.123456],
+  ])("takes %s", (text, maxUsd) => {
+    expect(parseRunBudget(text)).toEqual({ maxUsd });
+  });
+  it.each([
+    "",
+    "0",
+    "0.000000",
+    "-1",
+    "+1",
+    "1.0000001",
+    "1,5",
+    ".5",
+    "1.",
+    "1e3",
+    "0x5",
+    "007",
+    " 1",
+    "$5",
+    "NaN",
+    "999999999999.999999",
+  ])("refuses %j", (text) => {
+    expect(parseRunBudget(text)).toBeNull();
   });
 });
 
@@ -120,6 +170,19 @@ describe("obtainCostConsent", () => {
     await expect(obtainCostConsent(io(verified, { approveFlag: true }))).rejects.toThrow(/exact value/);
     await expect(obtainCostConsent(io(unbounded, {}))).rejects.toThrow(/--approve-cost unknown-unbounded/);
     await expect(obtainCostConsent(io(unbounded, { approveFlag: "0.000000" }))).rejects.toThrow(/does not match/);
+  });
+  it("an offer that expires while the person answers starts nothing", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const slow = async () => {
+      clock.mockReturnValue(start + 300_000);
+      return "1.500000";
+    };
+    try {
+      await expect(obtainCostConsent(io(verified, { ask: slow }))).rejects.toThrow(/has expired/);
+    } finally {
+      clock.mockRestore();
+    }
   });
   it("script flag carries the value", async () => {
     await expect(obtainCostConsent(io(verified, { approveFlag: "1.500000" }))).resolves.toMatchObject({
@@ -301,6 +364,42 @@ describe("braavo run against the stub", () => {
       g.run(["run", "p1", "--yes", "--approve-cost", "0.000000"], { ...verified, upperBoundUsd: null }, ON).status,
     ).toBe(EXIT.API);
     expect(g.calls().map(last)).toEqual(["cost-quote"]);
+  });
+  it("--budget goes unchanged into the quote and the start", () => {
+    const f = fx();
+    const r = f.run(["run", "p1", "--yes", "--budget", "1.50", "--approve-cost", "1.500000"], verified, ON);
+    expect(r.status).toBe(EXIT.OK);
+    expect(f.calls().map((c) => c.body)).toEqual([
+      { budget: { maxUsd: 1.5 } },
+      { input: {}, budget: { maxUsd: 1.5 }, costConsent: { quoteId: ID, upperBoundUsd: "1.500000" } },
+    ]);
+  });
+  it("an invalid, bare, repeated or joined --budget sends nothing", () => {
+    for (const bad of [
+      ["--budget", "0"],
+      ["--budget", "1.0000001"],
+      ["--budget"],
+      ["--budget=5"],
+      ["--budget", "1", "--budget", "2"],
+    ]) {
+      const f = fx();
+      const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.500000", ...bad], verified, ON);
+      expect(r.status, bad.join(" ")).toBe(EXIT.USAGE);
+      expect(r.stderr).toContain("nothing was started");
+      expect(f.calls()).toEqual([]);
+    }
+  });
+  it("flag OFF: --budget is refused, not silently ignored", () => {
+    const f = fx();
+    expect(f.run(["run", "p1", "--yes", "--budget", "2"], verified).status).toBe(EXIT.USAGE);
+    expect(f.calls()).toEqual([]);
+  });
+  it("a computer clock that runs ahead does not block an approval", () => {
+    const f = fx();
+    const old = { ...verified, validUntil: new Date(Date.now() - 1000).toISOString() };
+    const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.500000"], old, ON);
+    expect(r.status).toBe(EXIT.OK);
+    expect(f.calls().map(last)).toEqual(["cost-quote", "run"]);
   });
   it("--json keeps stdout clean JSON, offer goes to stderr", () => {
     const f = fx();
