@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { transferTeamFile } from "../team-file";
+import { inspectTeamFile, transferTeamFile } from "../team-file";
 
 const cfg = { apiUrl: "https://braavolabs.com/api/v1", token: "test" };
 afterEach(() => vi.unstubAllGlobals());
@@ -35,4 +35,21 @@ it("round trips exact bytes only with explicit consent, without overwrites or fo
     await expect(transferTeamFile(cfg, load)).rejects.toThrow();
     expect(send).not.toHaveBeenCalled();
   } finally { await rm(dir, { recursive:true }); }
+});
+
+it("keeps the limits of a playbook and takes no other setting", () => {
+  const takes = (config: unknown, trigger = "MANUAL") => {
+    const file = JSON.stringify({ format: "braavo.team.v1", snapshot: {
+      schemaVersion: 1, name: "Editorial", description: null, primitives: [], memorySeeds: [], agents: [],
+      pipelines: [{ name: "Weekly", trigger, maxDelegationDepth: 0, pipelineType: "SEQUENTIAL", steps: [], config }],
+    } });
+    try { return inspectTeamFile(file) === file; } catch { return false; }
+  };
+  const playbookCap = { maxUsd: 1, warnRatio: 0.8 };
+  expect(takes({})).toBe(true);
+  expect(takes({ playbookCap })).toBe(true);
+  expect(takes({ playbookCap }, "SCHEDULED")).toBe(false);
+  expect(takes({ playbookCap: { ...playbookCap, maxUsd: -1 } })).toBe(false);
+  expect(takes({ playbookCap: { ...playbookCap, extra: 1 } })).toBe(false);
+  expect(takes({ playbookCap, other: 1 })).toBe(false);
 });

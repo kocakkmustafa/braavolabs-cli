@@ -36,6 +36,12 @@ const step = z.object({
     needsApproval: z.boolean().optional(), risk: z.enum(["low", "medium", "high"]).optional(),
   }).strict().nullish(),
 }).strict();
+// EK1-08: the limits of a playbook, the one setting of a job that travels with a team file.
+const count = z.number().int().nonnegative().optional();
+const playbookCap = z.object({
+  maxUsd: z.number().nonnegative().optional(), maxTokens: count, maxSteps: count, timeoutMs: count, maxRetries: count,
+  warnRatio: z.number().gt(0).lt(1),
+}).strict();
 const team = z.object({
   format: z.literal("braavo.team.v1"),
   snapshot: z.object({
@@ -49,8 +55,9 @@ const team = z.object({
       name: label, trigger: z.enum(["MANUAL", "SCHEDULED", "WEBHOOK", "EVENT"]),
       schedule: z.string().refine(portableSchedule).optional(),
       managerAgentHandle: handle.optional(), maxDelegationDepth: z.number().int().min(0).max(10),
-      pipelineType: z.enum(["SEQUENTIAL", "HIERARCHICAL"]), steps: z.array(step), config: z.object({}).strict(),
-    }).strict()),
+      pipelineType: z.enum(["SEQUENTIAL", "HIERARCHICAL"]), steps: z.array(step),
+      config: z.object({ playbookCap: playbookCap.optional() }).strict(),
+    }).strict().refine(job => !job.config.playbookCap || job.trigger === "MANUAL")), // a playbook only starts by hand
   }).strict(),
 }).strict();
 
