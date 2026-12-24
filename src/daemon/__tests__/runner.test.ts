@@ -117,6 +117,9 @@ describe("launchd agent", () => {
     expect(plist).not.toMatch(/EnvironmentVariables|KEY|TOKEN/);
     expect(plist).not.toContain("--relay");
     expect(renderPlist({ ...o, relay: true })).toContain("<string>run</string>\n    <string>--relay</string>");
+    // launchd does not pass the shell's environment on: a relay installed as sealed must not come back readable.
+    expect(renderPlist({ ...o, relay: true, sealed: true })).toMatch(/<key>EnvironmentVariables<\/key>\s*<dict>\s*<key>BRAAVO_SEALED_RELAY<\/key>\s*<string>1<\/string>\s*<\/dict>\s*<key>RunAtLoad/);
+    expect(renderPlist({ ...o, sealed: true })).toBe(plist);
   });
 
   it("points at Homebrew's version-free node link so upgrades do not break the agent", () => {

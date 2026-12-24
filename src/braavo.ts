@@ -3424,9 +3424,17 @@ async function main(): Promise<void> {
           const { sealedRelayEnabled, sealTransport } = await import("./forge/relay-sealed-transport");
           const sealed = sealedRelayEnabled();
           const plain = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined, sealed });
-          const transport = sealed ? sealTransport(plain, await import("./forge/relay-sealed-setup")
-            .then(m => m.openSealedRelay(cfg, CONFIG_DIR, line => console.log(line)))
-            .catch((error: Error) => die(error.message))) : plain;
+          let transport = plain;
+          if (sealed) {
+            const wait = new AbortController();
+            const stopWaiting = () => wait.abort();
+            process.once("SIGTERM", stopWaiting); process.once("SIGINT", stopWaiting);
+            const options = await import("./forge/relay-sealed-setup").then(m => m.openSealedRelayWhenReachable(cfg, CONFIG_DIR, line => console.log(line),
+              delayS => console.error(t("Relay unavailable; retrying in {0}s", delayS)), wait.signal)).catch((error: Error) => die(error.message));
+            process.off("SIGTERM", stopWaiting); process.off("SIGINT", stopWaiting);
+            if (!options) { await daemon.close(); outbox?.close(); store.close(); clearState(paths); return; }
+            transport = sealTransport(plain, options);
+          }
           // A stored readable session is never resumed as a sealed one, nor the other way round.
           const relayScope = sealed ? `${cfg.apiUrl}#sealed` : cfg.apiUrl;
           ownerGrant = transport.askGrant;
@@ -3527,7 +3535,7 @@ async function main(): Promise<void> {
           return;
         }
         const { realpathSync } = await import("node:fs");
-        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay") };
+        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1" };
         if (has(flags, "dry-run")) {
           const plan = launchd.planInstall(target);
           emit(flags, plan, () => `${plan.path}\n\n${plan.plist}`);

@@ -16,13 +16,16 @@ import {
 } from "../relay-sealed-core";
 
 export interface ShownEvent { epoch: number; ctr: number; event: Record<string, unknown> }
-/** `waiting`: no key from the computer yet. `locked`: the owner did not confirm on this phone; `join()` asks again. */
-export type SealedPhoneState = "waiting" | "locked" | "announced" | "open";
+/**
+ * `waiting`: no key from the computer yet. `locked`: the owner did not confirm on this phone, or the relay
+ * did not take the announcement. `renewed`: the computer made a new key. In both `join()` goes on.
+ */
+export type SealedPhoneState = "waiting" | "locked" | "renewed" | "announced" | "open";
 
 export interface SealedPhoneOptions {
   sessionId: string;
   crypto: SealedCrypto;
-  /** This phone's paired key. Signing may ask the owner (once per epoch) and may be refused. */
+  /** This phone's paired key. Signing may ask the owner, so it happens once at the start and then only in `join()`. */
   me: SealedSigner;
   /** The computer, with the key the owner allowed on this phone. */
   host: SealedPeer;
@@ -50,6 +53,8 @@ export class SealedPhone {
   private dialogs = new Map<string, { kind: string; text: string } | "conflict">();
   private queue: Promise<unknown> = Promise.resolve();
   private closed = false;
+  /** The owner started this session and has not been asked to sign yet. */
+  private wanted = true;
 
   constructor(private readonly o: SealedPhoneOptions) {}
 
@@ -82,10 +87,10 @@ export class SealedPhone {
       if (frame.type === SEALED_KEY) await this.keyFrame(frame);
       else if (this.at && frame.epoch === this.at.epoch && frame.kid === this.o.host.kid) this.eventFrame(frame);
       else if (!this.at || frame.epoch > this.at.epoch) this.hold(frame); // its key frame may still come
-    });
+    }).then(() => this.queue).then(() => undefined);
   }
 
-  /** Ask the owner again after a refusal, or send the announcement again after a network failure. */
+  /** The owner's tap: sign for the computer's present key, or send the announcement again. */
   join(): Promise<void> {
     return this.run(async () => { if (!this.closed && this.at && !this.at.content) await this.announce(this.at); });
   }
@@ -108,17 +113,19 @@ export class SealedPhone {
       this.shown.clear();
       this.unproven.clear();
       this.early = this.early.filter(f => f.epoch >= frame.epoch);
-      this.setState("waiting");
+      this.setState(this.wanted ? "waiting" : "renewed");
     } else if (this.at!.hostPub !== frame.sender.agreementPub) return; // one epoch has one host key
     const at = this.at!;
     at.frame = frame;
     if (at.content) return;
     if (at.mine) { this.unwrap(at); if (at.content) return; }
-    if (fresh) await this.announce(at);
+    // Behind everything already received: a replayed buffer holds old epochs, and only the newest one is worth a signature.
+    if (fresh && this.wanted) void this.run(async () => { if (this.wanted && !this.closed && this.at === at) await this.announce(at); });
   }
 
   private async announce(at: Epoch): Promise<void> {
     const { crypto: c, sessionId, me, host } = this.o;
+    this.wanted = false;
     if (!at.mine) {
       const pair = c.agreement();
       const agreementPub = toB64u(pair.publicKey);

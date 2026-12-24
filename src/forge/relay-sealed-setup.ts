@@ -1,3 +1,4 @@
+import { ApiError } from "./client";
 import type { Config } from "./config";
 import { t } from "./locale";
 import { RelayPhones } from "./relay-phones";
@@ -27,11 +28,31 @@ export async function openSealedRelay(cfg: Config, configDir: string, say: (line
     cfg, identity, fetchImpl: o.fetchImpl,
     allowed: kid => phones.allowed(kid),
     onUnknownPhone(peer) {
-      try { phones.ask(peer); } catch { /* the list could not be written: the phone stays out */ }
+      phones.ask(peer); // when the list cannot be written the phone stays out and is told again
       const mark = RelayPhones.mark(peer);
       say(t("A paired phone asks to read this computer's sessions: {0}. Only if the phone shows the same letters, run: {1}", mark, `braavo relay-phones allow ${mark}`));
     },
   };
+}
+
+const unreachable = (error: unknown) => error instanceof ApiError
+  ? error.status >= 500 || error.status === 408 || error.status === 429
+  : error instanceof Error && (error.message === "fetch failed" || error.name === "TimeoutError" || error.name === "AbortError");
+
+/** For the daemon: a server that does not answer is asked again; any other problem is thrown. Null when `signal` ended the wait. */
+export async function openSealedRelayWhenReachable(cfg: Config, configDir: string, say: (line: string) => void, retrying: (delayS: number) => void,
+  signal: AbortSignal, o: Parameters<typeof openSealedRelay>[3] & { firstDelayS?: number } = {}): Promise<SealedTransportOptions | null> {
+  for (let delayS = o.firstDelayS ?? 30; !signal.aborted; delayS = Math.min(delayS * 2, 300)) {
+    try { return await openSealedRelay(cfg, configDir, say, o); } catch (error) { if (!unreachable(error)) throw error; }
+    retrying(delayS);
+    if (signal.aborted) break;
+    await new Promise<void>(resolve => {
+      const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
+      const timer = setTimeout(done, delayS * 1000);
+      signal.addEventListener("abort", done);
+    });
+  }
+  return null;
 }
 
 /** `braavo relay-phones [allow|remove <fingerprint>]`. Returns the exit code. */

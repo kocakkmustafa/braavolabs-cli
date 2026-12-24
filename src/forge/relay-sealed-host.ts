@@ -32,7 +32,7 @@ export interface SealedHostOptions {
   peers(): Promise<SealedPeer[]>;
   /** The key the owner allowed on this computer for that phone, read again each time. */
   allowed(kid: string): string | undefined;
-  /** A paired phone the owner has not allowed here yet. Called once per phone and key. */
+  /** A paired phone the owner has not allowed here yet. Called once per phone and key; again when it throws, and after an allowed phone was removed. */
   onUnknownPhone?(peer: SealedPeer): void;
   /** A command the phone sealed, or a readable one that may be used. */
   onCommand(command: Record<string, unknown>): void;
@@ -55,6 +55,8 @@ const EPOCH_MAX_EVENTS = 1_000_000;
 /** A phone that needs more fresh keys than this in one epoch gets a new epoch instead. */
 const MAX_REJOINS = 32;
 const MAX_APPROVALS = 200;
+/** Questions whose text a new epoch says again, newest first. */
+const MAX_REPEATED = 20;
 /** Epoch numbers follow the clock, so a restarted host always starts above its last one. */
 const EPOCH_ZERO_MS = Date.UTC(2026, 0, 1);
 
@@ -71,13 +73,15 @@ export class SealedHost {
   private reported = new Set<string>();
   /** Newest valid announcement of a paired phone the owner has not allowed yet. */
   private waiting = new Map<string, SealedKeyFrame>();
-  private approvals = new Map<string, { dialog: string; sealed: boolean; readable: boolean }>();
+  private approvals = new Map<string, { kind: string; text: string; dialog: string; sealed: boolean; readable: boolean }>();
   private sinceKeyFrame = 0;
   private keyFrameAt = 0;
   private keyFrameOwed = false;
   private vouchOwed = false;
-  /** A phone was lost and the new epoch could not start yet: nothing more is sealed in the old one. */
-  private rotationOwed = false;
+  /** Open questions whose text this epoch has not said again yet. */
+  private repeatOwed: string[] = [];
+  /** No epoch yet, or a phone was lost and the new epoch could not start: nothing more is sealed in the old one. */
+  private rotationOwed = true;
   private queue: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setInterval> | null = null;
   private ended = false;
@@ -93,13 +97,15 @@ export class SealedHost {
     return next;
   }
 
-  /** Reads the peers and publishes the first key frame. Rejects when the session cannot be sealed. */
+  /** Reads the peers and publishes the first key frame. Rejects when that failed; it may be called again. */
   async start(): Promise<void> {
     await this.run(async () => {
+      if (this.ended) return;
       this.setLive(await this.o.peers());
-      await this.rotate();
+      if (this.rotationOwed) await this.rotate();
+      else if (this.keyFrameOwed) await this.publishKeyFrame();
     });
-    if (this.ended) return;
+    if (this.ended || this.timer) return;
     this.timer = setInterval(() => { void this.refresh(); }, PEERS_EVERY_MS);
     (this.timer as { unref?: () => void }).unref?.();
   }
@@ -123,9 +129,10 @@ export class SealedHost {
   private setLive(peers: SealedPeer[]): void {
     this.live = new Map(peers.filter(p => isPublicKey(p.publicKey)).map(p => [p.kid, p.publicKey]));
     for (const [kid, publicKey] of this.live) {
-      if (this.o.allowed(kid) === publicKey || this.reported.has(`${kid} ${publicKey}`)) continue;
-      this.reported.add(`${kid} ${publicKey}`);
-      this.o.onUnknownPhone?.({ kid, publicKey });
+      const name = `${kid} ${publicKey}`;
+      if (this.o.allowed(kid) === publicKey) { this.reported.delete(name); continue; }
+      if (this.reported.has(name)) continue;
+      try { this.o.onUnknownPhone?.({ kid, publicKey }); this.reported.add(name); } catch { /* not noted: the next look tells it again */ }
     }
   }
 
@@ -144,10 +151,10 @@ export class SealedHost {
         const status = statusOf(error);
         if (status === 404) this.end("gone");
         else if (status === 409) this.end("refused");
-        return; // anything else: the next look decides
+        if (this.ended) return;
+        // Anything else says nothing about the phones. What the owner removed here still leaves now.
       }
-      const lost = [...this.phones].some(([kid, p]) => this.trusted(kid) !== p.publicKey);
-      if (lost || this.rotationOwed || this.now() - this.epochStarted > EPOCH_MAX_MS || this.ctr > EPOCH_MAX_EVENTS) return await this.rotate();
+      if (this.lost() || this.rotationOwed || this.now() - this.epochStarted > EPOCH_MAX_MS || this.ctr > EPOCH_MAX_EVENTS) return await this.rotate();
       for (const [kid, frame] of [...this.waiting]) {
         if (!this.live.has(kid)) { this.waiting.delete(kid); continue; }
         if (this.trusted(kid) === undefined) continue;
@@ -155,9 +162,13 @@ export class SealedHost {
         await this.accept(frame);
       }
       if (this.keyFrameOwed || this.now() - this.keyFrameAt > KEY_FRAME_EVERY_MS) await this.publishKeyFrame();
+      await this.repeat();
       if (this.vouchOwed) await this.vouch();
     }).catch(() => undefined);
   }
+
+  /** A phone in this epoch that may not read any more. */
+  private lost(): boolean { return [...this.phones].some(([kid, p]) => this.trusted(kid) !== p.publicKey); }
 
   private async rotate(): Promise<void> {
     this.rotationOwed = true;
@@ -178,7 +189,18 @@ export class SealedHost {
     this.sent = [];
     this.vouchOwed = false;
     this.rotationOwed = false;
+    this.repeatOwed = [...this.approvals.keys()].slice(-MAX_REPEATED);
     await this.publishKeyFrame();
+    await this.repeat();
+  }
+
+  /** A phone that joins this epoch needs the text of the questions that are still open. */
+  private async repeat(): Promise<void> {
+    for (let actionId = this.repeatOwed[0]; actionId !== undefined; actionId = this.repeatOwed[0]) {
+      const open = this.approvals.get(actionId);
+      if (open) await this.sendInner({ type: "approval-dialog", actionId, kind: open.kind, dialogText: open.text }, true);
+      this.repeatOwed.shift();
+    }
   }
 
   private async publishKeyFrame(): Promise<void> {
@@ -205,8 +227,9 @@ export class SealedHost {
   event(inner: Record<string, unknown>): Promise<void> {
     return this.run(async () => {
       if (this.ended) throw new Error("sealed session is over");
-      if (this.rotationOwed) await this.rotate();
+      if (this.rotationOwed || this.lost()) await this.rotate();
       if (this.keyFrameOwed || this.sinceKeyFrame >= KEY_FRAME_EVERY_EVENTS) await this.publishKeyFrame();
+      await this.repeat();
       if (this.vouchOwed) await this.vouch();
       await this.sendInner(inner, true);
     });
@@ -229,7 +252,7 @@ export class SealedHost {
   /** The text goes sealed, first; the relay gets only the ids. Returns the readable part to post. */
   async approval(actionId: string, kind: string, dialogText: string): Promise<{ type: "approval-request"; actionId: string; kind: string; dialogText: string }> {
     this.approvals.delete(actionId);
-    this.approvals.set(actionId, { dialog: dialogDigest(this.o.crypto, dialogText), sealed: false, readable: false });
+    this.approvals.set(actionId, { kind, text: dialogText, dialog: dialogDigest(this.o.crypto, dialogText), sealed: false, readable: false });
     if (this.approvals.size > MAX_APPROVALS) this.approvals.delete(this.approvals.keys().next().value!);
     await this.event({ type: "approval-dialog", actionId, kind, dialogText });
     return { type: "approval-request", actionId, kind, dialogText: APPROVAL_PLACEHOLDER };
@@ -237,13 +260,12 @@ export class SealedHost {
 
   // ── from the phone ─────────────────────────────────────────────────────
 
-  /** A readable command. Stop and No are always honoured; Yes only together with the sealed Yes. */
+  /** A readable command. Stop and No are always honoured, also when sealing has ended; Yes only together with the sealed Yes. */
   readable(command: Record<string, unknown>): void {
-    if (this.ended) return;
     if (command.type === "kill" || command.type === "reject") {
       if (command.type === "reject") this.approvals.delete(String(command.actionId));
       this.o.onCommand(command);
-    } else if (command.type === "approve") this.yes(String(command.actionId), "readable");
+    } else if (command.type === "approve" && !this.ended) this.yes(String(command.actionId), "readable");
   }
 
   private yes(actionId: string, half: "sealed" | "readable"): void {

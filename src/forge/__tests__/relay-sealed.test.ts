@@ -21,7 +21,7 @@ import {
 } from "../relay-sealed-core";
 import { KEY_FRAME_EVERY_EVENTS, PEERS_EVERY_MS } from "../relay-sealed-host";
 import { nodeSealedCrypto as c } from "../relay-sealed-node";
-import { openSealedRelay, relayPhonesCommand } from "../relay-sealed-setup";
+import { openSealedRelay, openSealedRelayWhenReachable, relayPhonesCommand } from "../relay-sealed-setup";
 import { sealedRelayEnabled, sealTransport } from "../relay-sealed-transport";
 import { createRelayTransport } from "../relay-transport";
 import { SealedPhone, type ShownEvent } from "./relay-sealed-phone";
@@ -51,6 +51,7 @@ class Relay {
   registered: any[] = [];
   sealing = true;
   peersStatus = 200;
+  failEvents = 0;
   onEvent: ((e: any) => void) | undefined;
   private readers = new Set<(chunk: string) => void>();
   constructor(readonly hostKid: string) {}
@@ -63,6 +64,7 @@ class Relay {
       return json(201, { sessionId: this.sessionId, ...(this.sealing ? { sealed: true } : {}) });
     }
     if (at.pathname.endsWith("/sealed-peers")) return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones });
+    if (at.pathname.endsWith("/events") && this.failEvents > 0) { this.failEvents--; return json(503, { error: "busy" }); }
     if (at.pathname.endsWith("/events")) { this.push(JSON.parse(init.body)); return json(202, { success: true }); }
     if (at.pathname.endsWith("/commands") && !init.method?.match(/POST/)) {
       expect(at.searchParams.get("include")).toBe("sealed");
@@ -267,7 +269,9 @@ describe("a sealed session of the CLI", () => {
     vi.advanceTimersByTime(PEERS_EVERY_MS);
     await wait(() => relay.events.length > before);
     await stays.read();
-    await wait(() => relay.events.at(-1)?.type === "sealed" || relay.events.some((e, i) => i > before && e.wraps?.length === 1));
+    expect(stays.phone.getState()).toBe("renewed"); // no second signature without a tap
+    await stays.phone.join();
+    await wait(() => relay.events.some((e, i) => i > before && e.wraps?.length === 1));
     await bridge.emitAgentTurn("after the revocation");
     await gone.read(); await stays.read();
     expect(gone.texts()).toEqual([]);
@@ -344,6 +348,64 @@ describe("a sealed session of the CLI", () => {
     const n = relay.events.length;
     await bridge.emitAgentTurn("nobody may see this");
     expect(relay.events).toHaveLength(n);
+    relay.command({ type: "kill" });
+    relay.command({ type: "reject", actionId: "act-1" });
+    relay.command({ type: "approve", actionId: "act-1" });
+    await wait(() => handlers.onKill.mock.calls.length === 1 && handlers.onReject.mock.calls.length === 1);
+    expect(handlers.onApprove).not.toHaveBeenCalled();
+  });
+
+  it("Stop arrives while the first key frame cannot be posted; sealing starts when the relay answers again", async () => {
+    relay.failEvents = 1;
+    await bridge.start({ surface: "cli" });
+    relay.command({ type: "kill" });
+    await wait(() => handlers.onKill.mock.calls.length === 1);
+    expect(relay.events).toEqual([]);
+    await wait(() => relay.events.length > 0);
+    const phone = await join(a);
+    await bridge.emitAgentTurn("late but sealed");
+    await phone.read();
+    expect(phone.texts()).toEqual(["late but sealed"]);
+    expect(handlers.onKill).toHaveBeenCalledTimes(1);
+  });
+
+  it("a phone the owner removes here is out at once, even while the phone list cannot be read, and is asked about again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    await begin();
+    const gone = await join(a);
+    const epoch = relay.events[0].epoch;
+    relay.peersStatus = 503;
+    allow.delete(a.kid);
+    await bridge.emitAgentTurn("after the removal");
+    expect(relay.events.at(-1).epoch).toBeGreaterThan(epoch);
+    await gone.read();
+    expect(gone.texts()).toEqual([]);
+    expect(asked).toEqual([]);
+    relay.peersStatus = 200;
+    vi.advanceTimersByTime(PEERS_EVERY_MS);
+    await wait(() => asked.length === 1);
+    expect(asked).toEqual([a.kid]);
+  });
+
+  it("a new epoch says the open questions again, so a phone that joins it can still answer", async () => {
+    await begin();
+    await join(b);
+    await bridge.emitApprovalRequest("act-1", "shell.exec", "still open?");
+    await bridge.emitApprovalRequest("act-2", "shell.exec", "already answered?");
+    relay.command({ type: "reject", actionId: "act-2" });
+    await wait(() => handlers.onReject.mock.calls.length === 1);
+    const request = relay.events.find(e => e.actionId === "act-1");
+    allow.delete(b.kid);
+    relay.events = [];
+    await bridge.emitAgentTurn("next");
+    const phone = await join(a);
+    await wait(() => relay.events.at(-1).type === "sealed");
+    await phone.read();
+    expect(phone.phone.dialog(request)).toBe("still open?");
+    expect(phone.texts()).toEqual(["still open?", "next"]);
+    await phone.phone.approve("act-1");
+    relay.command({ type: "approve", actionId: "act-1" });
+    await wait(() => handlers.onApprove.mock.calls.length === 1);
   });
 });
 
@@ -381,6 +443,24 @@ describe("opening it on this computer", () => {
     expect(said.at(-1)).toContain(mark);
     expect(await run("remove", mark)).toBe(0);
     expect(open.allowed(phone.kid)).toBeUndefined(); // a running session sees it at once
+  });
+
+  it("the daemon waits for a server that does not answer, but not for a computer that is not enrolled", async () => {
+    const login: Config = { apiUrl: stub.url, token };
+    const { backend } = memorySecrets();
+    let calls = 0;
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      if (++calls === 1) throw new TypeError("fetch failed");
+      return calls === 2 ? new Response("{}", { status: 503 }) : fetch(url, init);
+    }) as never;
+    const waits: number[] = [];
+    const off = new AbortController();
+    const start = () => openSealedRelayWhenReachable(login, dir, () => {}, s => { waits.push(s); }, off.signal, { backend, fetchImpl, firstDelayS: 0.01 });
+    await expect(start()).rejects.toThrow("enroll");
+    expect(waits).toEqual([0.01, 0.02]);
+    calls = 0;
+    const pending = openSealedRelayWhenReachable(login, dir, () => {}, () => off.abort(), off.signal, { backend, fetchImpl });
+    expect(await pending).toBeNull();
   });
 });
 

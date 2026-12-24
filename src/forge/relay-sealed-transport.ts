@@ -20,6 +20,9 @@ export interface SealedTransportOptions {
   fetchImpl?: NonNullable<Parameters<typeof apiFetch>[1]>["fetchImpl"];
 }
 
+const START_RETRY_MS = 1_000;
+const START_RETRY_MAX_MS = 60_000;
+
 /**
  * A RelayTransport whose content the relay cannot read. It wraps the plain
  * transport (built with `sealed: true`), which keeps doing requests, streams,
@@ -28,18 +31,24 @@ export interface SealedTransportOptions {
  */
 export function sealTransport<T extends RelayTransport>(plain: T, o: SealedTransportOptions): T {
   const hosts = new Map<string, SealedHost>();
+  /** One listener per session: listening again ends the one before. */
+  const listeners = new Map<string, () => void>();
   const kid = `executor.${o.identity.computerId}.${o.identity.keyId}`;
   const api = (path: string, init: { method?: string; body?: unknown } = {}) =>
     apiFetch(path, { ...init, cfg: o.cfg, fetchImpl: o.fetchImpl, timeoutMs: TIMEOUT_MS });
   const path = (id: string, end: string) => `/relay/sessions/${encodeURIComponent(id)}/${end}`;
 
   const subscribeCommands: RelayTransport["subscribeCommands"] = (sessionId, onCmd, options = {}) => {
+    listeners.get(sessionId)?.();
     let over = false;
     let detach = () => {};
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const close = () => {
       over = true;
+      clearTimeout(retry);
       host.stop();
       detach();
+      if (listeners.get(sessionId) === close) listeners.delete(sessionId);
       if (hosts.get(sessionId) === host) hosts.delete(sessionId);
     };
     const finish = (why: SessionGone) => {
@@ -57,18 +66,29 @@ export function sealTransport<T extends RelayTransport>(plain: T, o: SealedTrans
         return res.phones as SealedPeer[];
       },
       onCommand: onCmd,
-      onEnd: why => finish(why === "gone" ? "404" : "auth"),
+      onEnd: why => {
+        if (why === "gone") finish("404");
+        // The computer's key no longer counts: nothing more is sealed, but a Stop or a No must still arrive.
+        else if (!over) options.onGone?.("auth");
+      },
     });
-    hosts.get(sessionId)?.stop();
     hosts.set(sessionId, host);
-    // Listen only after the first key frame: before it there is no epoch a phone could answer.
-    void host.start().then(() => {
-      if (over) return;
-      detach = plain.subscribeCommands(sessionId, raw => {
-        if (isSealedPayload(raw)) void host.receive(raw);
-        else host.readable(raw as Record<string, unknown>);
-      }, { ...options, onGone: finish });
-    }, (error: unknown) => finish((error as { status?: unknown } | null)?.status === 404 ? "404" : "transient"));
+    listeners.set(sessionId, close);
+    // Listen at once: a Stop must arrive even while the first key frame has not.
+    detach = plain.subscribeCommands(sessionId, raw => {
+      if (isSealedPayload(raw)) void host.receive(raw);
+      else host.readable(raw as Record<string, unknown>);
+    }, { ...options, onGone: finish });
+    if (over) detach();
+    const begin = (delayMs: number) => {
+      host.start().catch((error: unknown) => {
+        if (over) return;
+        if ((error as { status?: unknown } | null)?.status === 404) return finish("404");
+        retry = setTimeout(() => begin(Math.min(delayMs * 2, START_RETRY_MAX_MS)), delayMs);
+        (retry as { unref?: () => void }).unref?.();
+      });
+    };
+    begin(START_RETRY_MS);
     return close;
   };
 
