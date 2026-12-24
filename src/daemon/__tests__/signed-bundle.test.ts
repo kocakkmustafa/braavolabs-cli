@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { signedBundleRows } from "../../forge/locale-signed-bundle";
-import { appliedLines, openSignedBundle, readJsonFile, requestLines, signedBundlesEnabled, writeBundle } from "../signed-bundle";
+import { appliedLines, openSignedBundle, readBindings, readJsonFile, requestLines, signedBundlesEnabled, writeBundle } from "../signed-bundle";
 import { MarketError, verifyPackage, verifyRevocations } from "../skill-market";
 import { openCatalog } from "../skill-catalog";
 
@@ -12,11 +12,12 @@ const pair = generateKeyPairSync("ed25519"), stranger = generateKeyPairSync("ed2
 const KEY = pair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
 const manifest = {
   schemaVersion: "2", name: "Example", description: null, version: "1.0.0", syntheticDataRef: null,
-  agents: [{ handle: "agent-1", name: "Reporter", role: "writer", model: "local", maxTokens: 256, toolNames: ["memory_search"] }], pipelines: [],
+  agents: [{ handle: "agent-1", name: "Reporter", role: "writer", model: "local", maxTokens: 256, toolNames: ["memory_search"] }],
+  pipelines: [{ name: "Weekly", trigger: "SCHEDULED", schedule: "0 9 * * 1", pipelineType: "SEQUENTIAL", maxDelegationDepth: 0, stepNames: ["draft"] }],
   connectorRequests: [{ provider: "demo", scopes: ["items.read"] }], skillRequests: [{ name: "weekly", version: "1.2.0", permissions: ["files.read"] }], pluginRequests: [],
 };
 const seal = (over: object = {}, key: KeyObject = pair.privateKey) => {
-  const signedBundle = JSON.stringify({ version: 1, kind: "micro-app-bundle", issuedAt: new Date().toISOString(), manifest, ...over });
+  const signedBundle = JSON.stringify({ version: 1, kind: "micro-app-bundle", issuedAt: new Date().toISOString(), steps: [[{ agent: "agent-1", order: 0 }]], manifest, ...over });
   return { signedBundle, signature: sign(null, Buffer.from(signedBundle), key).toString("base64") };
 };
 const dirs: string[] = [];
@@ -29,6 +30,23 @@ it("opens a package that the registry signed and shows everything it asks for", 
   expect(requestLines(opened.report)).toEqual([
     "The package asks for:", "  Skill weekly@1.2.0: files.read", "  Connection demo: items.read", "  Agent agent-1: memory_search",
   ]);
+  expect(opened.jobLines).toEqual(["  Job Weekly: SCHEDULED, 0 9 * * 1, draft (agent-1)"]);
+});
+
+it("shows the tools that are given away, and takes no other shape", () => {
+  const file = join(temp(), "bindings.json");
+  writeFileSync(file, JSON.stringify([{ agent: "agent-1", tools: ["mcp_demo_items\u001b[2J"] }]));
+  expect(readBindings(file).lines).toEqual(["You give agent agent-1: mcp_demo_items�[2J"]);
+  for (const other of [{}, [{ agent: "agent-1" }], [{ agent: "agent-1", tools: ["x"], role: "ADMIN" }]]) {
+    writeFileSync(file, JSON.stringify(other));
+    expect(() => readBindings(file)).toThrow();
+  }
+});
+
+it("does not call a signed package damaged when only this version or the clock is behind", () => {
+  for (const over of [{ version: 2 }, { steps: [] }, { issuedAt: new Date(Date.now() + 3_600_000).toISOString() }]) {
+    expect(() => openSignedBundle(seal(over), KEY)).toThrow("The signature is valid, but this version cannot read the package.");
+  }
 });
 
 it("refuses every package that is not exactly what the registry signed", () => {
@@ -70,7 +88,8 @@ it("reads small regular files only and never writes over one", () => {
 
 it("says what is left to do after an apply, without control characters", () => {
   expect(appliedLines({ companyId: "c1", slug: "x", status: "DRAFT", skills: [{ name: "weekly", version: "1.2.0" }], unboundConnectors: [{ provider: "demo\u001b[2J", scopes: ["items.read"] }] })).toEqual([
-    "Created as draft company c1. Every step waits for your approval, and its jobs stay off until you turn them on.",
+    "Created as draft company c1. Its jobs do not start by themselves until you turn them on.",
+    "The agents come without instructions. Write them before you run a job.",
     "Still to install: weekly@1.2.0", "Not connected: demo�[2J (items.read)",
   ]);
   expect(() => appliedLines({ companyId: "c1", status: "ACTIVE", skills: [], unboundConnectors: [] })).toThrow();

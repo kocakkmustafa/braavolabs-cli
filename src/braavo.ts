@@ -1389,7 +1389,7 @@ async function main(): Promise<void> {
             }
           };
           const describe = (b: ReturnType<typeof open>) => [`${b.name}@${b.version}`,
-            t("Signed by Braavolabs on {0}. The package is unchanged since then. The signature does not mean that anyone reviewed it.", dateText(b.issuedAt)), ...signed.requestLines(b.report)];
+            t("Signed by Braavolabs on {0}. The package is unchanged since then. The signature does not mean that anyone reviewed it.", dateText(b.issuedAt)), ...signed.requestLines(b.report), ...b.jobLines];
           if (step === "export") {
             requireAuth(cfg);
             const requests = onDisk(flag(flags, "requests")!, () => signed.readJsonFile(flag(flags, "requests")!));
@@ -1404,12 +1404,12 @@ async function main(): Promise<void> {
             emit(flags, { signature: "valid", name: bundle.name, version: bundle.version, issuedAt: bundle.issuedAt, scopes: bundle.report.scopes }, () => describe(bundle).join("\n"));
             return;
           }
-          // What it asks for is shown before the question, also with --yes or --json.
-          console.error(describe(bundle).join("\n"));
+          const file = flag(flags, "bindings");
+          const { bindings, lines: given } = file ? onDisk(file, () => signed.readBindings(file)) : { bindings: [], lines: [] };
+          // What it asks for and what it is given are shown before the question, also with --yes or --json.
+          console.error([...describe(bundle), ...given].join("\n"));
           requireConfirmation(flags, t("create a draft company from this package"));
           requireAuth(cfg);
-          const file = flag(flags, "bindings");
-          const bindings = file ? onDisk(file, () => signed.readJsonFile(file)) : [];
           const answer = await apiFetch("/export/micro-app/apply", { cfg, method: "POST", body: { ...bundle.bundle, confirm: true, bindings } });
           const lines = signed.appliedLines(answer);
           emit(flags, answer, () => lines.join("\n"));

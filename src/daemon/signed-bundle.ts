@@ -15,7 +15,11 @@ const envelope = z.strictObject({ signedBundle: z.string().max(256 * 1024), sign
 export type SignedBundle = z.infer<typeof envelope>;
 const statement = z.strictObject({
   version: z.literal(1), kind: z.literal("micro-app-bundle"), issuedAt: z.iso.datetime(), manifest: z.record(z.string(), z.unknown()),
+  steps: z.array(z.array(z.strictObject({ agent: z.string().max(64), order: z.number() })).max(100)).max(50),
 });
+/** The part of a job that is shown; permissionReport has checked the whole manifest before this is read. */
+const jobs = z.array(z.object({ name: z.string(), trigger: z.string(), schedule: z.string().optional(), stepNames: z.array(z.string()) }));
+const bindingList = z.array(z.strictObject({ agent: z.string().max(64), tools: z.array(z.string().max(200)).min(1).max(200) })).max(50);
 type Report = Extract<ReturnType<typeof permissionReport>, { schemaVersion: "2" }>;
 
 /** A small regular file, read through one handle; a link, a pipe or a device is refused. */
@@ -33,16 +37,28 @@ export const writeBundle = (path: string, bundle: SignedBundle): void =>
   writeFileSync(path, JSON.stringify(bundle) + "\n", { mode: 0o600, flag: "wx" });
 
 /** The package inside, only with the registry's signature over exactly this text. */
-export function openSignedBundle(value: unknown, key = registryKey(), now = Date.now()): { bundle: SignedBundle; issuedAt: string; name: string; version: string; report: Report } {
+export function openSignedBundle(value: unknown, key = registryKey(), now = Date.now()): { bundle: SignedBundle; issuedAt: string; name: string; version: string; report: Report; jobLines: string[] } {
   const refused = () => new MarketError(t("The signature of this package is not valid, or the package is damaged. Do not use it."));
   const parsed = envelope.safeParse(value);
   if (!parsed.success || !key || !verifySignature(parsed.data.signedBundle, parsed.data.signature, key)) throw refused();
   try {
-    const { issuedAt, manifest } = statement.parse(JSON.parse(parsed.data.signedBundle));
+    const { issuedAt, manifest, steps } = statement.parse(JSON.parse(parsed.data.signedBundle));
     const report = permissionReport(JSON.stringify(manifest));
-    if (report.schemaVersion !== "2" || Date.parse(issuedAt) > now + 5 * 60_000) throw refused();
-    return { bundle: parsed.data, issuedAt, name: registryLine(manifest.name), version: registryLine(manifest.version), report };
-  } catch { throw refused(); }
+    const list = jobs.parse(manifest.pipelines);
+    if (report.schemaVersion !== "2" || Date.parse(issuedAt) > now + 5 * 60_000 ||
+        steps.length !== list.length || list.some((job, i) => job.stepNames.length !== steps[i].length)) throw new Error("unreadable");
+    const jobLines = list.map((job, i) => "  " + t("Job {0}: {1}", registryLine(job.name),
+      registryLine([job.trigger, ...(job.schedule ? [job.schedule] : []), ...job.stepNames.map((name, n) => `${name} (${steps[i][n].agent})`)].join(", "))));
+    return { bundle: parsed.data, issuedAt, name: registryLine(manifest.name), version: registryLine(manifest.version), report, jobLines };
+  } catch {
+    throw new MarketError(t("The signature is valid, but this version cannot read the package. Update Braavolabs and check the clock of this computer."));
+  }
+}
+
+/** The connector tools the installer gives away, read before the question so that they can be shown with it. */
+export function readBindings(path: string): { bindings: z.infer<typeof bindingList>; lines: string[] } {
+  const bindings = bindingList.parse(readJsonFile(path));
+  return { bindings, lines: bindings.map(b => t("You give agent {0}: {1}", registryLine(b.agent), registryLine(b.tools.join(", ")))) };
 }
 
 /** What the package asks for, one line for each skill, plugin, connector and agent. */
@@ -62,7 +78,8 @@ const applied = z.object({
 export function appliedLines(answer: unknown): string[] {
   const { companyId, skills, unboundConnectors } = applied.parse(answer);
   return [
-    t("Created as draft company {0}. Every step waits for your approval, and its jobs stay off until you turn them on.", registryLine(companyId)),
+    t("Created as draft company {0}. Its jobs do not start by themselves until you turn them on.", registryLine(companyId)),
+    t("The agents come without instructions. Write them before you run a job."),
     ...(skills.length ? [t("Still to install: {0}", skills.map(s => registryLine(`${s.name}@${s.version}`)).join(", "))] : []),
     ...(unboundConnectors.length ? [t("Not connected: {0}", unboundConnectors.map(c => registryLine(`${c.provider} (${c.scopes.join(", ")})`)).join(", "))] : []),
   ];

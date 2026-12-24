@@ -5,8 +5,8 @@ Off in every build: it needs `BRAAVO_SIGNED_BUNDLES=1`, a registry key and a pla
 | Command | What it does |
 |---|---|
 | `braavo skills bundle export <company-id> --requests <file.json> --out <new-file>` | writes the signed package of a company; the signature is checked before the file is written, and no file is written over |
-| `braavo skills bundle verify <file>` | checks the signature and shows every skill, plugin, connection and agent tool the package asks for |
-| `braavo skills bundle apply <file> [--bindings <file.json>] --yes` | the same check, then the platform creates a draft company from it |
+| `braavo skills bundle verify <file>` | checks the signature and shows every skill, plugin, connection and agent tool the package asks for, and every job with its trigger and steps |
+| `braavo skills bundle apply <file> [--bindings <file.json>] --yes` | the same check, shows the tools you give away as well, then the platform creates a draft company from it |
 
 `--requests` holds `{"skillRequests": [], "pluginRequests": [], "connectorRequests": []}`; `--bindings` holds `[{"agent": "agent-1", "tools": ["mcp_<connector>_<tool>"]}]`.
 
