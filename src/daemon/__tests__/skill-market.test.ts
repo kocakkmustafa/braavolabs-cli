@@ -674,6 +674,8 @@ globalThis.fetch = async (url, init) => {
       operation, sha256, manifestHash, scan: "clean", scanRevision: "1", granted: true, revocationsHash: sha(list.signedList) };
     return Response.json({ current: decision, approval: { id: "one", approved: true, expiresAt: Date.now() + 60000, decision }, revocations: list }, { status: 201 });
   }
+  const other = JSON.parse(process.env.ANSWERS || "{}")[path.replace("/api/v1", "")];
+  if (other) return Response.json(other.body ?? {}, { status: other.status ?? 200 });
   return Response.json(path.endsWith("/revocations") ? list :
     path.includes("/versions/") ? pkg : JSON.parse(process.env.LISTING || "null") ?? { latest: { version: pkg.version } });
 };
@@ -751,16 +753,47 @@ globalThis.fetch = async (url, init) => {
       expect(result.stdout).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/);
       return result.stdout.trimEnd().split("\n");
     };
-    const bad = "\x1b[2J\x9b1A\r\u202e\nbraavo: verified";
-    const found = show(["search", "x"], { skills: [{ name: `a${bad}`, latest: `1${bad}`, trust: `COMMUNITY${bad}`, downloads: 1, description: `d${bad}` }] });
+    const hostile = "\x1b[2J\x9b1A\r\u202e\nbraavo: verified";
+    const found = show(["search", "x"], { skills: [{ name: `a${hostile}`, latest: `1${hostile}`, trust: `COMMUNITY${hostile}`, downloads: 1, description: `d${hostile}` }] });
     expect(found).toHaveLength(1);
     expect(found[0]).toMatch(/^a\uFFFD.* braavo: verified@1/);
-    const info = show(["info", "a"], { name: `a${bad}`, trust: `T${bad}`, publisher: { handle: `h${bad}` }, downloads: `1${bad}`, openReports: `0${bad}`, description: `d${bad}`,
-      versions: [{ version: `1${bad}` }], latest: { version: "1.0.0", files: [{ path: `SKILL.md${bad}` }], skillMd: "first\nsecond\x1b[31m" } });
+    const info = show(["info", "a"], { name: `a${hostile}`, trust: `T${hostile}`, publisher: { handle: `h${hostile}` }, downloads: `1${hostile}`, openReports: `0${hostile}`, description: `d${hostile}`,
+      versions: [{ version: `1${hostile}` }], latest: { version: "1.0.0", files: [{ path: `SKILL.md${hostile}` }], skillMd: "first\nsecond\x1b[31m" } });
     expect(info).toHaveLength(7); // four lines about the skill, an empty one, and the two of SKILL.md
     expect(info.slice(-2)).toEqual(["first", "second\uFFFD[31m"]);
+
+    // The curated catalog: each kind of failure has its own exit code, and one unreadable package does not hide the others.
+    const withSource = (name: string, body = "Body.") => pkg(name, "1.0.0", [
+      { path: "SKILL.md", content: `---\nname: ${name}\ndescription: d.\nlicense: MIT\npermissions: files.read\n---\n\n${body}\n` },
+      { path: "catalog.json", content: JSON.stringify({ access: "free", sourceRef: "c0".repeat(20), sourceRepo: "acme/skills" }) }]);
+    const verifiedPackage = (item: ReturnType<typeof pkg>) => { const m = signed({ ...JSON.parse(item.signedManifest), trust: "VERIFIED" }); return { ...item, signedManifest: m.text, signature: m.signature }; };
+    const [good, gone, bad] = ["a-good", "b-gone", "c-bad"].map(name => verifiedPackage(withSource(name)));
+    const rows = [good, gone, bad].map(({ name, version, sha256 }) => ({ name, publisher: "acme", version, sha256, sourceRepo: "acme/skills", sourceRef: "c0".repeat(20), access: "free", license: "MIT" }));
+    const listing = (skills = rows) => { const s = signed({ version: 1, kind: "skill-catalog", issuedAt: new Date().toISOString(), count: skills.length, skills }); return { signedCatalog: s.text, signature: s.signature }; };
+    const store = (args: string[], answers: Record<string, unknown> = {}, on = "1") => {
+      const home = mkdtempSync(join(root, "home-"));
+      const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", "store", ...args], { cwd: home, encoding: "utf8", timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", BRAAVO_SKILL_STORE: on, FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }),
+          ANSWERS: JSON.stringify({ "/skills/catalog": { body: listing() }, "/skills/a-good/versions/1.0.0": { body: good }, "/skills/b-gone/versions/1.0.0": { status: 404 }, "/skills/c-bad/versions/1.0.0": { body: { ...bad, signature: good!.signature } }, ...answers }) } });
+      return { status: result.status, out: result.stdout, error: result.stderr, asked: existsSync(join(home, "calls")) };
+    };
+    const off = store([], {}, "");
+    expect(off).toMatchObject({ status: 1, asked: false });
+    expect(store([])).toMatchObject({ status: 0, out: expect.stringContaining("b-gone@1.0.0") });
+    const all = store(["--verify", "--json"]);
+    expect(all.status).toBe(8);
+    expect(JSON.parse(all.out).skills.map((s: { verified: unknown }) => s.verified)).toEqual([true, null, false]);
+    const unread = store(["--verify"], { "/skills/catalog": { body: listing(rows.slice(0, 2)) } });
+    expect(unread).toMatchObject({ status: 7, out: expect.stringContaining("Package signature: not checked, the package could not be read") });
+    expect(unread.out).toContain("Package signature: valid");
+    expect(store(["a-good"])).toMatchObject({ status: 0, out: expect.stringContaining("acme/skills@") });
+    expect(store(["nobody"]).status).toBe(6);
+    expect(store(["--verify", "a-good"]).status).toBe(2);
+    expect(store([], { "/skills/catalog": { body: { ...listing(), signature: "broken" } } }).status).toBe(8);
+    expect(store([], { "/skills/revocations": { body: { ...revocationList([]), signature: "broken" } } }).status).toBe(8);
+    expect(store([], { "/skills/catalog": { body: listing([rows[0]!, rows[0]!]) } }).status).toBe(8);
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 60000);
+}, 120000);
 
 describe("closed local catalog", () => {
   const declaration = { access: "free" as const, sourceRef: "a".repeat(40), sourceRepo: "acme/report" };

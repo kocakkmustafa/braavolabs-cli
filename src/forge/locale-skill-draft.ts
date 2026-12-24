@@ -1498,6 +1498,22 @@ export const skillDraftRows = [
     "पैकेज हस्ताक्षर: अमान्य, इसका उपयोग न करें",
     "软件包签名：无效，请勿使用",
   ],
+  [
+    "Package signature: not checked, the package could not be read",
+    "Paket imzası: denetlenmedi, paket okunamadı",
+    "Firma del paquete: sin comprobar, no se pudo leer el paquete",
+    "Assinatura do pacote: não verificada, não foi possível ler o pacote",
+    "Paketsignatur: nicht geprüft, das Paket konnte nicht gelesen werden",
+    "Signature du paquet : non vérifiée, le paquet n’a pas pu être lu",
+    "パッケージの署名: 未確認。パッケージを読み取れませんでした",
+    "توقيع الحزمة: لم يُتحقق منه، تعذّرت قراءة الحزمة",
+    "Firma del pacchetto: non verificata, impossibile leggere il pacchetto",
+    "Tanda tangan paket: belum diperiksa, paket tidak dapat dibaca",
+    "패키지 서명: 확인하지 못함, 패키지를 읽을 수 없습니다",
+    "Podpis pakietu: niesprawdzony, nie udało się odczytać pakietu",
+    "पैकेज हस्ताक्षर: जाँचा नहीं गया, पैकेज पढ़ा नहीं जा सका",
+    "软件包签名：未检查，无法读取软件包",
+  ],
   // ── registry key change (EK3-01) ──
   [
     "The registry changed its key in a way this version cannot confirm. Update braavo and try again.",

@@ -5,7 +5,7 @@ Off in every build: it needs `BRAAVO_SKILL_STORE=1`, a registry key and a platfo
 | Command | What it does |
 |---|---|
 | `braavo skills store` | shows every skill of the signed catalog with publisher, licence and source repository and commit |
-| `braavo skills store --verify` | also reads each package and says whether its own signature and its source declaration hold; exit code of a failed verification if one does not |
+| `braavo skills store --verify` | also reads each package and says whether its own signature and its source declaration hold; exit code of a failed verification if one does not; a package that could not be read is named as not checked, with the exit code of a failed request |
 | `braavo skills store <name> [...]` | the whole chain of up to five skills (`docs/sample-provenance.md`) |
 
 Read only: nothing is installed, and being in the catalog gives no right to install. `skills install` asks and checks as always.
