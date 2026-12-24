@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import { managedRows } from "../../forge/locale-managed";
 import { DEFAULT_ADAPTERS, runWorkerTurn, type WorkerEvent } from "../acp";
 import { isManagedAuthority, managedActionHash, managedMode, readManagedQuestion, verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "../managed-decision";
 import { RelayApprovals } from "../relay-approval";
+import { searchLeaves } from "../search-links";
 import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import { runTask } from "../tasks";
@@ -277,26 +278,27 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 describe("an agent that changes its story", () => {
   // Plays the given lines: "open" with the session, "before" with the prompt, then the question, then "during" while it waits.
   const PLAY = `const s = JSON.parse(process.argv[1]); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
-const tell = list => { for (const u of list ?? []) say({ method: "session/update", params: { sessionId: u.other ? "s2" : "s1", update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
+const tell = list => { for (const u of list ?? []) say({ ...u.message, method: "session/update", params: { ...u.params, sessionId: u.other ? "s2" : "s1", update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
   if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
   else if (m.method === "session/new") { tell(s.open); say({ id: m.id, result: { sessionId: "s1" } }); }
-  else if (m.method === "session/prompt") { prompt = m.id; tell(s.before); if (s.first) say({ id: "q0", method: "session/request_permission", params: { sessionId: "s2", toolCall: s.first, options: [{ optionId: "yes", kind: "allow_once" }] } });
-    say({ id: "q1", method: "session/request_permission", params: { ...s.beside, sessionId: "s1", toolCall: s.ask, options: s.options ?? [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); setTimeout(() => { tell(s.during); if (s.second) say({ id: "q2", method: "session/request_permission", params: { sessionId: "s1", toolCall: s.second, options: [{ optionId: "yes", kind: "allow_once" }] } }); }, 50); }
+  else if (m.method === "session/prompt") { prompt = m.id; tell(s.before); if (s.first) say({ ...s.firstMessage, id: "q0", method: "session/request_permission", params: { ...s.firstBeside, sessionId: "s2", toolCall: s.first, options: s.firstOptions ?? [{ optionId: "yes", kind: "allow_once" }] } });
+    say({ ...s.message, id: "q1", method: "session/request_permission", params: { ...s.beside, sessionId: "s1", toolCall: s.ask, options: s.options ?? [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); setTimeout(() => { tell(s.during); if (s.second) say({ id: "q2", method: "session/request_permission", params: { sessionId: "s1", toolCall: s.second, options: [{ optionId: "yes", kind: "allow_once" }] } }); }, 50); }
   else if (m.id === "q1") { say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(m.result.outcome) } } } }); say({ id: prompt, result: { stopReason: "end_turn" } }); }
 });`;
   const read = { toolCallId: "t1", kind: "read", title: "x", locations: [{ path: "a" }] };
   const deploy = { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run", rawInput: { command: "make deploy" } };
   const progress = (status: string) => ({ sessionUpdate: "tool_call_update", toolCallId: "t1", status });
-  const play = async (script: object, managed = true) => {
+  const play = async (script: object, managed = true, cwd = mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), seen: Array<string | undefined> = []) => {
     let asked = 0;
     const voided: string[] = [];
     let close: (() => void) | undefined;
-    const result = await runWorkerTurn({ command: process.execPath, args: ["-e", PLAY, JSON.stringify(script)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy: "ask", managed,
+    const result = await runWorkerTurn({ command: process.execPath, args: ["-e", PLAY, JSON.stringify(script)], cwd, prompt: "p", policy: "ask", managed,
       onEvent: () => {}, onQuestionVoid: id => { voided.push(id); close?.(); },
       // The organization says yes after a while, unless the question is closed before.
-      ask: () => new Promise(resolve => {
+      ask: (_req, _command, whole) => new Promise(resolve => {
         asked++;
+        seen.push(whole);
         const timer = setTimeout(() => resolve({ decision: "allow", by: "user", source: managed ? `org:${person}` : "local" }), 400);
         close = () => { clearTimeout(timer); resolve({ decision: "reject", by: "stop", source: "stop" }); };
       }), timeoutMs: 10_000 });
@@ -352,6 +354,83 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(await play({ ask: read, beside: { _meta: { command: "make deploy" } } })).toMatchObject({ asked: 1 });
     expect(await play({ ask: read, beside: { cwd: "/elsewhere" } })).toMatchObject({ asked: 1 });
     expect(await play({ ask: read, beside: { cwd: "/elsewhere" } }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  // Extra notes are asked and shown wherever they stand; without management nothing changes.
+  const note = { _meta: { note: "make deploy" } }, yes = { optionId: "yes", kind: "allow_once" }, no = { optionId: "no", kind: "reject_once" };
+  const said = { sessionUpdate: "tool_call", ...read };
+  it.each([
+    ["beside the params", { message: note }],
+    ["an unknown field beside the params", { message: { command: "make deploy" } }],
+    ["inside the chosen answer", { options: [{ ...yes, ...note }, no] }],
+    ["inside another answer", { options: [yes, { ...no, ...note }] }],
+    ["in an earlier update", { before: [{ update: { ...said, ...note } }] }],
+    ["beside an earlier update", { before: [{ update: said, params: note }] }],
+    ["beside the params of an earlier update", { before: [{ update: said, message: note }] }],
+    ["beside an update before the session was open", { open: [{ update: said, params: note }] }],
+    ["in an earlier refused request", { first: { ...read, ...note } }],
+    ["beside an earlier refused request", { first: read, firstBeside: note }],
+    ["beside the params of an earlier refused request", { first: read, firstMessage: note }],
+    ["inside an answer of an earlier refused request", { first: read, firstOptions: [{ ...yes, ...note }] }],
+  ])("shows and asks extra notes %s", async (_name, script) => {
+    const seen: Array<string | undefined> = [];
+    expect(await play({ ask: read, ...script }, true, undefined, seen)).toMatchObject({ asked: 1 });
+    expect(seen[0]).toContain("make deploy");
+    expect(await play({ ask: read, ...script }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("lets a plain read run after an earlier update and an earlier refused request without extra notes", async () => {
+    expect(await play({ ask: read, before: [{ update: said }] })).toMatchObject({ asked: 0, outcome: "yes" });
+    expect(await play({ ask: read, first: read })).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("closes the open question for an unknown field beside a later update, not for the adapter's notes", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    expect(await play({ ask, during: [{ update: deploy, params: { command: "make else" } }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+    expect(await play({ ask, during: [{ update: deploy, message: { command: "make else" } }] })).toMatchObject({ voided: ["t1"] });
+    expect(await play({ ask, during: [{ update: deploy, params: note, message: note }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+  });
+
+  /** A working folder with a link to a folder outside, one to a file outside, and one that stays inside. */
+  const linked = () => {
+    const top = mkdtempSync(join(tmpdir(), "braavo-managed-links-")), cwd = join(top, "work");
+    closers.push(() => rmSync(top, { recursive: true, force: true }));
+    for (const dir of ["outside/deep", "work/src/lib", "work/sub", "work/clean/a"]) mkdirSync(join(top, dir), { recursive: true });
+    for (const file of ["outside/secret.txt", "work/src/a.ts", "work/clean/a/b.ts"]) writeFileSync(join(top, file), "x");
+    symlinkSync(join(top, "outside"), join(cwd, "link"), "junction");
+    symlinkSync(join(top, "outside"), join(cwd, "sub", "Way"), "junction");
+    symlinkSync(join(cwd, "src"), join(cwd, "clean", "home"), "junction");
+    symlinkSync(join(cwd, "clean"), join(cwd, "clean", "a", "loop"), "junction");
+    return cwd;
+  };
+
+  it("finds every pattern that goes through a link out of the folder, and no other", () => {
+    const cwd = linked();
+    for (const pattern of ["link/*", "*/secret.txt", "{link,x}/*", "l*k/*", "LINK*/*", "./link/*", "link", "*", "**/secret.txt", "**/*.ts", "sub/*/x", "sub/way*/x", "s*/{way,x}/deep/*"]) expect(searchLeaves(cwd, ["."], pattern), pattern).toBe(true);
+    for (const pattern of ["src/*", "src/**/*.ts", "clean/**/*.ts", "{src,clean}/*/x", "s*c/*", "nothing/*", "*.ts", "TODO"]) expect(searchLeaves(cwd, ["."], pattern), pattern).toBe(false);
+    // The pattern starts where the search starts.
+    expect(searchLeaves(cwd, ["src"], "*/secret.txt")).toBe(false);
+    expect(searchLeaves(cwd, ["src", "sub"], "*/secret.txt")).toBe(true);
+    expect(searchLeaves(cwd, [join(cwd, "sub")], "Way/*")).toBe(true);
+    // Too much to look at, or nothing that can be looked at, is no "inside".
+    expect(searchLeaves(cwd, ["clean"], "**/*.ts", 2)).toBe(true);
+    expect(searchLeaves(join(cwd, "gone"), ["."], "*")).toBe(true);
+  });
+
+  it("asks for a search that leaves the folder through a link, however its parts were sent", async () => {
+    const cwd = linked(), search = { toolCallId: "t1", kind: "search", title: "x", locations: [{ path: "src" }] };
+    for (const rawInput of [{ path: ".", pattern: "link/*" }, { pattern: "*/secret.txt" }, { path: ".", pattern: "x", glob: "{link,x}/*" }, { path: "sub", query: "Way/*" }, { path: "*/x", pattern: "x" }]) {
+      expect(await play({ ask: { ...search, rawInput } }, true, cwd), JSON.stringify(rawInput)).toMatchObject({ asked: 1 });
+      expect(await play({ ask: { ...search, rawInput } }, false, cwd)).toMatchObject({ asked: 0, outcome: "yes" });
+    }
+    const part = { sessionUpdate: "tool_call", ...search, rawInput: { path: "sub" } };
+    expect(await play({ before: [{ update: part }], ask: { ...search, rawInput: { pattern: "Way/*" } } }, true, cwd)).toMatchObject({ asked: 1 });
+    expect(await play({ ask: { ...search, locations: [{ path: "sub" }], rawInput: { pattern: "Way/*" } } }, true, cwd)).toMatchObject({ asked: 1 });
+    for (const rawInput of [{ path: "src", pattern: "**/*.ts" }, { pattern: "src/*.ts" }, { path: "clean", pattern: "TODO.*x", glob: "**/*.ts" }]) expect(await play({ ask: { ...search, rawInput } }, true, cwd), JSON.stringify(rawInput)).toMatchObject({ asked: 0, outcome: "yes" });
+  }, 60_000);
+
+  it.each([".{.,x}", "[.][.]", "\\.\\.", "C:*"])("asks for the search %j without a slash", async pattern => {
+    expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 1 });
   });
 
   it.each([" /etc/hosts", "\"/etc/hosts\"", "a\n/etc/hosts"])("asks for the place %j", async path => {
