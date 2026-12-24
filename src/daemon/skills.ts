@@ -143,6 +143,17 @@ export class SkillRegistry {
   }
 
   /**
+   * The skill text a conversation froze at its start. It stays as it is, until one of its skills was revoked
+   * or is gone: then the conversation gets the text of the agent's skills as they are now.
+   */
+  frozenPrompt(snapshot: string, names: string[]): string {
+    const used = [...snapshot.matchAll(/^### Skill: ([a-z0-9][a-z0-9-]{0,63})$/gm)].map(m => m[1]);
+    if (!used.length) return snapshot;
+    const offered = new Set(this.list().map(s => s.name));
+    return used.every(name => offered.has(name) && !isRevokedInstall(join(this.userDir, name))) ? snapshot : this.promptFor(names);
+  }
+
+  /**
    * The instructions of the given skills for a system prompt, in order, capped as a whole.
    * Skills that disappeared from disk are skipped (the assignment stays until changed).
    */

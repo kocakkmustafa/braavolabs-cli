@@ -563,7 +563,8 @@ describe("revocations", () => {
       const lock = join(dir, "relabelled", LOCK_FILE);
       writeFileSync(lock, JSON.stringify({ ...JSON.parse(readFileSync(lock, "utf8")), publisher: "someone-else", version: "9.9.9" }));
       applyRevocations(dir, [{ name: "pulled", version: "1.0.0", sha256: pkg("pulled").sha256, reason: "r", revokedAt: "2026-11-02T10:30:00.000Z" }]);
-      const of = (key?: string) => Object.fromEntries(installVerdicts(dir, key).map(({ name, ...rest }) => [name, rest]));
+      const of = (key?: string) => Object.fromEntries(installVerdicts(dir, key).map(({ name, dir: _dir, ...rest }) => [name, rest]));
+      expect(installVerdicts(dir, KEY).find(v => v.name === "good")!.dir).toBe(join(dir, "good"));
       expect(of(KEY)).toEqual({ good: { verdict: "verified", version: "1.0.0", publisher: "acme" }, edited: { verdict: "changed" }, extra: { verdict: "changed" },
         relabelled: { verdict: "changed" }, pulled: { verdict: "revoked" } });
       const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");

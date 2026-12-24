@@ -1257,7 +1257,7 @@ async function main(): Promise<void> {
         const permissions = market.requirePermissions(skillSource, manifest.name, manifest.version);
         if (!has(flags, "json")) {
           console.log([`${manifest.name}@${v} · ${manifest.trust} · ${manifest.publisher} · ${t("downloads: {0}", count(info.downloads))} · ${t("open reports: {0}", count(info.openReports))}`,
-            `files: ${files.map(f => display(f.path)).join(", ")}`, "", skillMd].join("\n"));
+            `files: ${files.map(f => line(f.path)).join(", ")}`, "", skillMd].join("\n"));
           if (previous !== undefined) {
             const { diffLines } = await import("./forge/monitor");
             const d = diffLines(display(previous), skillMd);
@@ -1272,14 +1272,14 @@ async function main(): Promise<void> {
         if (action === "list") {
           const skills = registry.list([process.cwd()]);
           emit(flags, { skills, projects: registry.config().projects }, () => skills.length
-            ? skills.map(s => `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${s.description.replace(/\s+/g, " ").slice(0, 100)}`).join("\n")
+            ? skills.map(s => `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${line(s.description).slice(0, 100)}`).join("\n")
             : t("No skills yet. Put a folder with SKILL.md in {0}, or run: braavo skills add-dir <project>", `${CONFIG_DIR}/skills`));
           return;
         }
         if (action === "show") {
           const skill = positionals[1] ? registry.get(positionals[1], [process.cwd()]) : null;
           if (!skill) die(t("No such skill: {0}", positionals[1] ?? ""));
-          emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${skill!.dir}`, skill!.description, ...(skill!.files.length ? [`files: ${skill!.files.join(", ")}`] : []), "", skill!.body].join("\n"));
+          emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${skill!.dir}`, line(skill!.description), ...(skill!.files.length ? [`files: ${skill!.files.map(line).join(", ")}`] : []), "", display(skill!.body)].join("\n"));
           return;
         }
         if (action === "rotate") {
@@ -3415,6 +3415,9 @@ async function main(): Promise<void> {
           skillsDir: `${CONFIG_DIR}/skills`, store, notify,
           fetchList: () => apiFetch("/skills/revocations", { cfg, auth: false }),
           fetchKeyChange: () => skillMarket.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })),
+        }).then(off => {
+          // An open app shows it at once.
+          if (off.length) for (const company of store.listCompanies()) daemon?.emit({ type: "company.changed", companyId: company.id });
         }).catch(() => undefined);
         setTimeout(checkSkillRevocations, 60_000).unref();
         setInterval(checkSkillRevocations, skillMarket.REVOCATIONS_MAX_AGE_MS).unref();

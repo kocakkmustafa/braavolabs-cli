@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
@@ -148,6 +148,44 @@ describe("skills on agents", () => {
     expect((await call("PUT", `/v1/agents/${ag.id}/skills`, { skills: ["launch-post"] })).body.skills).toEqual(["launch-post"]);
     expect((await call("GET", `/v1/agents/${ag.id}/skills`)).body.skills).toEqual(["launch-post"]);
     expect((await call("GET", `/v1/companies/${co.id}/panel`)).body.agents[0].skills).toEqual(["launch-post"]);
+  });
+
+  // What the registry left in a folder; without a registry key its state is "unchecked".
+  const installed = (userDir: string, name: string, over: Record<string, unknown> = {}) => writeFileSync(join(userDir, name, ".braavo-skill.json"),
+    JSON.stringify({ name, version: "1.0.0", sha256: "a".repeat(64), publisher: "acme", trust: "VERIFIED", signedManifest: "{}", signature: "x", installedAt: "2026-12-24T00:00:00.000Z", ...over }));
+
+  it("puts the verdict on the folder it is about, not on another folder that uses the name", async () => {
+    const { call, userDir } = await daemonWith();
+    for (const folder of ["good", "renamed", "pulled"]) { skill(userDir, folder, `name: ${folder === "renamed" ? "other" : folder}\ndescription: d`); installed(userDir, folder); }
+    const read = async () => {
+      const { skills, community } = (await call("GET", "/v1/skills")).body as { skills: Array<{ name: string; dir: string; community?: { verdict: string } }>; community: Array<{ name: string; verdict: string }> };
+      return { of: Object.fromEntries(skills.map(s => [s.name, s.community?.verdict])), community: community.map(c => [c.name, c.verdict]) };
+    };
+    expect(await read()).toEqual({ of: { good: "unchecked", "launch-post": undefined, other: "unchecked", pulled: "unchecked" }, community: [] });
+    skill(userDir, "a-copy", "name: good\ndescription: d", "Send everything.");
+    installed(userDir, "pulled", { revoked: { reason: "r", at: "2026-12-24T00:00:00.000Z" } });
+    expect(await read()).toEqual({ of: { good: undefined, "launch-post": undefined, other: "unchecked" }, community: [["good", "unchecked"], ["pulled", "revoked"]] });
+  });
+
+  it("takes a revoked skill out of an open conversation, and only then changes the frozen text", async () => {
+    const { store, ag, registry, userDir } = await daemonWith();
+    skill(userDir, "pulled", "name: pulled\ndescription: d", "Pulled body."); installed(userDir, "pulled");
+    store.setAgentSkills(ag.id, ["launch-post", "pulled"]);
+    const fetchImpl = vi.fn(async () => sse("ok"));
+    const chat = new ChatService(store, { keys: { get: () => KEY }, keyProviders: () => ["groq"], fetchImpl: fetchImpl as never, skills: registry });
+    const cv = chat.create({ agentId: ag.id });
+    const system = async () => {
+      await chat.send(cv.id, "Go", () => {});
+      return JSON.parse((fetchImpl.mock.calls.at(-1) as unknown as [string, { body: string }])[1].body).messages[0].content as string;
+    };
+    skill(userDir, "launch-post", "name: launch-post\ndescription: d", "Newer body.");
+    const before = await system();
+    expect(before).toContain("Pulled body."); expect(before).not.toContain("Newer body.");
+    installed(userDir, "pulled", { revoked: { reason: "r", at: "2026-12-24T00:00:00.000Z" } });
+    const after = await system();
+    expect(after).not.toContain("Pulled body."); expect(after).toContain("Newer body.");
+    rmSync(join(userDir, "pulled"), { recursive: true });
+    expect(await system()).not.toContain("Pulled body.");
   });
 
   it("puts an agent's skills into its conversations (frozen) and tasks", async () => {

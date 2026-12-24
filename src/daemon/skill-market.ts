@@ -422,17 +422,20 @@ export function installed(skillsDir: string): Map<string, Lock> {
 }
 
 export type InstallVerdict = "verified" | "changed" | "revoked" | "unchecked";
+export interface InstallState { name: string; dir: string; verdict: InstallVerdict; version?: string; publisher?: string }
 /**
  * What this computer can say about each community skill (ENT-03), for the list in the app: signed by the
  * registry and unchanged, changed since, revoked, or not checkable without a registry key. The version
- * and publisher are named only when the signature covers them.
+ * and publisher are named only when the signature covers them. `dir` says which folder is meant: another
+ * folder may use the same name in its SKILL.md.
  */
-export function installVerdicts(skillsDir: string, key = registryKey()): Array<{ name: string; verdict: InstallVerdict; version?: string; publisher?: string }> {
+export function installVerdicts(skillsDir: string, key = registryKey()): InstallState[] {
   return [...installed(skillsDir)].map(([name, lock]) => {
-    if (lock.revoked) return { name, verdict: "revoked" as const };
-    if (!marketAvailable(key)) return { name, verdict: "unchecked" as const };
-    const found = signedSkill(join(skillsDir, name), name, key);
-    return found ? { name, verdict: "verified" as const, version: found.lock.version, publisher: found.lock.publisher } : { name, verdict: "changed" as const };
+    const dir = join(skillsDir, name);
+    if (lock.revoked) return { name, dir, verdict: "revoked" as const };
+    if (!marketAvailable(key)) return { name, dir, verdict: "unchecked" as const };
+    const found = signedSkill(dir, name, key);
+    return found ? { name, dir, verdict: "verified" as const, version: found.lock.version, publisher: found.lock.publisher } : { name, dir, verdict: "changed" as const };
   });
 }
 

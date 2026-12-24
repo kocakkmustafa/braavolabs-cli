@@ -663,7 +663,16 @@ export class Daemon {
           return this.json(res, 200, { page: await this.browser().read(str(body.url, "url", 2000)) });
         }
         case "GET /skills":
-          return this.json(res, 200, { skills: this.skills().list(), projects: this.skills().config().projects, community: installVerdicts(this.skills().userDir) });
+        {
+          // Each verdict goes to the folder it is about; `community` holds the installs that are not offered (revoked, or another folder has the name).
+          const states = new Map(installVerdicts(this.skills().userDir).map(({ dir, ...state }) => [dir, state]));
+          const skills = this.skills().list().map(s => {
+            const community = states.get(s.dir);
+            states.delete(s.dir);
+            return community ? { ...s, community } : s;
+          });
+          return this.json(res, 200, { skills, projects: this.skills().config().projects, community: [...states.values()] });
+        }
         case "GET /skills/:id": {
           const skill = isSkillName(parts[2]) ? this.skills().get(parts[2]) : null;
           if (!skill) throw new HttpError(404, "skill not found");
