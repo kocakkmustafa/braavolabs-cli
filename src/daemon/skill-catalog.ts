@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { isRevoked, verifyPackage, verifyRevocations, type RegistryPackage, type RevocationList } from "./skill-market";
+import { isRevoked, MarketError, registryKey, type Revocation, verifyPackage, verifyRevocations, verifySignature, type RegistryPackage, type RevocationList } from "./skill-market";
+import { t } from "../forge/locale";
 import { isSkillName } from "./skills";
 
-// No public listing, even on builds with a registry pin. Installation policy,
-// independently reviewed sources and production trust still require handoff.
+// Nothing is built in: the store is what the registry signs (openCatalog), and it is off.
 export const localCatalog = Object.freeze([] as const);
 
 // Trusted curator input only. Never derive this from registry search, package
@@ -20,6 +20,37 @@ const review = z.strictObject({
     .refine((ref) => !/^0+$/.test(ref)),
   access: z.literal("free"),
 });
+
+/** The general skill store is off until BRAAVO_SKILL_STORE=1. */
+export const skillStoreEnabled = (env: NodeJS.ProcessEnv = process.env) => env.BRAAVO_SKILL_STORE === "1";
+export const CATALOG_MAX = 500;
+const listed = review.extend({ license: z.string().regex(/^[A-Za-z0-9.+-]{1,40}$/) });
+export type CatalogSkill = z.infer<typeof listed>;
+const signedCatalog = z.strictObject({
+  version: z.literal(1),
+  kind: z.literal("skill-catalog"),
+  issuedAt: z.string(),
+  count: z.number().int(),
+  skills: z.array(listed).max(CATALOG_MAX),
+});
+
+/** The registry's signed catalog without what was revoked since. No valid, fresh signature: nothing is shown. */
+export function openCatalog(answer: unknown, revoked: Revocation[], key = registryKey(), now = Date.now()): { issuedAt: string; skills: CatalogSkill[] } {
+  const closed = () => new MarketError(t("The catalog of the registry does not verify, so nothing is shown."));
+  const { signedCatalog: text, signature } = (answer ?? {}) as { signedCatalog?: unknown; signature?: unknown };
+  if (!key || typeof text !== "string" || typeof signature !== "string" || !verifySignature(text, signature, key)) throw closed();
+  let data: z.infer<typeof signedCatalog>;
+  try { data = signedCatalog.parse(JSON.parse(text)); } catch { throw closed(); }
+  const issued = Date.parse(data.issuedAt);
+  if (!Number.isFinite(issued) || issued > now + 60_000 || now - issued > 60 * 60_000 || data.count !== data.skills.length ||
+      new Set(data.skills.map((s) => s.name)).size !== data.count) throw closed();
+  return { issuedAt: new Date(issued).toISOString(), skills: data.skills.filter((s) => !isRevoked(revoked, s)) };
+}
+
+/** Does this package carry the registry's signature and the source that the catalog names? */
+export function checkCatalogSkill({ license: _license, ...row }: CatalogSkill, pkg: RegistryPackage, list: RevocationList, key = registryKey()): boolean {
+  return previewCatalog([row], [pkg], list, key).length === 1;
+}
 
 /** Offline rehearsal only. Returns inert metadata or rejects the entire snapshot.
  * No command, network, installation authority, environment key or cached fallback.

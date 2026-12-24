@@ -120,49 +120,50 @@ it("denies when the lease ends while the request is in flight", async () => {
 });
 
 const draft = { kind: "PLAN" as const, sessionId: "origin-1", revision, text };
-const producer = { publishPath: "/artifact-review/v1/draft", abortPath: "/artifact-review/v1/draft/abort" };
-it("refuses to publish without a platform producer route, even when enabled", async () => {
-  const s = server(() => json({ approvalId: id }));
-  const r = await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).publish(draft, local());
-  expect(r).toEqual({ ok: false, reason: "producer-route", authorizes: false });
-  expect(s.calls).toHaveLength(0);
+const pipelineId = "pipe-1";
+it("names the draft to a later owner session and refuses an answer about another revision", async () => {
+  const proof = { revision, digest: "cd".repeat(32), sessionId: "origin-1" };
+  const s = server(() => json(committed));
+  const c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on });
+  expect(await c.outcome(id, proof)).toMatchObject({ state: "committed" });
+  expect(JSON.parse(String(s.calls[0][1].body))).toEqual({ approvalId: id, draft: proof });
+  expect(await c.outcome(id, { ...proof, revision: randomUUID() })).toEqual({ state: "denied", authorizes: false });
 });
 it("publishes the complete cleared draft with its digest only when it matches the local ready draft", async () => {
   const s = server(() => json({ approvalId: id }));
-  const c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer });
-  expect(await c.publish(draft, local(false))).toMatchObject({ ok: false, reason: "local" });
+  const c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on });
+  expect(await c.publish(pipelineId, draft, local(false))).toMatchObject({ ok: false, reason: "local" });
   expect(s.calls).toHaveLength(0);
-  expect(await c.publish(draft, local())).toEqual({ ok: true, approvalId: id, authorizes: false });
-  expect(JSON.parse(String(s.calls[0][1].body))).toEqual({ replaces: null,
+  expect(await c.publish(pipelineId, draft, local())).toEqual({ ok: true, approvalId: id, authorizes: false });
+  expect(JSON.parse(String(s.calls[0][1].body))).toEqual({ pipelineId, replaces: null,
     draft: { ...draft, digest: createHash("sha256").update(text).digest("hex") } });
   expect(s.calls[0][1].headers).toMatchObject({ "X-Braavo-Pairing-Handle": handle });
 });
-it.each([["empty text", { text: "  " }], ["too large", { text: "x".repeat(32_769) }], ["bad revision", { revision: "r" }], ["no session", { sessionId: " " }]])(
+it.each([["empty text", { text: "  " }], ["too large", { text: "x".repeat(32_769) }], ["bad revision", { revision: "r" }], ["no session", { sessionId: " " }], ["turned text", { text: "a \u202e b" }]])(
   "does not publish an invalid draft: %s", async (_n, over) => {
     const s = server(() => json({ approvalId: id }));
-    const r = await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer }).publish({ ...draft, ...over }, local());
+    const r = await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).publish(pipelineId, { ...draft, ...over }, local());
     expect(r).toMatchObject({ ok: false, reason: "local" });
     expect(s.calls).toHaveLength(0);
   });
-it("treats a refused or malformed publish answer as rejected", async () => {
-  for (const reply of [() => json({ error: "denied" }, 403), () => json({ approvalId: "nope" }), () => json({ approvalId: id, text })]) {
+it("a refusal is rejected; any other odd answer may have stored the draft and is unknown", async () => {
+  for (const [reason, reply] of [["rejected", () => json({ error: "denied" }, 403)], ["unknown", () => json({ approvalId: "nope" })],
+    ["unknown", () => json({ approvalId: id, text })], ["unknown", () => json({}, 502)], ["unknown", () => { throw new Error("timeout"); }]] as const) {
     const s = server(reply);
-    expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer }).publish(draft, local()))
-      .toMatchObject({ ok: false, reason: "rejected" });
+    expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).publish(pipelineId, draft, local()))
+      .toMatchObject({ ok: false, reason });
   }
 });
 it("abort invalidates the local draft even when the remote call fails or is unavailable", async () => {
   const l = local();
   const s = server(() => { throw new Error("net"); });
-  expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer }).abort("PLAN", revision, l, id))
+  expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).abort("PLAN", revision, l, id))
     .toEqual({ localCancelled: true, remote: "failed", authorizes: false });
-  expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).abort("PLAN", revision, l))
-    .toEqual({ localCancelled: true, remote: "skipped", authorizes: false });
-  expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: {}, producer }).abort("PLAN", revision, l))
+  expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: {} }).abort("PLAN", revision, l))
     .toMatchObject({ localCancelled: true, remote: "skipped" });
-  expect(l.cancelled).toBe(3);
-  const ok = server(() => json({}));
-  expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: ok.fetchImpl, env: on, producer }).abort("PLAN", revision, l, id))
+  expect(l.cancelled).toBe(2);
+  const ok = server(() => json({ aborted: true }));
+  expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: ok.fetchImpl, env: on }).abort("PLAN", revision, l, id))
     .toMatchObject({ remote: "done" });
   expect(JSON.parse(String(ok.calls[0][1].body))).toEqual({ revision, approvalId: id });
 });
@@ -170,52 +171,51 @@ it("abort invalidates the local draft even when the remote call fails or is unav
 it("passes the exact kind, revision and text to the local match and counts characters, not bytes", async () => {
   const s = server(() => json({ approvalId: id }));
   const l = local();
-  const c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer });
+  const c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on });
   const wide = "ş".repeat(20_000);
-  expect(await c.publish({ ...draft, text: wide }, l)).toMatchObject({ ok: true });
+  expect(await c.publish(pipelineId, { ...draft, text: wide }, l)).toMatchObject({ ok: true });
   expect(l.seen[0]).toEqual(["PLAN", revision, wide]);
-  expect(await c.publish({ ...draft, text: "x".repeat(32_768) }, l)).toMatchObject({ ok: true });
-  expect(await c.publish({ ...draft, text: "x".repeat(32_769) }, l)).toMatchObject({ ok: false, reason: "local" });
+  expect(await c.publish(pipelineId, { ...draft, text: "x".repeat(32_768) }, l)).toMatchObject({ ok: true });
+  expect(await c.publish(pipelineId, { ...draft, text: "x".repeat(32_769) }, l)).toMatchObject({ ok: false, reason: "local" });
 });
 it("sends exactly the five platform draft fields", async () => {
   const s = server(() => json({ approvalId: id }));
-  await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer })
-    .publish({ ...draft, extra: "x" } as typeof draft, local());
+  await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on })
+    .publish(pipelineId, { ...draft, extra: "x" } as typeof draft, local());
   expect(Object.keys(JSON.parse(String(s.calls[0][1].body)).draft).sort()).toEqual(["digest", "kind", "revision", "sessionId", "text"]);
 });
 it("abort cancels locally before any remote call", async () => {
   const l = local();
   const s = server(() => { expect(l.cancelled).toBe(1); return json({}); });
-  await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer }).abort("PLAN", revision, l, id);
+  await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).abort("PLAN", revision, l, id);
   expect(s.calls).toHaveLength(1);
 });
-it("an abort during a publish wins: the opened review is aborted and publish is not reported as done", async () => {
+it.each([[true, "local"], [false, "unknown"]])("an abort during a publish wins: the opened review is aborted (answered: %s) and publish is not reported as done", async (withdrawn, reason) => {
   const l = local();
   let c!: ReturnType<typeof createArtifactReviewClient>;
   const s = server(async url => {
-    if (url.endsWith("/draft")) { await c.abort("PLAN", revision, { match: () => ({}), cancel: () => true }); return json({ approvalId: id }); }
-    return json({});
+    if (url.endsWith("/publish")) { await c.abort("PLAN", revision, { match: () => ({}), cancel: () => true }); return json({ approvalId: id }); }
+    return json({ aborted: withdrawn });
   });
-  c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer });
-  expect(await c.publish(draft, l)).toMatchObject({ ok: false, reason: "local" });
+  c = createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on });
+  expect(await c.publish(pipelineId, draft, l)).toMatchObject({ ok: false, reason });
   const last = s.calls.at(-1)!;
-  expect(last[0]).toBe(api + producer.abortPath);
+  expect(last[0]).toBe(api + "/artifact-review/v1/abort");
   expect(JSON.parse(String(last[1].body))).toEqual({ revision, approvalId: id });
 });
 it("a lease that ends during publish is unknown, not rejected", async () => {
   const l = lease();
   const s = server(() => { l.end(); return json({ approvalId: id }); });
-  expect(await createArtifactReviewClient({ lease: l, fetchImpl: s.fetchImpl, env: on, producer }).publish(draft, local()))
+  expect(await createArtifactReviewClient({ lease: l, fetchImpl: s.fetchImpl, env: on }).publish(pipelineId, draft, local()))
     .toMatchObject({ ok: false, reason: "unknown" });
 });
-it("refuses a lease with no handle for publish and a producer route that could change the host", async () => {
+it("refuses a lease with no handle for publish and a workflow name that could change the path", async () => {
   const s = server(() => json({ approvalId: id }));
   const none = lease(); (none as { handle: () => undefined }).handle = () => undefined;
-  expect(await createArtifactReviewClient({ lease: none, fetchImpl: s.fetchImpl, env: on, producer }).publish(draft, local()))
+  expect(await createArtifactReviewClient({ lease: none, fetchImpl: s.fetchImpl, env: on }).publish(pipelineId, draft, local()))
     .toMatchObject({ ok: false, reason: "lease" });
-  for (const publishPath of ["@evil.test/x", ".evil.test/x", "//evil.test/x", "/a?b", "x"]) {
-    await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on, producer: { publishPath, abortPath: "/a" } }).publish(draft, local());
-  }
+  for (const name of ["", "a/b", "../x", "a b"])
+    expect(await createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env: on }).publish(name, draft, local())).toMatchObject({ ok: false, reason: "local" });
   expect(s.calls).toHaveLength(0);
 });
 it("rejects a lease that claims more than five minutes and an apiUrl with credentials or a port", async () => {

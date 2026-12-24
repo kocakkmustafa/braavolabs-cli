@@ -19,7 +19,7 @@ function daemonNotifications(store: DaemonStore, audit: (text: string) => void, 
     source.slice(start, end), approval[0], "relayAudit = audit;", "({ notify, approvals });",
   ].join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
   return runInNewContext(compiled, {
-    process: { platform: "darwin" }, store, ApprovalCenter, audit, daemon: undefined,
+    process: { platform: "darwin" }, store, ApprovalCenter, managed: null, registryKey: undefined, audit, daemon: undefined,
     require: (name: string) => {
       if (name !== "node:child_process") throw Error("Unexpected notification dependency");
       return { execFile };

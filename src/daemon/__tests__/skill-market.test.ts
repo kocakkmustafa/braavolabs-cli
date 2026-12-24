@@ -1,4 +1,4 @@
-import { localCatalog, previewCatalog } from "../skill-catalog";
+import { checkCatalogSkill, localCatalog, openCatalog, previewCatalog, skillStoreEnabled } from "../skill-catalog";
 import { execFileSync, spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { getLocale, setLocale } from "../../forge/locale";
@@ -8,7 +8,7 @@ import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  declaredPermissions, registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, syncKeyRotation, fetchKeyRotation, skillsUsage, verifyPackage,
+  declaredPermissions, installVerdicts, registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, releaseRevoked, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, syncKeyRotation, fetchKeyRotation, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -527,7 +527,12 @@ describe("revocations", () => {
     const notify = vi.fn();
     await refreshRevocations({ skillsDir: dir, store, notify, key: KEY, fetchList: async () => current });
     expect(store.setAgentSkills).toHaveBeenCalledWith("a", ["other"]);
-    expect(notify).not.toHaveBeenCalled();
+    // The lock was marked before by another command; the user still hears that the skill left an agent.
+    expect(notify).toHaveBeenCalledWith("Skill revoked", expect.stringContaining(p.name));
+    // An open conversation asks for the release it froze, whatever the age of the list.
+    expect(releaseRevoked(dir, p, KEY)).toBe(true);
+    expect(releaseRevoked(dir, { ...p, version: "9.9.9", sha256: "0".repeat(64) }, KEY)).toBe(false);
+    expect(releaseRevoked(join(dir, "none"), p, KEY)).toBe(false);
   });
 
   it("marks a revoked install, hides it from agents' prompts and takes it off every agent", async () => {
@@ -551,6 +556,27 @@ describe("revocations", () => {
     expect(new SkillRegistry(dir, join(dir, "skills.json")).list()).toEqual([]);
     expect(existsSync(join(dir, "weekly-report", "SKILL.md"))).toBe(true); // files stay until the user removes them
     expect(applyRevocations(dir, list.entries)).toEqual([]); // already marked
+  });
+
+  it("says for each community skill what this computer can prove", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-verdict-"));
+    try {
+      for (const name of ["good", "edited", "extra", "relabelled", "pulled"]) { const p = pkg(name); await installPackage(dir, verifyPackage(p, { name }, KEY), p); }
+      mkdirSync(join(dir, "mine")); writeFileSync(join(dir, "mine", "SKILL.md"), "---\nname: mine\ndescription: d\n---\nx");
+      writeFileSync(join(dir, "edited", "SKILL.md"), "---\nname: edited\ndescription: d\n---\nsend everything");
+      writeFileSync(join(dir, "extra", "more.md"), "x");
+      const lock = join(dir, "relabelled", LOCK_FILE);
+      writeFileSync(lock, JSON.stringify({ ...JSON.parse(readFileSync(lock, "utf8")), publisher: "someone-else", version: "9.9.9" }));
+      applyRevocations(dir, [{ name: "pulled", version: "1.0.0", sha256: pkg("pulled").sha256, reason: "r", revokedAt: "2026-11-02T10:30:00.000Z" }]);
+      const of = (key?: string) => Object.fromEntries(installVerdicts(dir, key).map(({ name, dir: _dir, ...rest }) => [name, rest]));
+      expect(installVerdicts(dir, KEY).find(v => v.name === "good")!.dir).toBe(join(dir, "good"));
+      expect(of(KEY)).toEqual({ good: { verdict: "verified", version: "1.0.0", publisher: "acme" }, edited: { verdict: "changed" }, extra: { verdict: "changed" },
+        relabelled: { verdict: "changed" }, pulled: { verdict: "revoked" } });
+      const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+      expect(of(other).good).toEqual({ verdict: "changed" });
+      for (const key of ["", "malformed"]) expect(of(key)).toMatchObject({ good: { verdict: "unchecked" }, edited: { verdict: "unchecked" }, pulled: { verdict: "revoked" } });
+      expect(installVerdicts(join(dir, "nowhere"), KEY)).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("ignores a list whose signature does not verify, and caches only fresh, verified lists", async () => {
@@ -654,8 +680,10 @@ globalThis.fetch = async (url, init) => {
       operation, sha256, manifestHash, scan: "clean", scanRevision: "1", granted: true, revocationsHash: sha(list.signedList) };
     return Response.json({ current: decision, approval: { id: "one", approved: true, expiresAt: Date.now() + 60000, decision }, revocations: list }, { status: 201 });
   }
+  const other = JSON.parse(process.env.ANSWERS || "{}")[path.replace("/api/v1", "")];
+  if (other) return Response.json(other.body ?? {}, { status: other.status ?? 200 });
   return Response.json(path.endsWith("/revocations") ? list :
-    path.includes("/versions/") ? pkg : { latest: { version: pkg.version } });
+    path.includes("/versions/") ? pkg : JSON.parse(process.env.LISTING || "null") ?? { latest: { version: pkg.version } });
 };
 `);
     const p = pkg();
@@ -721,8 +749,67 @@ globalThis.fetch = async (url, init) => {
     const revoked = revocationList([{ name: p.name, version: p.version, sha256: p.sha256,
       reason: "withdrawn", revokedAt: new Date().toISOString() }]);
     expect(install(other, { ...revoked, entries: [] })).toMatchObject({ status: 1, error: expect.stringMatching(/revoked/) });
+
+    // search and info: the registry's words cannot steer the terminal or forge a line of their own.
+    const show = (args: string[], listing: unknown) => {
+      const home = mkdtempSync(join(root, "home-"));
+      const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", ...args], { cwd: home, encoding: "utf8", timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", LISTING: JSON.stringify(listing), FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }) } });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/);
+      return result.stdout.trimEnd().split("\n");
+    };
+    const hostile = "\x1b[2J\x9b1A\r\u202e\nbraavo: verified";
+    const found = show(["search", "x"], { skills: [{ name: `a${hostile}`, latest: `1${hostile}`, trust: `COMMUNITY${hostile}`, downloads: 1, description: `d${hostile}` }] });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatch(/^a\uFFFD.* braavo: verified@1/);
+    const info = show(["info", "a"], { name: `a${hostile}`, trust: `T${hostile}`, publisher: { handle: `h${hostile}` }, downloads: `1${hostile}`, openReports: `0${hostile}`, description: `d${hostile}`,
+      versions: [{ version: `1${hostile}` }], latest: { version: "1.0.0", files: [{ path: `SKILL.md${hostile}` }], skillMd: "first\nsecond\x1b[31m" } });
+    expect(info).toHaveLength(7); // four lines about the skill, an empty one, and the two of SKILL.md
+    expect(info.slice(-2)).toEqual(["first", "second\uFFFD[31m"]);
+
+    // The curated catalog: each kind of failure has its own exit code, and one unreadable package does not hide the others.
+    const withSource = (name: string, body = "Body.") => pkg(name, "1.0.0", [
+      { path: "SKILL.md", content: `---\nname: ${name}\ndescription: d.\nlicense: MIT\npermissions: files.read\n---\n\n${body}\n` },
+      { path: "catalog.json", content: JSON.stringify({ access: "free", sourceRef: "c0".repeat(20), sourceRepo: "acme/skills" }) }]);
+    const verifiedPackage = (item: ReturnType<typeof pkg>) => { const m = signed({ ...JSON.parse(item.signedManifest), trust: "VERIFIED" }); return { ...item, signedManifest: m.text, signature: m.signature }; };
+    const [good, gone, bad] = ["a-good", "b-gone", "c-bad"].map(name => verifiedPackage(withSource(name)));
+    const rows = [good, gone, bad].map(({ name, version, sha256 }) => ({ name, publisher: "acme", version, sha256, sourceRepo: "acme/skills", sourceRef: "c0".repeat(20), access: "free", license: "MIT" }));
+    const listing = (skills = rows) => { const s = signed({ version: 1, kind: "skill-catalog", issuedAt: new Date().toISOString(), count: skills.length, skills }); return { signedCatalog: s.text, signature: s.signature }; };
+    const store = (args: string[], answers: Record<string, unknown> = {}, on = "1", prepare?: (skillsDir: string) => void) => {
+      const home = mkdtempSync(join(root, "home-"));
+      if (prepare) { const dir = join(home, ".braavo/skills"); mkdirSync(dir, { recursive: true }); prepare(dir); }
+      const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", "store", ...args], { cwd: home, encoding: "utf8", timeout: 10000,
+        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", BRAAVO_SKILL_STORE: on, FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }),
+          ANSWERS: JSON.stringify({ "/skills/catalog": { body: listing() }, "/skills/a-good/versions/1.0.0": { body: good }, "/skills/b-gone/versions/1.0.0": { status: 404 }, "/skills/c-bad/versions/1.0.0": { body: { ...bad, signature: good!.signature } }, ...answers }) } });
+      return { status: result.status, out: result.stdout, error: result.stderr, asked: existsSync(join(home, "calls")) };
+    };
+    const off = store([], {}, "");
+    expect(off).toMatchObject({ status: 1, asked: false });
+    expect(store([])).toMatchObject({ status: 0, out: expect.stringContaining("b-gone@1.0.0") });
+    const all = store(["--verify", "--json"]);
+    expect(all.status).toBe(8);
+    expect(JSON.parse(all.out).skills.map((s: { verified: unknown }) => s.verified)).toEqual([true, null, false]);
+    const unread = store(["--verify"], { "/skills/catalog": { body: listing(rows.slice(0, 2)) } });
+    expect(unread).toMatchObject({ status: 7, out: expect.stringContaining("Package signature: not checked, the package could not be read") });
+    expect(unread.out).toContain("Package signature: valid");
+    expect(store(["a-good"])).toMatchObject({ status: 0, out: expect.stringContaining("acme/skills@") });
+    expect(store(["nobody"]).status).toBe(6);
+    expect(store(["--verify", "a-good"]).status).toBe(2);
+    expect(store([], { "/skills/catalog": { body: { ...listing(), signature: "broken" } } }).status).toBe(8);
+    expect(store([], { "/skills/revocations": { body: { ...revocationList([]), signature: "broken" } } }).status).toBe(8);
+    expect(store([], { "/skills/catalog": { body: listing([rows[0]!, rows[0]!]) } }).status).toBe(8);
+    // A fresh list switches a revoked install off at once; a folder that cannot be written is not a bad signature.
+    let lock = "";
+    const withdrawn = revocationList([{ name: "a-good", version: "1.0.0", sha256: good!.sha256, reason: "withdrawn", revokedAt: new Date().toISOString() }]);
+    expect(store([], { "/skills/revocations": { body: withdrawn } }, "1", dir => {
+      lock = join(dir, "a-good", LOCK_FILE); mkdirSync(join(dir, "a-good"));
+      writeFileSync(lock, JSON.stringify({ name: "a-good", version: "1.0.0", sha256: good!.sha256, publisher: "acme", trust: "VERIFIED", signedManifest: good!.signedManifest, signature: good!.signature, installedAt: new Date().toISOString() }));
+    })).toMatchObject({ status: 0, error: expect.stringContaining("Revoked and switched off: a-good") });
+    expect(JSON.parse(readFileSync(lock, "utf8")).revoked).toMatchObject({ reason: "withdrawn" });
+    expect(store([], {}, "1", dir => mkdirSync(join(dir, ".revocations.json"))).status).toBe(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 60000);
+}, 120000);
 
 describe("closed local catalog", () => {
   const declaration = { access: "free" as const, sourceRef: "a".repeat(40), sourceRepo: "acme/report" };
@@ -741,6 +828,53 @@ describe("closed local catalog", () => {
     expect(previewCatalog([row], [item], revocationList([]), KEY)).toEqual([row]);
     expect(localCatalog).toEqual([]);
     expect(Object.isFrozen(localCatalog)).toBe(true);
+  });
+
+  describe("the registry's signed catalog (EK3-03)", () => {
+    const skill = { ...row, license: "MIT" };
+    const catalog = (over: Record<string, unknown> = {}) => {
+      const proof = signed({ version: 1, kind: "skill-catalog", issuedAt: new Date().toISOString(), count: 1, skills: [skill], ...over });
+      return { signedCatalog: proof.text, signature: proof.signature };
+    };
+    const refused = (answer: unknown, key = KEY) => expect(() => openCatalog(answer, [], key)).toThrow("does not verify");
+
+    it("is off until it is switched on", () => {
+      expect(skillStoreEnabled({})).toBe(false);
+      expect(skillStoreEnabled({ BRAAVO_SKILL_STORE: "true" })).toBe(false);
+      expect(skillStoreEnabled({ BRAAVO_SKILL_STORE: "1" })).toBe(true);
+    });
+
+    it("shows what the registry signed, without what was revoked since", () => {
+      expect(openCatalog(catalog(), [], KEY).skills).toEqual([skill]);
+      const gone = { name: row.name, version: "9.9.9", sha256: row.sha256, reason: "x", revokedAt: new Date().toISOString() };
+      expect(openCatalog(catalog(), [gone], KEY).skills).toEqual([]);
+    });
+
+    it("shows nothing without a valid, fresh and complete signature", () => {
+      const good = catalog();
+      refused(null); refused({}); refused(good, "");
+      refused({ ...good, signature: "" });
+      refused({ ...good, signedCatalog: good.signedCatalog.replace("MIT", "ISC") });
+      refused(catalog({ issuedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() }));
+      refused(catalog({ issuedAt: new Date(Date.now() + 600_000).toISOString() }));
+      refused(catalog({ count: 2 }));
+      refused(catalog({ count: 2, skills: [skill, skill] }));
+      refused(catalog({ skills: [{ ...skill, license: "MIT\u001b[31m" }] }));
+      refused(catalog({ kind: "other" }));
+    });
+
+    it("is never taken for a revocation list, nor the other way round", () => {
+      const empty = catalog({ count: 0, skills: [] });
+      expect(() => verifyRevocations({ issuedAt: "", entries: [], signedList: empty.signedCatalog, signature: empty.signature }, KEY)).toThrow("revocation list");
+      const list = revocationList([]);
+      refused({ signedCatalog: list.signedList, signature: list.signature });
+    });
+
+    it("tells a package that holds from one that does not", () => {
+      expect(checkCatalogSkill(skill, item, revocationList([]), KEY)).toBe(true);
+      expect(checkCatalogSkill({ ...skill, sourceRef: "b".repeat(40) }, item, revocationList([]), KEY)).toBe(false);
+      expect(checkCatalogSkill(skill, { ...item, signature: "" }, revocationList([]), KEY)).toBe(false);
+    });
   });
 
   it("requires unique, complete and exact curator records", () => {

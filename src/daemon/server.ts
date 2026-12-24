@@ -10,10 +10,13 @@ import { DaemonStore, TASK_STATUSES } from "./store";
 import { firstFireAt, isSupportedRrule, planTick, TICK_MS, type TickAction } from "./scheduler";
 import { ChatError, type ChatEvent, type ChatService } from "./chat";
 import { MemoryError, type CompanyMemory } from "./memory";
+import { installVerdicts } from "./skill-market";
 import { isSkillName, SkillError, type SkillRegistry } from "./skills";
 import { BrowseError, type BrowserPolicy, type Page } from "./browse";
 import { APPROVAL_POLICIES, isWorkerEngine } from "./acp";
 import type { ApprovalCenter } from "./workers";
+import { approvalRef } from "./approval-hidden";
+import { t } from "../forge/locale";
 import { RunRegistry, stopEverything } from "./runs";
 import { ensureConsolidationRoutine } from "./compaction";
 import { newGoalId } from "./ledger";
@@ -530,13 +533,25 @@ export class Daemon {
           if (!row || command === undefined) throw new HttpError(404, "pending command unavailable");
           return this.json(res, 200, { id: row.id, command });
         }
+        case "GET /approvals/:id/managed": {
+          // ENT-11: what an administrator has to see and have signed. Only on a managed computer, only while it waits.
+          const row = store.resolveApprovalRef(id);
+          const question = row ? this.o.approvals?.managedQuestion(row.id) : undefined;
+          if (!question) throw new HttpError(404, "no managed question");
+          return this.json(res, 200, { question });
+        }
         case "POST /approvals/:id": {
           if (!this.o.approvals) throw new HttpError(404, "approvals are not enabled on this daemon");
           const approval = store.resolveApprovalRef(id); // a full id, or the short reference the phone was shown
           if (!approval) throw new HttpError(404, "approval not found");
           const body = await readJson(req);
           if (body.decision !== "allow" && body.decision !== "reject") throw new HttpError(400, "decision must be allow or reject");
-          if (!this.o.approvals.decide(approval.id, body.decision)) throw new HttpError(409, `approval is already ${store.getApproval(approval.id)?.status}`);
+          if (body.decision === "allow" && this.o.approvals.managed && approval.status === "pending") {
+            // ENT-11: the panel and this command line say yes only with the organization's signature.
+            if (!this.o.approvals.decideSigned(approval.id, body)) throw body.signedDecision !== undefined
+              ? new HttpError(403, t("The signed answer does not fit this question, this organization or the registry key of this version. Nothing was approved."), "managed_proof")
+              : new HttpError(403, t("Not approved: this computer is managed by an organization. An administrator approves with: braavo company approve {0}", approvalRef(approval.id)), "managed_approval");
+          } else if (!this.o.approvals.decide(approval.id, body.decision)) throw new HttpError(409, `approval is already ${store.getApproval(approval.id)?.status}`);
           const decided = store.getApproval(approval.id)!;
           this.emit({ type: "approval.decided", approvalId: approval.id, companyId: decided.company_id, status: decided.status });
           return this.json(res, 200, { approval: { ...decided, paths: JSON.parse(decided.paths) } });
@@ -662,7 +677,16 @@ export class Daemon {
           return this.json(res, 200, { page: await this.browser().read(str(body.url, "url", 2000)) });
         }
         case "GET /skills":
-          return this.json(res, 200, { skills: this.skills().list(), projects: this.skills().config().projects });
+        {
+          // Each verdict goes to the folder it is about; `community` holds the installs that are not offered (revoked, or another folder has the name).
+          const states = new Map(installVerdicts(this.skills().userDir).map(({ dir, ...state }) => [dir, state]));
+          const skills = this.skills().list().map(s => {
+            const community = states.get(s.dir);
+            states.delete(s.dir);
+            return community ? { ...s, community } : s;
+          });
+          return this.json(res, 200, { skills, projects: this.skills().config().projects, community: [...states.values()] });
+        }
         case "GET /skills/:id": {
           const skill = isSkillName(parts[2]) ? this.skills().get(parts[2]) : null;
           if (!skill) throw new HttpError(404, "skill not found");

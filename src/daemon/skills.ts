@@ -72,7 +72,9 @@ function readSkill(dir: string, maxChars?: number) {
 export interface SkillsConfig { projects: string[] }
 
 export class SkillRegistry {
-  constructor(private readonly userDir: string, private readonly configFile: string) {}
+  constructor(readonly userDir: string, private readonly configFile: string,
+    /** Did the registry revoke this release? (skill-market.ts) */
+    private readonly revoked: (release: Release) => boolean = () => false) {}
 
   config(): SkillsConfig {
     try {
@@ -143,6 +145,15 @@ export class SkillRegistry {
   }
 
   /**
+   * The skill text a conversation froze at its start. It stays as it is, unless the registry revoked a release
+   * whose text is in it: then the conversation gets the text of the agent's skills as they are now.
+   */
+  frozenPrompt(snapshot: string, names: string[]): string {
+    const used = [...snapshot.matchAll(RELEASE_LINE)].map(([, name, version, sha256]) => ({ name, version, sha256 }));
+    return used.some(this.revoked) ? this.promptFor(names) : snapshot;
+  }
+
+  /**
    * The instructions of the given skills for a system prompt, in order, capped as a whole.
    * Skills that disappeared from disk are skipped (the assignment stays until changed).
    */
@@ -157,12 +168,23 @@ export class SkillRegistry {
       const parsed = readSkill(skill.dir);
       if (parsed?.meta.name !== name) continue;
       const body = parsed.body.slice(0, SKILL_BODY_MAX);
-      const part = `### Skill: ${skill.name}\n${skill.description ? `${skill.description}\n\n` : ""}${body}`;
+      const part = `### Skill: ${skill.name}\n${releaseLine(skill.dir)}${skill.description ? `${skill.description}\n\n` : ""}${body}`;
       if (used + part.length > SKILLS_PROMPT_MAX) break;
       parts.push(part); used += part.length;
     }
     return parts.join("\n\n");
   }
+}
+
+interface Release { name: string; version: string; sha256: string }
+const RELEASE_LINE = /^<!-- registry release ([a-z0-9][a-z0-9-]{0,63})@(\S{1,64}) ([a-f0-9]{64}) -->$/gm;
+/** Names the registry release a text comes from; nothing for the user's own skills. */
+function releaseLine(dir: string): string {
+  try {
+    const { name, version, sha256 } = JSON.parse(readFileSync(join(dir, ".braavo-skill.json"), "utf8")) as Release;
+    const line = `<!-- registry release ${name}@${version} ${sha256} -->`;
+    return new RegExp(RELEASE_LINE.source).test(line) ? `${line}\n` : "";
+  } catch { return ""; }
 }
 
 /** A registry install whose lock the revocation check marked; never loaded. */

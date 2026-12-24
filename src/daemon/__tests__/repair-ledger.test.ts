@@ -37,12 +37,12 @@ it("settles overrun and unknown cost on both counters, and never refunds", () =>
   const dir = temp(), root = temp();
   const month: CompanyBudget = { companyId: "c1", month: "2026-12", limitMicroUsd: 1000, spentMicroUsd: 0 };
   const one = repairLedger(dir, root, "org/one#1"), two = repairLedger(dir, root, "org/one#2");
-  one.turn(customer, 100, month, true);
-  one.settle(-50, month);
-  one.settle(850, month);
+  const id = one.turn(customer, 100, month, true).id!;
+  one.settle(id, -50);
+  one.settle(id, 850);
   expect(two.turn(customer, 51, month, false)).toMatchObject({ ok: false, reason: "budget_used" });
   expect(two.turn(customer, 50, month, false)).toMatchObject({ ok: true });
-  one.settle(null, month);
+  one.settle(id, null);
   expect(two.turn(customer, 1, month, false)).toMatchObject({ ok: false, reason: "price_unknown" });
 });
 
@@ -128,3 +128,23 @@ it("separate processes never spend the same remaining budget", async () => {
   const runs = await Promise.all([1, 2, 3].map(n => promisify(execFile)(process.execPath, ["--import", RESOLVE, "--input-type=module-typescript", "-e", script, String(n)])));
   expect(runs.reduce((sum, r) => sum + Number(r.stdout), 0)).toBe(50);
 }, 30_000);
+
+it("enforces every monthly limit with its own counter and leaves out exactly the charges the platform counts itself", () => {
+  const dir = temp(), root = temp();
+  const ledger = repairLedger(dir, root, "org/one#1");
+  const month = (tenant: number, reported: string[] = [], companyId = "c1"): CompanyBudget => ({ companyId, month: "2026-12", limitMicroUsd: null, spentMicroUsd: 0,
+    others: [{ key: "tenant:t1", limitMicroUsd: 300, spentMicroUsd: tenant, reported: new Set(reported) }] });
+  const one = ledger.turn(customer, 100, month(0), true).id!;
+  const two = ledger.turn(customer, 100, month(0, [], "c2"), true).id!; // another company, the same tenant
+  expect(one).not.toBe(two);
+  expect(ledger.turn(customer, 101, month(0), false)).toMatchObject({ ok: false, reason: "budget_used" });
+  // The first really cost 20 and is in the platform's 20: that counts, not its hold here. The second still does.
+  expect(ledger.turn(customer, 180, month(20, [one]), false).ok).toBe(true);
+  expect(ledger.turn(customer, 181, month(20, [one]), false).ok).toBe(false);
+  // A charge nobody knows here never lowers the platform's own sum.
+  expect(ledger.turn(customer, 100, month(201, [one, two, "elsewhere"]), false).ok).toBe(false);
+  ledger.settle(one, null);
+  expect(ledger.turn(customer, 1, month(0), false)).toMatchObject({ ok: false, reason: "price_unknown" });
+  // Once the platform knows its cost it is no longer of unknown size.
+  expect(ledger.turn(customer, 1, month(20, [one]), false).ok).toBe(true);
+});

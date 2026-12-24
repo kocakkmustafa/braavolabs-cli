@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { t } from "./locale";
+import { approvalMatches, offerValue, parseCostQuote, renderOffer, runCostConsentEnabled } from "./run-cost-consent";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const identifier = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
@@ -124,20 +125,39 @@ export async function enrollOwner(options: {
     return live.expiresAtMs;
   };
   const deadline = await verify();
+  // Read only: no quota unit, no run. A missing or malformed quote ends the session.
+  async function readOffer(pipeline: string) {
+    const path = "/pipelines/" + pipeline + "/cost-quote";
+    check(deadline);
+    const body = await read(await post(path, "{}"), base + path);
+    check(deadline);
+    const { consentRequired } = z.object({ consentRequired: z.boolean() }).parse(body);
+    return { consentRequired, quote: parseCostQuote(body) };
+  }
   let attempted = false;
   async function requestReview(pipeline: string) {
     if (attempted) return;
     attempted = true;
     const confirmation = label(row) + "\nPipeline " + pipeline +
-      "\nReview a snapshot only. Uses one run quota unit. No execution. SEND / CANCEL";
-    if (await ask(confirmation, deadline) !== "SEND") return;
+      "\nReview a snapshot only. Uses one run quota unit. No execution.";
+    const offer = runCostConsentEnabled() ? await readOffer(pipeline) : undefined;
+    if (offer) {
+      // MAL-02: the exact limit takes the place of SEND.
+      const typed = await ask([confirmation, ...renderOffer(offer.quote, pipeline),
+        t("Type {0} to approve exactly this limit and send the review. Anything else cancels.", offerValue(offer.quote))].join("\n"), deadline);
+      if (!approvalMatches(offer.quote, typed)) return;
+    } else if (await ask(confirmation + " SEND / CANCEL", deadline) !== "SEND") return;
     await verify(deadline);
     check(deadline);
+    // The pair lives at most 5 minutes, no longer than an offer, so check() above covers the offer's own end.
+    // A server that does not ask for consent refuses the extra key.
+    const costConsent = offer?.consentRequired
+      ? { quoteId: offer.quote.quoteId, upperBoundUsd: offer.quote.upperBoundUsd } : undefined;
     const path = "/pipelines/" + pipeline + "/paired-review";
     const pairedStep = { surface: "cli", relaySessionId: options.relaySessionId, requestId: randomUUID(),
       deviceId: row.deviceId, keyId: row.keyId, challengeHash };
     // Ambiguous delivery consumes this attempt. Never fall back to /run.
-    const response = await post(path, JSON.stringify({ pairedStep }));
+    const response = await post(path, JSON.stringify({ pairedStep, ...(costConsent ? { costConsent } : {}) }));
     const receipt = z.strictObject({
       reviewOnly: z.literal(true),
       approvalId: z.string().regex(/^p16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),

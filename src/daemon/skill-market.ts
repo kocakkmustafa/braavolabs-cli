@@ -81,7 +81,7 @@ export function assertMarketAvailable(key = registryKey()): void {
   if (!marketAvailable(key)) throw new MarketError("community skills are not available in this build yet (no registry key); install your own skills with `braavo skills add-dir <path>`");
 }
 /** `braavo skills` actions that talk to the registry. */
-export const REGISTRY_ACTIONS = ["search", "info", "install", "update", "recover"];
+export const REGISTRY_ACTIONS = ["store", "search", "info", "install", "update", "recover"];
 /** Gate for a `braavo skills <action>`; throws before any request for registry actions while the key is empty. */
 export function gateSkillsAction(action: string, key = registryKey()): void {
   if (REGISTRY_ACTIONS.includes(action)) assertMarketAvailable(key);
@@ -99,6 +99,11 @@ const REVOCATIONS_FILE = ".revocations.json";
 export const REVOCATIONS_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export class MarketError extends Error {}
+
+/** Text from the registry on its way to a terminal: no control characters and no reversed reading order; line breaks stay. */
+export const registryText = (text: unknown): string => String(text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "\uFFFD");
+/** The same on one line, so a name or description cannot add a line of its own. */
+export const registryLine = (text: unknown): string => registryText(text).replace(/\s+/g, " ");
 
 export interface ManifestFile { path: string; size: number; sha256: string }
 export interface Manifest { name: string; version: string; sha256: string; publisher: string; trust: string; approvedAt: string; files: ManifestFile[] }
@@ -416,6 +421,24 @@ export function installed(skillsDir: string): Map<string, Lock> {
   return out;
 }
 
+export type InstallVerdict = "verified" | "changed" | "revoked" | "unchecked";
+export interface InstallState { name: string; dir: string; verdict: InstallVerdict; version?: string; publisher?: string }
+/**
+ * What this computer can say about each community skill (ENT-03), for the list in the app: signed by the
+ * registry and unchanged, changed since, revoked, or not checkable without a registry key. The version
+ * and publisher are named only when the signature covers them. `dir` says which folder is meant: another
+ * folder may use the same name in its SKILL.md.
+ */
+export function installVerdicts(skillsDir: string, key = registryKey()): InstallState[] {
+  return [...installed(skillsDir)].map(([name, lock]) => {
+    const dir = join(skillsDir, name);
+    if (lock.revoked) return { name, dir, verdict: "revoked" as const };
+    if (!marketAvailable(key)) return { name, dir, verdict: "unchecked" as const };
+    const found = signedSkill(dir, name, key);
+    return found ? { name, dir, verdict: "verified" as const, version: found.lock.version, publisher: found.lock.publisher } : { name, dir, verdict: "changed" as const };
+  });
+}
+
 // ── revocations ─────────────────────────────────────────────────────────────
 
 const timestamp = (value: unknown) => {
@@ -482,6 +505,11 @@ export function saveRevocations(skillsDir: string, list: RevocationList, now = D
 export const isRevoked = (entries: Revocation[], lock: { name: string; version: string; sha256: string }) =>
   entries.some(r => r.name === lock.name && (r.version === lock.version || r.sha256 === lock.sha256));
 
+/** For texts that hold a release: is it on the last verified list, however old that is? A revocation is never taken back. */
+export function releaseRevoked(skillsDir: string, release: { name: string; version: string; sha256: string }, key?: string): boolean {
+  return isRevoked(cachedRevocations(skillsDir, Infinity, Date.now(), key)?.entries ?? [], release);
+}
+
 /** Mark revoked installs (their lock gets `revoked`); returns the names newly revoked. */
 export function applyRevocations(skillsDir: string, entries: Revocation[], now = () => new Date()): string[] {
   const hit: string[] = [];
@@ -521,13 +549,18 @@ export async function refreshRevocations(d: RevocationDeps): Promise<string[]> {
   // A manual check may already have marked a lock, or a prior store update may have failed.
   const disabled = new Set([...installed(d.skillsDir)].filter(([, lock]) => lock.revoked).map(([name]) => name));
   if (!disabled.size) return revoked;
+  // Another command may have marked the lock before: the user still hears it when it leaves an agent.
+  const off = new Set(revoked);
   for (const company of d.store.listCompanies()) {
     for (const agent of d.store.listAgents(company.id)) {
       const skills = d.store.agentSkills(agent.id);
-      if (skills.some(s => disabled.has(s))) d.store.setAgentSkills(agent.id, skills.filter(s => !disabled.has(s)));
+      const gone = skills.filter(s => disabled.has(s));
+      if (!gone.length) continue;
+      d.store.setAgentSkills(agent.id, skills.filter(s => !disabled.has(s)));
+      gone.forEach(s => off.add(s));
     }
   }
-  if (!revoked.length) return revoked;
-  try { d.notify("Skill revoked", `${revoked.join(", ")}: switched off and removed from your agents. Delete with braavo skills remove.`); } catch { /* best effort */ }
-  return revoked;
+  if (!off.size) return [];
+  try { d.notify("Skill revoked", `${[...off].join(", ")}: switched off and removed from your agents. Delete with braavo skills remove.`); } catch { /* best effort */ }
+  return [...off];
 }

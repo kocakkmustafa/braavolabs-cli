@@ -1,19 +1,25 @@
 import { pairingRows } from "./locale-pairing";
+import { draftReviewRows } from "./locale-draft-review";
 import { adviceRows } from "./locale-advice";
 /** Authored CLI text only. Values, protocol tokens, provider output and JSON stay verbatim. */
 import { EXTRA_LOCALES, extraRows } from "./locale-extra";
+import { runCostRows } from "./locale-run-cost";
 import { approvalRows } from "./locale-approval";
 import { summaryRows } from "./locale-summary";
 import { executorRows, runInputRows } from "./locale-executor";
 import { keychainRows } from "./locale-keychain";
+import { callerRows } from "./locale-caller";
 import { skillDraftRows } from "./locale-skill-draft";
 import { runAccountRows } from "./locale-run-accounts";
+import { repairRows } from "./locale-repair";
 import { receiptRows } from "./locale-receipts";
 import { spendHoldRows } from "./locale-spend-holds";
 import { scopeStopRows } from "./locale-scope-stop";
 import { sealedRelayRows } from "./locale-sealed-relay";
 import { signInRows } from "./locale-signin";
 import { bundlePolicyRows } from "./locale-bundle-policy";
+import { signedBundleRows } from "./locale-signed-bundle";
+import { managedRows } from "./locale-managed";
 export const LOCALES = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const;
 export type Locale = (typeof LOCALES)[number];
 const intlLocales: Record<Locale, string> = { tr: "tr-TR", en: "en-US", "es-419": "es-419", "pt-BR": "pt-BR", de: "de-DE", fr: "fr-FR", ja: "ja-JP", ar: "ar-u-nu-arab", it: "it-IT", ko: "ko-KR", id: "id-ID", pl: "pl-PL", hi: "hi-IN", "zh-Hans": "zh-Hans-CN" };
@@ -698,9 +704,9 @@ const columns: Locale[] = ["en", "tr", "es-419", "pt-BR", "de", "fr", "ja", "ar"
 for (const row of rows) columns.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; });
 for (const row of extraRows) EXTRA_LOCALES.forEach((locale, index) => { catalogue[locale][row[0]] = row[index + 1]; });
 // BRA-228: one row per key, all fourteen columns (en first, then the locale columns above, then EXTRA_LOCALES).
-for (const row of [...approvalRows, ...pairingRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...approvalRows, ...pairingRows, ...draftReviewRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // EK2-04 b: computer execution, same shape.
-for (const row of [...executorRows, ...runInputRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...executorRows, ...runInputRows, ...callerRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // BRA-236: approval card summary, same shape.
 for (const row of summaryRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // YENI-19: session keychain warnings, same shape.
@@ -709,6 +715,8 @@ for (const row of keychainRows) { const all = [...columns, ...EXTRA_LOCALES]; al
 for (const row of spendHoldRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // EK2-08: run accounts, same shape.
 for (const row of runAccountRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// KOD-04: pull request repair, same shape.
+for (const row of repairRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-03: receipt coverage and match, same shape.
 for (const row of receiptRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
@@ -716,10 +724,13 @@ for (const row of [...skillDraftRows, ...signInRows]) { const all = [...columns,
 // ONY-05: global Stop, same shape.
 for (const row of [...scopeStopRows, ...sealedRelayRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 // EK3-02: shared policy revision, same shape.
+for (const row of [...signedBundleRows, ...managedRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // ONY-07: advice on a waiting approval, same shape.
 for (const row of adviceRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of memberRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
+// MAL-02: cost limit approval, same shape.
+for (const row of runCostRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 export function t(source: string, ...values: unknown[]): string {
   const template = catalogue[active][source] ?? catalogue.en[source] ?? source;
   return template.replace(/\{(\d+)\}/g, (_match, index) => {

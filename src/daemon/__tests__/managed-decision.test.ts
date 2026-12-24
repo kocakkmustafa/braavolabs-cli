@@ -1,0 +1,555 @@
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { managedLines } from "../../forge/approval-inspect";
+import { managedRows } from "../../forge/locale-managed";
+import { DEFAULT_ADAPTERS, runWorkerTurn, type WorkerEvent } from "../acp";
+import { isManagedAuthority, managedActionHash, managedMode, readManagedQuestion, verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "../managed-decision";
+import { RelayApprovals } from "../relay-approval";
+import { searchBudget, searchLeaves } from "../search-links";
+import { Daemon } from "../server";
+import { DaemonStore } from "../store";
+import { runTask } from "../tasks";
+import { ApprovalCenter, effectivePolicy, type WorkerDeps } from "../workers";
+
+// ENT-11: on a managed computer only the organization's signed yes to exactly this question lets an agent go on.
+
+const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
+const organization = `org_${randomUUID()}`, person = `usr_${randomUUID()}`;
+const pair = generateKeyPairSync("ed25519"), other = generateKeyPairSync("ed25519");
+const spki = (key: typeof pair) => key.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const WHOLE = JSON.stringify({ kind: "execute", rawInput: { command: "make release", cwd: "/elsewhere", env: { MODE: "\u202eprod" } } });
+const closers: Array<() => unknown> = [];
+/** What an agent in these tests is to say, in a file: Linux takes no single argument of 128 KiB or more, macOS does. */
+const scriptFile = (...values: unknown[]) => {
+  const dir = mkdtempSync(join(tmpdir(), "braavo-managed-said-")), file = join(dir, "said.json");
+  closers.push(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(file, JSON.stringify(values));
+  return file;
+};
+afterEach(async () => { while (closers.length) await closers.pop()!(); });
+
+const statement = (q: ManagedQuestion, change: object = {}) => ({
+  version: 1, kind: "managed-agent-decision", organization, person, requestId: q.id, actionHash: managedActionHash(q.action),
+  challenge: q.challenge, decision: "allow", issuedAt: new Date().toISOString(), ...change,
+});
+const signed = (value: object, key = pair) => {
+  const signedDecision = JSON.stringify(value);
+  return { signedDecision, signature: sign(null, Buffer.from(signedDecision), key.privateKey).toString("base64") };
+};
+
+function setup(managed: ManagedMode | null = { organization }, policy = "ask") {
+  const store = new DaemonStore(":memory:");
+  closers.push(() => store.close());
+  const workdir = mkdtempSync(join(tmpdir(), "braavo-managed-"));
+  writeFileSync(join(workdir, "notes.md"), "old\n");
+  const company = store.createCompany({ name: "Acme" });
+  const made = store.createAgent({ companyId: company.id, name: "Gemini CLI", role: "engineer", provider: "ACP", model: "gemini", engine: "gemini" });
+  store.setWorker(made.id, { workdir, approvalPolicy: policy });
+  const agent = store.getAgent(made.id)!;
+  const center = new ApprovalCenter(store, { timeoutMs: 5_000, managed, registryKey: () => spki(pair) });
+  closers.push(() => center.cancelAll()); // before the store closes: no timer is left behind
+  let id = "";
+  center.observe({ onRequest: info => { id = info.id; } });
+  const ask = (tool = "execute", command: string | string[] | null = "make release") => {
+    const answer = center.ask(agent, null, { id: randomUUID(), title: "Build", tool, paths: ["/tmp/a"] }, command ?? undefined, WHOLE);
+    return { answer, id, question: center.managedQuestion(id)! };
+  };
+  return { store, company, agent, center, ask };
+}
+
+describe("the setting", () => {
+  const dir = () => mkdtempSync(join(tmpdir(), "braavo-managed-set-"));
+  const file = (text?: string) => { const path = join(dir(), "managed.json"); if (text !== undefined) writeFileSync(path, text); return path; };
+
+  it("is off without a variable and without a file", () => {
+    expect(managedMode(file(), {})).toBeNull();
+  });
+  it("reads the variable, the file, or both when they agree", () => {
+    const text = JSON.stringify({ organization });
+    expect(managedMode(file(), { BRAAVO_ACP_MANAGED: organization })).toEqual({ organization });
+    expect(managedMode(file(text), {})).toEqual({ organization });
+    expect(managedMode(file(text), { BRAAVO_ACP_MANAGED: organization })).toEqual({ organization });
+  });
+  it("stays managed, without an organization, when a value cannot be read or two differ", () => {
+    for (const value of ["", " ", "1", "a b c d e f g h", "x".repeat(65)]) expect(managedMode(file(), { BRAAVO_ACP_MANAGED: value })).toEqual({ organization: null });
+    for (const text of ["", "{", "null", "[]", "{}", '{"organization":1}', '{"organization":"x"}']) {
+      expect(managedMode(file(text), {})).toEqual({ organization: null });
+      expect(managedMode(file(text), { BRAAVO_ACP_MANAGED: organization })).toEqual({ organization: null });
+    }
+    expect(managedMode(file(JSON.stringify({ organization: `org_${randomUUID()}` })), { BRAAVO_ACP_MANAGED: organization })).toEqual({ organization: null });
+    const folder = join(dir(), "managed.json");
+    mkdirSync(folder);
+    expect(managedMode(folder, {})).toEqual({ organization: null });
+    const link = join(dir(), "managed.json");
+    symlinkSync(join(dir(), "not-there"), link);
+    expect(managedMode(link, {})).toEqual({ organization: null });
+  });
+});
+
+describe("a question on a managed computer", () => {
+  it("takes no yes from this computer or a phone, and every no", async () => {
+    const { center, ask } = setup();
+    const first = ask();
+    for (const by of ["local", "phone:sess-1", `org:${person}`]) expect(center.decide(first.id, "allow", by)).toBe(false);
+    expect(center.isPending(first.id)).toBe(true);
+    expect(center.decide(first.id, "reject", "phone:sess-1")).toBe(true);
+    expect(await first.answer).toMatchObject({ decision: "reject", source: "phone:sess-1" });
+    const second = ask();
+    expect(center.decide(second.id, "reject")).toBe(true);
+    expect(await second.answer).toMatchObject({ decision: "reject", source: "local" });
+  });
+
+  it("goes on with the organization's signed yes, once, and names who said it", async () => {
+    const { store, center, ask } = setup();
+    const { answer, id, question } = ask();
+    const proof = signed(statement(question));
+    expect(center.decideSigned(id, proof)).toBe(true);
+    expect(await answer).toEqual({ decision: "allow", by: "user", source: `org:${person}`, approvalId: id });
+    expect(store.getApproval(id)).toMatchObject({ status: "allowed", decided_by: `org:${person}` });
+    expect(center.decideSigned(id, proof)).toBe(false);
+    const next = ask();
+    expect(next.question.challenge).not.toBe(question.challenge);
+    expect(center.decideSigned(next.id, proof)).toBe(false);
+    expect(center.isPending(next.id)).toBe(true);
+    center.cancelAll();
+  });
+
+  it("refuses every statement that is not exactly this yes", () => {
+    const { center, ask } = setup();
+    const { id, question } = ask();
+    const good = signed(statement(question));
+    const bad: Array<[string, unknown]> = [
+      ["nothing", undefined], ["no signature", { signedDecision: good.signedDecision }],
+      ["another key", signed(statement(question), other)],
+      ["another signature", { ...good, signature: randomBytes(64).toString("base64") }],
+      ["a changed text", { ...good, signedDecision: good.signedDecision.replace(person, `usr_${randomUUID()}`) }],
+      ...Object.entries({
+        version: 2, kind: "micro-app-bundle", organization: `org_${randomUUID()}`, person: "a b", requestId: `ap_${randomUUID()}`,
+        actionHash: "0".repeat(64), challenge: randomBytes(32).toString("base64url"), decision: "reject", extra: 1,
+      }).map(([field, value]): [string, unknown] => [field, signed(statement(question, { [field]: value }))]),
+    ];
+    for (const [name, proof] of bad) expect(center.decideSigned(id, proof), name).toBe(false);
+    expect(center.isPending(id)).toBe(true);
+    expect(center.decideSigned(id, good)).toBe(true);
+  });
+
+  it("binds the signature to the agent, the folder, the files and the whole command", () => {
+    const { ask } = setup();
+    const { question: q } = ask("execute", ["make", "release"]);
+    const hash = managedActionHash(q.action);
+    for (const change of [{ command: ["make", "release", ""] }, { command: "make release" }, { command: null }, { title: "Other" }, { tool: "fetch" },
+      { paths: [] }, { workdir: "/" }, { agentName: "Other" }, { agentId: "x" }, { companyId: "x" }, { callId: "x" }, { request: null }, { request: WHOLE.replace("/elsewhere", "/other") }]) {
+      expect(managedActionHash({ ...q.action, ...change })).not.toBe(hash);
+    }
+    expect(managedActionHash(readManagedQuestion(JSON.parse(JSON.stringify(q))).action)).toBe(hash);
+  });
+
+  it("allows nothing without an organization or a registry key", () => {
+    const { center, ask } = setup({ organization: null });
+    const { id, question } = ask();
+    expect(center.decideSigned(id, signed(statement(question)))).toBe(false);
+    expect(verifyManagedDecision({ ...question, organization }, signed(statement(question)), "")).toBeNull();
+    expect(center.isPending(id)).toBe(true);
+  });
+
+  it("offers the phone no yes", async () => {
+    const run = async (managed: ManagedMode | null) => {
+      const { center, agent, store } = setup(managed);
+      const cards: string[] = [];
+      const relay = new RelayApprovals(center, { getSessionId: () => "session", async emitApprovalRequest(id) { cards.push(id); }, async emitAudit() { /* not looked at */ } });
+      void center.ask(agent, null, { id: "c", title: "Fetch notes", tool: "fetch", paths: [] });
+      const id = store.listApprovals(agent.company_id)[0].id;
+      return { cards: cards.length, result: await relay.remote(id, "allow"), status: center.status(id) };
+    };
+    expect(await run({ organization })).toEqual({ cards: 0, result: "local-only", status: "pending" });
+    expect(await run(null)).toEqual({ cards: 1, result: "settled", status: "allowed" });
+  });
+});
+
+describe("the agent's side", () => {
+  it("lets edits ask on a managed computer", () => {
+    expect(effectivePolicy("manual", "edits", false, true)).toBe("ask");
+    expect(effectivePolicy("manual", "edits")).toBe("edits");
+    expect(effectivePolicy("manual", "readonly", false, true)).toBe("readonly");
+  });
+
+  it.each([[true, "local", "reject", "unverified"], [true, `org:${person}`, "allow", `org:${person}`], [false, `org:${person}`, "reject", "unverified"], [false, "local", "allow", "local"]] as const)(
+    "managed %s: an allow from %s ends as %s", async (managed, source, decision, recorded) => {
+      const { agent } = setup();
+      const events: WorkerEvent[] = [];
+      await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: agent.workdir!, prompt: "p", policy: "ask", managed,
+        onEvent: e => events.push(e), ask: async () => ({ decision: "allow", by: "user", source }), timeoutMs: 10_000 });
+      expect(events.find(e => e.kind === "permission" && e.tool === "edit")).toMatchObject({ decision, source: recorded });
+      expect(events.some(e => e.kind === "diff")).toBe(decision === "allow");
+    });
+
+  it("runs a whole task over the local address: the panel's yes is refused, the signed one edits the file", async () => {
+    const { store, company, agent, center } = setup({ organization }, "edits");
+    const bearer = randomUUID();
+    const daemon = new Daemon({ store, token: bearer, version: "test", approvals: center });
+    const port = await daemon.listen(0);
+    closers.push(() => daemon.close());
+    const call = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${port}/v1${path}`, { method, headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: res.status, body: await res.json() as any };
+    };
+    const adapters = { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } };
+    const seen: string[] = [];
+    let refused: Awaited<ReturnType<typeof call>> | undefined;
+    center.observe({ onRequest: info => void (async () => {
+      const path = `/approvals/${info.id}`;
+      seen.push(info.tool);
+      if (info.tool !== "edit") return void await call("POST", path, { decision: "reject" });
+      refused = await call("POST", path, { decision: "allow" });
+      const question = readManagedQuestion((await call("GET", `${path}/managed`)).body.question);
+      expect(question.action.request).toContain("toolCallId");
+      expect(await call("POST", path, { decision: "allow", ...signed(statement(question), other) })).toMatchObject({ status: 403, body: { code: "managed_proof" } });
+      const done = await call("POST", path, { decision: "allow", ...signed(statement(question)) });
+      expect(done).toMatchObject({ status: 200, body: { approval: { status: "allowed", decided_by: `org:${person}` } } });
+      expect((await call("GET", `${path}/managed`)).status).toBe(404);
+      expect((await call("POST", path, { decision: "allow" })).status).toBe(409);
+    })() });
+    const task = store.createTask({ companyId: company.id, title: "Edit", assigneeAgentId: agent.id, createdBy: "user", origin: "manual" });
+    const worker = { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x" }, adapters, verifiedAdapters: adapters, approvals: center, timeoutMs: 10_000 } as unknown as WorkerDeps;
+    await runTask(store, task.id, { keys: { get: () => undefined }, worker });
+    expect(seen).toContain("edit");
+    expect(refused).toMatchObject({ status: 403, body: { code: "managed_approval" } });
+    const permissions = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => e.data as { tool: string; decision: string; source: string });
+    expect(permissions.filter(p => p.decision === "allow")).toEqual([expect.objectContaining({ tool: "edit", source: `org:${person}` })]);
+  });
+
+  it("keeps the unmanaged address as it was", async () => {
+    const { center, ask, store } = setup(null);
+    const { id, question } = ask();
+    expect(question).toBeUndefined();
+    expect(center.decideSigned(id, {})).toBe(false);
+    expect(center.decide(id, "allow")).toBe(true);
+    expect(store.getApproval(id)!.decided_by).toBe("local");
+  });
+});
+
+describe("what the agent asks for", () => {
+  // An agent that sends one tool call as it is given on the command line, and ends.
+  const ONE = `const [call, before] = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
+  if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  else if (m.method === "session/new") say({ id: m.id, result: { sessionId: "s1" } });
+  else if (m.method === "session/prompt") { prompt = m.id; if (before) say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call", toolCallId: "t1", ...before } } });
+    say({ id: "q1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1", ...call }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); }
+  else if (m.id === "q1") say({ id: prompt, result: { stopReason: "end_turn" } });
+});`;
+  const turn = async (toolCall: object, managed: boolean, policy: "ask" | "readonly" = "ask", before?: object) => {
+    const asked: Array<string | undefined> = [], events: WorkerEvent[] = [];
+    await runWorkerTurn({ command: process.execPath, args: ["-e", ONE, scriptFile(toolCall, before ?? null)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy, managed,
+      onEvent: e => events.push(e), ask: async (_req, _command, whole) => { asked.push(whole); return { decision: "reject", by: "user", source: "local" }; }, timeoutMs: 10_000 }).catch(() => undefined);
+    const event = events.find(e => e.kind === "permission");
+    return { asked, decision: event?.kind === "permission" ? event.decision : undefined };
+  };
+
+  it("hands on the whole request, whatever its label and however long its title", async () => {
+    const call = { kind: "other", title: "t".repeat(400) + " tail", rawInput: { command: "make", args: ["-C", "/x"], cwd: "/y" } };
+    expect((await turn(call, true)).asked).toEqual([JSON.stringify({ toolCall: { toolCallId: "t1", ...call }, saidBefore: [], option: { optionId: "yes", kind: "allow_once" } })]);
+    expect((await turn(call, false)).asked).toEqual([undefined]);
+    expect(await turn({ kind: "other", title: "x", rawInput: { text: "y".repeat(200_000) } }, true)).toEqual({ asked: [], decision: "reject" });
+  });
+
+  it.each([
+    ["a thought with a command", { kind: "think", title: "x", rawInput: { command: "make" } }],
+    ["a thought with a file", { kind: "think", title: "x", locations: [{ path: "/etc/hosts" }] }],
+    ["a read with a change", { kind: "read", title: "x", locations: [{ path: "a" }], content: [{ type: "diff", path: "a", newText: "n" }] }],
+    ["a thought with a script", { kind: "think", title: "x", rawInput: { cmd: "make" } }],
+    ["a thought that is only text", { kind: "think", title: "x", rawInput: "make" }],
+    ["a read that names another file", { kind: "read", title: "x", locations: [{ path: "a" }], rawInput: { file_path: "/etc/hosts" } }],
+  ])("does not let %s run on its label", async (_name, call) => {
+    expect((await turn(call, true)).asked).toHaveLength(1);
+    expect(await turn(call, true, "readonly")).toEqual({ asked: [], decision: "reject" });
+    expect(await turn(call, false)).toEqual({ asked: [], decision: "allow" });
+  });
+  it("counts what the agent said before about the same call", async () => {
+    const read = { kind: "read", title: "x", locations: [{ path: "a" }] };
+    const before = { kind: "execute", title: "Run", rawInput: { command: "make deploy" } };
+    const { asked } = await turn(read, true, "ask", before);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("make deploy");
+    expect(await turn(read, true, "ask", read)).toEqual({ asked: [], decision: "allow" });
+    expect(await turn(read, false, "ask", before)).toEqual({ asked: [], decision: "allow" });
+  });
+  it("still lets a plain thought and a plain read run", async () => {
+    for (const call of [{ kind: "think", title: "x", rawInput: { prompt: "y" } }, { kind: "read", title: "x", locations: [{ path: "a" }], rawInput: { file_path: "a", limit: 5 } }]) expect(await turn(call, true)).toEqual({ asked: [], decision: "allow" });
+  });
+});
+
+// Each case starts one or more real processes, which takes seconds on a busy machine.
+describe("an agent that changes its story", { timeout: 60_000 }, () => {
+  // Plays the given lines: "open" with the session, "before" with the prompt, then the question, then "during" while it waits.
+  const PLAY = `const [s] = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
+const tell = list => { for (const u of list ?? []) say({ ...u.message, method: "session/update", params: { ...u.params, sessionId: u.session ?? (u.other ? "s2" : "s1"), update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
+  if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  else if (m.method === "session/new") { tell(s.open); say({ id: m.id, result: { sessionId: "s1" } }); }
+  else if (m.method === "session/prompt") { prompt = m.id; tell(s.before); if (s.first) say({ ...s.firstMessage, id: "q0", method: "session/request_permission", params: { ...s.firstBeside, sessionId: "s2", toolCall: s.first, options: s.firstOptions ?? [{ optionId: "yes", kind: "allow_once" }] } });
+    say({ ...s.message, id: "q1", method: "session/request_permission", params: { ...s.beside, sessionId: "s1", toolCall: s.ask, options: s.options ?? [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); setTimeout(() => { tell(s.during); if (s.second) say({ id: "q2", method: "session/request_permission", params: { sessionId: "s1", toolCall: s.second, options: [{ optionId: "yes", kind: "allow_once" }] } }); }, 50); }
+  else if (m.id === "q1") { say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(m.result.outcome) } } } }); say({ id: prompt, result: { stopReason: "end_turn" } }); }
+});`;
+  const read = { toolCallId: "t1", kind: "read", title: "x", locations: [{ path: "a" }] };
+  const deploy = { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run", rawInput: { command: "make deploy" } };
+  const progress = (status: string) => ({ sessionUpdate: "tool_call_update", toolCallId: "t1", status });
+  const play = async (script: object, managed = true, cwd = mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), seen: Array<string | undefined> = []) => {
+    let asked = 0;
+    const voided: string[] = [];
+    let close: (() => void) | undefined;
+    const result = await runWorkerTurn({ command: process.execPath, args: ["-e", PLAY, scriptFile(script)], cwd, prompt: "p", policy: "ask", managed,
+      onEvent: () => {}, onQuestionVoid: id => { voided.push(id); close?.(); },
+      // The organization says yes after a while, unless the question is closed before.
+      ask: (_req, _command, whole) => new Promise(resolve => {
+        asked++;
+        seen.push(whole);
+        const timer = setTimeout(() => resolve({ decision: "allow", by: "user", source: managed ? `org:${person}` : "local" }), 400);
+        close = () => { clearTimeout(timer); resolve({ decision: "reject", by: "stop", source: "stop" }); };
+      }), timeoutMs: 10_000 });
+    return { asked, voided, outcome: JSON.parse(result.text).optionId ?? "cancelled" };
+  };
+
+  it.each([
+    ["said done in between", { before: [{ update: deploy }, { update: progress("completed") }] }],
+    ["said both at once", { before: [{ update: { ...deploy, status: "completed" } }] }],
+    ["sent a line too long to read", { before: [{ update: deploy, fill: 5_000_000 }] }],
+  ])("refuses the later question when the agent %s", async (_name, script) => {
+    expect(await play({ ...script, ask: read })).toEqual({ asked: 0, voided: [], outcome: "cancelled" });
+    expect(await play({ ...script, ask: read }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it.each([["before the session was open", { open: [{ update: deploy }] }], ["under another session", { before: [{ update: deploy, other: true }] }], ["in an update of another kind", { before: [{ update: { ...deploy, sessionUpdate: "tool_note" } }] }]])(
+    "asks when it named a command %s", async (_name, script) => {
+      expect(await play({ ...script, ask: read })).toMatchObject({ asked: 1 });
+    });
+
+  it("lets no yes reach a question whose call the agent changed or ran meanwhile", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    for (const update of [{ ...deploy, rawInput: { command: "make else" } }, { ...progress("in_progress"), title: "Other" }, progress("completed")]) {
+      expect(await play({ ask, during: [{ update }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+    }
+    expect(await play({ ask, during: [{ update: deploy }, { update: progress("in_progress") }, { update: { ...deploy, toolCallId: "t2", title: "Other" } }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+    expect(await play({ ask, during: [{ update: { ...deploy, rawInput: { command: "make else" } } }] }, false)).toEqual({ asked: 1, voided: [], outcome: "yes" });
+  });
+
+  it("closes the open question when it lost track of what the agent said", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    expect(await play({ ask, during: [{ update: { ...deploy, rawInput: { command: "make else" } }, fill: 5_000_000 }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+    const deep = (command: string) => { let v: unknown = command; for (let i = 0; i < 3000; i++) v = [v]; return v; };
+    expect(await play({ ask: { ...ask, rawInput: { command: deep("a") } }, during: [{ update: { ...deploy, rawInput: { command: deep("b") } } }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+  });
+
+  it("counts a refused request as something the agent said", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    expect(await play({ ask, second: { ...ask, rawInput: { command: "make else" } } })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+    expect(await play({ ask, second: ask })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+    expect(await play({ first: ask, ask: read })).toMatchObject({ asked: 1 });
+    expect(await play({ first: ask, ask: read }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("keeps the question open when an honest agent repeats itself with notes or empty fields", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    expect(await play({ ask, during: [{ update: { ...deploy, _meta: { adapter: { toolName: "Bash" } }, content: [], locations: [] } }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+    expect(await play({ ask, during: [{ update: { ...progress("in_progress"), rawInput: {} } }] })).toMatchObject({ voided: ["t1"] });
+    expect(await play({ ask, during: [{ update: { ...progress("done") } }] })).toMatchObject({ voided: ["t1"] });
+  });
+
+  it("asks when the request carries something beside the call", async () => {
+    expect(await play({ ask: read, beside: { _meta: { command: "make deploy" } } })).toMatchObject({ asked: 1 });
+    expect(await play({ ask: read, beside: { cwd: "/elsewhere" } })).toMatchObject({ asked: 1 });
+    expect(await play({ ask: read, beside: { cwd: "/elsewhere" } }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  // Extra notes are asked and shown wherever they stand; without management nothing changes.
+  const note = { _meta: { note: "make deploy" } }, yes = { optionId: "yes", kind: "allow_once" }, no = { optionId: "no", kind: "reject_once" };
+  const said = { sessionUpdate: "tool_call", ...read };
+  it.each([
+    ["beside the params", { message: note }],
+    ["an unknown field beside the params", { message: { command: "make deploy" } }],
+    ["inside the chosen answer", { options: [{ ...yes, ...note }, no] }],
+    ["inside another answer", { options: [yes, { ...no, ...note }] }],
+    ["in an earlier update", { before: [{ update: { ...said, ...note } }] }],
+    ["beside an earlier update", { before: [{ update: said, params: note }] }],
+    ["beside the params of an earlier update", { before: [{ update: said, message: note }] }],
+    ["beside an update before the session was open", { open: [{ update: said, params: note }] }],
+    ["in an earlier refused request", { first: { ...read, ...note } }],
+    ["beside an earlier refused request", { first: read, firstBeside: note }],
+    ["beside the params of an earlier refused request", { first: read, firstMessage: note }],
+    ["in place of an answer's name", { options: [{ ...yes, name: note }, no] }],
+    ["in place of another answer's name", { options: [yes, { ...no, name: note }] }],
+    ["in place of an earlier update's session", { before: [{ update: said, session: note }] }],
+    ["in place of an earlier update's kind", { before: [{ update: { ...said, sessionUpdate: note } }] }],
+    ["as the number of an earlier update", { before: [{ update: said, message: { id: note } }] }],
+    ["inside an answer of an earlier refused request", { first: read, firstOptions: [{ ...yes, ...note }] }],
+  ])("shows and asks extra notes %s", async (_name, script) => {
+    const seen: Array<string | undefined> = [];
+    expect(await play({ ask: read, ...script }, true, undefined, seen)).toMatchObject({ asked: 1 });
+    expect(seen[0]).toContain("make deploy");
+    expect(await play({ ask: read, ...script }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  }, 60_000);
+
+  it("lets a plain read run after an earlier update and an earlier refused request without extra notes", async () => {
+    expect(await play({ ask: read, before: [{ update: said }] })).toMatchObject({ asked: 0, outcome: "yes" });
+    expect(await play({ ask: read, first: read })).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("closes the open question for an unknown field beside a later update, not for the adapter's notes", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    expect(await play({ ask, during: [{ update: deploy, params: { command: "make else" } }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+    expect(await play({ ask, during: [{ update: deploy, message: { command: "make else" } }] })).toMatchObject({ voided: ["t1"] });
+    expect(await play({ ask, during: [{ update: deploy, params: note, message: note }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+  });
+
+  /** A working folder with a link to a folder outside, one to a file outside, and one that stays inside. */
+  const linked = () => {
+    const top = mkdtempSync(join(tmpdir(), "braavo-managed-links-")), cwd = join(top, "work");
+    closers.push(() => rmSync(top, { recursive: true, force: true }));
+    for (const dir of ["outside/deep", "work/src/lib", "work/sub", "work/clean/a"]) mkdirSync(join(top, dir), { recursive: true });
+    for (const file of ["outside/secret.txt", "work/src/a.ts", "work/clean/a/b.ts"]) writeFileSync(join(top, file), "x");
+    symlinkSync(join(top, "outside"), join(cwd, "link"), "junction");
+    symlinkSync(join(top, "outside"), join(cwd, "sub", "Way"), "junction");
+    symlinkSync(join(cwd, "src"), join(cwd, "clean", "home"), "junction");
+    symlinkSync(join(cwd, "clean"), join(cwd, "clean", "a", "loop"), "junction");
+    return cwd;
+  };
+
+  it("finds every pattern that goes through a link out of the folder, and no other", () => {
+    const cwd = linked();
+    for (const pattern of ["link/*", "*/secret.txt", "{link,x}/*", "l*k/*", "LINK*/*", "./link/*", "link", "*", "**/secret.txt", "**/*.ts", "sub/*/x", "sub/way*/x", "s*/{way,x}/deep/*"]) expect(searchLeaves(cwd, ["."], pattern), pattern).toBe(true);
+    for (const pattern of ["src/*", "src/**/*.ts", "clean/**/*.ts", "{src,clean}/*/x", "s*c/*", "nothing/*", "*.ts", "TODO"]) expect(searchLeaves(cwd, ["."], pattern), pattern).toBe(false);
+    // The pattern starts where the search starts.
+    expect(searchLeaves(cwd, ["src"], "*/secret.txt")).toBe(false);
+    expect(searchLeaves(cwd, ["src", "sub"], "*/secret.txt")).toBe(true);
+    expect(searchLeaves(cwd, [join(cwd, "sub")], "Way/*")).toBe(true);
+    // Too much to look at, or nothing that can be looked at, is no "inside".
+    expect(searchLeaves(cwd, ["clean"], "**/*.ts", searchBudget(2))).toBe(true);
+    // All patterns of one request share what may be looked at.
+    const budget = searchBudget(40);
+    expect(searchLeaves(cwd, ["src"], "*/x", budget)).toBe(false);
+    let round = 0;
+    while (!searchLeaves(cwd, ["src"], `*/x${round}`, budget) && round < 100) round++;
+    expect(round).toBeLessThan(40);
+    expect(searchLeaves(join(cwd, "gone"), ["."], "*")).toBe(true);
+  });
+
+  it("is not slowed down by a pattern the agent made for that", async () => {
+    const cwd = linked();
+    writeFileSync(join(cwd, "src", "a".repeat(200)), "x");
+    mkdirSync(join(cwd, "src", "package-lock.json"));
+    symlinkSync(join(cwd, "..", "outside"), join(cwd, "src", "{way}"), "junction");
+    if (process.platform !== "win32") symlinkSync(join(cwd, "..", "outside"), join(cwd, "src", "n\nm"), "junction");
+    const start = Date.now();
+    expect(searchLeaves(cwd, ["src"], `${"*".repeat(400)}zq/x`)).toBe(false);
+    expect(searchLeaves(cwd, ["src"], `${"*a".repeat(200)}zq/x`)).toBe(false);
+    expect(searchLeaves(cwd, ["src"], `${"{a,a}".repeat(100)}/x`)).toBe(true);
+    expect(searchLeaves(cwd, ["src"], "x".repeat(2_000))).toBe(true);
+    expect(searchLeaves(cwd, ["src"], "{way}/*")).toBe(true);
+    if (process.platform !== "win32") expect(searchLeaves(cwd, ["src"], "n*/*")).toBe(true);
+    expect(await play({ ask: { ...read, kind: "search", rawInput: { path: "src", pattern: `{${".".repeat(150_000)}` } } }, true, cwd)).toMatchObject({ asked: 0 });
+    // Steps that find a file or an empty folder count too, and so does the time a match takes.
+    for (let i = 0; i < 100; i++) writeFileSync(join(cwd, "sub", `f${i}`), "x");
+    for (let i = 0; i < 1_500; i++) mkdirSync(join(cwd, "clean", `d${i}`));
+    const files = Array.from({ length: 100 }, (_, i) => `sub/f${i}`), budget = searchBudget();
+    const before = Date.now();
+    for (let i = 0; i < 50; i++) searchLeaves(cwd, files, `${"**/".repeat(330)}a${i}`, budget);
+    searchLeaves(cwd, ["clean"], `**/${"{a,b}".repeat(6)}${"x*".repeat(450)}/y`);
+    expect(Date.now() - before).toBeLessThan(5_000);
+    expect(searchLeaves(cwd, ["src"], "*.ts", searchBudget(20_000, -1))).toBe(true);
+    expect(Date.now() - start).toBeLessThan(20_000);
+  }, 60_000);
+
+  it("asks for a place with a wildcard unless it is there under that name", async () => {
+    const cwd = linked();
+    mkdirSync(join(cwd, "src", "[id]"));
+    for (const path of ["lin?/secret.txt", "[l]ink/secret.txt", "l*k/secret.txt", "{link,x}/secret.txt"]) {
+      expect(await play({ ask: { ...read, locations: [{ path }] } }, true, cwd), path).toMatchObject({ asked: 1 });
+      expect(await play({ ask: { ...read, rawInput: { path } } }, true, cwd), path).toMatchObject({ asked: 1 });
+    }
+    expect(await play({ ask: { ...read, locations: [{ path: "src/[id]" }], rawInput: { path: "src/[id]" } } }, true, cwd)).toMatchObject({ asked: 0, outcome: "yes" });
+  }, 60_000);
+
+  it("asks for a search that leaves the folder through a link, however its parts were sent", async () => {
+    const cwd = linked(), search = { toolCallId: "t1", kind: "search", title: "x", locations: [{ path: "src" }] };
+    for (const rawInput of [{ path: ".", pattern: "link/*" }, { pattern: "*/secret.txt" }, { path: ".", pattern: "x", glob: "{link,x}/*" }, { path: "sub", query: "Way/*" }, { path: "*/x", pattern: "x" }]) {
+      expect(await play({ ask: { ...search, rawInput } }, true, cwd), JSON.stringify(rawInput)).toMatchObject({ asked: 1 });
+      expect(await play({ ask: { ...search, rawInput } }, false, cwd)).toMatchObject({ asked: 0, outcome: "yes" });
+    }
+    const part = { sessionUpdate: "tool_call", ...search, rawInput: { path: "sub" } };
+    expect(await play({ before: [{ update: part }], ask: { ...search, rawInput: { pattern: "Way/*" } } }, true, cwd)).toMatchObject({ asked: 1 });
+    expect(await play({ ask: { ...search, locations: [{ path: "sub" }], rawInput: { pattern: "Way/*" } } }, true, cwd)).toMatchObject({ asked: 1 });
+    for (const rawInput of [{ path: "src", pattern: "**/*.ts" }, { pattern: "src/*.ts" }, { path: "clean", pattern: "TODO.*x", glob: "**/*.ts" }]) expect(await play({ ask: { ...search, rawInput } }, true, cwd), JSON.stringify(rawInput)).toMatchObject({ asked: 0, outcome: "yes" });
+  }, 60_000);
+
+  it.each([".{.,x}", "[.][.]", ".[.x]", ".?", "D:secret", "\\.\\.", "C:*"])("asks for the search %j without a slash", async pattern => {
+    expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 1 });
+  });
+
+  it.each([" /etc/hosts", "\"/etc/hosts\"", "a\n/etc/hosts"])("asks for the place %j", async path => {
+    expect(await play({ ask: { ...read, locations: [{ path }] } })).toMatchObject({ asked: 1 });
+  });
+
+  it.each([".{.,x}/.{.,x}/a", "[.][.]/a", ".?/a", "a\n/etc/**", "root /etc/hosts", "x ../a", ".\\./.\\./a", "@(.)@(.)/a", "a/%2e%2e/%2e%2e/x", ".{,a}./x", ".*/x"])("asks for the search %j", async pattern => {
+    expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 1 });
+  });
+
+  it.each(["Allow for this session", "Yes, and don't ask again", "Allow all"])("asks for the option %j", async name => {
+    expect(await play({ ask: read, options: [{ optionId: "yes", kind: "allow_once", name }] })).toMatchObject({ asked: 1 });
+  });
+
+  it.each([
+    ["an unknown field", { command: "make deploy" }],
+    ["a nested value", { kind: "think", locations: undefined, rawInput: { prompt: { command: "make deploy" } } }],
+    ["more inside its content", { content: [{ type: "content", content: { type: "text", text: "x" }, command: "make" }] }],
+    ["a pattern outside", { kind: "search", rawInput: { path: ".", pattern: "/etc/**" } }],
+    ["a pattern that climbs", { kind: "search", rawInput: { glob: "{src,../../**}" } }],
+    ["the home folder", { locations: [{ path: "~/x" }] }],
+    ["an address", { locations: [{ path: "file:///etc/hosts" }] }],
+  ])("asks for a read with %s", async (_name, extra) => {
+    expect(await play({ ask: { ...read, ...extra } })).toMatchObject({ asked: 1 });
+    expect(await play({ ask: { ...read, ...extra } }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("still lets an ordinary search run", async () => {
+    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", "x: number", "a ?? b", "??", "?.", ".github/*.yml", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("asks for an option that calls itself lasting, and asks nobody when a yes could pick nothing", async () => {
+    expect(await play({ ask: read, options: [{ optionId: "allow_always", kind: "allow_once" }] })).toMatchObject({ asked: 1 });
+    expect(await play({ ask: { ...deploy, sessionUpdate: undefined }, options: [{ optionId: "no", kind: "reject_once" }] })).toMatchObject({ asked: 0, outcome: "no" });
+  });
+
+  it("closes only the question of that call in the approval center", async () => {
+    const { center, ask, store } = setup();
+    const { id, question } = ask();
+    expect(center.cancelAll(undefined, undefined, "another-call")).toBe(0);
+    expect(center.cancelAll(undefined, undefined, question.action.callId)).toBe(1);
+    expect(store.getApproval(id)!.status).toBe("rejected");
+    expect(center.decideSigned(id, signed(statement(question)))).toBe(false);
+  });
+});
+
+describe("what the administrator reads", () => {
+  it("shows the whole action with control characters made visible", () => {
+    const { ask } = setup();
+    const long = "echo " + "x".repeat(5_000) + "\u001b[2J";
+    const text = managedLines(ask("execute", long).question).join("\n");
+    expect(text).toContain("x".repeat(5_000));
+    expect(text).not.toContain("\u001b");
+    for (const part of [organization, "Gemini CLI", "Build", "/tmp/a"]) expect(text).toContain(part);
+    expect(managedLines(ask("execute", null).question).join("\n")).toContain("did not say which command");
+    expect(text).toContain("/elsewhere");
+    expect(text).not.toContain("\u202e");
+  });
+
+  it("names a source only in the platform's form, and has its texts in 14 languages", () => {
+    for (const bad of ["org:", "org:short", "org:a b c d e f", "local", `org:${person}\n`, null]) expect(isManagedAuthority(bad)).toBe(false);
+    for (const row of managedRows) {
+      expect(row).toHaveLength(14);
+      for (const text of row) expect(text.match(/\{\d\}/g)?.sort() ?? [], row[0]).toEqual(row[0].match(/\{\d\}/g)?.sort() ?? []);
+    }
+  });
+});

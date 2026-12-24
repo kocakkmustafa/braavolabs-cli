@@ -1,6 +1,11 @@
+import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { canonical } from "../../daemon/executor-client";
+import { executorKeyStore } from "../../daemon/executor-key-store";
+import { memorySecrets } from "../../test-support/memory-secrets";
 import { createRelayTransport } from "../relay-transport";
 import { invalidateSession } from "../client";
+import { setSecretBackend } from "../secret-store";
 
 const base = "https://braavolabs.com/api/v1";
 const handle = "19".repeat(32);
@@ -63,7 +68,7 @@ function fixture(input = answers) {
     hook: (fn: typeof hook) => { hook = fn; }, ops: () => calls.map(c => c.op),
   };
 }
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 it("uses the v1 digest, fresh decision, original status and another live proof on each mirror", async () => {
   const f = fixture();
@@ -265,6 +270,33 @@ it("requests one non-executable snapshot for the original enrollment after confi
   expect(f.screens.at(-1)).toContain(receipt.runId);
   f.detach();
 });
+it("signs the paired review, but no pairing request, while the caller switch is on (EK1-06)", async () => {
+  const who = { tenantId: randomUUID(), userId: randomUUID() };
+  setSecretBackend(memorySecrets().backend);
+  vi.stubEnv("BRAAVO_CALLER_IDENTITY", "1");
+  vi.stubGlobal("fetch", async () => Response.json({ id: who.userId, tenant: { id: who.tenantId } }));
+  try {
+    let publicKey = "";
+    const key = await executorKeyStore({ apiUrl: base, actor: who, request: async (_method, _path, body: any) => {
+      publicKey = body.publicKey;
+      return { status: 201, body: { computerId: body.computerId, keyId: body.keyId } };
+    } }).enroll();
+    const f = fixture([...answers, "REVIEW p1", "SEND", "REVIEW p1"]);
+    f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+    expect(await f.open()).toBe(true);
+    const proof = (c: (typeof f.calls)[number]) => (c.init.headers as Record<string, string>)["x-braavo-caller"];
+    expect(f.calls.filter(proof).map(c => c.op)).toEqual(["paired-review"]);
+    const call = f.calls.find(proof)!;
+    const [, , computerId, keyId, requestId, issuedAt, signature] = proof(call).split(".");
+    expect([computerId, keyId]).toEqual([key.computerId, key.keyId]);
+    const bodyHash = createHash("sha256").update(canonical(call.body)).digest("hex");
+    const text = `["braavo.caller",1,"ES256","POST /pipelines/p1/paired-review","${who.tenantId}","${who.userId}","executor","${computerId}","${keyId}","${requestId}",${issuedAt},"${bodyHash}"]`;
+    const point = Buffer.from(publicKey, "hex");
+    const verifier = createPublicKey({ format: "jwk", key: { kty: "EC", crv: "P-256", x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33).toString("base64url") } });
+    expect(verify("sha256", Buffer.from(text), { key: verifier, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"))).toBe(true);
+    f.detach();
+  } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
+});
 it.each(["changed", "cancel", "path", "lost", "execution", "malformed"])("never retries or starts a run on %s", async fault => {
   const f = fixture([...answers, fault === "path" ? "REVIEW ../run" : "REVIEW p1", fault === "cancel" ? "CANCEL" : "SEND", "STOP"]);
   if (fault === "changed") f.hook(op => { if (op === "prompt7") f.replies.status = {}; });
@@ -276,6 +308,84 @@ it.each(["changed", "cancel", "path", "lost", "execution", "malformed"])("never 
   f.detach();
 });
 
+// MAL-02: BRAAVO_RUN_COST_CONSENT=1. The fake server applies the platform's rule on /paired-review.
+const quoteId = "7e".repeat(32);
+const verified = { status: "verified", upperBoundUsd: "2.000000", taskBudgetUsd: "2.000000", unverifiedReasons: [], quoteId };
+const unbounded = { ...verified, status: "unbounded", upperBoundUsd: null, taskBudgetUsd: null };
+function consentFixture(typed: string, quote: Record<string, unknown>, consentRequired = true, choice = "REVIEW p1") {
+  vi.stubEnv("BRAAVO_RUN_COST_CONSENT", "1");
+  const f = fixture([...answers, choice, typed, "STOP"]);
+  f.replies["cost-quote"] = { quote, consentRequired };
+  f.hook(op => {
+    if (op !== "paired-review") return;
+    const { pairedStep, costConsent, ...rest } = f.calls.at(-1)!.body;
+    const ok = pairedStep && !Object.keys(rest).length && (consentRequired
+      ? costConsent?.quoteId === quote.quoteId && costConsent.upperBoundUsd === quote.upperBoundUsd : costConsent === undefined);
+    f.replies["paired-review"] = Response.json(ok ? receipt : { error: "refused" }, { status: ok ? 201 : 409 });
+  });
+  return f;
+}
+it.each([["2.000000", verified], ["unknown-unbounded", unbounded]])("sends the consent typed as %s beside the paired step", async (typed, quote) => {
+  const f = consentFixture(typed, { ...quote, validUntil: new Date(Date.now() + 300_000).toISOString() });
+  expect(await f.open()).toBe(true);
+  expect(f.ops().slice(-4)).toEqual(["cost-quote", "status", "paired-review", "status"]);
+  const [ask] = f.calls.filter(c => c.op === "cost-quote");
+  expect(ask.url).toBe(base + "/pipelines/p1/cost-quote");
+  expect(ask.body).toEqual({});
+  const sent = f.calls.filter(c => c.op === "paired-review");
+  expect(sent).toHaveLength(1);
+  expect(Object.keys(sent[0].body)).toEqual(["pairedStep", "costConsent"]);
+  expect(sent[0].body.costConsent).toEqual({ quoteId, upperBoundUsd: quote.upperBoundUsd });
+  expect(f.screens[6]).toContain("Type " + typed);
+  expect(f.screens[6]).toContain("Uses one run quota unit");
+  if (quote === unbounded) expect(f.screens[6]).not.toMatch(/\$0|0\.000000/);
+  expect(f.screens[7]).toContain(receipt.runId);
+  f.detach();
+});
+it.each(["SEND", "2", "unknown", "", "CANCEL"])("typed %j is no approval of the limit", async typed => {
+  const f = consentFixture(typed, verified);
+  expect(await f.open()).toBe(true);
+  expect(f.ops()).not.toContain("paired-review");
+  expect(f.screens.at(-1)).toContain("Cancelled");
+  f.detach();
+});
+it("an offer never outlives its pair: five minutes later the pair has ended and nothing is sent", async () => {
+  const f = consentFixture("2.000000", verified);
+  f.hook(op => { if (op === "prompt7") vi.setSystemTime(Date.now() + 300_000); });
+  await f.open();
+  expect(f.ops()).not.toContain("paired-review");
+  expect(f.screens.join("")).not.toContain(receipt.runId);
+  f.detach();
+});
+it("a server that asks for no consent gets the old body", async () => {
+  const f = consentFixture("2.000000", verified, false);
+  expect(await f.open()).toBe(true);
+  expect(Object.keys(f.calls.find(c => c.op === "paired-review")!.body)).toEqual(["pairedStep"]);
+  expect(f.screens.at(-1)).toContain(receipt.runId);
+  f.detach();
+});
+it.each(["malformed", "expiry", "missing", "pairing", "stale"])("never sends twice or without consent on %s", async fault => {
+  const f = consentFixture("2.000000", verified);
+  if (fault === "malformed") f.replies["cost-quote"] = { quote: { ...verified, upperBoundUsd: null }, consentRequired: true };
+  if (fault === "expiry") f.replies["cost-quote"] = { quote: { ...verified, validUntil: "later" }, consentRequired: true };
+  if (fault === "missing") f.replies["cost-quote"] = new Response(null, { status: 404 });
+  if (fault === "pairing") f.hook(op => { if (op === "prompt7") f.replies.status = {}; });
+  if (fault === "stale") f.hook(op => { if (op === "paired-review") f.replies["paired-review"] = Response.json({ code: "cost-consent-stale" }, { status: 409 }); });
+  expect(await f.open()).toBe(false);
+  expect(f.ops().filter(op => op === "cost-quote")).toHaveLength(1);
+  expect(f.ops().filter(op => op === "paired-review")).toHaveLength(fault === "stale" ? 1 : 0);
+  expect(f.screens.join("")).not.toContain(receipt.runId);
+  f.detach();
+});
+it("without the switch the prompt and the requests stay as they were", async () => {
+  const f = fixture([...answers, "REVIEW p1", "SEND", "STOP"]);
+  f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+  expect(await f.open()).toBe(true);
+  expect(f.screens[6]).toBe(JSON.stringify(device) + "\nPipeline p1\nReview a snapshot only. Uses one run quota unit. No execution. SEND / CANCEL");
+  expect(f.ops()).not.toContain("cost-quote");
+  expect(Object.keys(f.calls.find(c => c.op === "paired-review")!.body)).toEqual(["pairedStep"]);
+  f.detach();
+});
 // EK2-04 / DGR-04: the phone's yes for a command on this computer is asked for through this session only.
 const assignment = "22222222-2222-4222-8222-222222222222", request = "33333333-3333-4333-8333-333333333333";
 it("asks the proven phone for one executor effect and may repeat the same request", async () => {

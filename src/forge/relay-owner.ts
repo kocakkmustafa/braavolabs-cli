@@ -1,6 +1,8 @@
 import { enrollOwner, type PairingInput } from "./owner-enrollment";
+import { callerIdentityEnabled, callerProof } from "./caller-proof";
 import { captureSession, isCurrentSession } from "./client";
 import { OFFICIAL_API_HOSTS, isConfigOwnerCurrent, type Config } from "./config";
+import type { OwnerLease } from "./artifact-review-client";
 import { ApprovalRequestEventSchema, type SessionEventInput } from "./relay-protocol";
 
 // Internal dependency of the enrollment flow. Only the original verified pair
@@ -35,7 +37,9 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * one a terminal can ask for, so asking again is useless. */
 export type GrantAsk = "sent" | "refused" | "lost" | "unavailable" | "unsupported";
 
-export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?: () => EnrolledPair | undefined, input?: PairingInput) {
+export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?: () => EnrolledPair | undefined, input?: PairingInput,
+  // KOD-07: work done with the live session in place of the mirror and the unlink menu. The lease dies with the session.
+  work?: (lease: OwnerLease) => Promise<void>) {
   let active: string | undefined;
   let clear = () => {};
   let mirror: ((session: string, event: SessionEventInput) => Promise<void>) | undefined;
@@ -88,14 +92,21 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
     // Revocation retains the management session while cancelling any mirror
     // and status requests that began before the explicit unlink action.
     const delivery = new AbortController();
-    const post = (path: string, body: string, credential?: string) => request(base + path, {
-      method: "POST", redirect: "error", credentials: "omit",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000),
-        ...(path.endsWith("/events") || path.endsWith("/grant") || path.endsWith("/delegation/status") ? [delivery.signal] : [])]),
-      headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json",
-        ...(credential ? { "X-Braavo-Pairing-Handle": credential } : {}) },
-      body,
-    });
+    const post = async (path: string, body: string, credential?: string) => {
+      // EK1-06: a paired review creates a run, and this request does not go through apiFetch.
+      const proof = callerIdentityEnabled()
+        ? await callerProof({ cfg, apiUrl: base, url: base + path, method: "POST", text: body, current }) : undefined;
+      if (proof && !current()) throw new Error();
+      return request(base + path, {
+        method: "POST", redirect: "error", credentials: "omit",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000),
+          ...(path.endsWith("/events") || path.endsWith("/grant") || path.endsWith("/delegation/status") ? [delivery.signal] : [])]),
+        headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json",
+          ...(credential ? { "X-Braavo-Pairing-Handle": credential } : {}),
+          ...(proof ? { "x-braavo-caller": proof } : {}) },
+        body,
+      });
+    };
     try {
       if (!current()) return false;
       const password = await prompt(signal, new URL(base).origin);
@@ -114,7 +125,7 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
       }
       const issued = await readHandle(response);
       if (!issued || !valid()) return false;
-      if (!input && !enrolled) return true;
+      if (!input && !enrolled && !work) return true;
       handle = issued;
 
       const enrollment = input && await enrollOwner({
@@ -127,6 +138,12 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
         return true;
       }
       if (!valid()) { close(); return false; }
+      if (work) {
+        await work({ apiUrl: base, token: auth.token, expiresAtMs: Math.min(start + ttl, enrollment ? enrollment.deadline : Infinity),
+          handle: () => handle, current: valid, signal });
+        close();
+        return true;
+      }
       let armed = true;
       mirror = async (session, event) => {
         try {

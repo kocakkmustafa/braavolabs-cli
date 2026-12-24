@@ -12,6 +12,7 @@
  */
 
 import { ApiError } from "./client";
+import { t } from "./locale";
 import { ConfirmationRequiredError } from "./output";
 
 export const RUN_COST_CONSENT_ENV = "BRAAVO_RUN_COST_CONSENT";
@@ -29,6 +30,8 @@ export interface CostQuote {
   taskBudgetUsd: string | null;
   unverifiedReasons: string[];
   quoteId: string;
+  /** OFFER_MS after the offer arrived (ms on this computer's clock); a wrong clock cannot block an approval. */
+  endsAtMs: number;
 }
 
 export interface CostConsent {
@@ -36,11 +39,22 @@ export interface CostConsent {
   upperBoundUsd: string | null;
 }
 
+/** The least the server gives a quote (it accepts one for 5 to 10 minutes); past it the server decides. */
+export const OFFER_MS = 5 * 60_000;
+
 const USD = /^\d{1,12}\.\d{6}$/;
 const QUOTE_ID = /^[0-9a-f]{64}$/;
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+
+/** UTC ISO time to ms; NaN for anything else, a day that does not exist included. */
+function instantMs(value: unknown): number {
+  if (typeof value !== "string" || !INSTANT.test(value)) return Number.NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19) ? ms : Number.NaN;
+}
 
 /** Strict parse of the server answer. Anything unexpected throws: never guess an amount. */
-export function parseCostQuote(body: unknown): CostQuote {
+export function parseCostQuote(body: unknown, arrivedAt = Date.now()): CostQuote {
   const q = (body as { quote?: unknown } | null)?.quote as Record<string, unknown> | undefined;
   const bad = (why: string) => new ApiError(502, `Invalid cost quote from the server (${why}); nothing was started.`);
   if (!q || typeof q !== "object") throw bad("missing quote");
@@ -53,13 +67,35 @@ export function parseCostQuote(body: unknown): CostQuote {
   if (taskBudgetUsd !== null && (typeof taskBudgetUsd !== "string" || !USD.test(taskBudgetUsd))) throw bad("budget");
   if (!Array.isArray(unverifiedReasons) || unverifiedReasons.some((r) => typeof r !== "string")) throw bad("reasons");
   if (status === "unverified" && unverifiedReasons.length === 0) throw bad("no reasons");
+  if (q.validUntil !== undefined && Number.isNaN(instantMs(q.validUntil))) throw bad("expiry");
   return {
     status,
     quoteId,
     upperBoundUsd: status === "verified" ? (upperBoundUsd as string) : null,
     taskBudgetUsd: (taskBudgetUsd as string | null) ?? null,
     unverifiedReasons: unverifiedReasons as string[],
+    endsAtMs: arrivedAt + OFFER_MS,
   };
+}
+
+export function quoteExpired(q: CostQuote, now = Date.now()): boolean {
+  return now >= q.endsAtMs;
+}
+
+export const expiredText = () => t("The cost offer has expired. Nothing was started. Ask for a new offer.");
+
+/**
+ * The value of --budget as the number the server takes, or null when it is not one
+ * positive amount with at most 6 decimals. The text is counted in micro-USD, so an
+ * amount that a number cannot carry exactly to the server is refused, not rounded.
+ */
+export function parseRunBudget(text: string): { maxUsd: number } | null {
+  const m = /^(0|[1-9]\d{0,11})(?:\.(\d{1,6}))?$/.exec(text);
+  if (!m) return null;
+  const micros = Number(m[1] + (m[2] ?? "").padEnd(6, "0"));
+  const maxUsd = Number(text);
+  if (micros <= 0 || !Number.isSafeInteger(micros) || Math.round(maxUsd * 1e6) !== micros) return null;
+  return { maxUsd };
 }
 
 /** The exact string the person must approve: the amount, "unknown" (budget set, not verified) or "unknown-unbounded" (no budget at all). */
@@ -141,6 +177,7 @@ export async function obtainCostConsent(io: ConsentIo): Promise<CostConsent> {
   if (!approvalMatches(quote, typed)) {
     throw new ConfirmationRequiredError(`The approved value does not match the offer (${want}). Nothing was started.`);
   }
+  if (quoteExpired(quote)) throw new ConfirmationRequiredError(expiredText());
   return { quoteId: quote.quoteId, upperBoundUsd: quote.upperBoundUsd };
 }
 
@@ -148,7 +185,7 @@ export async function obtainCostConsent(io: ConsentIo): Promise<CostConsent> {
 export function explainStartRefusal(err: unknown): Error {
   if (err instanceof ApiError && err.status === 409 && /cost limit/i.test(err.message)) {
     return new ConfirmationRequiredError(
-      "The cost limit offer changed, so the run was refused. Nothing was started. Run the command again to see the new offer.",
+      t("The cost limit changed or the offer ran out. Nothing was started. Run the command again to see the new offer."),
     );
   }
   return err as Error;

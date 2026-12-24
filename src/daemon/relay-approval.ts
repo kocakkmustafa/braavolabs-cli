@@ -115,7 +115,7 @@ export class RelayApprovals {
       text = phoneText(info);
       if (!text.private) hid = hiddenOfText(text.dialog, text.cut, text.upstreamCut, undefined, text.invisible);
     } catch { /* unreadable: hidden, nothing to show */ }
-    const local = !klass.remote || hid.hidden;
+    const local = !klass.remote || hid.hidden || this.approvals.managed; // ENT-11: a managed computer takes no yes from a phone
     this.mirrored.set(info.id, { sessionId, info, local, private: !!text?.private });
     // An unreadable request (BRA-350) keeps its own fixed line below; a readable one must come from a verified source.
     if (text && !this.approvals.sourceVerified(info)) return refuseSource();
@@ -144,7 +144,7 @@ export class RelayApprovals {
     const entry = this.mirrored.get(info.id);
     if (!entry) return; // the phone never heard of it
     this.mirrored.delete(info.id);
-    const from = by.startsWith("phone") ? t("phone") : t("this computer");
+    const from = by.startsWith("phone") ? t("phone") : by.startsWith("org:") ? t("the organization") : t("this computer");
     // BRA-350: these lines carry the same hidden marker as the request line did; a title that cannot be read is written as empty (the line then has no marker), never a throw.
     let title = "";
     try { title = String(info.title ?? ""); } catch { /* unreadable: no title */ }
@@ -166,7 +166,7 @@ export class RelayApprovals {
       return "unknown";
     }
     // Destructive class: only a reject may come from the phone.
-    if (decision === "allow" && (entry.local || !this.approvals.sourceVerified(entry.info) || !remoteClass(entry.info).remote || hiddenOf(entry.info).hidden)) { // BRA-339: the hidden rule runs again, from the raw request
+    if (decision === "allow" && (entry.local || this.approvals.managed || !this.approvals.sourceVerified(entry.info) || !remoteClass(entry.info).remote || hiddenOf(entry.info).hidden)) { // BRA-339: the hidden rule runs again, from the raw request
       this.audit(t("Approval refused: approve this on your computer (braavo company approve {0}).", approvalRef(actionId)));
       return "local-only";
     }

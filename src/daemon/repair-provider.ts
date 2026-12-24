@@ -6,8 +6,8 @@ import type { RepairSpendPolicy } from "./repair-spend";
 /**
  * Spend policy and model call for repair rounds from one provider row, so the
  * route and price can never belong to a different model than the one called.
- * Keys come only from the customer's local key store (prepareCall). No command
- * uses this yet: the repair rounds still have no live entry point.
+ * Keys come only from the customer's local key store (prepareCall). Used by
+ * `braavo repair` (repair-command.ts).
  */
 export function repairProvider(target: { provider: string; model: string }, deps: ProviderDeps,
   { budgetMicroUsd = null, overrides = {} }: { budgetMicroUsd?: number | null; overrides?: PriceOverrides } = {}):
@@ -15,7 +15,7 @@ export function repairProvider(target: { provider: string; model: string }, deps
   const { provider, model } = target;
   const maxTokens = deps.maxTokens ?? DEFAULT_MAX_TOKENS;
   // goalProvider refuses redirects on the fetch routes (local and OpenAI-compatible), so a local route stays local.
-  const call = prepareCall({ provider, model }, goalProvider({ ...deps, maxTokens }));
+  const call = prepareCall({ provider, model }, goalProvider({ ...deps, maxTokens, singleRequest: true }));
   if (!call.ok) return call;
   const runtime = LOCAL_PROVIDERS.has(provider as never);
   // A "cloud" model behind a local runtime is metered upstream: only an explicit user price counts.
