@@ -344,10 +344,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   it("keeps the question open when an honest agent repeats itself with notes or empty fields", async () => {
     const ask = { ...deploy, sessionUpdate: undefined };
     expect(await play({ ask, during: [{ update: { ...deploy, _meta: { adapter: { toolName: "Bash" } }, content: [], locations: [] } }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+    expect(await play({ ask, during: [{ update: { ...progress("in_progress"), rawInput: {} } }] })).toMatchObject({ voided: ["t1"] });
     expect(await play({ ask, during: [{ update: { ...progress("done") } }] })).toMatchObject({ voided: ["t1"] });
   });
 
   it("asks when the request carries something beside the call", async () => {
+    expect(await play({ ask: read, beside: { _meta: { command: "make deploy" } } })).toMatchObject({ asked: 1 });
     expect(await play({ ask: read, beside: { cwd: "/elsewhere" } })).toMatchObject({ asked: 1 });
     expect(await play({ ask: read, beside: { cwd: "/elsewhere" } }, false)).toMatchObject({ asked: 0, outcome: "yes" });
   });
@@ -356,7 +358,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(await play({ ask: { ...read, locations: [{ path }] } })).toMatchObject({ asked: 1 });
   });
 
-  it.each([".{.,x}/.{.,x}/a", "[.][.]/a", ".?/a", "a\n/etc/**", "root /etc/hosts", "x ../a"])("asks for the search %j", async pattern => {
+  it.each([".{.,x}/.{.,x}/a", "[.][.]/a", ".?/a", "a\n/etc/**", "root /etc/hosts", "x ../a", ".\\./.\\./a", "@(.)@(.)/a", "a/%2e%2e/%2e%2e/x", ".{,a}./x", ".*/x"])("asks for the search %j", async pattern => {
     expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 1 });
   });
 
@@ -378,7 +380,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   });
 
   it("still lets an ordinary search run", async () => {
-    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
+    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", ".github/*.yml", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
   });
 
   it("asks for an option that calls itself lasting, and asks nobody when a yes could pick nothing", async () => {

@@ -179,9 +179,10 @@ const PATH_INPUT = new Set(["path", "file_path", "abs_path", "absolute_path"]);
 /** A search field that can name a place by itself. */
 const PLACE_INPUT = new Set(["pattern", "query", "glob"]);
 const OUTSIDE_PATTERN = /(^|[{,(|\s"'`])([/\\~$%]|[A-Za-z]:[/\\]|file:|[A-Za-z][A-Za-z0-9+.-]+:\/)|(^|[{,(|/\\\s"'`])\.\.([/\\,})|\s"'`]|$)/;
-/** Beside a slash these can spell a place in another way (`[.][.]/x`, `.{.,x}/x`, `.?/x`), so a person reads them. */
-const SPELLED_PLACE = /[[\]"'`\s]|\{[^{}]*[./\\{]|(^|[/\\])\.[?*+]/;
-const namesOutside = (v: string) => /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && SPELLED_PLACE.test(v));
+/** With a slash there are many ways to spell `..` (`[.][.]/x`, `.{.,x}/x`, `.\./x`), so only plain names, `*` and `{ts,tsx}` pass. */
+const PLAIN_GLOB = /^(?:[\w.*/-]|\{\w[\w-]*(?:,\w[\w-]*)*\})+$/;
+const DOT_SEGMENT = /(^|\/)\.[.*{]/;
+const namesOutside = (v: string) => /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && (!PLAIN_GLOB.test(v) || DOT_SEGMENT.test(v)));
 /** Words of an option that sounds like more than this one time. */
 const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
 const onlyKeys = (v: any, keys: string[]) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
@@ -207,11 +208,13 @@ function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string): b
 
 /** Nothing new for an open question: which call it is, and `_meta`, the protocol's place for an adapter's own notes. */
 const NO_NEWS = new Set(["sessionUpdate", "toolCallId", "_meta"]);
-/** Does an update say something about the call that the open question does not hold? Its progress or an empty field does not. */
+const isEmpty = (v: unknown) => v === null || v === undefined || (typeof v === "object" && Object.keys(v).length === 0);
+/** Does an update say something about the call that the open question does not hold? Its progress does not; an empty field only when it takes something back. */
 function saysMore(update: any, shown: any[]): boolean {
   return Object.entries(update).some(([key, value]) => {
-    if (NO_NEWS.has(key) || value === null || value === undefined || (typeof value === "object" && Object.keys(value).length === 0)) return false;
-    if (key === "status") return value !== "pending" && value !== "in_progress";
+    if (NO_NEWS.has(key)) return false;
+    if (key === "status") return !isEmpty(value) && value !== "pending" && value !== "in_progress";
+    if (isEmpty(value)) return shown.some(call => !isEmpty(call?.[key]));
     return !shown.some(call => isDeepStrictEqual(call?.[key], value));
   });
 }
@@ -312,7 +315,10 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       if (calls.has(id)) return; // Already asked once: a second question for it is refused anyway.
       saidLength += id.length;
       // It ran without a question. Nothing it says afterwards about this call can be a question any more.
-      if (update.status === "completed" || update.status === "failed") { calls.add(id); said.delete(id); return; }
+      if (update.status === "completed" || update.status === "failed") {
+        if (saidLength > MAX_SAID) lostTrack(); else { calls.add(id); said.delete(id); }
+        return;
+      }
       saidLength += JSON.stringify(update).length;
       if (saidLength > MAX_SAID) { lostTrack(); return; }
       const list = said.get(id);
@@ -349,8 +355,8 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     // does not run on the label, and an administrator reads and signs the request exactly as it was sent, never a cut one.
     // With it: what the agent said about this call before, and the option that a yes picks.
     const before = said.get(tc.toolCallId) ?? [];
-    // Fields beside the call are not part of the protocol: they are shown too, and let nothing run on its label.
-    const beside = Object.entries(params).filter(([key]) => !["sessionId", "toolCall", "options", "_meta"].includes(key));
+    // Fields beside the call, notes (`_meta`) too: they are shown as well, and let nothing run on its label.
+    const beside = Object.entries(params).filter(([key]) => !["sessionId", "toolCall", "options"].includes(key));
     const wholeRequest = t.managed ? JSON.stringify({ toolCall: tc, saidBefore: before, option: pick(["allow_once"]) ?? null, ...(beside.length ? { beside: Object.fromEntries(beside) } : {}) }) : undefined;
     if (wholeRequest && (saidTooMuch || wholeRequest.length > MAX_MANAGED_REQUEST)) {
       t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision: "reject", by: "policy", source: "policy" });
