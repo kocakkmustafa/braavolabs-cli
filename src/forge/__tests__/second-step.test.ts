@@ -7,7 +7,7 @@ import { inspect } from "node:util";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiFetch, ApiError, login, onSessionEnded, SessionEndedError, type FetchLike } from "../client";
-import { captureConfigOwner, commitLoginIfCurrent, DEFAULT_API, loadConfig, saveConfig, type Config } from "../config";
+import { captureConfigOwner, commitLoginIfCurrent, DEFAULT_API, loadConfig, saveConfig, saveConfigIfCurrent, type Config } from "../config";
 import { catalogue, LOCALES, setLocale } from "../locale";
 import { secondStepRows } from "../locale-second-step";
 import { SignInStoppedError } from "../second-step";
@@ -63,15 +63,17 @@ describe("the code at sign-in", () => {
   });
 
   it("wrong, too many, no connection, server busy: the question stays, with the reason", async () => {
-    const { calls, fetchImpl } = server(question, refusal(400, "SECOND_STEP_WRONG"), refusal(429, "SECOND_STEP_TOO_MANY"),
+    const { calls, fetchImpl } = server(question, refusal(400, "SECOND_STEP_WRONG"), refusal(429, "SECOND_STEP_TOO_MANY"), refusal(429, "RATE_LIMITED"),
       new TypeError("fetch failed"), refusal(503, ""), session);
-    const { askCode, notices } = person("1", "2", "3", "4", "aaaa-bbbb");
+    const { askCode, notices } = person("1", "2", "3", "4", "", "5", "aaaa-bbbb");
     await login(cfg(), creds, { fetchImpl, askCode });
     expect(calls.map(call => call.path).filter(path => path === "/auth/login")).toHaveLength(1);
     expect(notices.slice(1)).toEqual([
       "This code is not right or was already used. Enter a new one.",
-      "Too many tries. Wait 15 minutes, or enter a recovery code now.",
+      "Too many tries. Wait a while, or enter a recovery code now.",
+      "Too many tries. Wait a while, then enter the code again.",
       "No connection to the server. Enter the code again.",
+      "No connection to the server. Enter the code again.", // asked once more after an empty line
       "The server cannot check the code right now. Enter it again in a moment.",
     ]);
   });
@@ -84,7 +86,10 @@ describe("the code at sign-in", () => {
 
   it("nothing typed ends the sign-in, and without a terminal it ends at once", async () => {
     const empty = server(question);
-    await expect(login(cfg(), creds, { fetchImpl: empty.fetchImpl, askCode: person("").askCode })).rejects.toBeInstanceOf(SignInStoppedError);
+    await expect(login(cfg(), creds, { fetchImpl: empty.fetchImpl, askCode: person("", "").askCode })).rejects.toBeInstanceOf(SignInStoppedError);
+    const asked = vi.fn(async () => undefined);
+    await expect(login(cfg(), creds, { fetchImpl: server(question).fetchImpl, askCode: asked })).rejects.toBeInstanceOf(SignInStoppedError);
+    expect(asked).toHaveBeenCalledOnce();
     const script = server(question);
     await expect(login(cfg(), creds, { fetchImpl: script.fetchImpl })).rejects.toThrow("Run braavo login in a terminal");
     expect([...empty.calls, ...script.calls].map(call => call.path)).toEqual(["/auth/login", "/auth/login"]);
@@ -153,6 +158,49 @@ describe("a session the server ended", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect(error).not.toBeInstanceOf(SessionEndedError);
     expect(error.message).toBe("Provider refused the key");
+  });
+});
+
+describe("two programs on one computer", () => {
+  let directory = "";
+  afterEach(() => { vi.useRealTimers(); rmSync(directory, { recursive: true, force: true }); });
+  const over = answer(401, { error: "Invalid or expired token" });
+  function daemon() {
+    directory = mkdtempSync(join(tmpdir(), "braavo-second-step-"));
+    const path = join(directory, "config.json");
+    saveConfig({ ...cfg(), token: randomUUID(), refreshToken: randomUUID() }, path);
+    return { path, running: loadConfig(path) };
+  }
+
+  it("the other one renewed at the same moment: its pair is taken, nobody is told anything", async () => {
+    const { path, running } = daemon();
+    const other = loadConfig(path);
+    const told = vi.fn(); onSessionEnded(told);
+    const { calls, fetchImpl } = server(over, over, answer(200, { fine: true }));
+    const renewed = { ...other, token: randomUUID(), refreshToken: randomUUID() };
+    setTimeout(() => { const before = { ...other }; Object.assign(other, renewed); saveConfigIfCurrent(other, before, path); }, 400);
+    expect(await apiFetch("/runs", { cfg: running, fetchImpl, save: () => {} })).toEqual({ fine: true });
+    expect(calls).toHaveLength(3);
+    expect(running).toMatchObject({ token: renewed.token, refreshToken: renewed.refreshToken });
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it("another sign-in is never taken over", async () => {
+    const { path, running } = daemon();
+    const before = { ...running };
+    setTimeout(() => saveConfig({ ...cfg(), token: randomUUID(), refreshToken: randomUUID() }, path), 100);
+    const { fetchImpl } = server(over, over);
+    await expect(apiFetch("/runs", { cfg: running, fetchImpl, save: () => {} })).rejects.not.toBeInstanceOf(SessionEndedError);
+    expect(running).toEqual(before);
+  });
+
+  it("a refusal from something in between ends nothing, a closed account says so", async () => {
+    const { running } = daemon();
+    const { calls, fetchImpl } = server(over, answer(404, {}), over, answer(403, { error: "This account is closed", code: "ACCOUNT_CLOSED" }));
+    const run = () => apiFetch("/runs", { cfg: running, fetchImpl, save: () => {} });
+    await expect(run()).rejects.toMatchObject({ status: 401, message: "Invalid or expired token" });
+    await expect(run()).rejects.toMatchObject({ status: 403, message: "This account is closed" });
+    expect(calls).toHaveLength(4);
   });
 });
 

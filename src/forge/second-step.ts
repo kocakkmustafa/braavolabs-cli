@@ -8,8 +8,8 @@ import { t } from "./locale";
  * A server without the second step never sends the question, so nothing here runs.
  */
 
-/** Asks the person for a code. An empty answer means the person gave up. */
-export type AskCode = (notice: string) => Promise<string>;
+/** Asks the person for a code. Undefined means the person gave up (Ctrl-C, closed input). */
+export type AskCode = (notice: string) => Promise<string | undefined>;
 export type Answer = { status: number; body: any };
 
 /** The sign-in did not happen, for a reason that is said in one plain sentence. */
@@ -39,7 +39,10 @@ export async function passSecondStep(
   if (!ask) throw new SignInStoppedError(t("This account also asks for a code at sign-in. Run braavo login in a terminal, where the code can be typed."));
   let notice = t("Enter the 6-digit code from your authenticator app, or a recovery code.");
   for (;;) {
-    const code = (await ask(notice)).trim();
+    // One empty line may be a slip, the second one gives up too.
+    let code = await ask(notice);
+    if (code?.trim() === "") code = await ask(notice);
+    code = code?.trim();
     if (!code) throw new SignInStoppedError(t("Sign-in cancelled. Nothing was changed."));
     let answer: Answer;
     try {
@@ -50,7 +53,9 @@ export async function passSecondStep(
       continue;
     }
     if (answer.body?.code === "SECOND_STEP_EXPIRED") throw new SignInStoppedError(t("This sign-in has run out. Start again: braavo login"));
-    if (answer.status === 429) notice = t("Too many tries. Wait 15 minutes, or enter a recovery code now.");
+    if (answer.body?.code === "SECOND_STEP_TOO_MANY") notice = t("Too many tries. Wait a while, or enter a recovery code now.");
+    // The limit of the address counts every kind of code.
+    else if (answer.status === 429) notice = t("Too many tries. Wait a while, then enter the code again.");
     // Also a 400 without a name: the server could not read what was typed.
     else if (answer.status === 400) notice = t("This code is not right or was already used. Enter a new one.");
     else if (answer.status >= 500 || answer.status === 408) notice = t("The server cannot check the code right now. Enter it again in a moment.");

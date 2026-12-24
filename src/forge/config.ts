@@ -419,6 +419,25 @@ export function isConfigOwnerCurrent(cfg: Config): boolean {
 }
 
 /** Capture before prompts/network; a previously loaded owner cannot be rebound to B. */
+/** False for a config that did not come from a file. */
+export const hasConfigOwner = (cfg: Config): boolean => configOwners.has(cfg);
+
+/** Takes the pair that another program on this computer saved when it renewed the SAME sign-in. A sign-in, a sign-out or
+ * another address starts a new generation (nonce), and nothing is taken from that one. */
+export function adoptRenewedPair(cfg: Config): boolean {
+  const owner = configOwners.get(cfg);
+  if (!owner) return false;
+  return withConfigLock(owner.path, () => {
+    const disk = readConfig(owner.path);
+    const nonce = readNonce(owner.path);
+    if (!disk.valid || !disk.present || !nonce || nonce !== owner.nonce || disk.config.apiUrl !== cfg.apiUrl ||
+        !disk.config.token || samePair(disk.config, cfg)) return false;
+    cfg.token = disk.config.token; cfg.refreshToken = disk.config.refreshToken;
+    configOwners.set(cfg, ownerSnapshot(owner.path, nonce, disk));
+    return true;
+  });
+}
+
 export function captureConfigOwner(cfg: Config, path: string = CONFIG_PATH): ConfigOwner {
   return withConfigLock(path, () => {
     const disk = readConfig(path);

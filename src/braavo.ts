@@ -461,13 +461,13 @@ function promptHidden(question: string): Promise<string> {
   });
 }
 
-/** One line that may be asked again: Ctrl-C and a closed input both answer "". */
-function promptCode(question: string): Promise<string> {
+/** One line that may be asked again: Ctrl-C and a closed input both answer undefined. */
+function promptCode(question: string): Promise<string | undefined> {
   return new Promise(resolve => {
     const rl = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 });
-    rl.once("close", () => resolve(""));
+    rl.once("close", () => resolve(undefined));
     rl.once("SIGINT", () => rl.close());
-    rl.question(question, answer => { resolve(answer.trim()); rl.close(); });
+    rl.question(question, answer => { resolve(answer); rl.close(); });
   });
 }
 

@@ -14,7 +14,7 @@ import { callerIdentityEnabled, callerProof, callerRefusal, callerSessionRenewed
  */
 import { requestScope, withRequestScope, waitWithAbort, positiveTimeout, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
 import { passSecondStep, secondStepHandle, type AskCode } from "./second-step";
-import { Config, isConfigOwnerCurrent, saveConfigIfCurrent, assertHostSafeForCredentials, UntrustedHostError } from "./config";
+import { Config, adoptRenewedPair, hasConfigOwner, isConfigOwnerCurrent, saveConfigIfCurrent, assertHostSafeForCredentials, UntrustedHostError } from "./config";
 
 export class ApiError extends Error {
   status: number;
@@ -88,7 +88,7 @@ export interface SessionSnapshot {
 const sessions = new WeakMap<Config, SessionSnapshot>();
 const refreshes = new WeakMap<Config, { owner: SessionSnapshot; promise: Promise<string | undefined> }>();
 
-/** The refresh token the server refused, per config: it is never sent a second time. */
+/** The refresh token the server refused, per config: a running program does not send it a second time. */
 const refused = new WeakMap<Config, string>();
 let sessionEnded: ((cfg: Config) => void) | undefined;
 /** For a program that keeps running: told once when the server refuses to renew the sign-in. */
@@ -156,8 +156,24 @@ async function refreshSession(
         if (r.status === 408 || r.status === 429 || (r.status >= 500 && r.status < 600)) {
           throw new TransientRefreshError(r.status, t("Authentication refresh temporarily unavailable"));
         }
+        // Something between here and the server may refuse too: only these two are the server's word about the sign-in.
+        if (r.status !== 400 && r.status !== 401) {
+          const body = await scope.wait(r.json()).catch(() => undefined) as { code?: unknown; error?: unknown } | undefined;
+          if (body?.code === "ACCOUNT_CLOSED" && typeof body.error === "string") throw new TransientRefreshError(r.status, body.error);
+          return undefined;
+        }
+        // Another program on this computer may be renewing the same sign-in right now; its new pair is on disk in a moment.
+        for (let tries = 0; tries < 8 && hasConfigOwner(cfg) && isConfigOwnerCurrent(cfg); tries++) {
+          await scope.wait(new Promise(resolve => setTimeout(resolve, 250)));
+        }
+        assertSession(cfg, owner);
+        const before = cfg.token;
+        if (adoptRenewedPair(cfg)) {
+          current.token = cfg.token; current.refreshToken = cfg.refreshToken;
+          if (cfg.token) callerSessionRenewed(owner.apiUrl, before, cfg.token);
+          return cfg.token;
+        }
         refused.set(cfg, owner.refreshToken!);
-        // Another program on this computer may have renewed the same sign-in a moment ago.
         if (isConfigOwnerCurrent(cfg)) sessionEnded?.(cfg);
         return undefined;
       }
@@ -309,7 +325,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
       throw error;
     }
     if (token) res = await req(token);
-    else ended = isConfigOwnerCurrent(cfg);
+    else ended = refused.get(cfg) === owner.refreshToken && isConfigOwnerCurrent(cfg);
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
   }
