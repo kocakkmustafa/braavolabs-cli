@@ -19,8 +19,8 @@ import {
 
 /** Why the host gave up: the session is unknown or not sealed, or this computer's key no longer counts. */
 export type SealedEnd = "refused";
-/** Open questions. `sealed`: the phone whose sealed Yes arrived. */
-export type SealedApprovals = Map<string, { kind: string; text: string; dialog: string; sealed: string | null; readable: boolean }>;
+/** Open questions. `sealed`: the phones whose sealed Yes arrived. */
+export type SealedApprovals = Map<string, { kind: string; text: string; dialog: string; sealed: Set<string>; readable: boolean }>;
 /** Status of a failed relay call, if there was one. */
 const statusOf = (error: unknown) => (error as { status?: unknown } | null)?.status;
 
@@ -93,7 +93,7 @@ export class SealedHost {
   constructor(private readonly o: SealedHostOptions) {
     this.approvals = o.approvals ?? new Map();
     // Half a Yes to an earlier host counts for nothing here.
-    for (const a of this.approvals.values()) { a.sealed = null; a.readable = false; }
+    for (const a of this.approvals.values()) { a.sealed.clear(); a.readable = false; }
   }
 
   private now() { return (this.o.now ?? Date.now)(); }
@@ -110,6 +110,7 @@ export class SealedHost {
     await this.run(async () => {
       if (this.ended) return;
       this.setLive(await this.o.peers());
+      if (this.ended) return;
       if (this.rotationOwed || this.lost()) await this.rotate();
       else if (this.keyFrameOwed) await this.publishKeyFrame();
     });
@@ -157,9 +158,9 @@ export class SealedHost {
       catch (error) {
         const status = statusOf(error);
         if (status === 409) this.end("refused");
-        if (this.ended) return;
         // Anything else says nothing about the phones. What the owner removed here still leaves now.
       }
+      if (this.ended) return;
       if (this.lost() || this.rotationOwed || this.now() - this.epochStarted > EPOCH_MAX_MS || this.ctr > EPOCH_MAX_EVENTS) return await this.rotate();
       for (const [kid, frame] of [...this.waiting]) {
         if (!this.live.has(kid)) { this.waiting.delete(kid); continue; }
@@ -258,7 +259,7 @@ export class SealedHost {
   /** The text goes sealed, first; the relay gets only the ids. Returns the readable part to post. */
   async approval(actionId: string, kind: string, dialogText: string): Promise<{ type: "approval-request"; actionId: string; kind: string; dialogText: string }> {
     this.approvals.delete(actionId);
-    this.approvals.set(actionId, { kind, text: dialogText, dialog: dialogDigest(this.o.crypto, dialogText), sealed: null, readable: false });
+    this.approvals.set(actionId, { kind, text: dialogText, dialog: dialogDigest(this.o.crypto, dialogText), sealed: new Set(), readable: false });
     if (this.approvals.size > MAX_APPROVALS) this.approvals.delete(this.approvals.keys().next().value!);
     await this.event({ type: "approval-dialog", actionId, kind, dialogText });
     return { type: "approval-request", actionId, kind, dialogText: APPROVAL_PLACEHOLDER };
@@ -279,10 +280,9 @@ export class SealedHost {
     const waiting = this.approvals.get(actionId);
     if (!waiting) return;
     if (kid === undefined) waiting.readable = true;
-    else waiting.sealed = kid;
+    else waiting.sealed.add(kid);
     // A phone that was removed in between no longer says Yes.
-    if (waiting.sealed !== null && this.trusted(waiting.sealed) === undefined) waiting.sealed = null;
-    if (waiting.sealed === null || !waiting.readable) return;
+    if (!waiting.readable || ![...waiting.sealed].some(by => this.trusted(by) !== undefined)) return;
     this.approvals.delete(actionId);
     this.o.onCommand({ type: "approve", actionId });
   }
@@ -313,6 +313,7 @@ export class SealedHost {
     if (known && (known.agreementPub === agreementPub || known.retired.has(agreementPub))) return;
     // A phone paired a moment ago is not in the last list yet.
     if (!this.live.has(keyId)) { try { this.setLive(await this.o.peers()); } catch { return; } }
+    if (this.ended) return;
     const listed = this.live.get(keyId);
     if (listed === undefined || !verifyBinding(this.o.crypto, listed, frame, this.o.sessionId)) return;
     if (this.trusted(keyId) === undefined) { this.waiting.set(keyId, frame); return; }
