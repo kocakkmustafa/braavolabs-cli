@@ -24,7 +24,7 @@ import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { readFileSync, writeFileSync } from "node:fs";
-import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
+import { sessionUsage, sessionLines, hasSessionTotal, usageId, chatUsage } from "./forge/sessionUsage";
 import { receiptJson, receiptLines, receiptState, sessionCoverageJson, sessionCoverageLines } from "./forge/receipt-coverage";
 import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
@@ -694,7 +694,7 @@ async function main(): Promise<void> {
     const valid = result.status === 200 && !!cfg.token && isConfigOwnerCurrent(cfg);
     const view = sessionUsage(id, valid ? result.body : null);
     // MAL-03: what the listed runs' receipts cover, when the server says so.
-    const covered = "sessionId" in view ? sessionCoverageLines(result.body) : [];
+    const covered = "sessionId" in view ? sessionCoverageLines(result.body, hasSessionTotal(view)) : [];
     emit(flags, covered.length ? { ...view, coverage: sessionCoverageJson(result.body) } : view,
       () => [...sessionLines(view, getLocale()), ...covered].join("\n"));
     if (!valid) process.exitCode = 1;

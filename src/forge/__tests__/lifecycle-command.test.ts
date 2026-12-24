@@ -1231,6 +1231,22 @@ describe("run receipts", () => {
     expect(JSON.parse(run(["runs", "--session-usage", "run_1", "--json"], answer).stdout)).toMatchObject({ sessionId: "s", coverage });
   });
 
+  it("prints the server's session total once, with nothing on the screen that denies it (EK1-04)", () => {
+    const settled = { version: "job-agent-cost.v1", runId: "run_1", status: "matched", calls: 1, totalMicroUsd: "40" };
+    const coverage = { version: "work-session-coverage.v1", listedRuns: 1, listedSettledMicroUsd: "40", heldCalls: 1, pending: 0, unpricedCalls: 0,
+      toolCharges: 0, outsideMicroUsd: "0", listedRunsCovered: true };
+    const totals = { version: "work-session-totals.v1", status: "matched", final: true, totalMicroUsd: "40", calls: 1, tokens: null };
+    const usage = { version: "work-session-usage.v1", operation: "replace", sessionId: "s", closed: true, revision: 1,
+      complete: false, status: "unknown", totalMicroUsd: null, tokens: null, jobs: [{ runId: "run_1", pending: 0, cancelled: 0, settled }], coverage };
+    const answer = [{ body: { id: "run_1", workSessionUsage: { ...usage, totals } } }];
+    expect(run(["runs", "--session-usage", "run_1"], answer).stdout).toBe(["Session total · USD 0.000040 · Model calls: 1", "Tokens unknown", "s · v1",
+      "run_1 · Posted $0.000040 · Pending 0 · Cancelled 0", "Settled on listed runs: USD 0.000040", "Listed runs covered", ""].join("\n"));
+    expect(JSON.parse(run(["runs", "--session-usage", "run_1", "--json"], answer).stdout)).toMatchObject({ totals, coverage });
+    const old = run(["runs", "--session-usage", "run_1"], [{ body: { id: "run_1", workSessionUsage: usage } }]).stdout;
+    expect(old).toContain("Session total · Cost and tokens unknown\ns · v1");
+    expect(old).toContain("no session total");
+  });
+
   it("tells unknown receipts from none, and fails on an answer that is not this run", () => {
     const unknown = run(args, [{ body: { id: "run_1", receiptUsage: { version: "run-receipts.v1", runId: "run_1", status: "unknown" } } }]);
     expect(unknown.status).toBe(EXIT.OK);
