@@ -5,7 +5,7 @@
  * The same path against the real server: platform relay-sealed-cli.db.test.ts.
  */
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, join as join_ } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -811,12 +811,12 @@ describe("the owner's list of phones", () => {
     const file = join(dir, "shared.json");
     const [service, command] = [new RelayPhones(file, "s"), new RelayPhones(file, "other account")];
     const [first, second] = [identity(phoneKid()), identity(phoneKid())];
-    const inner = RelayPhones.prototype as unknown as { save(rows: unknown[]): void };
+    const inner = RelayPhones.prototype as unknown as { save(rows: unknown[], held: () => boolean): void };
     const { save } = inner;
     let refused = 0;
-    const spy = vi.spyOn(inner, "save").mockImplementation(function (this: unknown, rows) {
+    const spy = vi.spyOn(inner, "save").mockImplementation(function (this: unknown, rows, held) {
       if (!refused) { try { command.ask(second); } catch { refused++; } } // right between reading and writing
-      save.call(this as never, rows);
+      save.call(this as never, rows, held);
     });
     try { service.ask(first); } finally { spy.mockRestore(); }
     expect(refused).toBe(1);
@@ -844,6 +844,30 @@ describe("the owner's list of phones", () => {
     expect(list.allow(mark)).toBe(true);
     expect(list.allowed(phone.kid)).toBe(phone.publicKey);
     expect(readdirSync(dir)).toEqual(["p.json"]);
+  });
+
+  it("a program that lost its lock writes nothing, and a new lock taken by mistake for an old one goes back", () => {
+    const file = join(dir, "p.json"), lock = `${file}.lock`;
+    const list = new RelayPhones(file, "s");
+    const phone = identity(phoneKid());
+    list.ask(phone);
+    const before = readFileSync(file, "utf8");
+    // Another program takes the lock over while this one is between reading and writing.
+    const slow = { kid: phoneKid(), get publicKey() { if (existsSync(lock)) writeFileSync(lock, "another program"); return phone.publicKey; } };
+    expect(() => list.ask(slow)).toThrow("another process");
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(readFileSync(lock, "utf8")).toBe("another program");
+    // The lock is old when it is looked at, and somebody else's new one when it is taken away.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    const now = Date.now();
+    let looks = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => { if (++looks === 2) { rmSync(lock); writeFileSync(lock, "the new owner"); } return now; });
+    try { expect(() => list.ask(identity(phoneKid()))).toThrow("another process"); } finally { clock.mockRestore(); }
+    expect(looks).toBeGreaterThanOrEqual(2);
+    expect(readFileSync(lock, "utf8")).toBe("the new owner");
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(readdirSync(dir).sort()).toEqual(["p.json", "p.json.lock"]);
   });
 
   it("a list full of allowed phones makes room for a new one, which still has to be allowed", () => {
