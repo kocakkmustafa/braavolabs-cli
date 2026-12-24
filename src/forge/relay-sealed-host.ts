@@ -37,7 +37,7 @@ export interface SealedHostOptions {
   peers(): Promise<SealedPeer[]>;
   /** The key the owner allowed on this computer for that phone, read again each time. */
   allowed(kid: string): string | undefined;
-  /** A paired phone the owner has not allowed here yet. Called once per phone and key; again when it throws, and after an allowed phone was removed. */
+  /** A paired phone the owner has not allowed here yet. Called once per phone and key; again when it throws, after an allowed phone was removed, and when a phone that had left is paired again. */
   onUnknownPhone?(peer: SealedPeer, live: ReadonlySet<string>): void;
   /** A command the phone sealed, or a readable one that may be used. */
   onCommand(command: Record<string, unknown>): void;
@@ -168,6 +168,9 @@ export class SealedHost {
 
   private setLive(peers: SealedPeer[]): void {
     this.live = new Map(peers.filter(p => isPhoneKid(p.kid) && isPublicKey(p.publicKey)).map(p => [p.kid, p.publicKey]));
+    // A phone that left is told again when it comes back: the owner's list may have dropped its question meanwhile.
+    const here = new Set([...this.live].map(([kid, publicKey]) => `${kid} ${publicKey}`));
+    for (const name of this.reported) if (!here.has(name)) this.reported.delete(name);
     for (const [kid, publicKey] of this.live) {
       const name = `${kid} ${publicKey}`;
       if (this.o.allowed(kid) === publicKey) { this.reported.delete(name); continue; }

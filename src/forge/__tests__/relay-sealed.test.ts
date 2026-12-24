@@ -5,7 +5,7 @@
  * The same path against the real server: platform relay-sealed-cli.db.test.ts.
  */
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, join as join_ } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -254,6 +254,24 @@ describe("a sealed session of the CLI", () => {
     await late.read();
     expect(late.texts()).toEqual(["only for allowed phones"]);
     expect(asked).toEqual([a.kid, b.kid]);
+  });
+
+  it("a phone that left and is paired again is asked about again, one that stayed is not", async () => {
+    allow.clear();
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    await begin();
+    const look = async (...phones: Identity[]) => {
+      relay.phones = phones.map(({ kid, publicKey }) => ({ kid, publicKey }));
+      vi.advanceTimersByTime(PEERS_EVERY_MS);
+      await new Promise(r => setTimeout(r, 30));
+    };
+    expect(asked).toEqual([a.kid, b.kid]);
+    await look(a);
+    expect(asked).toEqual([a.kid, b.kid]);
+    await look(a, b);
+    expect(asked).toEqual([a.kid, b.kid, b.kid]);
+    await look(a, b);
+    expect(asked).toHaveLength(3);
   });
 
   it("a sibling phone cannot speak as the computer", async () => {
@@ -787,6 +805,45 @@ describe("the owner's list of phones", () => {
     expect(list.allowed(real.kid)).toBeUndefined();
     writeFileSync(file, "broken");
     expect(list.allowed(real.kid)).toBeUndefined();
+  });
+
+  it("two programs never write at the same time: the second is refused and nothing of the first is lost", () => {
+    const file = join(dir, "shared.json");
+    const [service, command] = [new RelayPhones(file, "s"), new RelayPhones(file, "other account")];
+    const [first, second] = [identity(phoneKid()), identity(phoneKid())];
+    const inner = RelayPhones.prototype as unknown as { save(rows: unknown[]): void };
+    const { save } = inner;
+    let refused = 0;
+    const spy = vi.spyOn(inner, "save").mockImplementation(function (this: unknown, rows) {
+      if (!refused) { try { command.ask(second); } catch { refused++; } } // right between reading and writing
+      save.call(this as never, rows);
+    });
+    try { service.ask(first); } finally { spy.mockRestore(); }
+    expect(refused).toBe(1);
+    command.ask(second); // the next look of the other one
+    expect([service.list(), command.list()].map(rows => rows.map(r => r.kid))).toEqual([[first.kid], [second.kid]]);
+    expect(readdirSync(dir)).toEqual(["shared.json"]);
+  });
+
+  it("a lock somebody holds is respected, one left behind is not; the owner's command waits, a session does not", () => {
+    const file = join(dir, "p.json"), lock = `${file}.lock`;
+    const list = new RelayPhones(file, "s");
+    const phone = identity(phoneKid()), mark = fingerprint(c, phone.publicKey);
+    list.ask(phone);
+    writeFileSync(lock, "another program");
+    const started = Date.now();
+    list.ask(phone); // known already: nothing to write
+    expect(() => list.ask(identity(phoneKid()))).toThrow("another process");
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(() => list.allow(mark)).toThrow("another process");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_900);
+    expect(list.allowed(phone.kid)).toBeUndefined();
+    expect(readFileSync(lock, "utf8")).toBe("another program");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    expect(list.allow(mark)).toBe(true);
+    expect(list.allowed(phone.kid)).toBe(phone.publicKey);
+    expect(readdirSync(dir)).toEqual(["p.json"]);
   });
 
   it("a list full of allowed phones makes room for a new one, which still has to be allowed", () => {
