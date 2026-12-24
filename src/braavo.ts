@@ -3541,7 +3541,7 @@ async function main(): Promise<void> {
             ownerGrant ? ownerGrant(assignmentId, requestId) : "unavailable" as const } : {}),
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
           onStop: r => relayAudit?.(stopAuditText(r)),
-          runRoutine: routineId => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), gate: gateFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }),
+          runRoutine: (routineId, info) => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), gate: gateFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }, info.signal),
           runTask: async taskId => {
             const result = await runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), gate: gateFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs });
             void replyToSlack(taskId).catch(() => undefined);
@@ -3585,14 +3585,14 @@ async function main(): Promise<void> {
           requireAuth(cfg);
           const { RelayChat } = await import("./daemon/relay-chat");
           const { hostname } = await import("node:os");
-          const { companyCommand } = await import("./daemon/company");
+          const { phoneCompany } = await import("./daemon/company");
           const relayChat = new RelayChat(chat, store, {
             defaultModel: async () => {
               const mid = (await chat.models()).suggestions.mid;
               return mid.status === "ok" ? { provider: mid.provider, model: mid.model } : undefined;
             },
-            company: (command, arg) => companyCommand(store, command, arg, {
-              run: routineId => daemon!.runNow(routineId), canUse: p => chat.canUse(p), memoryRoot: `${CONFIG_DIR}/memory`,
+            company: phoneCompany(store, {
+              run: (routineId, stop) => daemon!.runNow(routineId, stop), canUse: p => chat.canUse(p), memoryRoot: `${CONFIG_DIR}/memory`,
             }),
           });
           const { createRelayTransport } = await import("./forge/relay-transport");
@@ -3622,7 +3622,7 @@ async function main(): Promise<void> {
             recover: true,
             onSessionId: id => { if (id) sessionStore.save(id, 0, relayScope); else sessionStore.clear(); },
             onCommandSeq: (id, seq) => sessionStore.save(id, seq, relayScope),
-            onRegistered: () => pushSnapshot(),
+            onRegistered: () => { relayChat.registered(); pushSnapshot(); },
           });
           relayChat.attach(bridge);
           // BRA-228: CLI employees' approvals go to the phone, and its approve/reject settles only those (session-bound, once).

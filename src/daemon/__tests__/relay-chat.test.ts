@@ -93,7 +93,7 @@ describe("company commands from the phone", () => {
     const co = store.createCompany({ name: "YULA Lab" });
     hire(store, co.id, { templates: ["ceo", "market-analyst"], urls: { "market-analyst/watch-competitors": ["https://rival.example"] } }, { keys: new Set(), local: { OLLAMA: ["qwen3:8b"] } });
     const run = vi.fn(async () => ({ outcome: "no-change", note: "1 pages · /tmp/x.md" }));
-    (relay as any).options.company = (c: string, a: string) => companyCommand(store, c, a, { run, canUse: p => chat.canUse(p), memoryRoot: "/nonexistent" });
+    (relay as any).options.company = (c: string, a: string) => companyCommand(store, c, a, { run, canUse: p => chat.canUse(p), memoryRoot: "/nonexistent" }, undefined);
 
     await relay.onSteer("/company");
     const panelText = frames.filter(f => f[0] === "agent-turn").at(-1)![1]!;

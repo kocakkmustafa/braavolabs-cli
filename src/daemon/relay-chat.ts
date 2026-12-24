@@ -25,12 +25,16 @@ export interface RelayChatOptions {
   /** Model for a new relay conversation: the `mid` suggestion from the user's own keys, if any. */
   defaultModel: () => Promise<{ provider: string; model: string } | undefined>;
   flushMs?: number;
-  /** Company commands from the phone (/company, /findings, /run, /pause, /resume); text answer or undefined if not one. */
-  company?: (command: string, arg: string) => Promise<string | undefined>;
+  /** Company commands from the phone (/company, /findings, /run, /pause, /resume); text answer or undefined if not one.
+   *  `signal` comes with /run only: a Stop from the phone aborts it. */
+  company?: (command: string, arg: string, signal?: AbortSignal) => Promise<string | undefined>;
+  /** How long a Stop waits for a routine to end before it says that the result is not known yet. */
+  stopWaitMs?: number;
 }
 
 const SOURCE = "relay";
 const MAX_SUMMARY = 4000;
+const STOP_WAIT_MS = 10_000;
 
 const summary = (text: string) => {
   const trimmed = text.trim();
@@ -44,6 +48,8 @@ export class RelayChat {
   private current?: string;
   // Reserve synchronously, before discovery can yield to another phone command.
   private turn?: { cancelled: boolean; sending?: string };
+  // MOB-07: routines this chat started with /run and that have not ended. Only these are stopped by its Stop.
+  private readonly runs = new Set<{ ac: AbortController; ended: Promise<void>; stopping: boolean }>();
   private nextModel?: { provider: string; model: string };
 
   constructor(private readonly chat: ChatService, private readonly store: DaemonStore, private readonly options: RelayChatOptions) {
@@ -55,15 +61,24 @@ export class RelayChat {
   /** BRA-228: phone approvals for CLI employees. Without it a phone approve/reject is refused (nothing is ever approved by default). */
   attachApprovals(approvals: Pick<RelayApprovals, "remote">): void { this.approvals = approvals; }
 
-  /** BridgeHandlers for RelayBridge: steer = a turn, kill = stop the turn (never the daemon), approve/reject = the mirrored CLI-employee approval. */
+  /** The relay (re-)registered: say what is true now, so a phone never keeps "running" from before a crash, nor misses a running routine. */
+  registered(): void { void this.post(b => b.setStatus(this.turn || this.runs.size ? "running" : "idle")); }
+
+  /**
+   * BridgeHandlers for RelayBridge: steer = a turn, kill = stop the turn and the routines started from this chat (never the
+   * daemon or a scheduled routine), approve/reject = the mirrored CLI-employee approval.
+   */
   handlers() {
     return {
       onSteer: (message: string) => { void this.onSteer(message); },
       onKill: async () => {
         const turn = this.turn;
-        if (!turn || turn.cancelled) return;
-        turn.cancelled = true;
-        if (turn.sending) this.chat.abort(turn.sending);
+        if (!turn && !this.runs.size) { await this.reply(t("Not stopped: nothing started from this chat is running.")); return; }
+        if (turn && !turn.cancelled) {
+          turn.cancelled = true;
+          if (turn.sending) this.chat.abort(turn.sending);
+        }
+        await this.stopRuns();
       },
       onApprove: async (actionId: string) => { await this.decide(actionId, "allow"); },
       onReject: async (actionId: string) => { await this.decide(actionId, "reject"); },
@@ -85,13 +100,48 @@ export class RelayChat {
 
   private reply(text: string): Promise<void> {
     this.post(b => b.setStatus("running"));
-    this.post(b => b.emitAgentTurn(summary(text)));
-    return this.post(b => b.setStatus("idle"));
+    return this.finish(text);
+  }
+
+  /** The answer of a turn, then idle, unless a routine still runs: the phone offers Stop only while it reads "running". */
+  private finish(text: string): Promise<void> {
+    const said = this.post(b => b.emitAgentTurn(summary(text)));
+    return this.runs.size ? said : this.post(b => b.setStatus("idle"));
+  }
+
+  /** /run: "running" from the start, so the phone offers Stop for as long as the routine runs, also after the chat is opened again. */
+  private async runRoutine(name: string): Promise<void> {
+    let ended!: () => void;
+    const run = { ac: new AbortController(), ended: new Promise<void>(resolve => { ended = resolve; }), stopping: false };
+    this.runs.add(run);
+    this.post(b => b.setStatus("running"));
+    let text: string;
+    try { text = (await this.options.company!("run", name, run.ac.signal)) ?? "error: unknown command"; }
+    catch (error) { text = `error: ${(error as Error).message.slice(0, 300)}`; }
+    this.runs.delete(run);
+    ended();
+    return this.turn ? this.post(b => b.emitAgentTurn(summary(text))) : this.finish(text);
+  }
+
+  /** Each routine answers for itself when it ends; this only speaks up when one does not end in time. */
+  private async stopRuns(): Promise<void> {
+    const asked = [...this.runs].filter(run => !run.stopping);
+    if (!asked.length) return;
+    for (const run of asked) { run.stopping = true; run.ac.abort(); }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>(resolve => { timer = setTimeout(resolve, this.options.stopWaitMs ?? STOP_WAIT_MS); timer.unref?.(); });
+    await Promise.race([Promise.all(asked.map(run => run.ended)), late]);
+    clearTimeout(timer);
+    for (const run of asked) run.stopping = false; // another Stop asks again and is answered again
+    if (asked.some(run => this.runs.has(run))) {
+      await this.post(b => b.emitAgentTurn(t("Not known yet whether it stopped: the routine was told to stop but has not ended. Its result follows here.")));
+    }
   }
 
   async onSteer(raw: string): Promise<void> {
     const message = raw.trim();
     const companyCmd = /^\/(company|findings|run|pause|resume)(?:\s+(.+))?$/.exec(message);
+    if (companyCmd?.[1] === "run" && this.options.company) return this.runRoutine((companyCmd[2] ?? "").trim());
     if (companyCmd && this.options.company) {
       const respond = (text: string) => this.turn ? this.post(b => b.emitAgentTurn(summary(text))) : this.reply(text);
       try { return respond((await this.options.company(companyCmd[1], (companyCmd[2] ?? "").trim())) ?? "error: unknown command"); }
@@ -143,8 +193,7 @@ export class RelayChat {
       }
       flush();
       const prefix = stopped ? t("Reply stopped.") : failure ? `error: ${failure}` : "";
-      this.post(b => b.emitAgentTurn(summary([prefix, full].filter(Boolean).join("\n\n"))));
-      return this.post(b => b.setStatus("idle"));
+      return this.finish([prefix, full].filter(Boolean).join("\n\n"));
     } finally {
       // Return mirror promises without awaiting them. The next turn may
       // begin once the final frames are queued, even on a slow relay.
