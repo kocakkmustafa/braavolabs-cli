@@ -1,6 +1,6 @@
 /**
  * EK1-06: finds personal data in free text, for text that goes to a model without the server (model-text.ts).
- * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 94b9133e), byte-identical in the command line
+ * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 27985c84), byte-identical in the command line
  * (src/core/personal-data.ts) and the desktop app (src/personal-data.ts). Change it on the platform first, then in both.
  * Other than there: this header, where the chance comes from, no hasPersonalData; the switch is in model-text.ts.
  *
@@ -37,7 +37,7 @@ const LETTER = "a";
 /** HTML names of letters and of characters nobody sees; any other name (&lt; &rdquo; &hellip;) ends a word. */
 const NAMED_LETTER = /(?:uml|acute|grave|circ|cedil|tilde|ring|slash|caron|breve|lig|nodot|ogon|strok|dot)$|^(?:eth|thorn|shy|zwn?j|lrm|rlm|imath|nobreak|zerowidthspace)$/i;
 const NAMED: Readonly<Record<string, string>> = { amp: "&", apos: "'", period: ".", commat: "@", rsquo: "’", lsquo: "‘", plus: "+", hyphen: "-", dash: "-",
-  ndash: "–", minus: "−", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
+  ndash: "–", minus: "−", sol: "/", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
 const named = (name: string) => NAMED[name.toLowerCase()] ?? (NAMED_LETTER.test(name) ? LETTER : "");
 const point = (code: number) => (code <= 0x10ffff ? String.fromCodePoint(code) : "");
 const coded = (hex: string) => point(parseInt(hex, 16));
@@ -106,6 +106,15 @@ function goesOn(text: string, end: number): boolean {
   return true;
 }
 
+/** Text without spaces between two scripts: the name or the ending has taken words along (連絡はada@…, …@x.com으로). */
+const mixed = (value: string) => {
+  const name = value.slice(0, value.indexOf("@"));
+  return (/[A-Za-z]/.test(name) && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(name)) || /\.[A-Za-z][A-Za-z\d-]*[^\p{ASCII}][^.]*$/u.test(value);
+};
+/** Raw mail (quoted-printable): a line broken with = inside the address, or a sign written as =C3=BC. */
+const rawMail = (text: string, start: number, end: number) =>
+  /=\r?\n$|=[\dA-F]{2}=$/.test(text.slice(Math.max(0, start - 4), start)) || (text[start - 1] === "=" && text.startsWith("3D", start)) || /^=\r?\n/.test(text.slice(end, end + 3));
+
 function emails(text: string, found: Found[]) {
   if (!text.includes("@")) return;
   for (const m of text.matchAll(EMAIL)) {
@@ -121,7 +130,7 @@ function emails(text: string, found: Found[]) {
     if (!/^[\p{L}\p{N}_+]/u.test(value) || value.includes("..") || /\.\p{L}{2,}\.\p{Lu}\p{Ll}+$/u.test(value)) continue;
     // _ada@x.com writes_: the first sign belongs to the phrase, not to the name.
     if (value.startsWith("_") && /^[^_\n]{0,200}[^\s_]_+(?![\p{L}\p{N}_])/u.test(text.slice(end, end + 204))) continue;
-    if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end)) continue;
+    if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || rawMail(text, start, end)) continue;
     found.push({ start, end, kind: "EMAIL" });
   }
 }
@@ -212,7 +221,7 @@ function international(text: string): number {
     const need = size + national + (digits[size] === "0" ? 1 : 0); // +44 (0)20 …
     const end = ends[need - 1];
     // +44 800 123456 5: that number has a digit less, and the next word is a 5.
-    const single = end! - ends[need - 2]! > 1 && ends[need - 2]! - ends[need - 3]! === 1;
+    const single = size === 2 && digits.startsWith("44") && end! - ends[need - 2]! > 1 && ends[need - 2]! - ends[need - 3]! === 1;
     return end && !single && !/\d/.test(text[end] ?? "") ? end : 0;
   }
   const other = OTHER_COUNTRY.exec(text)?.[0] ?? "";
@@ -247,13 +256,23 @@ const SHORT_PHONES = [
   shape(String.raw`(?:1${S})?\(?[2-9]\d{2}(?:\) ?|${S})\d{3}[ .\-]\d{4}${ALONE}`), // North American
 ];
 
-/** German numbers look like these and can be longer: 0211 123 45 67 89, 01512 345678 90. A Turkish mobile number cannot. */
-function onePairMore(text: string, value: string): boolean {
+/**
+ * German numbers look like these and can be longer: 0211 123 45 67 89, 01512 345678 90. A Turkish mobile number cannot. The
+ * length of all of it, or 0: what is left of it would read as another number.
+ */
+function pairsMore(text: string, value: string): number {
   const sign = /([ .\-\u00a0])\d+$/.exec(value)?.[1];
-  return !!sign && !/^\(?0[ \-]?\(?5\d{2}/.test(value) && text[value.length] === sign && /^\d{2}(?![\p{L}\p{N}_]|[:.,/\-]\d)/u.test(text.slice(value.length + 1));
+  if (!sign || !value.startsWith("0", value[0] === "(" ? 1 : 0) || /^\(?0[ \-]?\(?5\d{2}/.test(value)) return 0;
+  let at = value.length;
+  while (text[at] === sign && /^\d{2}(?![\p{L}\p{N}_]|[:.,/\-]\d)/u.test(text.slice(at + 1, at + 5))) at += 3;
+  return at > value.length ? at : 0;
 }
 
-function numberAt(text: string, afterDigits: boolean): { length: number; kind: PersonalKind } | null {
+/** An extension behind a dash: …4567-12. A longer group, or one more group behind it, is the next number. */
+const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) && !/^.(?:\d{5}|\d+\)?[ .\-\u00a0]\d|\()/.test(text.slice(end, end + 8));
+
+/** The value at the start of `text`; without a kind it is unclear, and all of it is passed over. */
+function numberAt(text: string, afterDigits: () => boolean): { length: number; kind?: PersonalKind } | null {
   if (/^[2-6]/.test(text)) {
     for (const card of text.startsWith("62") ? [...CARDS].reverse() : CARDS) { // most cards of 19 digits begin with 62
       const m = card.exec(text)?.[0];
@@ -262,22 +281,34 @@ function numberAt(text: string, afterDigits: boolean): { length: number; kind: P
   }
   const id = /^[1-9]\d{10}(?![\p{L}\p{N}_])/u.exec(text)?.[0];
   if (id && turkishId(id)) return { length: id.length, kind: "ID" };
-  for (const phone of afterDigits ? PHONES : [...PHONES, ...SHORT_PHONES]) {
+  for (const phone of [...PHONES, ...SHORT_PHONES]) {
     const m = phone.exec(text)?.[0];
     if (!m) continue;
-    if (/^\(?0/.test(m) && onePairMore(text, m)) return null;
-    // Behind a Turkish number may stand the next one: 0532 123 45 67-0533 …
-    if (!TURKISH.includes(phone) && moreDigits(text, m.length, DASHES, 1)) return null;
+    if (SHORT_PHONES.includes(phone) && afterDigits()) return null;
+    const all = pairsMore(text, m);
+    if (all) return { length: all };
+    // 0212 123 45 67-68 are two Turkish lines, 0231 1234567-0 is a German one.
+    if (!/\d{3}[ .\-\u00a0]\d{2}[ .\-\u00a0]\d{2}$/.test(m) && !/^\(?0?[ \-]?\(?5\d{2}/.test(m) && extended(text, m.length)) return { length: m.length };
     return { length: m.length, kind: "PHONE" };
   }
   return null;
 }
 
-const GAP = String.raw` \u00a0\u2000-\u200a\u202f\u205f${HIDDEN}()/`;
-/** A group of digits and what stands between it and the next one. */
-const GROUP = new RegExp(String.raw`\d([${GAP}]{1,3})$`);
+const GAP = String.raw` \u00a0\u2000-\u200a\u202f\u205f()/`;
+const BETWEEN = new RegExp(`[${GAP}*]`);
+/** Whether a group of digits stands right before `at`, also with brackets or a short dash between: it could be the country code. A value that ends at `lastEnd` is none. */
+function digitsBefore(text: string, at: number, lastEnd: number): boolean {
+  if (/[\u2010-\u2013\u2212]/.test(text[at - 1] ?? "")) return /\d/.test(text[at - 2] ?? "") && lastEnd !== at - 1;
+  for (let i = 0, end = at; i < 4 && end > lastEnd; i++) {
+    const { char, from } = readBack(text, end);
+    if (/\d/.test(char)) return true;
+    if (!BETWEEN.test(char)) return false;
+    end = from;
+  }
+  return false;
+}
 /** What is left of an unclear foreign number, up to the next plus or to a number with its own 0 behind a stroke. */
-const ABROAD = new RegExp(String.raw`\+?(?:(?! [/${DASH}] \(?[0+])[\d.${GAP}${DASH}])*`, "y");
+const ABROAD = new RegExp(String.raw`\+?(?:(?! [/${DASH}] \(?[0+])[\d.${GAP}${HIDDEN}${DASH}]){0,400}`, "y");
 function numbers(text: string, found: Found[]) {
   const start = /\(?\+?\d/g;
   let lastEnd = -1;
@@ -287,20 +318,20 @@ function numbers(text: string, found: Found[]) {
     // No country code begins with 0: this plus is the one of a changed line (+0532 …) or of a sum.
     if (/^\+0/.test(text.slice(at, at + 2))) { start.lastIndex = at + 1; continue; }
     const last = before(text, at);
-    const joined = WORD.test(last) || (last === "+" && text[at] !== "0") || (text[at] !== "+" && (last === "." || DASHES.test(last)) &&/\d/.test(text[at - 2] ?? "") && lastEnd !== at - 1);
+    const joined = WORD.test(last) || (last === "+" && text[at] !== "0") || (/[-.]/.test(last) && text[at] !== "+" && /\d/.test(text[at - 2] ?? "") && lastEnd !== at - 1);
     const view = text.slice(at, at + 80);
+    // 10:00 0532 … and 5,00 0532 …: that 00 is no prefix.
+    if (/^00(?!\d)/.test(view) && /\d[:,]\d?$/.test(text.slice(Math.max(0, at - 3), at))) { start.lastIndex = at + 2; continue; }
     const abroad = /^\(?(?:\+|00)/.test(view);
     const length = !joined && abroad ? international(view) : 0;
     const inside = last === "(";
-    // A group of digits right before it, also with brackets between, could be the country code; a value already found is none.
-    const group = GROUP.exec(text.slice(Math.max(0, at - 4), at));
-    const afterDigits = !!group && lastEnd !== at - group[1]!.length;
-    const hit = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, afterDigits);
+    const hit = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, () => digitsBefore(text, at, lastEnd));
+    if (hit && !hit.kind) { start.lastIndex = at + hit.length; continue; }
     const value = hit ? text.slice(at, at + hit.length) : "";
     // 532) 123 45 67 behind a bracket is a part of something else.
     if (hit && !(inside && value.includes(")") && !value.includes("("))) {
       // The bracket of (532) … belongs to the number, the one of (0532 123 45 67) does not.
-      found.push({ start: value.startsWith("(") && value.split("(").length > value.split(")").length ? at + 1 : at, end: at + hit.length, kind: hit.kind });
+      found.push({ start: value.startsWith("(") && value.split("(").length > value.split(")").length ? at + 1 : at, end: at + hit.length, kind: hit.kind! });
       start.lastIndex = lastEnd = at + hit.length;
       continue;
     }

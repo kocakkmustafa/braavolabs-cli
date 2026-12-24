@@ -21,9 +21,9 @@ marks exists only in memory for that one request; it is neither stored nor logge
 repeats marks. A budget or reservation is measured on the text that is sent. Code: `src/core/personal-data.ts` (the detector, the
 same file in the desktop app, after the platform's), `src/core/model-text.ts` (a request).
 
-The eight signs stay the same as long as the program runs (the daemon for days). They only keep a mark apart from text that looks like one and are no secret:
-a hostile text that knows them from an earlier conversation can name a mark in a later one, as any text can that sits in the same
-conversation. What a model does with such a text is not stopped by masking.
+The eight signs are the same from one request to the next; when they already stand in a text of the request, new ones are drawn. So a mark
+copied from an earlier conversation stands for nothing. One that a text hides in a code (`\u005bEMAIL_…`) is not noticed: a model that
+decodes and repeats it would name a value of its own request. Masking does not stop what a model does with a hostile text.
 
 A mark always stands for a whole value, because a model that writes to a cut address writes to somebody else. Where the begin or
 the end of a value is not certain, the value is left as it is and goes to the model.
@@ -44,16 +44,17 @@ Nobody may promise more than the list above.
 - names, user names, postal addresses, birth dates, health or other free descriptions of a person;
 - identity, passport, tax and customer numbers of other countries; bank account numbers that are no IBAN; IP addresses;
 - e-mail addresses with other characters in the name (`o'brien@`, `a&b@`, `a!b@`, `a#b@`), two addresses with only a hyphen between, in quotes, on a bare IP, or glued to more
-  text; with a letter written as a code (`ay\u015fe@`, `m&uuml;ller@`), a sign written as a code (`john&#95;doe@`), a backslash of Markdown (`mary\_ann@`)
-  or a hidden character inside, signs of the writing direction too; with the full-width `＠`; right
+  text; with a letter written as a code (`ay\u015fe@`, `m&uuml;ller@`), a sign written as a code (`john&#95;doe@`), a backslash of Markdown (`mary\_ann@`),
+  a tag (`ada.<wbr>lovelace@`) or a hidden character inside (signs of the writing direction too), broken or coded by raw mail (`=3D`), glued to a word of another script; with the full-width `＠`; right
   before a word with a capital and only a point between (`ada@example.com.Please`), so also with a capital ending (`Ada@Firma.Com.Tr`); with
   an `@` before it; right behind a quote, plus, short dash or Markdown sign that touches a word (`name+'ada@…'`, `**Mail.**ada@…`, `Mail–ada@…`). The signs `|`, `=`, `/`, `?`, `{` and the backtick count as the end of
   what stands before: of `ops/eu@x.com` only `eu@x.com` becomes a mark;
-- a number of another country with more digits behind a space, tab, bracket or dash (`+49 30 1234567–12`); a national number in groups, other
+- a number of another country with more digits behind a space, tab, bracket or dash (`+49 30 1234567–12`); a national number with an extension
+  of up to four digits behind a dash (`0231 1234567-0`); a national number in groups, other
   than a Turkish mobile one, with one more pair of digits behind the same sign (`0211 123 45 67 89`, also `0212 123 45 67 10 adet`),
   because longer German numbers look like that; British numbers with a digit less (`+44 800 123456`);
 - service numbers abroad (`+90 444 …`, `+31 800 …`, `+61 13…`); IBANs with dashes or hard spaces, cards with points; numbers with
-  narrow hard spaces (U+202F), double spaces or tabs inside; a mobile number without 0 right behind another group of digits
+  narrow hard spaces (U+202F), double spaces or tabs inside; a mobile number without 0 right behind another group of digits, also with a short dash or `**` between
   (`10:00:01 532 123 45 67`, `1) 532 123 45 67`); two cards joined by a hyphen; numbers in the coding of web addresses (`%2B90532…`); or right behind a letter or `_` (`tel_0532…`);
 - numbers in another shape: ten Turkish digits without the 0 and without spaces, German and other national numbers in groups, foreign
   numbers in more groups than above, a national number right behind its country code without `+`, digits written as words or in
@@ -79,7 +80,8 @@ Nobody may promise more than the list above.
   where this is right, is far more common.
 - A decimal behind a comma or a part of a list in one piece can look like a number of ten, eleven or 13 to 19 digits.
 - A longer German number that begins like a Turkish mobile number or like a number in one piece becomes a mark for that part only
-  (`0531 123 45 67 89`, `0301234567 89`).
+  (`0531 123 45 67 89`, `0301234567 89`), and so does one with a single digit more (`0211 123 4567 8`), with an extension behind a stroke or a dash
+  with spaces (`0231 1234567 - 12`), or with a tag between code and number (`+39 <b>347 123 4567</b>`).
 - Of a web address with a password (`https://user:pw@host.com`) the part `pw@host.com` becomes an e-mail mark.
 - A Turkish number with 90 in front of letters (`902121234567abcd`), and the last group of an unclear foreign number behind a
   stroke (`+49 / 03012345678`), becomes a mark for these digits only.
