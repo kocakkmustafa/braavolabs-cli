@@ -45,7 +45,9 @@ export function plistPath(home: string): string {
 }
 
 /** The LaunchAgent: run in the foreground, restart only after a crash, log to the daemon log. */
-export function renderPlist(o: { node: string; script: string; log: string; relay?: boolean; sealed?: boolean }): string {
+export function renderPlist(o: { node: string; script: string; log: string; relay?: boolean; sealed?: boolean; masking?: boolean }): string {
+  // launchd does not pass the shell's environment on: what protects the person's text must not get lost by an install.
+  const env = [...(o.relay && o.sealed ? ["BRAAVO_SEALED_RELAY"] : []), ...(o.masking ? ["BRAAVO_MODEL_TEXT_MASKING"] : [])];
   const args = [o.node, o.script, "daemon", "run", ...(o.relay ? ["--relay"] : [])].map(a => `    <string>${xml(a)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -56,11 +58,11 @@ export function renderPlist(o: { node: string; script: string; log: string; rela
   <key>ProgramArguments</key>
   <array>
 ${args}
-  </array>${o.relay && o.sealed ? `
+  </array>${env.length ? `
   <key>EnvironmentVariables</key>
-  <dict>
-    <key>BRAAVO_SEALED_RELAY</key>
-    <string>1</string>
+  <dict>${env.map(name => `
+    <key>${name}</key>
+    <string>1</string>`).join("")}
   </dict>` : ""}
   <key>RunAtLoad</key>
   <true/>

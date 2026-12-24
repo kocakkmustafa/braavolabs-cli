@@ -3715,7 +3715,7 @@ async function main(): Promise<void> {
           return;
         }
         const { realpathSync } = await import("node:fs");
-        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1" };
+        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1", masking: process.env.BRAAVO_MODEL_TEXT_MASKING === "1" };
         if (has(flags, "dry-run")) {
           const plan = launchd.planInstall(target);
           emit(flags, plan, () => `${plan.path}\n\n${plan.plist}`);

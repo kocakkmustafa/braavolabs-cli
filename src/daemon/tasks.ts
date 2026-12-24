@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DaemonStore } from "./store";
 import { budgetBlock, checkBudgets } from "./budget";
+import { modelTextBytes } from "../core/model-text";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
 import { goalProvider, prepareCall, redact, refusedUnbilled, SpendHoldRefused } from "./provider";
@@ -118,7 +119,7 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const signal = run ? AbortSignal.any([timeout, run.signal]) : timeout;
     const system = withMemory(agent.system_prompt, snapshot, related, skills);
-    const inputBytes = Buffer.byteLength(system ?? "") + Buffer.byteLength(prompt); // pages, memory and skills included
+    const inputBytes = modelTextBytes(system ?? "", prompt); // pages, memory and skills included
     deps.checkGoal?.(inputBytes);
     store.beginTaskDispatch(task.id, runId);
     let result;

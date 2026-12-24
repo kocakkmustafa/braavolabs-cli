@@ -1,5 +1,6 @@
 import { withRequestScope, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
 import { t } from "./locale";
+import { modelQuestion, type ModelQuestion } from "../core/model-text";
 /**
  * braavo direct — single-shot BYOK completions straight to a provider's API,
  * bypassing the Braavolabs server entirely. Uses whatever key `braavo keys
@@ -55,7 +56,7 @@ export interface DirectChatResult {
 interface ProviderSpec {
   url: string;
   headers: (apiKey: string) => Record<string, string>;
-  body: (model: string, question: string) => unknown;
+  body: (model: string, sent: ModelQuestion) => unknown;
   parse: (json: any) => string;
 }
 
@@ -68,9 +69,10 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "x-api-key": apiKey,
       "anthropic-version": "2023-06-01",
     }),
-    body: (model, question) => ({
+    body: (model, { system, question }) => ({
       model,
       max_tokens: 4096, // thinking is on by default on current models; 1024 could end before any text
+      ...(system ? { system } : {}),
       messages: [{ role: "user", content: question }],
     }),
     parse: (json) => {
@@ -85,10 +87,7 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     }),
-    body: (model, question) => ({
-      model,
-      messages: [{ role: "user", content: question }],
-    }),
+    body: (model, { messages }) => ({ model, messages }),
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
   },
   // Groq: OpenAI-compatible endpoint + auth shape.
@@ -98,10 +97,7 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     }),
-    body: (model, question) => ({
-      model,
-      messages: [{ role: "user", content: question }],
-    }),
+    body: (model, { messages }) => ({ model, messages }),
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
   },
 };
@@ -116,12 +112,13 @@ export async function directChat(
 ): Promise<DirectChatResult> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
   const spec = SPECS[provider];
+  const sent = modelQuestion(question);
   return withRequestScope({ ...o, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS }, async scope => {
   const res = await scope.wait(fetchImpl(spec.url, {
     signal: scope.signal,
     method: "POST",
     headers: spec.headers(apiKey),
-    body: JSON.stringify(spec.body(model, question)),
+    body: JSON.stringify(spec.body(model, sent)),
     redirect: "manual",
   }));
   // Provider-specific auth headers (including x-api-key) must not be replayed
@@ -144,6 +141,6 @@ export async function directChat(
     const safeMessage = apiKey ? String(message).split(apiKey).join("[redacted]") : String(message);
     throw new DirectApiError(provider, res.status, safeMessage);
   }
-  return { content: spec.parse(json), model, provider };
+  return { content: sent.restore(spec.parse(json)), model, provider };
   });
 }

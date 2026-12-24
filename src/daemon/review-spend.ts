@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { modelText } from "../core/model-text";
 import { LOCAL_PROVIDERS, type StreamEvent } from "../core/providers";
 import { priceFor, type PriceOverrides } from "./pricing";
 import { refusedUnbilled, type PreparedCall } from "./provider";
@@ -54,7 +55,7 @@ export class SessionSpend {
         const entry: SpendEntry = { role, provider, model: target.model, inputTokens: 0, outputTokens: 0, usd: local ? 0 : null };
         let hold = 0;
         if (!local && ledger.budgetUsd !== null) {
-          const inputEstimate = worstCaseTokens(Buffer.byteLength(JSON.stringify(request)), request.messages.length + 1);
+          const inputEstimate = worstCaseTokens(Buffer.byteLength(JSON.stringify(modelText(request).request)), request.messages.length + 1);
           // An Ollama/LM Studio "cloud" model is a metered cloud route: only an explicit user price counts.
           const price = LOCAL_PROVIDERS.has(provider as never)
             ? ledger.overrides[`${provider}/${target.model}`] ?? null
