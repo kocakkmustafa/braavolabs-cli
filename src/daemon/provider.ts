@@ -1,6 +1,7 @@
 import { isAIProvider, LOCAL_PROVIDERS, type StreamEvent } from "../core/providers";
 import { credentialScope } from "./credential-scope";
 import { ProviderHttpError, streamAnthropic, streamOpenAICompatible, type AnthropicStreamingClient, type StreamRequest } from "../core/stream";
+import { modelText } from "../core/model-text";
 import { planAgentEffort, type AgentEffortPlan } from "../core/effort";
 /**
  * One provider call for the daemon (routines and chat share it), through the
@@ -175,7 +176,9 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
     async *stream(request, signal) {
       let started = false;
       try {
-        const full = credentials.protect({ ...request, maxTokens: deps.maxTokens ?? DEFAULT_MAX_TOKENS, ...extra }, target.model);
+        // EK1-06, OFF: personal data leaves as marks; the size below is the size of what leaves.
+        const personal = modelText(credentials.protect({ ...request, maxTokens: deps.maxTokens ?? DEFAULT_MAX_TOKENS, ...extra }, target.model));
+        const full = personal.request;
         let complete = false; // set only by a stream that proved its counts are final
         // A reported call is one request: a hidden SDK retry could bill twice and show only its last answer.
         const client = async () => {
@@ -190,7 +193,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         const watched = (async function* () { for await (const event of source) { started = true; yield event; } })();
         const sink = deps.usage && (apiKey || deps.usage.local) ? deps.usage : undefined;
         const size = { provider, model: target.model, inputBytes: Buffer.byteLength(JSON.stringify(full)), messageCount: full.messages.length + 1, maxOutputTokens: full.maxTokens };
-        yield* credentials.filter(sink || gate ? metered(watched, sink, gate, size, signal, () => complete, () => started) : watched);
+        yield* credentials.filter(personal.restoreStream(sink || gate ? metered(watched, sink, gate, size, signal, () => complete, () => started) : watched));
       } catch (error) {
         if (error instanceof SpendHoldRefused) throw error;
         // Provider bodies can be truncated mid-secret before reaching us.

@@ -583,6 +583,7 @@ braavo code --draft-check feature . PLAN "$REVISION" < plan.txt
 braavo code --draft-cancel feature . PLAN "$REVISION"
 ```
 
+- `BRAAVO_MODEL_TEXT_MASKING=1` (off by default): e-mail addresses, phone numbers, IBANs, card numbers and Turkish identity numbers go to a model as marks and come back as values in the answer, for `braavo code`, `direct`, `local`, `fix`, `monitor` and the daemon. It does not find names, addresses and more: read [docs/model-text-masking.md](docs/model-text-masking.md).
 - `--draft-review` (OFF, `BRAAVO_ARTIFACT_REVIEW=true` with `BRAAVO_PAIRING_OWNER=1`): sends one tracked draft to the linked phone, where it is read in full and signed. An approval starts nothing. See [docs/artifact-review-client.md](docs/artifact-review-client.md).
 
 - `--review-turns`: after each approved edit, type `rewind` to restore the file and remove that assistant turn and its tool results from the active conversation. Enter keeps it. The next model call uses the restored history and still counts against the turn limit. If the edited file or its checkpoint changes during review, the session stops before sending another turn. Earlier accepted edits remain available to `code undo`. This later command restores checkpointed files only. It cannot restore dialogue or reverse shell commands, hooks or their side effects. Terminal output and requests already sent to the provider cannot be recalled.

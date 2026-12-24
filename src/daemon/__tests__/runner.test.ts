@@ -120,6 +120,11 @@ describe("launchd agent", () => {
     // launchd does not pass the shell's environment on: a relay installed as sealed must not come back readable.
     expect(renderPlist({ ...o, relay: true, sealed: true })).toMatch(/<key>EnvironmentVariables<\/key>\s*<dict>\s*<key>BRAAVO_SEALED_RELAY<\/key>\s*<string>1<\/string>\s*<\/dict>\s*<key>RunAtLoad/);
     expect(renderPlist({ ...o, sealed: true })).toBe(plist);
+    // Neither must the masking of personal data in text for a model get lost (EK1-06).
+    const names = (extra: object) => [...renderPlist({ ...o, ...extra }).matchAll(/<key>(BRAAVO_\w+)<\/key>\s*<string>1<\/string>/g)].map(m => m[1]);
+    expect(names({ masking: true })).toEqual(["BRAAVO_MODEL_TEXT_MASKING"]);
+    expect(names({ masking: true, relay: true, sealed: true })).toEqual(["BRAAVO_SEALED_RELAY", "BRAAVO_MODEL_TEXT_MASKING"]);
+    expect(renderPlist({ ...o, masking: false })).toBe(plist);
   });
 
   it("points at Homebrew's version-free node link so upgrades do not break the agent", () => {

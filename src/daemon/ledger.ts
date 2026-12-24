@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, GoalRow } from "./store";
 import type { CompanyMemory } from "./memory";
 import { GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, goalSpendBlock, unknownUsage } from "./goal-spend";
+import { modelTextBytes } from "../core/model-text";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
 import { goalProvider, prepareCall, refusedUnbilled, SpendHoldRefused, type ProviderDeps } from "./provider";
@@ -158,7 +159,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   /** A call that was held back is not an attempt: waiting for budget never uses up the goal's turns. */
   const giveBack = () => { ledger.turns--; store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) }); };
   const ask = async (system: string, user: string) => {
-    const inputBytes = Buffer.byteLength(system) + Buffer.byteLength(user);
+    const inputBytes = modelTextBytes(system, user);
     consume(manager, inputBytes);
     const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS);
     const charge = (u: { inputTokens: number; outputTokens: number }) => store.recordCost({ companyId: goal.company_id, agentId: manager.id, runId: goal.id, provider: manager.provider, model: manager.model, ...u });
