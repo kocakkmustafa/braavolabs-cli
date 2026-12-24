@@ -1,6 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { AgentRow, DaemonStore, TaskRow } from "./store";
 import { budgetBlock } from "./budget";
+import { verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "./managed-decision";
+import { builtinPin } from "./skill-market";
 import { acpLaunchGate } from "../core/subscription-policy";
 import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
@@ -43,6 +45,8 @@ export class ApprovalCenter {
   private waiters = new Map<string, {
     settle: (d: "allow" | "reject", by: "user" | "timeout" | "stop", source: string) => void;
     command?: PendingCommand;
+    /** ENT-11: only on a managed computer: what the organization has to sign. */
+    question?: ManagedQuestion;
   }>();
   private pending = new Map<string, ApprovalInfo>();
   // The unclipped command never enters SQLite, the observer payload or the phone relay.
@@ -51,10 +55,16 @@ export class ApprovalCenter {
 
   constructor(
     private readonly store: DaemonStore,
-    private readonly o: { timeoutMs?: number; onRequest?: (approvalId: string, companyId: string) => void; notify?: (title: string, body: string) => void } = {},
+    private readonly o: { timeoutMs?: number; onRequest?: (approvalId: string, companyId: string) => void; notify?: (title: string, body: string) => void;
+      /** ENT-11: a managed computer; `registryKey` is the key a signed yes has to verify with (default: the one built in). */
+      managed?: ManagedMode | null; registryKey?: () => string } = {},
   ) {
     this.store.db.prepare("UPDATE approval SET status = 'expired', decided_at = ?, decided_by = 'restart' WHERE status = 'pending'").run(new Date().toISOString());
   }
+
+  /** ENT-11: on a managed computer a person here, or on the phone, can only say no. */
+  get managed(): boolean { return !!this.o.managed; }
+  managedQuestion(id: string): ManagedQuestion | undefined { return this.waiters.get(id)?.question; }
 
   /** Watch requests and decisions (the phone relay mirrors them). A failing observer never affects a decision. */
   observe(observer: ApprovalObserver): () => void {
@@ -127,6 +137,10 @@ export class ApprovalCenter {
       const command = req.tool === "execute" ? localCommand : undefined;
       this.waiters.set(id, {
         command: Array.isArray(command) ? Object.freeze([...command]) : command,
+        ...(this.o.managed ? { question: {
+          id, organization: this.o.managed.organization, challenge: randomBytes(32).toString("base64url"),
+          action: { companyId: agent.company_id, agentId: agent.id, agentName: agent.name, workdir: agent.workdir, callId: req.id, tool: req.tool, title: req.title, paths: [...req.paths], command: Array.isArray(command) ? [...command] : command ?? null },
+        } } : {}),
         settle: (d, by, source) => { clearTimeout(timer); resolve({ decision: d, by, source, approvalId: id }); },
       });
     });
@@ -143,6 +157,18 @@ export class ApprovalCenter {
    */
   decide(id: string, decision: "allow" | "reject", by = "local"): boolean {
     if (!isApprovalAuthority(by) || (decision !== "allow" && decision !== "reject")) return false;
+    if (decision === "allow" && this.managed) return false; // only decideSigned
+    return this.close(id, decision, by);
+  }
+
+  /** ENT-11: the organization's signed yes to this very question. The only allow on a managed computer; false otherwise. */
+  decideSigned(id: string, proof: unknown): boolean {
+    const question = this.managedQuestion(id);
+    const by = question && verifyManagedDecision(question, proof, (this.o.registryKey ?? builtinPin)());
+    return !!by && this.close(id, "allow", by);
+  }
+
+  private close(id: string, decision: "allow" | "reject", by: string): boolean {
     const status = decision === "allow" ? "allowed" : "rejected";
     if (!this.store.decideApproval(id, status, by)) return false;
     const w = this.waiters.get(id);
@@ -185,10 +211,11 @@ export const EDIT_TRUSTED_ORIGINS: ReadonlySet<string> = new Set(["manual", "cha
  * BRA-262: also lowered when the memory snapshot the run starts with holds a note that was not written by the user
  * (`untrustedContext`): a task the user typed themselves is no longer "theirs" once the text it is read with came
  * from MCP, a goal, the relay or a model.
+ * ENT-11: and always on a managed computer, where an edit needs the organization's signed yes.
  */
-export function effectivePolicy(origin: string | null | undefined, policy: string | null | undefined, untrustedContext = false): ApprovalPolicy {
+export function effectivePolicy(origin: string | null | undefined, policy: string | null | undefined, untrustedContext = false, managed = false): ApprovalPolicy {
   const p = (policy === "edits" || policy === "readonly" || policy === "ask") ? policy : "ask";
-  return p === "edits" && (untrustedContext || !(typeof origin === "string" && EDIT_TRUSTED_ORIGINS.has(origin))) ? "ask" : p;
+  return p === "edits" && (managed || untrustedContext || !(typeof origin === "string" && EDIT_TRUSTED_ORIGINS.has(origin))) ? "ask" : p;
 }
 
 export interface WorkerDeps extends RunnerDeps {
@@ -239,7 +266,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     if (context) prompt = `${context}\n\n---\n\nTask: ${prompt}`;
   } catch { /* context is optional */ }
   // BRA-262: only a task that would auto-edit needs the check. If it cannot be made, the answer is "not trusted".
-  let policy = effectivePolicy(task.origin, agent.approval_policy);
+  let policy = effectivePolicy(task.origin, agent.approval_policy, false, deps.approvals.managed);
   if (policy === "edits" && deps.memory) {
     let why: string | null = null;
     try { const t = deps.memory.snapshotTrust(agent.id); if (!t.trusted) why = `memory notes not written by you: ${t.untrusted.join(", ")}`; } catch { why = "memory trust could not be checked"; }
@@ -259,7 +286,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     store.beginTaskDispatch(task.id, runId);
     const result = await (deps.turn ?? runWorkerTurn)({
       command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
-      policy,
+      policy, managed: deps.approvals.managed,
       onPromptClosed: () => { deps.approvals.cancelAll(task.id); },
       ask: (req, command) => deps.approvals.ask(agent, task.id, req, command),
       timeoutMs: deps.timeoutMs,

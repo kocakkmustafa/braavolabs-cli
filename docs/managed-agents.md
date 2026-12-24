@@ -1,0 +1,20 @@
+# Managed computers (ENT-11)
+
+A CLI employee (Claude Code or Gemini CLI under the daemon) asks before it does something its own rule does not allow. Normally the person at the computer or their paired phone answers. On a managed computer only an administrator of the organization can say yes, with a statement that the platform signs for that one question. Everybody can still say no.
+
+No computer is managed by default, and then nothing changes. It becomes managed with one of these, read when the daemon starts:
+
+- the environment variable `BRAAVO_ACP_MANAGED=<organization id>`, or
+- the file `~/.braavo/managed.json` with `{"organization": "<organization id>"}`. Use the file when the daemon starts by itself at login or from the desktop app: those do not see the variables of a terminal.
+
+An administrator reads the id with `braavo whoami --json` (`organization.id`). A value that cannot be read, or two values that differ, means managed without a known organization: nothing can be approved until it is corrected.
+
+What changes on a managed computer:
+
+- The panel, the terminal board and a plain approval over the local address answer "not approved"; the phone gets no card with an approve button. Rejecting works everywhere.
+- The setting `--approvals edits` counts as `ask`. What a rule allows without a question (reading inside the folder) stays as it is.
+- `braavo company approve <id> --yes` shows the whole action (agent, folder, files, full command), asks the platform to sign a yes to exactly that, and hands the statement to the daemon. It needs the sign-in of an administrator and a platform with `MANAGED_AGENT_DECISIONS=true`.
+
+The daemon checks the statement itself: the signature against the registry key of this build (never a key from the environment), its organization, the question, the hash of the action and a random challenge that exists only while the question waits. It works once. The task record then names `org:<person>` as the one who decided. Without a registry key in the build nothing can be approved on a managed computer.
+
+What is not covered: the new content of an edited file is neither shown nor signed. Who controls the computer can remove the setting, change the program or use a saved sign-in of an administrator there, and an agent that may already run commands has the same rights. The platform's side and its limits: `docs/managed-agent-decisions.md` in its repository.

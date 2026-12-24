@@ -2001,7 +2001,7 @@ async function main(): Promise<void> {
     case "whoami": {
       requireAuth(cfg);
       const d = await apiFetch("/users/me", { cfg });
-      console.log(`${d.email}  ·  ${d.tenant?.name ?? "?"} (${d.tenant?.plan ?? "?"})`);
+      emit(flags, { email: d.email, role: d.role, organization: d.tenant ?? null }, () => `${d.email}  ·  ${d.tenant?.name ?? "?"} (${d.tenant?.plan ?? "?"})`);
       return;
     }
 
@@ -2901,7 +2901,27 @@ async function main(): Promise<void> {
       if (sub === "approve") {
         const ref = positionals[1];
         if (!ref) usage(companyUsage);
-        const { approval } = await call<{ approval: { id: string; status: string; title: string } }>("POST", `/approvals/${encodeURIComponent(ref!)}`, { decision: has(flags, "deny") ? "reject" : "allow" });
+        const path = `/approvals/${encodeURIComponent(ref!)}`;
+        type Decided = { approval: { id: string; status: string; title: string } };
+        const { approval } = has(flags, "deny") ? await call<Decided>("POST", path, { decision: "reject" })
+          : await client.json<Decided>("POST", path, { decision: "allow" }).catch(async (error: unknown) => {
+            if (!(error instanceof DaemonRequestError)) throw error;
+            if (error.code !== "managed_approval") return die(error.message);
+            // ENT-11: a managed computer. Show the whole action, have the platform sign a yes to exactly that, hand it to the daemon.
+            const managed = await import("./daemon/managed-decision");
+            const question = managed.readManagedQuestion((await call<{ question: unknown }>("GET", path + "/managed")).question);
+            if (!question.organization) return die(t("This computer is managed, but its organization cannot be read. Check BRAAVO_ACP_MANAGED and managed.json. Nothing was approved."));
+            const { managedLines } = await import("./forge/approval-inspect");
+            console.error(managedLines(question).join("\n"));
+            requireConfirmation(flags, t("approve this action for your organization"));
+            requireAuth(cfg);
+            const signed = await apiFetch("/approvals/managed/sign", { cfg, method: "POST", body: { requestId: question.id, actionHash: managed.managedActionHash(question.action), challenge: question.challenge } });
+            // The registry key may have been replaced: the daemon reads the change from disk before it checks.
+            const market = await import("./daemon/skill-market");
+            await market.syncKeyRotation(`${CONFIG_DIR}/skills`, () => market.fetchKeyRotation(p => apiFetch(p, { cfg, auth: false, raw: true })));
+            if (!managed.verifyManagedDecision(question, signed, market.builtinPin())) return die(t("The signed answer does not fit this question, this organization or the registry key of this version. Nothing was approved."), EXIT.VERIFICATION_FAILED);
+            return call<Decided>("POST", path, { decision: "allow", signedDecision: signed.signedDecision, signature: signed.signature });
+          });
         emit(flags, approval, () => t("Approval {0}: {1}", approval.title, statusText(approval.status)));
         return;
       }
@@ -3381,7 +3401,13 @@ async function main(): Promise<void> {
         const { loadAdapters } = await import("./daemon/acp");
         // RelayApprovals owns the phone notice. Mirroring the local notification
         // here would send the raw title before the approval privacy checks.
-        const approvals = new ApprovalCenter(store, { notify: notifyLocal, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
+        // ENT-11: on a managed computer an employee's action needs the organization's signed yes (docs/managed-agents.md).
+        const managed = (await import("./daemon/managed-decision")).managedMode(`${CONFIG_DIR}/managed.json`);
+        if (managed) console.error(managed.organization ? t("Managed computer: organization {0} approves what CLI employees ask.", managed.organization)
+          : t("This computer is managed, but its organization cannot be read. Check BRAAVO_ACP_MANAGED and managed.json. Nothing was approved."));
+        const registry = await import("./daemon/skill-market");
+        const registryKey = () => { registry.loadKeyRotation(`${CONFIG_DIR}/skills`); return registry.builtinPin(); };
+        const approvals = new ApprovalCenter(store, { managed, registryKey, notify: notifyLocal, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
         const worker = {
           keys, notify, memory, approvals, runs, adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
           context: (agent: { id: string }) => [memory.snapshot(agent.id), skills.promptFor(store.agentSkills(agent.id))].filter(Boolean).join("\n\n"),

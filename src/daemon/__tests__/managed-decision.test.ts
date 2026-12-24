@@ -1,0 +1,238 @@
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { managedLines } from "../../forge/approval-inspect";
+import { managedRows } from "../../forge/locale-managed";
+import { DEFAULT_ADAPTERS, runWorkerTurn, type WorkerEvent } from "../acp";
+import { isManagedAuthority, managedActionHash, managedMode, readManagedQuestion, verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "../managed-decision";
+import { RelayApprovals } from "../relay-approval";
+import { Daemon } from "../server";
+import { DaemonStore } from "../store";
+import { runTask } from "../tasks";
+import { ApprovalCenter, effectivePolicy, type WorkerDeps } from "../workers";
+
+// ENT-11: on a managed computer only the organization's signed yes to exactly this question lets an agent go on.
+
+const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
+const organization = `org_${randomUUID()}`, person = `usr_${randomUUID()}`;
+const pair = generateKeyPairSync("ed25519"), other = generateKeyPairSync("ed25519");
+const spki = (key: typeof pair) => key.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const closers: Array<() => unknown> = [];
+afterEach(async () => { while (closers.length) await closers.pop()!(); });
+
+const statement = (q: ManagedQuestion, change: object = {}) => ({
+  version: 1, kind: "managed-agent-decision", organization, person, requestId: q.id, actionHash: managedActionHash(q.action),
+  challenge: q.challenge, decision: "allow", issuedAt: new Date().toISOString(), ...change,
+});
+const signed = (value: object, key = pair) => {
+  const signedDecision = JSON.stringify(value);
+  return { signedDecision, signature: sign(null, Buffer.from(signedDecision), key.privateKey).toString("base64") };
+};
+
+function setup(managed: ManagedMode | null = { organization }, policy = "ask") {
+  const store = new DaemonStore(":memory:");
+  closers.push(() => store.close());
+  const workdir = mkdtempSync(join(tmpdir(), "braavo-managed-"));
+  writeFileSync(join(workdir, "notes.md"), "old\n");
+  const company = store.createCompany({ name: "Acme" });
+  const made = store.createAgent({ companyId: company.id, name: "Gemini CLI", role: "engineer", provider: "ACP", model: "gemini", engine: "gemini" });
+  store.setWorker(made.id, { workdir, approvalPolicy: policy });
+  const agent = store.getAgent(made.id)!;
+  const center = new ApprovalCenter(store, { timeoutMs: 5_000, managed, registryKey: () => spki(pair) });
+  let id = "";
+  center.observe({ onRequest: info => { id = info.id; } });
+  const ask = (tool = "execute", command: string | string[] | null = "make release") => {
+    const answer = center.ask(agent, null, { id: randomUUID(), title: "Build", tool, paths: ["/tmp/a"] }, command ?? undefined);
+    return { answer, id, question: center.managedQuestion(id)! };
+  };
+  return { store, company, agent, center, ask };
+}
+
+describe("the setting", () => {
+  const dir = () => mkdtempSync(join(tmpdir(), "braavo-managed-set-"));
+  const file = (text?: string) => { const path = join(dir(), "managed.json"); if (text !== undefined) writeFileSync(path, text); return path; };
+
+  it("is off without a variable and without a file", () => {
+    expect(managedMode(file(), {})).toBeNull();
+  });
+  it("reads the variable, the file, or both when they agree", () => {
+    const text = JSON.stringify({ organization });
+    expect(managedMode(file(), { BRAAVO_ACP_MANAGED: organization })).toEqual({ organization });
+    expect(managedMode(file(text), {})).toEqual({ organization });
+    expect(managedMode(file(text), { BRAAVO_ACP_MANAGED: organization })).toEqual({ organization });
+  });
+  it("stays managed, without an organization, when a value cannot be read or two differ", () => {
+    for (const value of ["", " ", "1", "a b c d e f g h", "x".repeat(65)]) expect(managedMode(file(), { BRAAVO_ACP_MANAGED: value })).toEqual({ organization: null });
+    for (const text of ["", "{", "null", "[]", "{}", '{"organization":1}', '{"organization":"x"}']) {
+      expect(managedMode(file(text), {})).toEqual({ organization: null });
+      expect(managedMode(file(text), { BRAAVO_ACP_MANAGED: organization })).toEqual({ organization: null });
+    }
+    expect(managedMode(file(JSON.stringify({ organization: `org_${randomUUID()}` })), { BRAAVO_ACP_MANAGED: organization })).toEqual({ organization: null });
+    const folder = join(dir(), "managed.json");
+    mkdirSync(folder);
+    expect(managedMode(folder, {})).toEqual({ organization: null });
+  });
+});
+
+describe("a question on a managed computer", () => {
+  it("takes no yes from this computer or a phone, and every no", async () => {
+    const { center, ask } = setup();
+    const first = ask();
+    for (const by of ["local", "phone:sess-1", `org:${person}`]) expect(center.decide(first.id, "allow", by)).toBe(false);
+    expect(center.isPending(first.id)).toBe(true);
+    expect(center.decide(first.id, "reject", "phone:sess-1")).toBe(true);
+    expect(await first.answer).toMatchObject({ decision: "reject", source: "phone:sess-1" });
+    const second = ask();
+    expect(center.decide(second.id, "reject")).toBe(true);
+    expect(await second.answer).toMatchObject({ decision: "reject", source: "local" });
+  });
+
+  it("goes on with the organization's signed yes, once, and names who said it", async () => {
+    const { store, center, ask } = setup();
+    const { answer, id, question } = ask();
+    const proof = signed(statement(question));
+    expect(center.decideSigned(id, proof)).toBe(true);
+    expect(await answer).toEqual({ decision: "allow", by: "user", source: `org:${person}`, approvalId: id });
+    expect(store.getApproval(id)).toMatchObject({ status: "allowed", decided_by: `org:${person}` });
+    expect(center.decideSigned(id, proof)).toBe(false);
+    const next = ask();
+    expect(next.question.challenge).not.toBe(question.challenge);
+    expect(center.decideSigned(next.id, proof)).toBe(false);
+    expect(center.isPending(next.id)).toBe(true);
+    center.cancelAll();
+  });
+
+  it("refuses every statement that is not exactly this yes", () => {
+    const { center, ask } = setup();
+    const { id, question } = ask();
+    const good = signed(statement(question));
+    const bad: Array<[string, unknown]> = [
+      ["nothing", undefined], ["no signature", { signedDecision: good.signedDecision }],
+      ["another key", signed(statement(question), other)],
+      ["another signature", { ...good, signature: randomBytes(64).toString("base64") }],
+      ["a changed text", { ...good, signedDecision: good.signedDecision.replace(person, `usr_${randomUUID()}`) }],
+      ...Object.entries({
+        version: 2, kind: "micro-app-bundle", organization: `org_${randomUUID()}`, person: "a b", requestId: `ap_${randomUUID()}`,
+        actionHash: "0".repeat(64), challenge: randomBytes(32).toString("base64url"), decision: "reject", extra: 1,
+      }).map(([field, value]): [string, unknown] => [field, signed(statement(question, { [field]: value }))]),
+    ];
+    for (const [name, proof] of bad) expect(center.decideSigned(id, proof), name).toBe(false);
+    expect(center.isPending(id)).toBe(true);
+    expect(center.decideSigned(id, good)).toBe(true);
+  });
+
+  it("binds the signature to the agent, the folder, the files and the whole command", () => {
+    const { ask } = setup();
+    const { question: q } = ask("execute", ["make", "release"]);
+    const hash = managedActionHash(q.action);
+    for (const change of [{ command: ["make", "release", ""] }, { command: "make release" }, { command: null }, { title: "Other" }, { tool: "fetch" },
+      { paths: [] }, { workdir: "/" }, { agentName: "Other" }, { agentId: "x" }, { companyId: "x" }, { callId: "x" }]) {
+      expect(managedActionHash({ ...q.action, ...change })).not.toBe(hash);
+    }
+    expect(managedActionHash(readManagedQuestion(JSON.parse(JSON.stringify(q))).action)).toBe(hash);
+  });
+
+  it("allows nothing without an organization or a registry key", () => {
+    const { center, ask } = setup({ organization: null });
+    const { id, question } = ask();
+    expect(center.decideSigned(id, signed(statement(question)))).toBe(false);
+    expect(verifyManagedDecision({ ...question, organization }, signed(statement(question)), "")).toBeNull();
+    expect(center.isPending(id)).toBe(true);
+  });
+
+  it("offers the phone no yes", async () => {
+    const run = async (managed: ManagedMode | null) => {
+      const { center, agent, store } = setup(managed);
+      const cards: string[] = [];
+      const relay = new RelayApprovals(center, { getSessionId: () => "session", async emitApprovalRequest(id) { cards.push(id); }, async emitAudit() { /* not looked at */ } });
+      void center.ask(agent, null, { id: "c", title: "Fetch notes", tool: "fetch", paths: [] });
+      const id = store.listApprovals(agent.company_id)[0].id;
+      return { cards: cards.length, result: await relay.remote(id, "allow"), status: center.status(id) };
+    };
+    expect(await run({ organization })).toEqual({ cards: 0, result: "local-only", status: "pending" });
+    expect(await run(null)).toEqual({ cards: 1, result: "settled", status: "allowed" });
+  });
+});
+
+describe("the agent's side", () => {
+  it("lets edits ask on a managed computer", () => {
+    expect(effectivePolicy("manual", "edits", false, true)).toBe("ask");
+    expect(effectivePolicy("manual", "edits")).toBe("edits");
+    expect(effectivePolicy("manual", "readonly", false, true)).toBe("readonly");
+  });
+
+  it.each([[true, "local", "reject", "unverified"], [true, `org:${person}`, "allow", `org:${person}`], [false, `org:${person}`, "reject", "unverified"], [false, "local", "allow", "local"]] as const)(
+    "managed %s: an allow from %s ends as %s", async (managed, source, decision, recorded) => {
+      const { agent } = setup();
+      const events: WorkerEvent[] = [];
+      await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: agent.workdir!, prompt: "p", policy: "ask", managed,
+        onEvent: e => events.push(e), ask: async () => ({ decision: "allow", by: "user", source }), timeoutMs: 10_000 });
+      expect(events.find(e => e.kind === "permission" && e.tool === "edit")).toMatchObject({ decision, source: recorded });
+      expect(events.some(e => e.kind === "diff")).toBe(decision === "allow");
+    });
+
+  it("runs a whole task over the local address: the panel's yes is refused, the signed one edits the file", async () => {
+    const { store, company, agent, center } = setup({ organization }, "edits");
+    const bearer = randomUUID();
+    const daemon = new Daemon({ store, token: bearer, version: "test", approvals: center });
+    const port = await daemon.listen(0);
+    closers.push(() => daemon.close());
+    const call = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${port}/v1${path}`, { method, headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: res.status, body: await res.json() as any };
+    };
+    const adapters = { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } };
+    const seen: string[] = [];
+    let refused: Awaited<ReturnType<typeof call>> | undefined;
+    center.observe({ onRequest: info => void (async () => {
+      const path = `/approvals/${info.id}`;
+      seen.push(info.tool);
+      if (info.tool !== "edit") return void await call("POST", path, { decision: "reject" });
+      refused = await call("POST", path, { decision: "allow" });
+      const question = readManagedQuestion((await call("GET", `${path}/managed`)).body.question);
+      const done = await call("POST", path, { decision: "allow", ...signed(statement(question)) });
+      expect(done).toMatchObject({ status: 200, body: { approval: { status: "allowed", decided_by: `org:${person}` } } });
+      expect((await call("GET", `${path}/managed`)).status).toBe(404);
+      expect((await call("POST", path, { decision: "allow" })).status).toBe(409);
+    })() });
+    const task = store.createTask({ companyId: company.id, title: "Edit", assigneeAgentId: agent.id, createdBy: "user", origin: "manual" });
+    const worker = { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x" }, adapters, verifiedAdapters: adapters, approvals: center, timeoutMs: 10_000 } as unknown as WorkerDeps;
+    await runTask(store, task.id, { keys: { get: () => undefined }, worker });
+    expect(seen).toContain("edit");
+    expect(refused).toMatchObject({ status: 403, body: { code: "managed_approval" } });
+    const permissions = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => e.data as { tool: string; decision: string; source: string });
+    expect(permissions.filter(p => p.decision === "allow")).toEqual([expect.objectContaining({ tool: "edit", source: `org:${person}` })]);
+  });
+
+  it("keeps the unmanaged address as it was", async () => {
+    const { center, ask, store } = setup(null);
+    const { id, question } = ask();
+    expect(question).toBeUndefined();
+    expect(center.decideSigned(id, {})).toBe(false);
+    expect(center.decide(id, "allow")).toBe(true);
+    expect(store.getApproval(id)!.decided_by).toBe("local");
+  });
+});
+
+describe("what the administrator reads", () => {
+  it("shows the whole action with control characters made visible", () => {
+    const { ask } = setup();
+    const long = "echo " + "x".repeat(5_000) + "\u001b[2J";
+    const text = managedLines(ask("execute", long).question).join("\n");
+    expect(text).toContain("x".repeat(5_000));
+    expect(text).not.toContain("\u001b");
+    for (const part of [organization, "Gemini CLI", "Build", "/tmp/a"]) expect(text).toContain(part);
+    expect(managedLines(ask("execute", null).question).join("\n")).toContain("did not say which command");
+    expect(managedLines(ask("edit").question).join("\n")).toContain("not part of the signature");
+  });
+
+  it("names a source only in the platform's form, and has its texts in 14 languages", () => {
+    for (const bad of ["org:", "org:short", "org:a b c d e f", "local", `org:${person}\n`, null]) expect(isManagedAuthority(bad)).toBe(false);
+    for (const row of managedRows) {
+      expect(row).toHaveLength(14);
+      for (const text of row) expect(text.match(/\{\d\}/g)?.sort() ?? [], row[0]).toEqual(row[0].match(/\{\d\}/g)?.sort() ?? []);
+    }
+  });
+});

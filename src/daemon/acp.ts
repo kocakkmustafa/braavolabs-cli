@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { isManagedAuthority } from "./managed-decision";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isProtectedIn } from "./protected-paths";
@@ -103,10 +104,11 @@ export type WorkerEvent =
 /**
  * ENT-11: who settled one managed permission. "policy" is the employee's own rule; "local" is this
  * computer (panel, `braavo company approve`); "phone:<session>" a paired phone session; "timeout" and
- * "stop" are refusals. Nothing else is an authority: no MCP restriction, platform snapshot, agent
+ * "stop" are refusals; "org:<person>" is the organization's signed yes on a managed computer, where it is the
+ * only source of a person's allow (managed-decision.ts) and counts nowhere else. Nothing else is an authority: no MCP restriction, platform snapshot, agent
  * reply or relay text can be the source of an allow.
  */
-export type DecisionSource = "policy" | "local" | `phone:${string}` | "timeout" | "stop" | "unverified";
+export type DecisionSource = "policy" | "local" | `phone:${string}` | `org:${string}` | "timeout" | "stop" | "unverified";
 
 /** A person's decision source the daemon accepts for an approval: this computer or one paired phone session. */
 export function isApprovalAuthority(by: unknown): by is "local" | `phone:${string}` {
@@ -172,6 +174,8 @@ export interface WorkerTurn {
   ask(req: PermissionRequest, localCommand?: PendingCommand): Promise<AskAnswer>;
   onPromptClosed?(): void;
   policy: ApprovalPolicy;
+  /** ENT-11: a managed computer: a person's allow counts only as the organization's signed one. */
+  managed?: boolean;
   timeoutMs?: number;
   /** Hard Stop (BRA-231): aborting ends the turn as "stopped" and the whole process tree is killed (see `stopGraceMs`). */
   signal?: AbortSignal;
@@ -255,7 +259,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     let { decision, by } = answer;
     // ENT-11: the event names who decided. A person's answer counts only with a verified source.
     let source: DecisionSource = by === "policy" || by === "timeout" || by === "stop" ? by
-      : isApprovalAuthority(answer.source) ? answer.source : "unverified";
+      : (decision === "allow" && t.managed ? isManagedAuthority : isApprovalAuthority)(answer.source) ? answer.source as DecisionSource : "unverified";
     const approvalId = typeof answer.approvalId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(answer.approvalId) ? answer.approvalId : undefined;
     // A timeout or Stop is always a refusal under its own name, whatever the answer claimed.
     if (by === "timeout" || by === "stop") { decision = "reject"; source = by; }
