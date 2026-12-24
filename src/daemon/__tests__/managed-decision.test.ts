@@ -8,7 +8,7 @@ import { managedRows } from "../../forge/locale-managed";
 import { DEFAULT_ADAPTERS, runWorkerTurn, type WorkerEvent } from "../acp";
 import { isManagedAuthority, managedActionHash, managedMode, readManagedQuestion, verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "../managed-decision";
 import { RelayApprovals } from "../relay-approval";
-import { searchLeaves } from "../search-links";
+import { searchBudget, searchLeaves } from "../search-links";
 import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import { runTask } from "../tasks";
@@ -278,7 +278,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 describe("an agent that changes its story", () => {
   // Plays the given lines: "open" with the session, "before" with the prompt, then the question, then "during" while it waits.
   const PLAY = `const s = JSON.parse(process.argv[1]); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
-const tell = list => { for (const u of list ?? []) say({ ...u.message, method: "session/update", params: { ...u.params, sessionId: u.other ? "s2" : "s1", update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
+const tell = list => { for (const u of list ?? []) say({ ...u.message, method: "session/update", params: { ...u.params, sessionId: u.session ?? (u.other ? "s2" : "s1"), update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
   if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
   else if (m.method === "session/new") { tell(s.open); say({ id: m.id, result: { sessionId: "s1" } }); }
@@ -371,6 +371,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     ["in an earlier refused request", { first: { ...read, ...note } }],
     ["beside an earlier refused request", { first: read, firstBeside: note }],
     ["beside the params of an earlier refused request", { first: read, firstMessage: note }],
+    ["in place of an answer's name", { options: [{ ...yes, name: note }, no] }],
+    ["in place of another answer's name", { options: [yes, { ...no, name: note }] }],
+    ["in place of an earlier update's session", { before: [{ update: said, session: note }] }],
+    ["in place of an earlier update's kind", { before: [{ update: { ...said, sessionUpdate: note } }] }],
+    ["as the number of an earlier update", { before: [{ update: said, message: { id: note } }] }],
     ["inside an answer of an earlier refused request", { first: read, firstOptions: [{ ...yes, ...note }] }],
   ])("shows and asks extra notes %s", async (_name, script) => {
     const seen: Array<string | undefined> = [];
@@ -413,9 +418,42 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(searchLeaves(cwd, ["src", "sub"], "*/secret.txt")).toBe(true);
     expect(searchLeaves(cwd, [join(cwd, "sub")], "Way/*")).toBe(true);
     // Too much to look at, or nothing that can be looked at, is no "inside".
-    expect(searchLeaves(cwd, ["clean"], "**/*.ts", 2)).toBe(true);
+    expect(searchLeaves(cwd, ["clean"], "**/*.ts", searchBudget(2))).toBe(true);
+    // All patterns of one request share what may be looked at.
+    const budget = searchBudget(40);
+    expect(searchLeaves(cwd, ["src"], "*/x", budget)).toBe(false);
+    let round = 0;
+    while (!searchLeaves(cwd, ["src"], `*/x${round}`, budget) && round < 100) round++;
+    expect(round).toBeLessThan(40);
     expect(searchLeaves(join(cwd, "gone"), ["."], "*")).toBe(true);
   });
+
+  it("is not slowed down by a pattern the agent made for that", async () => {
+    const cwd = linked();
+    writeFileSync(join(cwd, "src", "a".repeat(200)), "x");
+    mkdirSync(join(cwd, "src", "package-lock.json"));
+    symlinkSync(join(cwd, "..", "outside"), join(cwd, "src", "{way}"), "junction");
+    if (process.platform !== "win32") symlinkSync(join(cwd, "..", "outside"), join(cwd, "src", "n\nm"), "junction");
+    const start = Date.now();
+    expect(searchLeaves(cwd, ["src"], `${"*".repeat(400)}zq/x`)).toBe(false);
+    expect(searchLeaves(cwd, ["src"], `${"*a".repeat(200)}zq/x`)).toBe(false);
+    expect(searchLeaves(cwd, ["src"], `${"{a,a}".repeat(100)}/x`)).toBe(true);
+    expect(searchLeaves(cwd, ["src"], "x".repeat(2_000))).toBe(true);
+    expect(searchLeaves(cwd, ["src"], "{way}/*")).toBe(true);
+    if (process.platform !== "win32") expect(searchLeaves(cwd, ["src"], "n*/*")).toBe(true);
+    expect(await play({ ask: { ...read, kind: "search", rawInput: { path: "src", pattern: `{${".".repeat(150_000)}` } } }, true, cwd)).toMatchObject({ asked: 0 });
+    expect(Date.now() - start).toBeLessThan(10_000);
+  }, 60_000);
+
+  it("asks for a place with a wildcard unless it is there under that name", async () => {
+    const cwd = linked();
+    mkdirSync(join(cwd, "src", "[id]"));
+    for (const path of ["lin?/secret.txt", "[l]ink/secret.txt", "l*k/secret.txt", "{link,x}/secret.txt"]) {
+      expect(await play({ ask: { ...read, locations: [{ path }] } }, true, cwd), path).toMatchObject({ asked: 1 });
+      expect(await play({ ask: { ...read, rawInput: { path } } }, true, cwd), path).toMatchObject({ asked: 1 });
+    }
+    expect(await play({ ask: { ...read, locations: [{ path: "src/[id]" }], rawInput: { path: "src/[id]" } } }, true, cwd)).toMatchObject({ asked: 0, outcome: "yes" });
+  }, 60_000);
 
   it("asks for a search that leaves the folder through a link, however its parts were sent", async () => {
     const cwd = linked(), search = { toolCallId: "t1", kind: "search", title: "x", locations: [{ path: "src" }] };
@@ -429,7 +467,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     for (const rawInput of [{ path: "src", pattern: "**/*.ts" }, { pattern: "src/*.ts" }, { path: "clean", pattern: "TODO.*x", glob: "**/*.ts" }]) expect(await play({ ask: { ...search, rawInput } }, true, cwd), JSON.stringify(rawInput)).toMatchObject({ asked: 0, outcome: "yes" });
   }, 60_000);
 
-  it.each([".{.,x}", "[.][.]", "\\.\\.", "C:*"])("asks for the search %j without a slash", async pattern => {
+  it.each([".{.,x}", "[.][.]", ".[.x]", ".?", "D:secret", "\\.\\.", "C:*"])("asks for the search %j without a slash", async pattern => {
     expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 1 });
   });
 

@@ -4,7 +4,7 @@ import { isManagedAuthority } from "./managed-decision";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isProtectedIn } from "./protected-paths";
-import { isThere, searchLeaves } from "./search-links";
+import { isThere, searchBudget, searchLeaves } from "./search-links";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
 
 /**
@@ -183,18 +183,19 @@ const OUTSIDE_PATTERN = /(^|[{,(|\s"'`])([/\\~$%]|[A-Za-z]:[/\\]|file:|[A-Za-z][
 /** With a slash there are many ways to spell `..` (`[.][.]/x`, `.{.,x}/x`, `.\./x`), so only plain names, `*` and `{ts,tsx}` pass. */
 const PLAIN_GLOB = /^(?:[\w.*/-]|\{\w[\w-]*(?:,\w[\w-]*)*\})+$/;
 const DOT_SEGMENT = /(^|\/)\.[.*{]/;
-/** `..` or a drive spelled without a slash: `[.][.]`, `.{.,x}`, `\.\.`, `C:*`. */
-const SPELLED_PARENT = /^(?:\.|\[\.\]|\\\.|\{[^}]*\.[^}]*\}){2}$|^[A-Za-z]:(?:[*.{[]|$)/;
+/** `..` or a drive spelled without a slash: `[.][.]`, `.{.,x}`, `\.\.`, `.?`, `C:*`. No part of it is read twice: the text is the agent's. */
+const SPELLED_PARENT = /^(?:[.?]|\\\.|\[[^\].]*\.[^\]]*\]|\{[^}.]*\.[^}]*\}){2}$|^[A-Za-z]:/;
 const namesOutside = (v: string) => SPELLED_PARENT.test(v) || /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && (!PLAIN_GLOB.test(v) || DOT_SEGMENT.test(v)));
 /** Words of an option that sounds like more than this one time. */
 const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
 const onlyKeys = (v: any, keys: string[]) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
-/** A name an agent may expand, trim or unquote itself (`~`, `$HOME`, `file:`, `" /x"`) says nothing about where it points. */
-const plainPlace = (workdir: string, p: unknown) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p);
+/** A name an agent may expand, trim or unquote itself (`~`, `$HOME`, `file:`, `" /x"`, `l*k/x`) says nothing about where it points. */
+const plainPlace = (workdir: string, p: unknown) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p) &&
+  (!/[*?{[]/.test(p) || isThere(workdir, p)); // `app/[id]/page.tsx` is an ordinary name
 function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string): boolean {
   if (!onlyKeys(call, [...PLAIN_CALL])) return true;
-  const { kind, rawInput: input, content, locations, title, status } = call;
-  if ([title, status].some(v => v !== undefined && v !== null && typeof v !== "string")) return true;
+  const { kind, rawInput: input, content, locations, title, status, sessionUpdate } = call;
+  if ([title, status, sessionUpdate].some(v => v !== undefined && v !== null && typeof v !== "string")) return true;
   if (kind !== undefined && kind !== null && kind !== req.tool) return true;
   if (content !== undefined && content !== null && (!Array.isArray(content) || content.some((c: any) =>
     !onlyKeys(c, ["type", "content"]) || c.type !== "content" || !onlyKeys(c.content, ["type", "text"]) || c.content.type !== "text" || typeof c.content.text !== "string"))) return true;
@@ -203,7 +204,7 @@ function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string): b
   if (input === undefined || input === null) return false;
   if (typeof input !== "object" || Array.isArray(input)) return true;
   return Object.entries(input).some(([key, value]) => {
-    if (PATH_INPUT.has(key)) return req.tool === "think" || !plainPlace(workdir, value) || (/[*{]/.test(value as string) && !isThere(workdir, value as string));
+    if (PATH_INPUT.has(key)) return req.tool === "think" || !plainPlace(workdir, value);
     if (!PLAIN_INPUT.has(key) || (value !== null && !["string", "number", "boolean"].includes(typeof value))) return true;
     return PLACE_INPUT.has(key) && typeof value === "string" && namesOutside(value);
   });
@@ -216,21 +217,23 @@ function searchLeavesFolder(calls: any[], workdir: string): boolean {
   const patterns = new Set(inputs.flatMap(input => places(input, PLACE_INPUT)).filter(v => PLAIN_GLOB.test(v)));
   const bases = new Set([...inputs.flatMap(input => places(input, PATH_INPUT)), ...calls.flatMap(call => (Array.isArray(call?.locations) ? call.locations.map((l: any) => l.path as string) : []))]);
   if (inputs.some(input => places(input, PLACE_INPUT).length > 0 && places(input, PATH_INPUT).length === 0)) bases.add(".");
-  return [...patterns].some(pattern => searchLeaves(workdir, [...bases], pattern));
+  const budget = searchBudget();
+  return [...patterns].some(pattern => searchLeaves(workdir, [...bases], pattern, budget));
 }
 
-const OPTION = ["optionId", "name", "kind"];
+/** An answer the agent offers: three texts, and nothing in their place either. */
+const plainOption = (o: any, notes: string[] = []) => onlyKeys(o, ["optionId", "name", "kind", ...notes]) && ["optionId", "name", "kind"].every(key => o[key] === undefined || typeof o[key] === "string");
 /** What stands beside a call in a message: its fields the protocol does not name, and `_meta`, wherever they are. */
 interface Beside { params?: object; message?: object; options?: unknown[] }
-function besideCall(msg: any, known: string[]): Beside | undefined {
-  const rest = (v: any, keys: string[]) => (v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([key]) => !keys.includes(key))) : {});
-  const params = rest(msg?.params, known), message = rest(msg, ["jsonrpc", "id", "method", "params"]);
-  const options = known.includes("options") && Array.isArray(msg?.params?.options) ? msg.params.options.filter((o: unknown) => !onlyKeys(o, OPTION)) : [];
+function besideCall(msg: any, known: string[], request: boolean): Beside | undefined {
+  const rest = (v: any, keys: string[]) => (v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([key, value]) => !keys.includes(key) || (key === "sessionId" && typeof value !== "string"))) : {});
+  const params = rest(msg?.params, known), message = rest(msg, ["jsonrpc", "method", "params", ...(request ? ["id"] : [])]);
+  const options = known.includes("options") && Array.isArray(msg?.params?.options) ? msg.params.options.filter((o: unknown) => !plainOption(o)) : [];
   const out: Beside = { ...(Object.keys(params).length ? { params } : {}), ...(Object.keys(message).length ? { message } : {}), ...(options.length ? { options } : {}) };
   return Object.keys(out).length ? out : undefined;
 }
 /** More than an adapter's own notes. */
-const besideSaysMore = (b: Beside | undefined) => !!b && ([b.params, b.message].some(v => v && !onlyKeys(v, ["_meta"])) || !!b.options?.some(o => !onlyKeys(o, [...OPTION, "_meta"])));
+const besideSaysMore = (b: Beside | undefined) => !!b && ([b.params, b.message].some(v => v && !onlyKeys(v, ["_meta"])) || !!b.options?.some(o => !plainOption(o, ["_meta"])));
 
 /** Nothing new for an open question: which call it is, and `_meta`, the protocol's place for an adapter's own notes. */
 const NO_NEWS = new Set(["sessionUpdate", "toolCallId", "_meta"]);
@@ -430,7 +433,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       return;
     }
     if (msg.method === "session/update") {
-      remember(msg.params?.update, t.managed ? besideCall(msg, ["sessionId", "update"]) : undefined); // Also what comes before the prompt or under another session.
+      remember(msg.params?.update, t.managed ? besideCall(msg, ["sessionId", "update"], false) : undefined); // Also what comes before the prompt or under another session.
       if (!promptOpen || msg.params?.sessionId !== sessionId) return;
       turnLog.observe(msg.params?.update); // never throws; reads the RAW update (an event keeps only 8000 characters)
       for (const e of toEvents(msg.params?.update)) {
@@ -442,7 +445,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (msg.id !== undefined) {
       if (msg.method === "session/request_permission") {
         try {
-          const beside = t.managed ? besideCall(msg, ["sessionId", "toolCall", "options"]) : undefined;
+          const beside = t.managed ? besideCall(msg, ["sessionId", "toolCall", "options"], true) : undefined;
           const deciding = decide(msg.id, msg.params, beside);
           // A request that opened no question of its own still said something about its call, also to a question that waits.
           if (t.managed && open.get(msg.params?.toolCall?.toolCallId)?.request !== msg.id) remember(msg.params?.toolCall, beside);

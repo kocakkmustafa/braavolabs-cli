@@ -1,28 +1,48 @@
 import { type Dirent, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-/** More entries than this are not looked at: the search is asked then, because a link could be among the rest. */
-const MAX_ENTRIES = 20_000;
+/**
+ * What one request may cost, all its patterns and places together: names read and places looked up. Past it the search
+ * is asked, because a link could be among the rest. The agent chooses the patterns, and the daemon waits meanwhile.
+ */
+export const searchBudget = (left = 20_000) => ({ left });
+const MAX_SPELLINGS = 64;
+const MAX_PATTERN = 1_000;
 class TooMany extends Error {}
 
 const missing = (e: unknown) => ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException)?.code ?? "");
 
-/** `*` and `{a,b}` of one part of a pattern, without regard to case (many disks do not have any). */
-function matcher(part: string): RegExp {
-  const source = part.replace(/[.*{},]|[^.*{},]+/g, (piece) =>
-    piece === "*"
-      ? ".*"
-      : piece === "{"
-        ? "(?:"
-        : piece === "}"
-          ? ")"
-          : piece === ","
-            ? "|"
-            : piece === "."
-              ? "\\."
-              : piece.replace(/[^\w-]/g, "\\$&"),
-  );
-  return new RegExp(`^${source}$`, "i");
+/** What one part of a pattern can stand for, its braces written out, and the part as it is: a tool may take a brace for a plain letter. */
+function spellings(part: string): string[] {
+  let out = [""];
+  for (const piece of part.match(/\{[^}]*\}|[^{]+|\{/g) ?? []) {
+    const choices = /^\{.*\}$/.test(piece) ? piece.slice(1, -1).split(",") : [piece];
+    if (out.length * choices.length > MAX_SPELLINGS) throw new TooMany();
+    out = out.flatMap((start) => choices.map((choice) => start + choice));
+  }
+  return [...out, part].map((s) => s.replace(/\*+/g, "*").toLowerCase());
+}
+
+/** Does the name fit, with `*` for any letters? Never goes back further than the last `*`, so no pattern makes it slow. */
+function fitsName(name: string, pattern: string): boolean {
+  let n = 0;
+  let p = 0;
+  let star = -1;
+  let from = 0;
+  while (n < name.length) {
+    if (pattern[p] === "*") {
+      star = p++;
+      from = n;
+    } else if (pattern[p] === name[n]) {
+      p++;
+      n++;
+    } else if (star >= 0) {
+      p = star + 1;
+      n = ++from;
+    } else return false;
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
 }
 
 /**
@@ -32,7 +52,12 @@ function matcher(part: string): RegExp {
  * acp.ts (names, `*`, `{a,b}`); a text without a slash that is not one of them cannot go through a folder.
  * What cannot be read, or is too much to look at, counts as leaving.
  */
-export function searchLeaves(workdir: string, bases: string[], pattern: string, max = MAX_ENTRIES): boolean {
+export function searchLeaves(workdir: string, bases: string[], pattern: string, budget = searchBudget()): boolean {
+  if (pattern.length > MAX_PATTERN) return true;
+  const spend = (cost: number) => {
+    budget.left -= cost;
+    if (budget.left < 0) throw new TooMany();
+  };
   const parts = pattern.split("/").filter((part) => part !== "" && part !== ".");
   let root: string;
   try {
@@ -45,7 +70,6 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
     return r === "" || (!/^\.\.([/\\]|$)/.test(r) && !isAbsolute(r));
   };
   const seen = new Set<string>();
-  let left = max;
 
   /** Does the walk leave from the real folder or file `at` with the parts from `i` on? */
   function walk(at: string, i: number): boolean {
@@ -57,7 +81,7 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
     const part = parts[i]!;
     if (!/[*{]/.test(part)) return follow(join(at, part), i + 1);
     const any = /^\*{2,}$/.test(part);
-    const fits = any ? undefined : matcher(part);
+    const fits = any ? undefined : spellings(part);
     if (any && walk(at, i + 1)) return true;
     let entries: Dirent[];
     try {
@@ -66,17 +90,18 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
       if (missing(e)) return false;
       throw e;
     }
-    left -= entries.length;
-    if (left < 0) throw new TooMany();
+    spend(entries.length);
     const next = any ? i : i + 1;
     return entries.some((entry) => {
-      if (fits && !fits.test(entry.name)) return false;
+      const name = entry.name.toLowerCase();
+      if (fits && !fits.some((one) => fitsName(name, one))) return false;
       const path = join(at, entry.name);
       return entry.isSymbolicLink() ? follow(path, next) : entry.isDirectory() && walk(path, next);
     });
   }
   /** A name that may be a link: go on where it really is. */
   function follow(path: string, i: number): boolean {
+    spend(1);
     let real: string;
     try {
       real = realpathSync(path);
