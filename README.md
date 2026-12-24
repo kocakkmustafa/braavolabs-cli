@@ -930,6 +930,8 @@ claude mcp add braavo -- braavo mcp serve      # Claude Code
 codex mcp add braavo -- braavo mcp serve       # Codex
 ```
 
+Five more tools can ask the desktop app for computer control. They are off; see [docs/computer-mcp-tools.md](docs/computer-mcp-tools.md).
+
 > **Scope note (deliberately narrow).** This P-C4 slice ships `--repo` context, `fix`, and an MCP stdio client. **Sandbox/isolation parity** for spawned commands and MCP servers (containerized execution, filesystem/network confinement) is **not** in this CLI slice — it is deferred to the **desktop app, Phase D**. Until then, `fix --cmd` and MCP servers run with your own user's privileges; run only commands and servers you trust.
 
 ### models
@@ -1105,9 +1107,12 @@ retrieval            $1.27
 
 Use `braavo runs --execution-host <runId> [--json]` for a fresh location
 lookup. Only an explicit server claim for a running job returns `server`.
+`computer` needs the server's live assignment for the step that is running.
 Missing, unrecognized or unavailable evidence returns `unknown`. A denied
 request exits with an error. This lookup never starts a job or identifies
 a device. It cannot determine whether a computer should stay awake.
+The list says "on the server" or "on your computer" after a running job when
+the server sends it, and nothing otherwise.
 
 Use `braavo runs --receipts <runId> [--json]` to see what a run's receipts
 cover and whether they match its recorded cost, per agent and per model. The
