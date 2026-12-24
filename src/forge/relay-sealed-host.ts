@@ -95,6 +95,8 @@ export class SealedHost {
   private timer: ReturnType<typeof setInterval> | null = null;
   private ended = false;
   private quietUntil = 0;
+  /** A refused key frame is answered with a new epoch at once, but not again and again. */
+  private quickAt = -Infinity;
   /** How many Stops arrived. A message or Yes that was on its way before one no longer counts. */
   private stops = 0;
 
@@ -261,7 +263,7 @@ export class SealedHost {
   event(inner: Record<string, unknown>): Promise<void> {
     return this.run(async () => {
       if (this.ended) throw new Error("sealed session is over");
-      if (this.now() < this.quietUntil) throw new Error("the relay refuses this session at the moment");
+      if (this.now() < this.quietUntil) throw Object.assign(new Error("the relay refuses this session at the moment"), { status: 409 });
       try { await this.deliver(inner); }
       catch (error) {
         if (statusOf(error) !== 409) throw error;
@@ -303,7 +305,10 @@ export class SealedHost {
     this.approvals.delete(actionId);
     this.approvals.set(actionId, { kind, text: dialogText, dialog: dialogDigest(this.o.crypto, dialogText), sealed: new Set(), readable: false });
     if (this.approvals.size > MAX_APPROVALS) this.approvals.delete(this.approvals.keys().next().value!);
-    await this.event({ type: "approval-dialog", actionId, kind, dialogText });
+    // Refused for the moment: the next epoch says the text again (repeat). The question itself goes out now, so that the
+    // phone has something to put the text to; until then it offers only No.
+    try { await this.event({ type: "approval-dialog", actionId, kind, dialogText }); }
+    catch (error) { if (this.ended || statusOf(error) !== 409) throw error; }
     return { type: "approval-request", actionId, kind, dialogText: APPROVAL_PLACEHOLDER };
   }
 
@@ -386,6 +391,8 @@ export class SealedHost {
     const publicKey = this.trusted(keyId);
     if (frame.epoch !== this.epoch || publicKey === undefined || !verifyBinding(c, publicKey, frame, sessionId)) return;
     const known = this.phones.get(keyId);
+    // Whoever has to go goes first: this epoch is over, and the phone announces itself for the next one.
+    if (this.rotationOwed || this.lost()) return await this.rotate();
     if (!known && this.phones.size >= MAX_WRAPS) return;
     if (known && known.retired.size >= MAX_REJOINS) return await this.rotate();
     let shared: Uint8Array;
@@ -400,7 +407,13 @@ export class SealedHost {
       retired: known ? new Set([...known.retired, known.agreementPub]) : new Set(),
     });
     this.vouchOwed = true;
-    await this.publishKeyFrame();
-    await this.vouch();
+    try {
+      await this.publishKeyFrame();
+      await this.vouch();
+    } catch (error) {
+      if (statusOf(error) !== 409 || this.now() - this.quickAt < QUIET_MS) throw error;
+      this.quickAt = this.now();
+      if (await this.look()) await this.rotate();
+    }
   }
 }

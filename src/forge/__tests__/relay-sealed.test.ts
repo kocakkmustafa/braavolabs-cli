@@ -583,6 +583,63 @@ describe("the session is bound to the lasting key of a phone", () => {
     expect(relay.looks).toBe(looks);
   });
 
+  it("a key frame that is refused for a removed phone is followed by a new epoch at once, and the phone that asked gets in", async () => {
+    await begin();
+    await join(a);
+    const epoch = relay.events[0].epoch;
+    const p = phoneOn(relay, b, host);
+    remove(a);
+    relay.refuse = [409];
+    relay.onEvent = e => { void p.phone.receive(e); };
+    await p.read();
+    await wait(() => p.phone.getState() === "open");
+    expect(relay.events.at(-1).epoch).toBeGreaterThan(epoch);
+    expect(relay.events.some(e => e.type === "sealed-key" && e.epoch > epoch && e.wraps.some((w: any) => w.keyId === a.kid))).toBe(false);
+  });
+
+  it("key frames that are refused again and again start no storm of epochs", async () => {
+    await begin();
+    // Every frame that lets the phone in is refused; the empty one that starts an epoch is not.
+    relay.refuse = Array(20).fill([409, 202]).flat();
+    const p = phoneOn(relay, b, host);
+    relay.onEvent = e => { void p.phone.receive(e); };
+    await p.read();
+    await pause(150);
+    expect(new Set(relay.events.map(e => e.epoch)).size).toBeLessThanOrEqual(2);
+  });
+
+  it("another phone that joins after one was removed here gets a new epoch, not the one the removed phone reads", async () => {
+    await begin();
+    const gone = await join(a);
+    const epoch = relay.events[0].epoch, at = relay.events.length;
+    allow.delete(a.kid);
+    const p = phoneOn(relay, b, host);
+    relay.onEvent = e => { void p.phone.receive(e); };
+    await p.read();
+    await wait(() => p.phone.getState() === "open");
+    expect(relay.events.slice(at).map(e => e.epoch).every(e => e > epoch)).toBe(true);
+    await gone.read();
+    expect(gone.phone.getState()).not.toBe("open");
+  });
+
+  it("a question asked while the relay refuses still reaches the phone, and its text follows with the next epoch", async () => {
+    await begin();
+    await join(a);
+    relay.refuse = [409, 409];
+    await bridge.emitApprovalRequest("act-1", "shell.exec", "run it?");
+    const request = relay.events.find(e => e.actionId === "act-1");
+    expect(request).toMatchObject({ type: "approval-request" });
+    expect(JSON.stringify(relay.events)).not.toContain("run it?");
+    const p = phoneOn(relay, a, host);
+    relay.onEvent = e => { void p.phone.receive(e); };
+    await p.read();
+    expect(p.phone.dialog(request)).toBeNull();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 6_000 });
+    await bridge.emitAgentTurn("next");
+    await wait(() => p.phone.dialog(request) !== null);
+    expect(p.phone.dialog(request)).toBe("run it?");
+  });
+
   it("a paired key is not a phone of a sealed session: it is not asked about, not let in and not kept in the list", async () => {
     const paired = identity(`device.${randomUUID()}.k`);
     relay.phones = [{ kid: paired.kid, publicKey: paired.publicKey }];
@@ -704,6 +761,19 @@ describe("the owner's list of phones", () => {
     expect(list.allowed(real.kid)).toBeUndefined();
     writeFileSync(file, "broken");
     expect(list.allowed(real.kid)).toBeUndefined();
+  });
+
+  it("a list full of allowed phones makes room for a new one, which still has to be allowed", () => {
+    const list = new RelayPhones(join(dir, "full.json"), "s");
+    const phones = Array.from({ length: 64 }, () => identity(phoneKid()));
+    for (const p of phones) { list.ask(p); list.allow(fingerprint(c, p.publicKey)); }
+    const next = identity(phoneKid());
+    list.ask(next);
+    expect(list.list()).toHaveLength(64);
+    expect(list.allowed(phones[0]!.kid)).toBeUndefined();
+    expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
+    expect(list.allowed(next.kid)).toBeUndefined();
+    expect(list.allow(fingerprint(c, next.publicKey))).toBe(true);
   });
 
   it("a full list drops the oldest question, never an allowed phone", () => {

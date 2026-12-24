@@ -47,12 +47,9 @@ export class RelayPhones {
     if (!isPhoneKid(peer.kid)) return;
     const rows = this.list();
     if (rows.some(r => r.kid === peer.kid && r.publicKey === peer.publicKey)) return;
-    // The oldest question goes first when the list is full, never an allowed phone.
-    while (rows.length >= MAX_ROWS) {
-      const at = rows.findIndex(r => r.state === "asking");
-      if (at < 0) return;
-      rows.splice(at, 1);
-    }
+    // The oldest question goes first when the list is full. With only allowed phones in it the oldest of them goes: every
+    // new sign-in of a phone is a new entry, and a phone that is dropped asks again.
+    while (rows.length >= MAX_ROWS) rows.splice(Math.max(0, rows.findIndex(r => r.state === "asking")), 1);
     this.save([...rows, { kid: peer.kid, publicKey: peer.publicKey, state: "asking" }]);
   }
   static mark(row: { publicKey: string }): string { return fingerprint(nodeSealedCrypto, row.publicKey); }
