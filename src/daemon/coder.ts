@@ -146,12 +146,15 @@ export function projectInstructions(root: string, mask = identityText): string {
 
 // ─── Diff ───────────────────────────────────────────────────────────────
 
+/** Above this many line pairs `unifiedDiff` names only the size. */
+export const MAX_DIFF_CELLS = 25_000_000;
+
 /** Unified diff (3 lines of context) from a line LCS; good for source files up to a few thousand lines. */
 export function unifiedDiff(path: string, before: string | null, after: string): string {
   const a = before === null ? [] : before.split("\n");
   const b = after.split("\n");
   const n = a.length; const m = b.length;
-  if (n * m > 25_000_000) return `--- a/${path}\n+++ b/${path}\n@@ file too large for an inline diff (${n} → ${m} lines) @@`;
+  if (n * m > MAX_DIFF_CELLS) return `--- a/${path}\n+++ b/${path}\n@@ file too large for an inline diff (${n} → ${m} lines) @@`;
   const lcs: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
   const ops: Array<{ k: " " | "-" | "+"; line: string; ai: number; bi: number }> = [];

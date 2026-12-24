@@ -1,5 +1,5 @@
 import { repairStore } from "./repair-state";
-import { checkCompanyBudget, checkSpendPolicy, settledCost, turnHold, type CompanyBudget, type RepairRequest, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
+import { BudgetUnknownSpend, checkCompanyBudget, checkSpendPolicy, settledCost, turnHold, type CompanyBudget, type RepairRequest, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
 import { repairLedger } from "./repair-ledger";
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "../core/providers";
@@ -32,6 +32,8 @@ interface Options extends Pick<CoderOptions, "root" | "checkpointDir" | "sandbox
   spend?: RepairSpendPolicy;
   /** Shared folder of the spend counter, the same for every checkpoint folder. Required for a customer route. */
   spendDir?: string;
+  /** Told right before the model call which charge of the counter it is (repair-usage.ts). */
+  onCharge?(id: string): void;
   /**
    * The customer's budget on the platform (repair-budget.ts), read again before every turn. A failure
    * stops the repair. A customer route must pass it, or null to say that no company is involved.
@@ -43,17 +45,32 @@ interface Options extends Pick<CoderOptions, "root" | "checkpointDir" | "sandbox
    * company budget is raised by an admin on the platform, never here.
    */
   approveRaise?(raise: { pull: string; fromMicroUsd: number; toMicroUsd: number; spentMicroUsd: number }, signal: AbortSignal): Promise<boolean>;
+  /** One named piece of work (repair-command.ts). Absent: failed checks only; a remark or a conflict hands off. */
+  work?: RepairWork;
+  /** Names the undo journal of the round. */
+  sessionId?: string;
+  onEvent?: CoderOptions["onEvent"];
+}
+
+export interface RepairWork {
+  /** What this round answers; one key gets one round, also after a restart. */
+  key: string;
+  /** The task for the agent. Text from outside must already be fenced as data in it. */
+  task: string;
+  /** The pull request still needs exactly this work. Asked with every change and before every effect. */
+  current(snapshot: PullSnapshot): boolean;
 }
 
 // The actual coder, approvals and undo journal run in one designated checkout.
-// Scripted simulation unless the policy carries a model call; no command passes
-// one yet. No shell, web or GitHub grant.
-export function repairSession({ root, checkpointDir, sandbox, pull, read, subscribe, approve, signal, maxRounds, maxTurns, spend = { route: "local" }, spendDir, companyBudget, approveRaise }: Options) {
+// Scripted simulation unless the policy carries a model call (braavo repair).
+// No shell, web or GitHub grant.
+export function repairSession({ root, checkpointDir, sandbox, pull, read, subscribe, approve, signal, maxRounds, maxTurns, spend = { route: "local" }, spendDir, onCharge, companyBudget, approveRaise, work, sessionId, onEvent }: Options) {
   checkSpendPolicy(spend);
   spend = Object.freeze({ ...spend });
   for (const n of [maxRounds, maxTurns]) {
     if (!Number.isSafeInteger(n) || n < 1 || n > 100) throw new Error("Invalid repair limit");
   }
+  if (work && (!work.key || !work.task.trim())) throw new Error("Invalid repair scope");
   if (!pull.trim() || !signal || typeof approve !== "function") throw new Error("Invalid repair scope");
   // Platform-key spend is OFF: nothing below (directories, state) may be touched.
   if (spend.route === "platform") return async (_script?: readonly (readonly StreamEvent[])[]) =>
@@ -67,7 +84,8 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
   let rounds = 0;
   let turns = 0;
   let busy = false;
-  const report = (reason: string) => ({ reason, rounds, turns, verification: "unverified" as const });
+  let retainedEdits = 0;
+  const report = (reason: string) => ({ reason, rounds, turns, verification: "unverified" as const, ...(work ? { retainedEdits } : {}) });
 
   return async (script: readonly (readonly StreamEvent[])[] = []) => {
     // Platform-key spend is OFF: refuse before touching state, a claim or a turn.
@@ -79,12 +97,13 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
     if (!store) return report("busy");
     busy = true;
     let unsubscribe: (() => void) | undefined;
-    let retainedEdits = 0;
+    retainedEdits = 0;
     let handoff: "resolve_conflict" | "review_comment" | "refresh_status" | undefined;
     let spendStop: SpendStop | undefined;
     let callFailed = false;
     const stop = () => handoff ? { ...report("handoff"), handoff, retainedEdits } : report(spendStop ?? "stopped");
     const inspect = (s: PullSnapshot) => {
+      if (work) { if (!work.current(s)) controller.abort(); return; }
       // Never copy comment text or conflict paths into prompts or reports.
       if (s.merge === "conflict") handoff = "resolve_conflict";
       else if (s.review === "comment") handoff = "review_comment";
@@ -107,7 +126,8 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
 
       inspect(snapshot);
       if (abort.aborted) return stop();
-      if (snapshot.checkedHead !== head || snapshot.checks !== "failed") return report("checks_required");
+      if (!work && (snapshot.checkedHead !== head || snapshot.checks !== "failed")) return report("checks_required");
+      const claimKey = work?.key ?? head;
       const refresh = () => {
         if (abort.aborted) return;
         try {
@@ -119,7 +139,7 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
           if (!matches(latest)) controller.abort();
           else {
             inspect(latest);
-            if (latest.eventId !== eventId || latest.checkedHead !== head || latest.checks !== "failed") controller.abort();
+            if (!work && (latest.eventId !== eventId || latest.checkedHead !== head || latest.checks !== "failed")) controller.abort();
           }
           store.pin();
           checkRoot();
@@ -137,15 +157,15 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
       turns = limits.used;
       if (rounds >= limits.rounds) return report("repair_limit");
       if (turns >= limits.turns) return report("turn_limit");
-      if (store.claimed(head, eventId)) return report("duplicate");
+      if (store.claimed(claimKey, eventId)) return report("duplicate");
       // Decide and hold the next turn. Local models have no ledger and no limit.
       const afford = async (request: RepairRequest) => {
-        if (!ledger) return { ok: true as const, hold: 0, company: null };
+        if (!ledger) return { ok: true as const, hold: 0, id: null };
         for (;;) {
           let company: CompanyBudget | null = null;
           if (companyBudget) {
             try { company = checkCompanyBudget(await waitWithAbort(companyBudget(abort), abort)); }
-            catch { check(); return { ok: false as const, reason: "budget_unreadable" as const }; }
+            catch (error) { check(); return { ok: false as const, reason: error instanceof BudgetUnknownSpend ? "spend_unknown" as const : "budget_unreadable" as const }; }
             check();
           }
           const hold = turnHold(spend, request);
@@ -158,12 +178,12 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
             if (!turn.ok && turn.reason === "budget_used" && approveRaise && wanted != null && turn.budget !== null && wanted > turn.budget)
               helps = ledger.turn(spend, hold, company, false, wanted).ok;
           } catch { return { ok: false as const, reason: "spend_unrecorded" as const }; }
-          if (!helps) return { ...turn, company };
+          if (!helps) return turn;
           let accepted: unknown;
           try { accepted = await waitWithAbort(approveRaise!({ pull, fromMicroUsd: turn.budget!, toMicroUsd: wanted!, spentMicroUsd: turn.spent }, abort), abort); }
           catch { accepted = false; }
           check();
-          try { if (accepted !== true || !ledger.raise(turn.budget!, wanted!)) return { ...turn, company }; }
+          try { if (accepted !== true || !ledger.raise(turn.budget!, wanted!)) return turn; }
           catch { return { ok: false as const, reason: "spend_unrecorded" as const }; }
           // Decide again from a fresh read: the company budget may have moved while the user was asked.
         }
@@ -171,8 +191,8 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
       let claimed = false;
       let index = 0;
       const result = await runCoder({
-        root, checkpointDir, sandbox, sessionId: randomUUID(), signal: abort,
-        task: "Propose a local repair for the failed checks.", maxTurns: limits.turns - turns,
+        root, checkpointDir, sandbox, sessionId: sessionId ?? randomUUID(), signal: abort,
+        task: work?.task ?? "Propose a local repair for the failed checks.", maxTurns: limits.turns - turns,
         call: { ok: true, mask: spend.mask, async *stream(request, coderSignal) {
           check();
           const next = await afford(request);
@@ -181,9 +201,9 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
             controller.abort();
             return;
           }
-          // The head is claimed with the first turn that may run, so a budget stop or a failed read before it can be retried.
+          // The head (or the named work) is claimed with the first turn that may run, so a budget stop or a failed read before it can be retried.
           if (!claimed) {
-            if (!store.claim(head, eventId)) throw new Error("Repair attempt unavailable");
+            if (!store.claim(claimKey, eventId)) throw new Error("Repair attempt unavailable");
             claimed = true;
             rounds++;
           }
@@ -192,6 +212,7 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
           // One turn is settled once, from its last usage report (never per event).
           let last: Extract<StreamEvent, { type: "usage" }> | undefined;
           try {
+            if (next.id) onCharge?.(next.id);
             const events = spend.stream ? spend.stream(request, coderSignal) : script[index++];
             if (!events) { controller.abort(); return; }
             for await (const event of events) {
@@ -203,9 +224,9 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
             throw error;
           } finally {
             // No usage report: the hold stays as the charge. An unpriced turn is already counted as unknown.
-            if (last && ledger && spend.settleMicroUsd && next.hold !== null) {
+            if (last && ledger && next.id && spend.settleMicroUsd && next.hold !== null) {
               const actual = settledCost(spend, last.inputTokens, last.outputTokens);
-              try { ledger.settle(actual === null ? null : actual - next.hold, next.company); }
+              try { ledger.settle(next.id, actual === null ? null : actual - next.hold); }
               catch { spendStop = "spend_unrecorded"; refresh(); controller.abort(); }
             }
           }
@@ -230,7 +251,7 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
           }
         },
         checkRepair: check,
-        onEvent: event => { if (event.type === "change" && event.applied) retainedEdits++; },
+        onEvent: event => { if (event.type === "change" && event.applied) retainedEdits++; onEvent?.(event); },
       });
       check();
       if (result.stopReason === "sandbox_unavailable") return report("sandbox_unavailable");

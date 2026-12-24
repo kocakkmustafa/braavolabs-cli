@@ -1,5 +1,6 @@
 import { apiFetch, type RequestOpts } from "../forge/client";
-import { micro, type CompanyBudget } from "./repair-spend";
+import { BudgetUnknownSpend, micro, type CompanyBudget, type MonthLimit } from "./repair-spend";
+import { accountOf } from "./usage-outbox";
 
 /** Any answer that does not prove the budget. The repair stops; it never means "no budget". */
 export class BudgetUnreadable extends Error {
@@ -7,13 +8,13 @@ export class BudgetUnreadable extends Error {
 }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const VERSION = "budget-ledger-v1";
 
-/** Budgets are whole cents (0 to 1,000,000 USD), a number or a decimal string. */
+/** Budgets are whole cents (0 to 1,000,000 USD). */
 function limitMicro(value: unknown): number {
-  if (typeof value !== "number" && !(typeof value === "string" && /^\d+(\.\d{1,2})?$/.test(value))) throw new BudgetUnreadable();
-  const usd = Number(value);
-  const cents = Math.round(usd * 100);
-  if (!(usd >= 0 && usd <= 1_000_000) || Math.abs(usd * 100 - cents) > 1e-6) throw new BudgetUnreadable();
+  const cents = typeof value === "number" ? Math.round(value * 100) : NaN;
+  if (typeof value !== "number" || !(value >= 0 && value <= 1_000_000) || Math.abs(value * 100 - cents) > 1e-6) throw new BudgetUnreadable();
   return cents * 10_000;
 }
 
@@ -24,40 +25,59 @@ function spentMicro(value: unknown): number {
   return total;
 }
 
+type Line = { limitReadable?: unknown; limitUsd?: unknown; spentUsd?: unknown; unpricedRuns?: unknown } | null | undefined;
+function readLine(line: Line) {
+  if (line?.limitReadable !== true || line.limitUsd === undefined || !micro(line.unpricedRuns)) throw new BudgetUnreadable();
+  return { limitMicroUsd: line.limitUsd === null ? null : limitMicro(line.limitUsd), spentMicroUsd: spentMicro(line.spentUsd), unpricedRuns: line.unpricedRuns };
+}
+
+/** Charges of this computer the platform confirmed with a cost (repair-usage.ts). */
+export type OwnReports = () => ReadonlySet<string>;
+
 /**
- * The customer's own budget, read from the platform on every call (nothing is
- * cached, so a budget an admin raises or lowers there counts for the next turn).
- * Read-only routes any member of the company may call. The platform's month total
- * holds platform runs only; the repair ledger adds this computer's repair spend.
- * See docs/repair-spend.md.
+ * The customer's own budgets, read from the platform on every call (nothing is
+ * cached, so a budget an admin raises or lowers there counts for the next turn):
+ * the company's, the tenant's and, with an agent id, the agent's. Read-only
+ * routes any member of the company may call. The repair ledger adds what this
+ * computer spent and did not report. See docs/repair-spend.md.
  */
-export function platformBudget(options: Pick<RequestOpts, "cfg" | "fetchImpl" | "save" | "timeoutMs"> & { companyId: string; agentId?: string }) {
-  const { companyId, agentId, ...request } = options;
+export function platformBudget(options: Pick<RequestOpts, "cfg" | "fetchImpl" | "save" | "timeoutMs"> & { companyId: string; agentId?: string; own?: OwnReports }) {
+  const { companyId, agentId, own, ...request } = options;
   if (!ID.test(companyId) || (agentId !== undefined && !ID.test(agentId))) throw new Error("Invalid repair budget source");
   return async (signal: AbortSignal): Promise<CompanyBudget> => {
     try {
-      const view = await apiFetch(`/companies/${companyId}/budget/projects`, { ...request, signal });
-      const limit = view?.budget?.limitUsd;
-      if (view?.companyId !== companyId || typeof view.month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(view.month)
-        || limit === undefined || !Array.isArray(view.projects)) throw new BudgetUnreadable();
-      const result: CompanyBudget = { companyId, month: view.month, limitMicroUsd: limit === null ? null : limitMicro(limit), spentMicroUsd: 0 };
-      if (result.limitMicroUsd !== null) {
-        // A project whose runs all lack a cost is unknown spend, not zero. A cut list cannot show that none
-        // exists. A single run without a cost next to priced ones is not visible in this answer.
-        if (view.truncated || view.projects.some((p: { spentUsd?: unknown } | null) => typeof p?.spentUsd !== "string")) throw new BudgetUnreadable();
-        if (view.projects.length || view.totalSpentUsd !== null) result.spentMicroUsd = spentMicro(view.totalSpentUsd);
+      // Before the platform is asked: a report confirmed meanwhile is then counted twice, never left out.
+      const reported = own?.();
+      const view = await apiFetch(`/companies/${companyId}/budget/projects?ledger=1`, { ...request, signal });
+      const ledger = view?.ledger;
+      if (view?.companyId !== companyId || ledger?.version !== VERSION || typeof ledger.month !== "string" || !MONTH.test(ledger.month)
+        || !micro(ledger.unknownCostCalls)) throw new BudgetUnreadable();
+      const lines: Array<ReturnType<typeof readLine>> = [];
+      const line = (source: Line): Omit<MonthLimit, "key"> => {
+        const read = readLine(source);
+        lines.push(read);
+        return { limitMicroUsd: read.limitMicroUsd, spentMicroUsd: read.spentMicroUsd };
+      };
+      const company = line(ledger.company), tenant = line(ledger.tenant);
+      const others: MonthLimit[] = [];
+      const tenantId = accountOf(request.cfg)?.owner.split(":")[0];
+      if (tenantId) others.push({ key: `tenant:${tenantId}`, ...tenant, ...(reported ? { reported } : {}) });
+      else if (tenant.limitMicroUsd !== null) throw new BudgetUnreadable();
+      let unknown = ledger.unknownCostCalls;
+      if (agentId !== undefined) {
+        const answer = await apiFetch(`/agents/${agentId}/budget`, { ...request, signal });
+        const its = answer?.ledger;
+        if (answer?.agentId !== agentId || answer.companyId !== companyId || its?.version !== VERSION
+          || its.month !== ledger.month || !micro(its.unknownCostCalls)) throw new BudgetUnreadable();
+        // Reports name no agent, so what this computer spent stays in its own counter only.
+        others.push({ key: `agent:${agentId}`, ...line(its.agent) });
+        unknown = Math.max(unknown, its.unknownCostCalls);
       }
-      if (agentId === undefined) return result;
-      const agents = await apiFetch(`/companies/${companyId}/agents`, { ...request, signal });
-      const agent = Array.isArray(agents) ? agents.find(a => a?.id === agentId) : undefined;
-      if (!agent || agent.monthlyBudgetUsd === undefined) throw new BudgetUnreadable();
-      if (agent.monthlyBudgetUsd === null) return result;
-      // 0 turns paid calls off. A positive agent budget cannot be enforced: no route
-      // tells this client what the agent has spent this month.
-      if (limitMicro(agent.monthlyBudgetUsd) !== 0) throw new BudgetUnreadable();
-      return { ...result, limitMicroUsd: 0 };
+      // Spend of unknown size is in no sum: under a limit it stops the repair instead of passing as zero.
+      if (lines.some(l => l.limitMicroUsd !== null && (unknown > 0 || l.unpricedRuns > 0))) throw new BudgetUnknownSpend();
+      return { companyId, month: ledger.month, ...company, ...(reported ? { reported } : {}), others };
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted || error instanceof BudgetUnknownSpend) throw error;
       throw new BudgetUnreadable();
     }
   };

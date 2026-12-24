@@ -533,6 +533,11 @@ async function main(): Promise<void> {
     console.log(renderHelp(ui, flags.help === true ? cmd : undefined));
     return;
   }
+  // KOD-04, OFF: without the flag the command does not exist.
+  if (cmd === "repair" && process.env.BRAAVO_PR_REPAIR === "1") {
+    process.exitCode = await (await import("./daemon/repair-cli")).repairCli(language.argv, positionals, flags, usage, die);
+    return;
+  }
   // EK2-04 b, OFF: without the flag the command does not exist.
   if (cmd === "executor" && process.env.BRAAVO_EXECUTOR === "1") {
     const cfg = loadConfig();

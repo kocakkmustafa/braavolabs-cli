@@ -50,6 +50,8 @@ export interface ProviderDeps {
   anthropicClient?: (apiKey: string) => Promise<AnthropicStreamingClient>;
   maxTokens?: number;
   requireFinish?: boolean;
+  /** Each call is counted as one request, so the SDK must not send it again by itself. Reported calls never are. */
+  singleRequest?: true;
 }
 
 /** A local goal must not follow a model server redirect to a remote endpoint. */
@@ -166,7 +168,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
   const effort = target.effort ? planAgentEffort({ provider, model: target.model }, target.effort, { rounding: target.effortRounding ?? undefined }) : undefined;
   // Only paid calls are reserved: a "cloud" model behind a local runtime is billed upstream.
   const gate = apiKey || /cloud/i.test(target.model) ? deps.gate : undefined;
-  const single = Boolean(deps.usage || gate?.single);
+  const single = Boolean(deps.usage || deps.singleRequest || gate?.single);
   const extra = effort?.status === "applied" ? { extraBody: effort.wire } : {};
   return {
     ok: true, mask: credentials.mask, effort,
