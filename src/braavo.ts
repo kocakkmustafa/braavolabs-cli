@@ -1221,12 +1221,19 @@ async function main(): Promise<void> {
       market.loadKeyRotation(skillsDir);
       const pub = (path: string) => apiFetch(path, { cfg, auth: false });
       const syncKey = () => market.syncKeyRotation(skillsDir, () => market.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })));
+      // What a fresh list revokes is switched off at once, whichever command fetched it.
+      const learnRevocations = (list: import("./daemon/skill-market").RevocationList) => {
+        const entries = market.saveRevocations(skillsDir, list);
+        const off = market.applyRevocations(skillsDir, entries);
+        if (off.length) console.error(t("Revoked and switched off: {0}", off.join(", ")));
+        return entries;
+      };
       const freshRevocations = async () => {
         // Installing wants a list at most an hour old; otherwise fetch and verify a new one.
         const cached = market.cachedRevocations(skillsDir, 60 * 60_000);
         if (cached) return cached.entries;
         const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
-        return market.saveRevocations(skillsDir, list);
+        return learnRevocations(list);
       };
       const permissionLine = (list: string[]) => `${t("Skill permissions ({0})", list.length)}: ${list.join(", ")}`;
       // The platform approves exactly these permissions, so they are shown even with --yes or --json.
@@ -1375,7 +1382,10 @@ async function main(): Promise<void> {
           const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
           const answer: unknown = await pub("/skills/catalog");
           let opened: ReturnType<typeof catalog.openCatalog>;
-          try { opened = catalog.openCatalog(answer, market.saveRevocations(skillsDir, list)); } catch (e) { die((e as Error).message, EXIT.VERIFICATION_FAILED); }
+          try { opened = catalog.openCatalog(answer, learnRevocations(list)); } catch (e) {
+            if (e instanceof market.MarketError) die(e.message, EXIT.VERIFICATION_FAILED);
+            throw e; // e.g. a folder that cannot be written: not a bad signature
+          }
           const { issuedAt, skills } = opened;
           const load = (s: { name: string; version: string }) => pub(`/skills/${encodeURIComponent(s.name)}/versions/${encodeURIComponent(s.version)}`) as Promise<import("./daemon/skill-market").RegistryPackage>;
           if (names.length) {

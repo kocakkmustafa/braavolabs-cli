@@ -732,8 +732,9 @@ globalThis.fetch = async (url, init) => {
     const [good, gone, bad] = ["a-good", "b-gone", "c-bad"].map(name => verifiedPackage(withSource(name)));
     const rows = [good, gone, bad].map(({ name, version, sha256 }) => ({ name, publisher: "acme", version, sha256, sourceRepo: "acme/skills", sourceRef: "c0".repeat(20), access: "free", license: "MIT" }));
     const listing = (skills = rows) => { const s = signed({ version: 1, kind: "skill-catalog", issuedAt: new Date().toISOString(), count: skills.length, skills }); return { signedCatalog: s.text, signature: s.signature }; };
-    const store = (args: string[], answers: Record<string, unknown> = {}, on = "1") => {
+    const store = (args: string[], answers: Record<string, unknown> = {}, on = "1", prepare?: (skillsDir: string) => void) => {
       const home = mkdtempSync(join(root, "home-"));
+      if (prepare) { const dir = join(home, ".braavo/skills"); mkdirSync(dir, { recursive: true }); prepare(dir); }
       const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", "store", ...args], { cwd: home, encoding: "utf8", timeout: 10000,
         env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", BRAAVO_SKILL_STORE: on, FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }),
           ANSWERS: JSON.stringify({ "/skills/catalog": { body: listing() }, "/skills/a-good/versions/1.0.0": { body: good }, "/skills/b-gone/versions/1.0.0": { status: 404 }, "/skills/c-bad/versions/1.0.0": { body: { ...bad, signature: good!.signature } }, ...answers }) } });
@@ -754,6 +755,15 @@ globalThis.fetch = async (url, init) => {
     expect(store([], { "/skills/catalog": { body: { ...listing(), signature: "broken" } } }).status).toBe(8);
     expect(store([], { "/skills/revocations": { body: { ...revocationList([]), signature: "broken" } } }).status).toBe(8);
     expect(store([], { "/skills/catalog": { body: listing([rows[0]!, rows[0]!]) } }).status).toBe(8);
+    // A fresh list switches a revoked install off at once; a folder that cannot be written is not a bad signature.
+    let lock = "";
+    const withdrawn = revocationList([{ name: "a-good", version: "1.0.0", sha256: good!.sha256, reason: "withdrawn", revokedAt: new Date().toISOString() }]);
+    expect(store([], { "/skills/revocations": { body: withdrawn } }, "1", dir => {
+      lock = join(dir, "a-good", LOCK_FILE); mkdirSync(join(dir, "a-good"));
+      writeFileSync(lock, JSON.stringify({ name: "a-good", version: "1.0.0", sha256: good!.sha256, publisher: "acme", trust: "VERIFIED", signedManifest: good!.signedManifest, signature: good!.signature, installedAt: new Date().toISOString() }));
+    })).toMatchObject({ status: 0, error: expect.stringContaining("Revoked and switched off: a-good") });
+    expect(JSON.parse(readFileSync(lock, "utf8")).revoked).toMatchObject({ reason: "withdrawn" });
+    expect(store([], {}, "1", dir => mkdirSync(join(dir, ".revocations.json"))).status).toBe(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120000);
 
