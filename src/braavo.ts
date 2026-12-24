@@ -1236,9 +1236,7 @@ async function main(): Promise<void> {
         if (!process.stdin.isTTY) die(t("Confirmation needed: run in a terminal or pass --yes."));
         return /^(y|yes|e|evet)$/i.test(await prompt(`${question} [y/N] `));
       };
-      // Text from the registry goes to a terminal: no control characters and no reversed reading order. `line` also keeps it on one line.
-      const display = (text: unknown) => String(text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "�");
-      const line = (text: unknown) => display(text).replace(/\s+/g, " ");
+      const { registryText: display, registryLine: line } = market;
       const installFromRegistry = async (name: string, version?: string, previous?: string) => {
         const info = await pub(`/skills/${encodeURIComponent(name)}`);
         const v = version ?? info.latest?.version;

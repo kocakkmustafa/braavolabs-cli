@@ -140,6 +140,7 @@ describe("skills on agents", () => {
   it("lists skills and assigns them to an agent over the API; the panel shows them", async () => {
     const { call, ag, co } = await daemonWith();
     expect((await call("GET", "/v1/skills")).body.skills.map((s: { name: string }) => s.name)).toEqual(["launch-post"]);
+    expect((await call("GET", "/v1/skills")).body.community).toEqual([]); // the user's own skill has no verdict
     expect((await call("GET", "/v1/skills/launch-post")).body.skill.body).toBe("Always end with the link.");
     expect((await call("GET", "/v1/skills/nope")).status).toBe(404);
     expect((await call("PUT", `/v1/agents/${ag.id}/skills`, { skills: ["missing"] })).body.error).toBe("unknown skills: missing");

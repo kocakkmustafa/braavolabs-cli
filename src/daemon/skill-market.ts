@@ -100,6 +100,11 @@ export const REVOCATIONS_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export class MarketError extends Error {}
 
+/** Text from the registry on its way to a terminal: no control characters and no reversed reading order; line breaks stay. */
+export const registryText = (text: unknown): string => String(text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "\uFFFD");
+/** The same on one line, so a name or description cannot add a line of its own. */
+export const registryLine = (text: unknown): string => registryText(text).replace(/\s+/g, " ");
+
 export interface ManifestFile { path: string; size: number; sha256: string }
 export interface Manifest { name: string; version: string; sha256: string; publisher: string; trust: string; approvedAt: string; files: ManifestFile[] }
 export interface RegistryPackage { name: string; version: string; sha256: string; bundle: string; signedManifest: string; signature: string }
