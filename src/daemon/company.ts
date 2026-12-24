@@ -9,6 +9,7 @@ import { orgTree, validateOrg, type OrgNode } from "../core/company";
 import { AGENT_EFFORTS } from "../core/effort";
 import { isAIProvider } from "../core/providers";
 import { firstFireAt } from "./scheduler";
+import { t } from "../forge/locale";
 /**
  * Company panel on the daemon (platform docs/ai-company/SIRKET-PANELI.tr.md, slice D1/D2):
  * hire the starter templates (founder decisions K1–K3), read one panel snapshot that
@@ -201,8 +202,14 @@ export function panelText(p: ReturnType<typeof panel>): string {
   return out.join("\n");
 }
 
-/** Answer a phone command against the one local company (or the first one). */
-export async function companyCommand(store: DaemonStore, command: string, arg: string, deps: { run: (routineId: string) => Promise<{ outcome: string; note?: string }>; canUse: (p: string) => boolean; memoryRoot: string }): Promise<string> {
+interface PhoneDeps { run: (routineId: string, signal?: AbortSignal) => Promise<{ outcome: string; note?: string }>; canUse: (p: string) => boolean; memoryRoot: string }
+
+/** What `braavo daemon` hands to the relay chat: a phone command, with the signal of its Stop carried on to the run. */
+export const phoneCompany = (store: DaemonStore, deps: PhoneDeps) =>
+  (command: string, arg: string, signal?: AbortSignal): Promise<string> => companyCommand(store, command, arg, deps, signal);
+
+/** Answer a phone command against the one local company (or the first one). `signal` has no default on purpose: a caller that drops it does not compile. */
+export async function companyCommand(store: DaemonStore, command: string, arg: string, deps: PhoneDeps, signal: AbortSignal | undefined): Promise<string> {
   const company = store.listCompanies()[0];
   if (!company) return "No company yet. On your computer: braavo company init <name>";
   const p = panel(store, company.id);
@@ -219,8 +226,11 @@ export async function companyCommand(store: DaemonStore, command: string, arg: s
     case "run": {
       const r = find(p.routines, arg);
       if (!r) return `error: no routine ${arg || "(name required)"}`;
-      const result = await deps.run(r.id);
-      return `${r.name}: ${result.outcome}${result.note ? ` · ${result.note.split(" · /")[0]}` : ""}`;
+      const result = await deps.run(r.id, signal);
+      if (signal?.aborted && result.outcome === "stopped") return t("Stopped: {0}", r.name);
+      const line = `${r.name}: ${result.outcome}${result.note ? ` · ${result.note.split(" · /")[0]}` : ""}`;
+      if (signal?.aborted && result.outcome === "consolidated") return `${t("Stopped before the end: {0}. What was already done is saved.", r.name)}\n\n${line}`;
+      return signal?.aborted ? `${t("Not stopped: the routine had already ended.")}\n\n${line}` : line;
     }
     case "pause":
     case "resume": {

@@ -80,6 +80,7 @@ export function appendFinding(root: string, companyId: string, role: string, ent
 }
 
 export interface RunResult { outcome: string; note?: string }
+const STOPPED: RunResult = { outcome: "stopped", note: "stopped by the user" };
 
 /**
  * Plan 4.4: the nightly memory consolidation. Archiving needs no model; the summary uses
@@ -108,14 +109,19 @@ const inferenceSignal = (deps: RunnerDeps): AbortSignal => {
 
 /**
  * Hard Stop (BRA-231): a routine run registers like a task. With the gate closed it does nothing ("skipped"); a Stop during
- * the run cancels its model call and the run reports "stopped".
+ * the run cancels its page fetch or model call and the run reports "stopped". `stop` ends only this one run (MOB-07: Stop on
+ * the phone after /run).
  */
-export async function runRoutine(store: DaemonStore, routineId: string, deps: RunnerDeps): Promise<RunResult> {
+export async function runRoutine(store: DaemonStore, routineId: string, deps: RunnerDeps, stop?: AbortSignal): Promise<RunResult> {
   const gate = deps.runs?.register("routine");
   if (gate?.signal.aborted) { gate.end(); return { outcome: "skipped", note: "stopped by the user; resume to run" }; }
   try {
-    const result = await runRoutineBody(store, routineId, gate ? { ...deps, signal: gate.signal } : deps);
-    return gate?.signal.aborted ? { outcome: "stopped", note: "stopped by the user" } : result;
+    if (stop?.aborted) return { ...STOPPED };
+    const signal = gate && stop ? AbortSignal.any([gate.signal, stop]) : stop ?? gate?.signal;
+    const result = await runRoutineBody(store, routineId, signal ? { ...deps, signal } : deps);
+    if (gate?.signal.aborted) return { ...STOPPED };
+    // An answer that was already saved, or journals already archived, are not called stopped: the run is recorded with what it did.
+    return stop?.aborted && result.outcome !== "ran" && result.outcome !== "consolidated" ? { ...STOPPED } : result;
   } finally {
     gate?.end();
   }
@@ -184,8 +190,10 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   const failed: string[] = []; let baseline = 0;
   const hostOf = (u: string) => { try { return new URL(u).hostname; } catch { return "?"; } };
   for (const url of urls) {
+    if (deps.signal?.aborted) break;
     try {
-      const page = await fetchChecked(url, policy, { ...deps.rss?.browse, acceptHeader: "application/rss+xml,application/atom+xml,application/xml;q=0.9,text/xml;q=0.9,*/*;q=0.1", accept: /xml|rss|atom|text\/plain/i, httpsOnly: true });
+      const signal = deps.signal && AbortSignal.any([deps.signal, AbortSignal.timeout(deps.rss?.browse?.timeoutMs ?? 20_000)]);
+      const page = await fetchChecked(url, policy, { ...deps.rss?.browse, signal, acceptHeader: "application/rss+xml,application/atom+xml,application/xml;q=0.9,text/xml;q=0.9,*/*;q=0.1", accept: /xml|rss|atom|text\/plain/i, httpsOnly: true });
       const items = parseFeed(page.body);
       if (!items.length) { failed.push(`${hostOf(url)} (no feed items)`); continue; }
       const before = Array.isArray(seen[url]) ? (seen[url] as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
@@ -194,6 +202,7 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
       ordered[url] = items.map(i => i.id); next[url] = before ?? [];
     } catch (error) { failed.push(`${hostOf(url)} (${error instanceof BrowseError ? `http ${error.status}` : "error"})`); }
   }
+  if (deps.signal?.aborted) return { ...STOPPED }; // MOB-07: a feed cut by Stop is not a failed feed, and the seen list stays
   // State moves only past items that were shown to the model/memory and recorded; the rest wait for the next run.
   const shown = fresh.slice(0, 30); const later = fresh.length - shown.length;
   const commitSeen = () => {
@@ -223,7 +232,7 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
     } catch (error) { note = `summary failed: ${redact(error instanceof Error ? error.message : String(error), call.mask, 120)}`; }
   } else note = `no summary: ${call.message}`;
   // Stop (BRA-231): a cut summary is not a failed summary. Nothing is written or announced, and the seen list stays, so the posts are offered again after a resume.
-  if (deps.signal?.aborted) return { outcome: "stopped", note: "stopped by the user" };
+  if (deps.signal?.aborted) return { ...STOPPED };
   // Fallback text is written to company memory: feed text is one short line, links only if http(s), fenced as untrusted.
   const line = (t: string, n: number) => t.replace(/\s+/g, " ").trim().slice(0, n);
   const okLink = (l: string) => { try { return /^https?:$/.test(new URL(l).protocol) ? line(l, 300) : ""; } catch { return ""; } };
@@ -251,20 +260,27 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   const monitorStore = makeMonitorStore(join(deps.monitorRoot ?? join(CONFIG_DIR, "monitor", "routines"), routine.id.replace(/[^A-Za-z0-9_-]/g, "")));
 
   const outcomes: CheckOutcome[] = []; const failed: string[] = []; const defs = new Map<string, MonitorDef>();
-  const snapshots = new Map<string, ReturnType<typeof monitorStore.readState>>(); // page state before this run, to put back if Stop cuts the summary
+  const snapshots = new Map<string, ReturnType<typeof monitorStore.readState>>(); // page state before this run, to put back if Stop cuts the run
+  const undo = (): RunResult => {
+    for (const [url, before] of snapshots) if (before.state) monitorStore.writeState(defs.get(url)!.id, before.state, before.text ?? "");
+    return { ...STOPPED };
+  };
   for (const url of urls) {
+    if (deps.signal?.aborted) break;
     const def: MonitorDef = { id: pageId(url), url, notify, everyMinutes: 15, createdAt: routine.created_at };
     defs.set(url, def);
-    try { snapshots.set(url, monitorStore.readState(def.id)); outcomes.push(await checkMonitor(def, { store: monitorStore, browse: deps.rss?.browse })); }
+    try { snapshots.set(url, monitorStore.readState(def.id)); outcomes.push(await checkMonitor(def, { store: monitorStore, browse: deps.rss?.browse, signal: deps.signal })); }
     catch { failed.push(url); }
   }
   // A change must survive an immediate second fetch: pages that rotate prices per request
   // (A/B tests, monthly/annual toggles) are "unstable" and neither summarised nor notified.
   const unstable = new Set<string>();
   for (const o of outcomes.filter(x => x.kind === "changed")) {
-    try { if ((await checkMonitor(defs.get(o.url)!, { store: monitorStore, browse: deps.rss?.browse })).kind !== "no-change") unstable.add(o.url); }
+    if (deps.signal?.aborted) break;
+    try { if ((await checkMonitor(defs.get(o.url)!, { store: monitorStore, browse: deps.rss?.browse, signal: deps.signal })).kind !== "no-change") unstable.add(o.url); }
     catch { /* the first fetch stands */ }
   }
+  if (deps.signal?.aborted) return undo();
   // Pages that serve one price set for hours and another after (slow A/B tests) pass the second
   // fetch; a price-only change back to a set already seen in the last 14 days is "recurring":
   // kept in the history, not summarised or notified.
@@ -307,10 +323,7 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
     }
   } else note = `no summary: ${call.message}`;
   // Stop (BRA-231): nothing is written or announced, and the page snapshots go back to what they were, so the change is still a change after a resume.
-  if (deps.signal?.aborted) {
-    for (const [url, before] of snapshots) if (before.state) monitorStore.writeState(defs.get(url)!.id, before.state, before.text ?? "");
-    return { outcome: "stopped", note: "stopped by the user" };
-  }
+  if (deps.signal?.aborted) return undo();
   writeFacts();
 
   const at = new Date().toISOString();
