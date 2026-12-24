@@ -1,0 +1,385 @@
+{
+  "accepted": [
+    {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime"
+      ],
+      "command": "ssh deploy@build.example uptime"
+    },
+    {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime -p"
+      ],
+      "command": "ssh deploy@build.example uptime  -p"
+    },
+    {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "systemctl restart web.service"
+      ],
+      "command": "ssh deploy@build.example systemctl restart 'web.service'"
+    },
+    {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "ls *.log | wc -l; echo \"a b\""
+      ],
+      "command": "ssh deploy@build.example 'ls *.log | wc -l; echo \"a b\"'"
+    },
+    {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "-p 2222 -l ops build.example",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh -p 2222 -l ops build.example id"
+    },
+    {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "docker exec web ls -l /app"
+      ],
+      "command": "docker exec web ls -l /app"
+    },
+    {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "alpine:3",
+      "operations": [
+        "docker run alpine:3 id"
+      ],
+      "command": "docker run alpine:3 id"
+    },
+    {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "docker exec web grep a;b /x"
+      ],
+      "command": "docker exec web grep 'a;b' /x"
+    }
+  ],
+  "refused": {
+    "a quoted word with a space": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "rm -rf /srv/old data"
+      ],
+      "command": "ssh deploy@build.example rm -rf \"/srv/old data\""
+    },
+    "a quoted operator": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "echo a; reboot"
+      ],
+      "command": "ssh deploy@build.example echo 'a; reboot'"
+    },
+    "a quoted wildcard": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "ls *"
+      ],
+      "command": "ssh deploy@build.example ls '*'"
+    },
+    "a wildcard": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "ls *.log"
+      ],
+      "command": "ssh deploy@build.example ls *.log"
+    },
+    "a background sign": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "job"
+      ],
+      "command": "ssh deploy@build.example job &"
+    },
+    "a comment": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "job"
+      ],
+      "command": "ssh deploy@build.example job # dry run"
+    },
+    "a trailing semicolon": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "job"
+      ],
+      "command": "ssh deploy@build.example job;"
+    },
+    "two commands": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh deploy@build.example id; id"
+    },
+    "a redirect": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh deploy@build.example id > /x"
+    },
+    "a variable": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "echo $HOME"
+      ],
+      "command": "ssh deploy@build.example echo $HOME"
+    },
+    "a substitution": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "echo $(id)"
+      ],
+      "command": "ssh deploy@build.example echo \"$(id)\""
+    },
+    "an empty word": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "echo"
+      ],
+      "command": "ssh deploy@build.example echo ''"
+    },
+    "a glued quote": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "echo x"
+      ],
+      "command": "ssh deploy@build.example ec'ho' x"
+    },
+    "no command": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh deploy@build.example"
+    },
+    "an option after the host": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "-oProxyCommand=x id"
+      ],
+      "command": "ssh deploy@build.example -oProxyCommand=x id"
+    },
+    "another option": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "-A build.example",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh -A build.example id"
+    },
+    "an option without its value": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "-p",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh -p"
+    },
+    "a host with an equals sign": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "a=b",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh a=b id"
+    },
+    "another target": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "root@build.example",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh deploy@build.example id"
+    },
+    "another operation": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime"
+      ],
+      "command": "ssh deploy@build.example id"
+    },
+    "a target with two spaces": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "-p  22 build.example",
+      "operations": [
+        "id"
+      ],
+      "command": "ssh -p  22 build.example id"
+    },
+    "docker with a quoted space": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "docker exec web sh -c ls /a"
+      ],
+      "command": "docker exec web sh -c \"ls /a\""
+    },
+    "a docker option": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "-it",
+      "operations": [
+        "docker exec -it web sh"
+      ],
+      "command": "docker exec -it web sh"
+    },
+    "docker without a command": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "docker run web"
+      ],
+      "command": "docker run web"
+    },
+    "another docker command": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "docker rm web x"
+      ],
+      "command": "docker rm web x"
+    },
+    "podman": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "podman exec web ls"
+      ],
+      "command": "podman exec web ls"
+    },
+    "the docker socket": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "docker exec web cat /var/run/docker.sock"
+      ],
+      "command": "docker exec web cat /var/run/docker.sock"
+    },
+    "docker in capitals": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "Docker exec web ls"
+      ],
+      "command": "Docker exec web ls"
+    },
+    "sudo": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "id"
+      ],
+      "command": "sudo ssh deploy@build.example id"
+    },
+    "a quoted target": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime"
+      ],
+      "command": "ssh 'deploy@build.example' uptime"
+    },
+    "a quoted ssh": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime"
+      ],
+      "command": "'ssh' deploy@build.example uptime"
+    },
+    "a quoted docker word": {
+      "kind": "computer.remote-exec",
+      "remote": "docker",
+      "target": "web",
+      "operations": [
+        "docker exec web ls"
+      ],
+      "command": "docker \"exec\" web ls"
+    },
+    "a blank operation beside the right one": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        "uptime",
+        " "
+      ],
+      "command": "ssh deploy@build.example uptime"
+    },
+    "a blank command": {
+      "kind": "computer.remote-exec",
+      "remote": "ssh",
+      "target": "deploy@build.example",
+      "operations": [
+        " "
+      ],
+      "command": "ssh deploy@build.example ' '"
+    }
+  }
+}

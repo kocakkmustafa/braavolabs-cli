@@ -30,14 +30,17 @@ export interface CostQuote {
   taskBudgetUsd: string | null;
   unverifiedReasons: string[];
   quoteId: string;
-  /** The server accepts the quote id until then (ms); absent when an older server names no expiry. */
-  validUntilMs?: number;
+  /** OFFER_MS after the offer arrived (ms on this computer's clock); a wrong clock cannot block an approval. */
+  endsAtMs: number;
 }
 
 export interface CostConsent {
   quoteId: string;
   upperBoundUsd: string | null;
 }
+
+/** The least the server gives a quote (it accepts one for 5 to 10 minutes); past it the server decides. */
+export const OFFER_MS = 5 * 60_000;
 
 const USD = /^\d{1,12}\.\d{6}$/;
 const QUOTE_ID = /^[0-9a-f]{64}$/;
@@ -51,7 +54,7 @@ function instantMs(value: unknown): number {
 }
 
 /** Strict parse of the server answer. Anything unexpected throws: never guess an amount. */
-export function parseCostQuote(body: unknown): CostQuote {
+export function parseCostQuote(body: unknown, arrivedAt = Date.now()): CostQuote {
   const q = (body as { quote?: unknown } | null)?.quote as Record<string, unknown> | undefined;
   const bad = (why: string) => new ApiError(502, `Invalid cost quote from the server (${why}); nothing was started.`);
   if (!q || typeof q !== "object") throw bad("missing quote");
@@ -64,21 +67,19 @@ export function parseCostQuote(body: unknown): CostQuote {
   if (taskBudgetUsd !== null && (typeof taskBudgetUsd !== "string" || !USD.test(taskBudgetUsd))) throw bad("budget");
   if (!Array.isArray(unverifiedReasons) || unverifiedReasons.some((r) => typeof r !== "string")) throw bad("reasons");
   if (status === "unverified" && unverifiedReasons.length === 0) throw bad("no reasons");
-  const validUntilMs = q.validUntil === undefined ? undefined : instantMs(q.validUntil);
-  if (Number.isNaN(validUntilMs)) throw bad("expiry");
+  if (q.validUntil !== undefined && Number.isNaN(instantMs(q.validUntil))) throw bad("expiry");
   return {
     status,
     quoteId,
     upperBoundUsd: status === "verified" ? (upperBoundUsd as string) : null,
     taskBudgetUsd: (taskBudgetUsd as string | null) ?? null,
     unverifiedReasons: unverifiedReasons as string[],
-    ...(validUntilMs === undefined ? {} : { validUntilMs }),
+    endsAtMs: arrivedAt + OFFER_MS,
   };
 }
 
-/** True once the server's own expiry has passed. A quote without one does not expire here. */
 export function quoteExpired(q: CostQuote, now = Date.now()): boolean {
-  return q.validUntilMs !== undefined && now >= q.validUntilMs;
+  return now >= q.endsAtMs;
 }
 
 export const expiredText = () => t("The cost offer has expired. Nothing was started. Ask for a new offer.");
@@ -184,7 +185,7 @@ export async function obtainCostConsent(io: ConsentIo): Promise<CostConsent> {
 export function explainStartRefusal(err: unknown): Error {
   if (err instanceof ApiError && err.status === 409 && /cost limit/i.test(err.message)) {
     return new ConfirmationRequiredError(
-      "The cost limit offer changed, so the run was refused. Nothing was started. Run the command again to see the new offer.",
+      t("The cost limit changed or the offer ran out. Nothing was started. Run the command again to see the new offer."),
     );
   }
   return err as Error;

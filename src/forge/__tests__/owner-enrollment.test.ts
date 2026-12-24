@@ -48,6 +48,7 @@ function fixture(input = answers) {
       if (op === "commands") return new Response(new ReadableStream());
       calls.push({ op, url, init, body: JSON.parse(init.body) });
       hook(op);
+      if (op === "grant" && !(replies.grant instanceof Promise) && typeof replies.grant === "number") return Response.json({}, { status: replies.grant });
       if (op === "events" && !replies.events) return Response.json({}, { status: 202 });
       const reply = await replies[op];
       if (reply instanceof Response) return reply;
@@ -57,6 +58,7 @@ function fixture(input = answers) {
   const detach = transport.subscribeCommands("relay", () => {});
   return {
     open: () => transport.openOwner(prompts), send: (actionId = "local") => transport.postEvent("relay", { ...event, actionId }),
+    ask: (assignment: string, request: string) => transport.askGrant(assignment, request),
     detach, cfg, screens, replies, calls, prompts, active, answer: (value: string) => answer(value),
     hook: (fn: typeof hook) => { hook = fn; }, ops: () => calls.map(c => c.op),
   };
@@ -315,12 +317,12 @@ it.each(["SEND", "2", "unknown", "", "CANCEL"])("typed %j is no approval of the 
   expect(f.screens.at(-1)).toContain("Cancelled");
   f.detach();
 });
-it("an offer that lapses while the person answers sends nothing and says so", async () => {
-  const f = consentFixture("2.000000", { ...verified, validUntil: new Date(Date.now() + 1_000).toISOString() });
-  f.hook(op => { if (op === "prompt7") vi.setSystemTime(Date.now() + 2_000); });
+it("an offer never outlives its pair: five minutes later the pair has ended and nothing is sent", async () => {
+  const f = consentFixture("2.000000", verified);
+  f.hook(op => { if (op === "prompt7") vi.setSystemTime(Date.now() + 300_000); });
   await f.open();
   expect(f.ops()).not.toContain("paired-review");
-  expect(f.screens.at(-1)).toContain("has expired");
+  expect(f.screens.join("")).not.toContain(receipt.runId);
   f.detach();
 });
 it("a server that asks for no consent gets the old body", async () => {
@@ -351,4 +353,51 @@ it("without the switch the prompt and the requests stay as they were", async () 
   expect(f.ops()).not.toContain("cost-quote");
   expect(Object.keys(f.calls.find(c => c.op === "paired-review")!.body)).toEqual(["pairedStep"]);
   f.detach();
+});
+// EK2-04 / DGR-04: the phone's yes for a command on this computer is asked for through this session only.
+const assignment = "22222222-2222-4222-8222-222222222222", request = "33333333-3333-4333-8333-333333333333";
+it("asks the proven phone for one executor effect and may repeat the same request", async () => {
+  const f = fixture();
+  expect(await f.ask(assignment, request)).toBe("unavailable"); // before the owner opened the session
+  const done = f.open();
+  await f.active;
+  const before = f.calls.length;
+  for (const [status, answer] of [[409, "refused"], [500, "lost"], [201, "sent"]] as const) {
+    f.replies.grant = status;
+    expect(await f.ask(assignment, request)).toBe(answer);
+  }
+  expect(f.ops().slice(before)).toEqual(["status", "grant", "status", "grant", "status", "grant"]); // proven live before each
+  const sent = f.calls.at(-1)!;
+  expect(sent.url).toBe(base + "/executor/v1/assignments/" + assignment + "/grant");
+  expect(sent.body).toEqual({ relaySessionId: "relay", surface: "cli", requestId: request, ...device, challengeHash });
+  expect(sent.init.headers).toMatchObject({ "X-Braavo-Pairing-Handle": handle });
+  // A step no terminal can ask for is named by the server; an unreadable refusal is only a refusal.
+  for (const [body, answer] of [['{"error":"not_a_remote_command"}', "unsupported"], ['{"error":"desktop_required"}', "unsupported"], ['{"error":"refused"}', "refused"], ["<html>", "refused"]] as const) {
+    f.replies.grant = new Response(body, { status: 409 });
+    expect(await f.ask(assignment, request)).toBe(answer);
+  }
+  f.calls.length = before + 6;
+  expect(await f.ask("../x", request)).toBe("refused");
+  expect(await f.ask(assignment, "x")).toBe("refused");
+  expect(f.calls).toHaveLength(before + 6);
+  await f.send(); // a refused or lost ask does not end the approval mirror
+  f.answer("STOP");
+  expect(await done).toBe(true);
+  const after = f.calls.length;
+  expect(await f.ask(assignment, request)).toBe("unavailable");
+  expect(f.calls).toHaveLength(after);
+  f.detach();
+});
+it.each(["logout", "revoked", "other phone", "detached"])("asks nobody after %s", async change => {
+  const f = fixture();
+  const done = f.open();
+  await f.active;
+  if (change === "logout") invalidateSession(f.cfg);
+  if (change === "revoked") f.replies.status = new Response("", { status: 403 });
+  if (change === "other phone") (f.replies.status as Record<string, unknown>).deviceId = "phone4";
+  if (change === "detached") f.detach();
+  expect(await f.ask(assignment, request)).toBe("unavailable");
+  expect(f.ops()).not.toContain("grant");
+  f.detach();
+  await done;
 });

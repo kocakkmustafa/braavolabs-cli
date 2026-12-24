@@ -1,5 +1,12 @@
 /** MAL-02 authored text (cost limit approval). Columns: en, tr, es-419, pt-BR, de, fr, ja, ar, it, id, ko, pl, hi, zh-Hans. */
 export const runCostRows = [
+  ["The cost limit changed or the offer ran out. Nothing was started. Run the command again to see the new offer.", "Maliyet sınırı değişti ya da teklifin süresi doldu. Hiçbir şey başlatılmadı. Yeni teklifi görmek için komutu yeniden çalıştırın.",
+    "El límite de costo cambió o la oferta venció. No se inició nada. Ejecuta el comando de nuevo para ver la nueva oferta.", "O limite de custo mudou ou a oferta expirou. Nada foi iniciado. Execute o comando de novo para ver a nova oferta.",
+    "Das Kostenlimit hat sich geändert oder das Angebot ist abgelaufen. Es wurde nichts gestartet. Führen Sie den Befehl erneut aus, um das neue Angebot zu sehen.", "La limite de coût a changé ou l’offre a expiré. Rien n’a été lancé. Relancez la commande pour voir la nouvelle offre.",
+    "費用の上限が変わったか、提示の期限が切れました。何も開始されていません。新しい提示を見るには、コマンドをもう一度実行してください。", "تغيّر حد التكلفة أو انتهت صلاحية العرض. لم يبدأ أي شيء. شغّل الأمر مرة أخرى لرؤية العرض الجديد.",
+    "Il limite di costo è cambiato o l'offerta è scaduta. Non è stato avviato nulla. Esegui di nuovo il comando per vedere la nuova offerta.", "Batas biaya berubah atau penawaran kedaluwarsa. Tidak ada yang dimulai. Jalankan perintah lagi untuk melihat penawaran baru.",
+    "비용 한도가 바뀌었거나 제안이 만료되었습니다. 아무것도 시작되지 않았습니다. 새 제안을 보려면 명령을 다시 실행하세요.", "Limit kosztów się zmienił lub oferta wygasła. Nic nie zostało uruchomione. Uruchom polecenie ponownie, aby zobaczyć nową ofertę.",
+    "लागत सीमा बदल गई है या प्रस्ताव की अवधि समाप्त हो गई है। कुछ भी शुरू नहीं हुआ। नया प्रस्ताव देखने के लिए कमांड फिर से चलाएँ।", "费用上限已变化或报价已过期。未启动任何内容。请重新运行命令以查看新的报价。"],
   ["The cost offer has expired. Nothing was started. Ask for a new offer.", "Maliyet teklifinin süresi doldu. Hiçbir şey başlatılmadı. Yeni bir teklif isteyin.",
     "La oferta de costo venció. No se inició nada. Solicita una nueva oferta.", "A oferta de custo expirou. Nada foi iniciado. Peça uma nova oferta.",
     "Das Kostenangebot ist abgelaufen. Es wurde nichts gestartet. Fordern Sie ein neues Angebot an.", "L’offre de coût a expiré. Rien n’a été lancé. Demandez une nouvelle offre.",

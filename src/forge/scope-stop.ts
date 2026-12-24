@@ -83,6 +83,7 @@ type Deps = { cfg: Config; fetchImpl?: FetchLike };
 /** Refused before anything is sent: no "unknown" and no "may have happened", but the reason and its own exit code. */
 const assertHost = ({ cfg }: Deps) => assertHostSafeForCredentials(cfg.apiUrl, { allowCustomHost: cfg.allowCustomHost });
 const notOffered = () => new ApiError(404, t("This server does not offer the global Stop."));
+const notOfferedOrUnknown = () => new ApiError(404, t("This server does not offer the global Stop, or it does not know this company or agent."));
 
 export async function listStops(d: Deps): Promise<Latch[]> {
   assertHost(d);
@@ -106,8 +107,8 @@ async function change(d: Deps, path: string, body: StopTarget & { reason?: strin
   try {
     return await apiFetch(path, { ...d, method: "POST", body });
   } catch (error) {
-    // The team itself cannot be missing: a 404 there is the switched-off feature.
-    if (body.scope === "tenant" && error instanceof ApiError && error.status === 404) throw notOffered();
+    // The team itself cannot be missing: a 404 there is the switched-off feature. For a company or an agent it can be either.
+    if (error instanceof ApiError && error.status === 404) throw body.scope === "tenant" ? notOffered() : notOfferedOrUnknown();
     if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
     throw unclear(error instanceof Error ? error.message : String(error));
   }

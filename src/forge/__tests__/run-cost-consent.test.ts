@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../client";
 import { EXIT } from "../exit-codes";
 import {
@@ -73,12 +73,12 @@ describe("parseCostQuote", () => {
 });
 
 describe("validUntil", () => {
-  it("is optional and read as a time", () => {
-    expect(parseCostQuote({ quote: verified }).validUntilMs).toBeUndefined();
-    expect(quoteExpired(parseCostQuote({ quote: verified }), Number.MAX_SAFE_INTEGER)).toBe(false);
-    const q = parseCostQuote({ quote: { ...verified, validUntil: "2026-12-23T10:00:00.000Z" } });
-    expect(quoteExpired(q, Date.UTC(2026, 11, 23, 10) - 1)).toBe(false);
-    expect(quoteExpired(q, Date.UTC(2026, 11, 23, 10))).toBe(true);
+  it("ends the offer five minutes after it arrived, whatever the server's time says", () => {
+    for (const validUntil of [undefined, "2020-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"]) {
+      const q = parseCostQuote({ quote: { ...verified, ...(validUntil ? { validUntil } : {}) } }, 1_000);
+      expect(quoteExpired(q, 1_000 + 299_999)).toBe(false);
+      expect(quoteExpired(q, 1_000 + 300_000)).toBe(true);
+    }
   });
   it.each([null, "", 1, "soon", "2026-12-23", "2026-12-23T10:00:00", "2026-02-31T10:00:00Z", "2026-13-01T10:00:00Z"])(
     "refuses the quote on %j",
@@ -172,12 +172,17 @@ describe("obtainCostConsent", () => {
     await expect(obtainCostConsent(io(unbounded, { approveFlag: "0.000000" }))).rejects.toThrow(/does not match/);
   });
   it("an offer that expires while the person answers starts nothing", async () => {
-    const validUntil = new Date(Date.now() + 60).toISOString();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const slow = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      clock.mockReturnValue(start + 300_000);
       return "1.500000";
     };
-    await expect(obtainCostConsent(io({ ...verified, validUntil }, { ask: slow }))).rejects.toThrow(/has expired/);
+    try {
+      await expect(obtainCostConsent(io(verified, { ask: slow }))).rejects.toThrow(/has expired/);
+    } finally {
+      clock.mockRestore();
+    }
   });
   it("script flag carries the value", async () => {
     await expect(obtainCostConsent(io(verified, { approveFlag: "1.500000" }))).resolves.toMatchObject({
@@ -389,13 +394,12 @@ describe("braavo run against the stub", () => {
     expect(f.run(["run", "p1", "--yes", "--budget", "2"], verified).status).toBe(EXIT.USAGE);
     expect(f.calls()).toEqual([]);
   });
-  it("an expired offer is refused before the start", () => {
+  it("a computer clock that runs ahead does not block an approval", () => {
     const f = fx();
     const old = { ...verified, validUntil: new Date(Date.now() - 1000).toISOString() };
     const r = f.run(["run", "p1", "--yes", "--approve-cost", "1.500000"], old, ON);
-    expect(r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
-    expect(r.stderr).toContain("has expired");
-    expect(f.calls().map(last)).toEqual(["cost-quote"]);
+    expect(r.status).toBe(EXIT.OK);
+    expect(f.calls().map(last)).toEqual(["cost-quote", "run"]);
   });
   it("--json keeps stdout clean JSON, offer goes to stderr", () => {
     const f = fx();

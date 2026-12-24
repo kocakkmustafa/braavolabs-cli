@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { t } from "./locale";
-import { approvalMatches, expiredText, offerValue, parseCostQuote, quoteExpired, renderOffer, runCostConsentEnabled } from "./run-cost-consent";
+import { approvalMatches, offerValue, parseCostQuote, renderOffer, runCostConsentEnabled } from "./run-cost-consent";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const identifier = z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/);
@@ -149,7 +149,7 @@ export async function enrollOwner(options: {
     } else if (await ask(confirmation + " SEND / CANCEL", deadline) !== "SEND") return;
     await verify(deadline);
     check(deadline);
-    if (offer && quoteExpired(offer.quote)) return expiredText();
+    // The pair lives at most 5 minutes, no longer than an offer, so check() above covers the offer's own end.
     // A server that does not ask for consent refuses the extra key.
     const costConsent = offer?.consentRequired
       ? { quoteId: offer.quote.quoteId, upperBoundUsd: offer.quote.upperBoundUsd } : undefined;
@@ -168,6 +168,8 @@ export async function enrollOwner(options: {
   }
   return {
     deadline,
+    /** The proven phone, as every owner request must name it. */
+    phone: { deviceId: row.deviceId, keyId: row.keyId, challengeHash },
     verify: () => verify(deadline),
     async manage(disarm: () => void) {
       let choice = await ask(label(row) + "\nREVIEW <pipeline ID> / " + t("Pair verified. Type REVOKE to unlink or STOP to end this session."), deadline);
