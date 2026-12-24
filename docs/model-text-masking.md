@@ -79,6 +79,12 @@ Nobody may promise more than the list above.
 - In plain text a backslash and n, r or t right before an address reads as a line end: `CORP\nancy@…` would give `ancy@…`. JSON text,
   where this is right, is far more common.
 - A decimal behind a comma or a part of a list in one piece can look like a number of ten, eleven or 13 to 19 digits.
+- Digits in one piece that go on like a hash (`05321234567e13d…`: letters a to f and then a digit, or eight such signs), the short hashes in the `index` line of a
+  diff, UUIDs, and 14 digits that are a date and a time (`20261224000400`) get no mark, so that code and diffs stay as they are; a number written like that stays too.
+- An address right behind `=` that begins like a sign of raw mail (`to=42ada@x.com`, `email=DEniz@x.com`: a hexadecimal pair) and one with a name of Chinese,
+  Japanese or Thai signs and Latin letters or digits together (`李四1@163.com`) get no mark.
+- The plus sign of an added line in a diff and a number of the right length behind it (`+4294967295`) read as an international number. The reviewer of
+  the command line gets a space between them; another model that reads such a diff sees a mark there.
 - A longer German number that begins like a Turkish mobile number or like a number in one piece becomes a mark for that part only
   (`0531 123 45 67 89`, `0301234567 89`), and so does one with a single digit more (`0211 123 4567 8`), with an extension behind a stroke or a dash
   with spaces (`0231 1234567 - 12`), or with a tag, a coded dash, or a coded space and an own 0
