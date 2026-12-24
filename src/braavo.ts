@@ -587,6 +587,20 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(result));
     return;
   }
+  if (cmd === "code" && (language.argv[1] === "--draft-review" || language.argv[1] === "--draft-outcome")) {
+    const { draftReviewCommand, draftReviewUsage } = await import("./forge/draft-review");
+    // Both switches, and a person at the terminal: the password and the pairing words are typed, never passed in.
+    if (process.env.BRAAVO_ARTIFACT_REVIEW !== "true" || process.env.BRAAVO_PAIRING_OWNER !== "1" || !process.stdin.isTTY || !process.stdout.isTTY)
+      usage(draftReviewUsage);
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const { readOwner } = await import("./forge/owner-prompt");
+    const code = await draftReviewCommand(language.argv.slice(1), { cfg, config: CONFIG_DIR, read: readOwner,
+      say: line => console.error(line), print: value => console.log(JSON.stringify(value)) });
+    if (code === undefined) usage(draftReviewUsage);
+    process.exitCode = code;
+    return;
+  }
   if (cmd === "code" && language.argv.some(a => a.startsWith("--draft-"))) {
     const [, mode, name, dir, kind, revision] = language.argv;
     const stateOnly = mode === "--draft-state";
@@ -3568,26 +3582,7 @@ async function main(): Promise<void> {
           // BRA-095: one relay session per daemon, kept across restarts; a new one only when the server forgets it.
           const { RelaySessionStore } = await import("./daemon/relay-session-store");
           const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
-          const readOwner = async (signal: AbortSignal, screen: string) => {
-            const { Writable } = await import("node:stream");
-            const { createInterface } = await import("node:readline/promises");
-            signal.throwIfAborted();
-            const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
-            const rl = createInterface({ input: process.stdin, output: silent, terminal: true });
-            const cancel = new AbortController();
-            rl.once("close", () => cancel.abort());
-            rl.once("SIGINT", () => {
-              cancel.abort();
-              process.emit("SIGINT", "SIGINT");
-            });
-            try {
-              process.stdout.write("\x1b[?1049h\x1b[2J\x1b[H" + screen + "\n> ");
-              return await rl.question("", { signal: AbortSignal.any([signal, cancel.signal]) });
-            } finally {
-              rl.close();
-              process.stdout.write("\x1b[2J\x1b[H\x1b[?1049l");
-            }
-          };
+          const { readOwner } = await import("./forge/owner-prompt");
           const { sealedRelayEnabled, sealTransport } = await import("./forge/relay-sealed-transport");
           const sealed = sealedRelayEnabled();
           const plain = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined, sealed });

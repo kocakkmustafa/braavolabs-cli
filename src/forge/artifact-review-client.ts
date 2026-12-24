@@ -3,13 +3,13 @@ import { OFFICIAL_API_HOSTS } from "./config";
 import type { DraftKind } from "../daemon/review-draft";
 
 // KOD-07 (BRA-434) CLI client for the signed plan/spec review (platform
-// artifact-review.v1). OFF by default and not mounted in any command.
+// artifact-review.v1). OFF by default; used by `braavo code --draft-review` and `--draft-outcome`.
 //
 // Authority model, all of it deliberate:
 // - The owner side proves itself with the live 5-minute owner pairing session
-//   (Bearer token plus the single-use pairing handle header). There is no
-//   durable origin identity: once the lease ends, an outcome can no longer be
-//   read and the answer is "denied", same as an expired but unclosed review.
+//   (Bearer token plus the pairing handle header). A later owner session of the
+//   same person reads the outcome by naming the draft it published; the platform
+//   ends that when the publishing session is revoked.
 // - Neither a preview nor an outcome authorizes execution. Every result carries
 //   `authorizes: false`; nothing here resumes, dispatches or continues a run.
 // - Publish sends the complete cleared draft only when it still matches the
@@ -18,10 +18,12 @@ import type { DraftKind } from "../daemon/review-draft";
 export const REVIEW_BASE = "/artifact-review/v1";
 const HANDLE_HEADER = "X-Braavo-Pairing-Handle";
 const VERSION = "artifact-review.v1";
-const MAX_TEXT = 32_768;
+export const MAX_TEXT = 32_768;
 const MAX_RESPONSE = 4_096;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ROUTE = /^\/[A-Za-z0-9/_-]{1,128}$/;
+export const PIPELINE = /^[A-Za-z0-9_-]{1,200}$/;
+/** Half pairs, NUL and signs that turn the writing direction: the platform and the phone refuse a draft that has one. */
+export const UNSHOWABLE = /[\uD800-\uDFFF\u0000\u202A-\u202E\u2066-\u2069]/u;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LEASE_MS = 300_000;
 
 export function artifactReviewEnabled(env: NodeJS.ProcessEnv = process.env) {
@@ -55,18 +57,17 @@ const denied = (): Outcome => ({ state: "denied", authorizes: false });
 
 export type PublishResult =
   | { ok: true; approvalId: string; authorizes: false }
-  | { ok: false; reason: "disabled" | "lease" | "producer-route" | "local" | "rejected" | "unknown"; authorizes: false };
+  | { ok: false; reason: "disabled" | "lease" | "local" | "rejected" | "unknown"; authorizes: false };
 export type AbortResult = { localCancelled: boolean; remote: "done" | "skipped" | "failed"; authorizes: false };
 
 export interface ClientOptions {
   lease: OwnerLease;
   fetchImpl?: typeof fetch;
   env?: NodeJS.ProcessEnv;
-  /** Platform route that stores the cleared draft and publishes the review.
-   * The platform has not mounted one (#740 has only /preview, /decide and
-   * /outcome), so there is no default and publish refuses until one exists. */
-  producer?: { publishPath: string; abortPath: string };
 }
+
+/** Names a published draft to a later owner session: its revision, digest and work session. */
+export interface DraftProof { revision: string; digest: string; sessionId: string }
 
 async function readJson(response: Response) {
   if (response.redirected || response.status !== 200 || !response.body ||
@@ -108,10 +109,12 @@ export function createArtifactReviewClient(options: ClientOptions) {
   // `ended` is true when a request left but its lease ended before the answer
   // was trusted, so a write may have taken effect that the caller cannot see.
   let ended = false;
+  // The platform's own refusal: nothing was stored.
+  let refused = false;
   async function post(path: string, body: unknown) {
-    ended = false;
+    ended = refused = false;
     const live = ready();
-    if (!live || !ROUTE.test(path)) return undefined;
+    if (!live) return undefined;
     const url = live.base + path;
     try {
       const response = await request(url, {
@@ -121,6 +124,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
         body: JSON.stringify(body),
       });
       if (response.url && response.url !== url) { void response.body?.cancel().catch(() => {}); return undefined; }
+      refused = response.status === 403 && !response.redirected;
       // The lease may have ended while the request was in flight.
       const json = await readJson(response);
       if (lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs) { ended = true; return undefined; }
@@ -132,11 +136,11 @@ export function createArtifactReviewClient(options: ClientOptions) {
   return {
     /** Owner-side committed readback. Anything unexpected, an ended lease and
      * an expired but unclosed review (the platform answers 403) all read as denied. */
-    async outcome(approvalId: string): Promise<Outcome> {
+    async outcome(approvalId: string, draft?: DraftProof): Promise<Outcome> {
       if (!UUID.test(approvalId)) return denied();
-      const r = await post(REVIEW_BASE + "/outcome", { approvalId });
+      const r = await post(REVIEW_BASE + "/outcome", { approvalId, ...(draft ? { draft } : {}) });
       if (!r || r.version !== VERSION || r.approvalId !== approvalId || r.executes !== false ||
-          typeof r.revision !== "string" || !UUID.test(r.revision)) return denied();
+          typeof r.revision !== "string" || !UUID.test(r.revision) || (draft && r.revision !== draft.revision)) return denied();
       if (r.decision === "INVALIDATED" && r.committed === false && exactKeys(r, ["version", "approvalId", "revision", "executes", "decision", "committed"]))
         return { state: "invalidated", approvalId, revision: r.revision, authorizes: false };
       if ((r.decision === "APPROVED" || r.decision === "REJECTED") && r.committed === true &&
@@ -149,29 +153,28 @@ export function createArtifactReviewClient(options: ClientOptions) {
     },
 
     /** Publish the complete cleared draft. Refuses unless the text still matches
-     * the local ready draft, and unless the platform supplies a producer route. */
-    async publish(draft: { kind: DraftKind; sessionId: string; revision: string; text: string }, local: LocalDraft,
+     * the local ready draft. The review hangs on the named workflow. */
+    async publish(pipelineId: string, draft: { kind: DraftKind; sessionId: string; revision: string; text: string }, local: LocalDraft,
       replaces: string | null = null): Promise<PublishResult> {
       const no = (reason: Exclude<PublishResult, { ok: true }>["reason"]): PublishResult => ({ ok: false, reason, authorizes: false });
       if (!artifactReviewEnabled(options.env)) return no("disabled");
-      if (!options.producer) return no("producer-route");
-      if (!UUID.test(draft.revision) || (replaces !== null && !UUID.test(replaces)) || !draft.sessionId.trim() ||
-          !draft.text.trim() || draft.text.length > MAX_TEXT || Buffer.byteLength(draft.text) > 1_000_000 || Buffer.from(draft.text).toString("utf8") !== draft.text) return no("local");
+      if (!PIPELINE.test(pipelineId) || !UUID.test(draft.revision) || (replaces !== null && !UUID.test(replaces)) || !draft.sessionId.trim() ||
+          !draft.text.trim() || draft.text.length > MAX_TEXT || UNSHOWABLE.test(draft.text) || Buffer.byteLength(draft.text) > 1_000_000 || Buffer.from(draft.text).toString("utf8") !== draft.text) return no("local");
       try { local.match(draft.kind, draft.revision, draft.text); } catch { return no("local"); }
       if (!ready()) return no("lease");
       const digest = createHash("sha256").update(draft.text, "utf8").digest("hex");
       aborted.delete(draft.revision);
       const { kind, sessionId, revision, text } = draft;
-      const r = await post(options.producer.publishPath, { replaces, draft: { kind, sessionId, revision, digest, text } });
+      const r = await post(REVIEW_BASE + "/publish", { pipelineId, replaces, draft: { kind, sessionId, revision, digest, text } });
       if (!r || !exactKeys(r, ["approvalId"]) || typeof r.approvalId !== "string" || !UUID.test(r.approvalId))
-        return no(ended ? "unknown" : "rejected");
+        return no(refused && !ended ? "rejected" : "unknown");
       // An abort or a replacement of the local draft during the request wins:
       // never report a published review for a draft that is no longer current.
       let current = !aborted.has(revision);
       if (current) try { local.match(kind, revision, text); } catch { current = false; }
       if (!current) {
-        await post(options.producer.abortPath, { revision, approvalId: r.approvalId });
-        return no("local");
+        // Withdrawn, or it may still be signed.
+        return no((await post(REVIEW_BASE + "/abort", { revision, approvalId: r.approvalId }))?.aborted === true ? "local" : "unknown");
       }
       return { ok: true, approvalId: r.approvalId, authorizes: false };
     },
@@ -182,9 +185,9 @@ export function createArtifactReviewClient(options: ClientOptions) {
       let localCancelled = false;
       aborted.add(revision);
       try { localCancelled = local.cancel(kind, revision); } catch { /* unavailable local state is not a cancel */ }
-      if (!artifactReviewEnabled(options.env) || !options.producer || !UUID.test(revision)) return { localCancelled, remote: "skipped", authorizes: false };
-      const r = await post(options.producer.abortPath, { revision, ...(approvalId && UUID.test(approvalId) ? { approvalId } : {}) });
-      return { localCancelled, remote: r ? "done" : "failed", authorizes: false };
+      if (!artifactReviewEnabled(options.env) || !UUID.test(revision)) return { localCancelled, remote: "skipped", authorizes: false };
+      const r = await post(REVIEW_BASE + "/abort", { revision, ...(approvalId && UUID.test(approvalId) ? { approvalId } : {}) });
+      return { localCancelled, remote: r?.aborted === true ? "done" : "failed", authorizes: false };
     },
   };
 }
