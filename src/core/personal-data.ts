@@ -1,6 +1,6 @@
 /**
  * EK1-06: finds personal data in free text, for text that goes to a model without the server (model-text.ts).
- * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 70ca8fd6), byte-identical in the command line
+ * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 51f73364), byte-identical in the command line
  * (src/core/personal-data.ts) and the desktop app (src/personal-data.ts). Change it on the platform first, then in both.
  * Other than there: this header, where the chance comes from, no hasPersonalData; the switch is in model-text.ts.
  *
@@ -277,9 +277,9 @@ function pairsMore(text: string, value: string): number {
   return at > value.length ? at : 0;
 }
 
-/** An extension behind a dash: …4567-12, …4567-01. Something that is a number of its own is the next number: with a 0 only one of ten digits or more. */
-const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) &&
-  !/^.(?:[1-9]\d{4}|0\d(?:[ .\-\u00a0]?\d){8}|\(|[1-9]\d{2}[ .\-\u00a0]\d{3})/.test(text.slice(end, end + 20));
+/** An extension behind a dash: …4567-12, …4567-01. Five digits or a whole number of its own are the next number. */
+const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) && !/^.(?:[1-9]\d{4}|\()/.test(text.slice(end, end + 6)) &&
+  ![...PHONES, ...SHORT_PHONES].some((phone) => phone.test(text.slice(end + 1, end + 40)));
 
 /** The value at the start of `text`; without a kind it is unclear, and all of it is passed over. */
 function numberAt(text: string, afterDigits: () => boolean): { length: number; kind?: PersonalKind } | null {
@@ -326,14 +326,20 @@ const UUID = /(?<![\p{L}\p{N}_])[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?![\p{L
 const HASH_REST = /^(?:[a-f]+\d|[\da-f]{8}|[A-F]+\d|[\dA-F]{8})/;
 /** The head line of a diff, with short hashes that may be digits only: index 0123456789..0321234567, of a merge index a,b..c */
 const DIFF_INDEX = /(?:^|\n)[+\-> ]{0,8}index (?:[\da-f]{7,64}(?:\.\.|,))*$/;
-/** What was read at `start` belongs to a hash or a UUID. */
+/** Where the UUID around `at` ends, or 0. */
+function uuidEnd(text: string, at: number): number {
+  const from = Math.max(0, at - 37);
+  for (const m of text.slice(from, at + 40).matchAll(UUID)) {
+    const end = from + m.index + m[0].length;
+    if (from + m.index <= at + 1 && end > at) return end; // a plus or a bracket may stand before it
+  }
+  return 0;
+}
+/** What was read at `start` belongs to a hash. */
 function hashed(text: string, start: number, end: number): boolean {
   if (/^\+?\d+$/.test(text.slice(start, end)) && HASH_REST.test(text.slice(end, end + 12))) return true;
   const line = DIFF_INDEX.exec(text.slice(Math.max(0, start - 220), start))?.[0];
-  if (line && (/[.,]$/.test(line) || /^[\da-f]{7,64}(?:\.\.|,)[\da-f]{7}/.test(text.slice(start, start + 80)))) return true;
-  const from = Math.max(0, start - 37);
-  for (const m of text.slice(from, start + 40).matchAll(UUID)) if (from + m.index < end && from + m.index + m[0].length > start) return true;
-  return false;
+  return !!line && (/[.,]$/.test(line) || /^[\da-f]{7,64}(?:\.\.|,)[\da-f]{7}/.test(text.slice(start, start + 80)));
 }
 
 function numbers(text: string, found: Found[]) {
@@ -353,6 +359,8 @@ function numbers(text: string, found: Found[]) {
     const length = !joined && abroad ? international(view) : 0;
     const inside = last === "(";
     const read = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, () => digitsBefore(text, at, lastEnd));
+    const uuid = read || abroad ? uuidEnd(text, at) : 0;
+    if (uuid) { start.lastIndex = uuid; continue; }
     const hit = read && hashed(text, at, at + read.length) ? null : read;
     if (hit && !hit.kind) {
       let end = at + hit.length; // a long list of pairs goes on behind the part that was looked at
