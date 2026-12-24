@@ -1,3 +1,4 @@
+import { modelText } from "../core/model-text";
 import { LOCAL_PROVIDERS } from "../core/providers";
 import { priceFor, type PriceOverrides } from "./pricing";
 import { DEFAULT_MAX_TOKENS, goalProvider, prepareCall, type ProviderDeps } from "./provider";
@@ -29,7 +30,7 @@ export function repairProvider(target: { provider: string; model: string }, deps
     route: metered ? "customer" : "local", budgetMicroUsd, mask: call.mask,
     stream: (request, signal) => call.stream(request, signal),
     // Same estimate as the session and goal budgets: input at length/2 tokens, output at the call's maximum.
-    quoteMicroUsd: request => usdMicro(Math.ceil(JSON.stringify(request).length / 2), maxTokens),
+    quoteMicroUsd: request => usdMicro(Math.ceil(JSON.stringify(modelText(request).request).length / 2), maxTokens),
     settleMicroUsd: usdMicro,
   } };
 }

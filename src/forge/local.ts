@@ -1,4 +1,5 @@
 import { t } from "./locale";
+import { modelQuestion } from "../core/model-text";
 import { withRequestScope, waitWithAbort, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
 /**
  * braavo local — talk directly to a local Ollama server. No keys, no server
@@ -90,6 +91,7 @@ export async function ollamaChat(
   o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<OllamaChatResult> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
+  const sent = modelQuestion(question);
   return withRequestScope({ ...o, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS }, async scope => {
   const res = await scope.wait(doFetch(fetchImpl, host, "/api/chat", {
     signal: scope.signal,
@@ -98,7 +100,7 @@ export async function ollamaChat(
     body: JSON.stringify({
       model,
       stream: false,
-      messages: [{ role: "user", content: question }],
+      messages: sent.messages,
     }),
   }));
   if (!res.ok) {
@@ -128,7 +130,7 @@ export async function ollamaChat(
   if (typeof content !== "string" || !content.trim() || body.error != null ||
       (body.message?.role !== undefined && body.message.role !== "assistant") ||
       (body.done !== undefined && body.done !== true)) throw invalid();
-  return { content, model: typeof body.model === "string" && body.model.trim() ? body.model : model };
+  return { content: sent.restore(content), model: typeof body.model === "string" && body.model.trim() ? body.model : model };
   });
 }
 
