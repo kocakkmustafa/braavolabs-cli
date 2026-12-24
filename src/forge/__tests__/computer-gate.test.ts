@@ -143,7 +143,7 @@ describe("computer tools of braavo mcp serve (BIL-11)", () => {
     const gate = await fakeGate();
     const secret = randomUUID();
     for (const wrong of [{}, { socket: gate.socket }, { key: gate.key }, { socket: gate.socket, key: secret }, { socket: "ask.sock", key: gate.key },
-      { socket: join(tmpdir(), randomUUID()), key: gate.key }, { socket: tmpdir(), key: gate.key }]) {
+      { socket: join(tmpdir(), randomUUID()), key: gate.key }, { socket: `/${"a".repeat(5_000)}`, key: gate.key }, { socket: tmpdir(), key: gate.key }]) {
       const result = await call(wrong, "computer_click", click);
       expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Nothing was done on the computer") }] });
       expect(JSON.stringify(result)).not.toContain(gate.key);

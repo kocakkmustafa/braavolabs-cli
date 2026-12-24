@@ -1,7 +1,7 @@
 import { t } from "./locale";
 import { sessionCoverageJson, usd } from "./receipt-coverage";
 
-const record =(v: unknown): v is Record<string, unknown> =>
+const record = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 export const usageId = (v: unknown): v is string =>
   typeof v === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(v);

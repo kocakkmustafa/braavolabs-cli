@@ -122,7 +122,8 @@ async function ask<T extends { requestId: string }>(gate: ComputerGate, body: Re
   if (!isAbsolute(socket) || !/^bvx_[0-9a-f]{64}$/.test(key)) throw new NoAnswer("BRAAVO_COMPUTER_SOCKET or BRAAVO_COMPUTER_KEY is not what the computer pane of the Braavolabs desktop app shows", false);
   if (signal?.aborted) throw new NoAnswer("the request was taken back", false);
   // The key is for a socket of this user only.
-  const found = statSync(socket, { throwIfNoEntry: false });
+  let found: ReturnType<typeof statSync>;
+  try { found = statSync(socket, { throwIfNoEntry: false }); } catch { throw new NoAnswer("BRAAVO_COMPUTER_SOCKET cannot be opened", false); }
   if (!found) throw new NoAnswer("the Braavolabs desktop app is not listening; the user starts a computer session there", false);
   if (!found.isSocket() || (process.getuid && found.uid !== process.getuid())) throw new NoAnswer("BRAAVO_COMPUTER_SOCKET is not a socket of this user", false);
   const requestId = randomUUID();
