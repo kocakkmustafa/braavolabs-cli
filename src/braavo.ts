@@ -1876,10 +1876,12 @@ async function main(): Promise<void> {
           // stdout carries JSON-RPC only; the daemon is looked up per call, so it may start later.
           const { serveMcp } = await import("./forge/mcp-server");
           const { DaemonClient } = await import("./forge/daemon-client");
+          const { computerGate } = await import("./forge/computer-gate");
           const paths = daemonPaths();
           const version = (require("../package.json") as { version: string }).version;
           await serveMcp(process.stdin, process.stdout, {
             version,
+            computer: computerGate(process.env),
             daemon: () => {
               const live = runningDaemon(paths);
               if (!live) throw new Error("The Braavolabs daemon is not running. Start it: braavo daemon start");

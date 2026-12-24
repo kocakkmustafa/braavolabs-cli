@@ -930,6 +930,8 @@ claude mcp add braavo -- braavo mcp serve      # Claude Code
 codex mcp add braavo -- braavo mcp serve       # Codex
 ```
 
+Five more tools can ask the desktop app for computer control. They are off; see [docs/computer-mcp-tools.md](docs/computer-mcp-tools.md).
+
 > **Scope note (deliberately narrow).** This P-C4 slice ships `--repo` context, `fix`, and an MCP stdio client. **Sandbox/isolation parity** for spawned commands and MCP servers (containerized execution, filesystem/network confinement) is **not** in this CLI slice — it is deferred to the **desktop app, Phase D**. Until then, `fix --cmd` and MCP servers run with your own user's privileges; run only commands and servers you trust.
 
 ### models

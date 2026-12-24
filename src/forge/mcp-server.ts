@@ -8,9 +8,12 @@
  * its loopback API with the daemon's token, so the MCP server can do exactly what
  * `braavo company …` can and nothing more. Spending stays under the daemon's budgets.
  *
+ * BIL-11, OFF: with `computer` set, five more tools ask the desktop app's gate (computer-gate.ts).
+ *
  * Tool failures come back as `isError` results (the model can read and react to them);
  * protocol mistakes — unknown method or tool, bad JSON — are JSON-RPC errors.
  */
+import { callComputerTool, COMPUTER_TOOLS, isComputerTool, type ComputerGate } from "./computer-gate";
 import type { ChatStreamEvent } from "./daemon-client";
 
 export const MCP_SERVER_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -221,10 +224,12 @@ export interface McpServerOptions {
   version: string;
   /** Resolves the daemon per call (it may start after the MCP server); throws when it is not running. */
   daemon: () => McpDaemon;
+  /** BIL-11: the desktop app's gate for computer control. Absent: those tools do not exist. */
+  computer?: ComputerGate;
 }
 
-/** One JSON-RPC message in, at most one out (notifications get none). */
-export async function handleMcpMessage(msg: Message, o: McpServerOptions): Promise<object | null> {
+/** One JSON-RPC message in, at most one out (notifications get none). `taken`: the client took this call back; only the computer tools end early. */
+export async function handleMcpMessage(msg: Message, o: McpServerOptions, taken?: AbortSignal): Promise<object | null> {
   const id = msg.id ?? null;
   const isRequest = msg.id !== undefined;
   if (msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return isRequest ? fail(id, -32600, "invalid request") : null;
@@ -245,8 +250,12 @@ export async function handleMcpMessage(msg: Message, o: McpServerOptions): Promi
     case "ping":
       return isRequest ? reply(id, {}) : null;
     case "tools/list":
-      return reply(id, { tools: TOOLS.map(({ run: _run, ...tool }) => tool) });
+      return reply(id, { tools: [...TOOLS.map(({ run: _run, ...tool }) => tool), ...(o.computer ? COMPUTER_TOOLS : [])] });
     case "tools/call": {
+      if (o.computer && isComputerTool(msg.params?.name)) {
+        // Without an id nobody could learn the outcome, so nothing is asked.
+        return isRequest ? reply(id, await callComputerTool(msg.params.name, msg.params.arguments, o.computer, taken)) : null;
+      }
       const tool = TOOLS.find(t => t.name === msg.params?.name);
       if (!tool) return fail(id, -32602, `unknown tool: ${String(msg.params?.name).slice(0, 80)}`);
       const args = msg.params?.arguments && typeof msg.params.arguments === "object" ? msg.params.arguments as Record<string, unknown> : {};
@@ -267,6 +276,8 @@ export async function handleMcpMessage(msg: Message, o: McpServerOptions): Promi
 export async function serveMcp(input: NodeJS.ReadableStream, output: NodeJS.WritableStream, o: McpServerOptions): Promise<void> {
   const send = (m: object) => { output.write(`${JSON.stringify(m)}\n`); };
   const pending = new Set<Promise<void>>();
+  // Computer calls that wait for the user. One the client gave up must not be allowed later.
+  const asking = new Set<{ id?: Id; cancelled: boolean; stop: AbortController }>();
   let buffer = "";
   const onLine = (line: string) => {
     if (!line.trim()) return;
@@ -276,8 +287,13 @@ export async function serveMcp(input: NodeJS.ReadableStream, output: NodeJS.Writ
     if (Array.isArray(msg) && msg.length > MAX_BATCH) { send(fail(null, -32600, `batch is limited to ${MAX_BATCH} messages`)); return; }
     const batch = Array.isArray(msg) ? msg as Message[] : [msg];
     for (const m of batch) {
-      const p = handleMcpMessage(m, o).then(r => { if (r) send(r); }, e => send(fail(m?.id ?? null, -32603, String(e instanceof Error ? e.message : e).slice(0, 300))));
-      pending.add(p); void p.finally(() => pending.delete(p));
+      if (m?.method === "notifications/cancelled") {
+        for (const c of asking) if (c.id === m.params?.requestId) { c.cancelled = true; c.stop.abort(); }
+      }
+      const call = o.computer && m?.method === "tools/call" && isComputerTool(m.params?.name) ? { id: m.id, cancelled: false, stop: new AbortController() } : undefined;
+      if (call) asking.add(call);
+      const p = handleMcpMessage(m, o, call?.stop.signal).then(r => { if (r && !call?.cancelled) send(r); }, e => send(fail(m?.id ?? null, -32603, String(e instanceof Error ? e.message : e).slice(0, 300))));
+      pending.add(p); void p.finally(() => { pending.delete(p); if (call) asking.delete(call); });
     }
   };
   for await (const chunk of input as AsyncIterable<Buffer | string>) {
@@ -290,5 +306,6 @@ export async function serveMcp(input: NodeJS.ReadableStream, output: NodeJS.Writ
     if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) { send(fail(null, -32700, "message too large")); buffer = ""; }
   }
   if (buffer.trim()) onLine(buffer);
+  for (const c of asking) c.stop.abort(); // the client is gone
   await Promise.all(pending);
 }
