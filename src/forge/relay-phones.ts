@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { fingerprint, isPublicKey, type SealedPeer } from "./relay-sealed-core";
+import { fingerprint, isPhoneKid, isPublicKey, type SealedPeer } from "./relay-sealed-core";
 import { nodeSealedCrypto } from "./relay-sealed-node";
 
 /**
@@ -8,6 +8,7 @@ import { nodeSealedCrypto } from "./relay-sealed-node";
  * sessions. The server names the paired phones, but only this file, written by
  * the owner's own command here, makes one of them a reader. Public keys only.
  * `scope` is the API and the account: another account never inherits a phone.
+ * Entries of paired keys (`device.…`) from before the lasting key count for nothing.
  */
 export interface PhoneRow extends SealedPeer { state: "asking" | "allowed" }
 const MAX_ROWS = 64;
@@ -27,7 +28,7 @@ export class RelayPhones {
     const all = this.all();
     const rows = Object.hasOwn(all, this.scope) ? all[this.scope] : [];
     return Array.isArray(rows)
-      ? rows.filter(r => typeof r?.kid === "string" && isPublicKey(r.publicKey) && (r.state === "asking" || r.state === "allowed")) : [];
+      ? rows.filter(r => isPhoneKid(r?.kid) && isPublicKey(r.publicKey) && (r.state === "asking" || r.state === "allowed")) : [];
   }
   private save(rows: PhoneRow[]): void {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
@@ -43,6 +44,7 @@ export class RelayPhones {
   }
   /** Remember a paired phone that asks to read. A new key of a known phone asks again; the allowed key stays as it was. */
   ask(peer: SealedPeer): void {
+    if (!isPhoneKid(peer.kid)) return;
     const rows = this.list();
     if (rows.some(r => r.kid === peer.kid && r.publicKey === peer.publicKey)) return;
     // The oldest question goes first when the list is full, never an allowed phone.

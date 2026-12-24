@@ -7,7 +7,7 @@
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, join as join_ } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiExecutorRequest, executorKeyStore } from "../../daemon/executor-key-store";
 import { executorStub, tenantId, token, userId, type ExecutorStub } from "../../daemon/__tests__/executor-stub";
@@ -40,6 +40,7 @@ const identityOf = identity;
 type Identity = ReturnType<typeof identity>;
 
 const COMPUTER = randomUUID();
+const phoneKid = () => `phone.${randomUUID()}.${randomUUID()}`;
 const wait = async (ok: () => boolean) => { await vi.waitFor(() => { if (!ok()) throw new Error("not yet"); }, { timeout: 3000, interval: 5 }); };
 
 /** The relay: stores and forwards. `events` is what a curious operator can read. */
@@ -52,6 +53,13 @@ class Relay {
   sealing = true;
   peersStatus = 200;
   failEvents = 0;
+  /** A server from before the lasting key answers without `you`. */
+  old = false;
+  /** Status per coming post; then 202. */
+  refuse: number[] = [];
+  looks = 0;
+  /** Runs before the phone list is answered. */
+  onLook: (() => void | Promise<void>) | undefined;
   onEvent: ((e: any) => void) | undefined;
   private readers = new Set<(chunk: string) => void>();
   constructor(readonly hostKid: string) {}
@@ -63,7 +71,15 @@ class Relay {
       this.registered.push(JSON.parse(init.body));
       return json(201, { sessionId: this.sessionId, ...(this.sealing ? { sealed: true } : {}) });
     }
-    if (at.pathname.endsWith("/sealed-peers")) return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones });
+    if (at.pathname.endsWith("/sealed-peers")) {
+      this.looks++;
+      await this.onLook?.();
+      return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones, ...(this.old ? {} : { you: null }) });
+    }
+    if (at.pathname.endsWith("/events") && this.refuse.length) {
+      const status = this.refuse.shift()!;
+      if (status !== 202) return json(status, { error: "refused", code: "SEALED_READERS_CHANGED" });
+    }
     if (at.pathname.endsWith("/events") && this.failEvents > 0) { this.failEvents--; return json(503, { error: "busy" }); }
     if (at.pathname.endsWith("/events")) { this.push(JSON.parse(init.body)); return json(202, { success: true }); }
     if (at.pathname.endsWith("/commands") && !init.method?.match(/POST/)) {
@@ -150,8 +166,8 @@ describe("a sealed session of the CLI", () => {
 
   beforeEach(() => {
     host = identity(`executor.${COMPUTER}.hk1`);
-    a = identity("device.dev-a.pk1");
-    b = identity("device.dev-b.pk1");
+    a = identity(phoneKid());
+    b = identity(phoneKid());
     relay = new Relay(host.kid);
     relay.phones = [a, b].map(({ kid, publicKey }) => ({ kid, publicKey }));
     allow = new Map([[a.kid, a.publicKey], [b.kid, b.publicKey]]);
@@ -269,8 +285,7 @@ describe("a sealed session of the CLI", () => {
     vi.advanceTimersByTime(PEERS_EVERY_MS);
     await wait(() => relay.events.length > before);
     await stays.read();
-    expect(stays.phone.getState()).toBe("renewed"); // no second signature without a tap
-    await stays.phone.join();
+    expect(b.sign).toHaveBeenCalledTimes(2); // the lasting key asks for no tap
     await wait(() => relay.events.some((e, i) => i > before && e.wraps?.length === 1));
     await bridge.emitAgentTurn("after the revocation");
     await gone.read(); await stays.read();
@@ -434,6 +449,184 @@ describe("a sealed session of the CLI", () => {
   });
 });
 
+describe("the session is bound to the lasting key of a phone", () => {
+  let host: Identity, a: Identity, b: Identity, relay: Relay, allow: Map<string, string>, asked: string[], oldServer: number, bridge: RelayBridge;
+  let handlers: { [K in keyof BridgeHandlers]-?: ReturnType<typeof vi.fn> };
+  const pause = (ms = 30) => new Promise(r => setTimeout(r, ms));
+
+  beforeEach(() => {
+    host = identity(`executor.${COMPUTER}.hk1`);
+    [a, b] = [identity(phoneKid()), identity(phoneKid())];
+    relay = new Relay(host.kid);
+    relay.phones = [a, b].map(({ kid, publicKey }) => ({ kid, publicKey }));
+    allow = new Map([[a.kid, a.publicKey], [b.kid, b.publicKey]]);
+    asked = [];
+    oldServer = 0;
+    handlers = { onSteer: vi.fn(), onApprove: vi.fn(async () => {}), onReject: vi.fn(async () => {}), onKill: vi.fn(async () => {}), currentTurnId: vi.fn(() => null) };
+    const config: Config = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() };
+    bridge = new RelayBridge(sealTransport(createRelayTransport({ cfg: config, fetchImpl: relay.fetch, sealed: true }), {
+      cfg: config, fetchImpl: relay.fetch, identity: { computerId: COMPUTER, keyId: "hk1", sign: host.sign },
+      allowed: kid => allow.get(kid), onUnknownPhone: p => { asked.push(p.kid); }, onOldServer: () => { oldServer++; },
+    }), handlers as unknown as BridgeHandlers);
+  });
+  afterEach(async () => { await bridge.stop(); vi.useRealTimers(); });
+  const begin = async () => { await bridge.start({ surface: "cli" }); await wait(() => relay.events.length > 0); };
+  const join = async (me: Identity) => {
+    const p = phoneOn(relay, me, host);
+    await p.read();
+    await wait(() => relay.events.some(e => e.type === "sealed-key" && e.wraps.some((w: any) => w.keyId === me.kid)));
+    await p.read();
+    expect(p.phone.getState()).toBe("open");
+    return p;
+  };
+  const question = async (p: Awaited<ReturnType<typeof join>>) => {
+    await bridge.emitApprovalRequest("act-1", "shell.exec", "run it?");
+    await p.read();
+  };
+  const remove = (me: Identity) => { relay.phones = relay.phones.filter(p => p.kid !== me.kid); };
+
+  it("a message that was under way when its phone was removed is not carried out", async () => {
+    await begin();
+    const [gone, stays] = [await join(a), await join(b)];
+    remove(a); // the regular look is up to 30 seconds away
+    await gone.phone.steer({ message: "from the lost phone" });
+    await stays.phone.steer({ message: "from the other" });
+    await wait(() => handlers.onSteer.mock.calls.length > 0);
+    expect(handlers.onSteer.mock.calls.map(x => x[0])).toEqual(["from the other"]);
+  });
+
+  it("the Yes of a phone removed on the server does not count, though both halves arrived", async () => {
+    await begin();
+    const phone = await join(a);
+    await question(phone);
+    remove(a);
+    await phone.phone.approve("act-1");
+    relay.command({ type: "approve", actionId: "act-1" });
+    await pause();
+    expect(handlers.onApprove).not.toHaveBeenCalled();
+  });
+
+  it("while the phones cannot be read no message is carried out, and a Yes waits for the next regular look", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    await begin();
+    const phone = await join(a);
+    await question(phone);
+    relay.peersStatus = 503;
+    const before = relay.looks;
+    await phone.phone.steer({ message: "unknown" });
+    await wait(() => relay.looks === before + 2);
+    await phone.phone.approve("act-1");
+    relay.command({ type: "approve", actionId: "act-1" });
+    await wait(() => relay.looks >= before + 4);
+    await pause();
+    expect(handlers.onSteer).not.toHaveBeenCalled();
+    expect(handlers.onApprove).not.toHaveBeenCalled();
+    relay.peersStatus = 200;
+    vi.advanceTimersByTime(PEERS_EVERY_MS);
+    await wait(() => handlers.onApprove.mock.calls.length === 1);
+    expect(handlers.onSteer).not.toHaveBeenCalled();
+  });
+
+  it.each(["reject", "kill"] as const)("a readable %s that arrives during the look wins over the Yes and over a message", async type => {
+    await begin();
+    const phone = await join(a);
+    await question(phone);
+    let sent = false;
+    relay.onLook = async () => {
+      if (sent) return;
+      sent = true;
+      relay.command(type === "reject" ? { type, actionId: "act-1" } : { type });
+      await wait(() => (type === "reject" ? handlers.onReject : handlers.onKill).mock.calls.length === 1);
+    };
+    await phone.phone.approve("act-1");
+    relay.command({ type: "approve", actionId: "act-1" });
+    await wait(() => sent);
+    await pause();
+    expect(handlers.onApprove).not.toHaveBeenCalled();
+    if (type === "kill") {
+      sent = false;
+      handlers.onKill.mockClear();
+      await phone.phone.steer({ message: "before the Stop" });
+      await wait(() => sent);
+      await pause();
+      expect(handlers.onSteer).not.toHaveBeenCalled();
+    }
+  });
+
+  it("when the relay says that a reader is gone, the event goes again in a new epoch, which the staying phone joins by itself", async () => {
+    await begin();
+    const [gone, stays] = [await join(a), await join(b)];
+    const epoch = relay.events[0].epoch;
+    remove(a);
+    relay.refuse = [409];
+    relay.onEvent = e => { void stays.phone.receive(e); };
+    await bridge.emitAgentTurn("only for those who stay");
+    await wait(() => stays.shown.length === 1);
+    await gone.read();
+    expect(gone.texts()).toEqual([]);
+    expect(stays.texts()).toEqual(["only for those who stay"]);
+    expect(relay.events.filter(e => e.type === "sealed").every(e => e.epoch > epoch)).toBe(true);
+  });
+
+  it("a new epoch starts also when the list looks unchanged; a second refusal is followed by a pause", async () => {
+    await begin();
+    const epoch = relay.events[0].epoch;
+    relay.refuse = [409];
+    await bridge.emitAgentTurn("one");
+    expect(relay.events.at(-1).epoch).toBeGreaterThan(epoch);
+    relay.refuse = [409, 409, 409, 409];
+    await bridge.emitAgentTurn("two");
+    expect(relay.refuse).toHaveLength(2);
+    const looks = relay.looks;
+    await bridge.emitAgentTurn("three"); // within the pause: nothing is posted or read
+    expect(relay.refuse).toHaveLength(2);
+    expect(relay.looks).toBe(looks);
+  });
+
+  it("a paired key is not a phone of a sealed session: it is not asked about, not let in and not kept in the list", async () => {
+    const paired = identity(`device.${randomUUID()}.k`);
+    relay.phones = [{ kid: paired.kid, publicKey: paired.publicKey }];
+    allow.set(paired.kid, paired.publicKey);
+    await begin();
+    await phoneOn(relay, paired, host).read();
+    await pause();
+    expect(asked).toEqual([]);
+    expect(relay.events.every(e => !e.wraps?.length)).toBe(true);
+    const dir = mkdtempSync(join_(tmpdir(), "relay-paired-"));
+    try {
+      const file = join_(dir, "p.json");
+      writeFileSync(file, JSON.stringify({ v: 1, scopes: { s: [{ kid: paired.kid, publicKey: paired.publicKey, state: "allowed" }] } }));
+      const list = new RelayPhones(file, "s");
+      expect(list.allowed(paired.kid)).toBeUndefined();
+      list.ask(paired);
+      expect(list.list()).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("a server from before the lasting key: said once, no phone gets in, Stop arrives", async () => {
+    relay.old = true;
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    await begin();
+    await phoneOn(relay, a, host).read();
+    vi.advanceTimersByTime(PEERS_EVERY_MS);
+    await pause();
+    expect(oldServer).toBe(1);
+    expect(relay.events.every(e => !e.wraps?.length)).toBe(true);
+    relay.command({ type: "kill" });
+    await wait(() => handlers.onKill.mock.calls.length === 1);
+  });
+
+  it("another key of the same phone is a new phone and is asked about", async () => {
+    const next = identity(phoneKid());
+    relay.phones = [{ kid: next.kid, publicKey: next.publicKey }];
+    await begin();
+    await phoneOn(relay, next, host).read();
+    await pause();
+    expect(asked).toEqual([next.kid]);
+    expect(relay.events.every(e => !e.wraps?.length)).toBe(true);
+  });
+});
+
 describe("opening it on this computer", () => {
   let dir: string;
   let stub: ExecutorStub;
@@ -454,7 +647,7 @@ describe("opening it on this computer", () => {
     const identity = await executorKeyStore({ apiUrl: stub.url, actor: { tenantId, userId }, request: apiExecutorRequest(login), backend }).enroll();
     const open = await openSealedRelay(login, dir, say, { backend });
     expect(said[0]).toContain(fingerprint(c, identity.publicKey));
-    const phone = identityOf("device.p.k");
+    const phone = identityOf(phoneKid());
     const mark = fingerprint(c, phone.publicKey);
     open.onUnknownPhone!(phone);
     expect(said[1]).toContain(`braavo relay-phones allow ${mark}`);
@@ -497,7 +690,8 @@ describe("the owner's list of phones", () => {
   it("asks, allows by fingerprint, keeps an allowed key when another one is offered, and removes", () => {
     const file = join(dir, "relay-phones.json");
     const list = new RelayPhones(file, "account-1");
-    const [real, other] = [identity("device.p.k"), identity("device.p.k")];
+    const kid = phoneKid();
+    const [real, other] = [identity(kid), identity(kid)];
     expect(list.allow(fingerprint(c, real.publicKey))).toBe(false);
     list.ask(real);
     expect(list.allowed(real.kid)).toBeUndefined();
@@ -514,10 +708,10 @@ describe("the owner's list of phones", () => {
 
   it("a full list drops the oldest question, never an allowed phone", () => {
     const list = new RelayPhones(join(dir, "p.json"), "s");
-    const first = identity("device.first.k");
+    const first = identity(phoneKid());
     list.ask(first);
     list.allow(fingerprint(c, first.publicKey));
-    for (let i = 0; i < 70; i++) list.ask({ kid: `device.p${i}.k`, publicKey: first.publicKey });
+    for (let i = 0; i < 70; i++) list.ask({ kid: phoneKid(), publicKey: first.publicKey });
     expect(list.list()).toHaveLength(64);
     expect(list.allowed(first.kid)).toBe(first.publicKey);
   });

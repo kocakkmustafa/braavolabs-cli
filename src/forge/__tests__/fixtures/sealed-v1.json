@@ -21,9 +21,11 @@
   "hostIdentityHex": "047628259ab92b83ed0b006451d7969d1a5b5eb4d093c87266f744bff57079b3d2a22235d7be3d7cda1f500b0ef7c403a3a972e5abbbe2af6bb8f1051b3f0c69ed",
   "sealedKidExamples": {
     "host": "executor.0b1c2d3e-4f50-4612-8a3b-4c5d6e7f8091.hk1",
-    "phone": "device.dev-1.pk1",
+    "phone": "phone.1c2d3e4f-5061-4723-8b4c-5d6e7f8091a2.2d3e4f50-6172-4834-9c5d-6e7f8091a2b3",
     "invalid": [
       "executor.NOT-A-UUID.hk1",
+      "device.dev-1.pk1",
+      "phone.1c2d3e4f-5061-4723-8b4c-5d6e7f8091a2.pk1",
       "device.dev-1",
       "device.a.b.c",
       "server.x.y"

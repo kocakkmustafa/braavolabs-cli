@@ -27,6 +27,7 @@ export async function openSealedRelay(cfg: Config, configDir: string, say: (line
   return {
     cfg, identity, fetchImpl: o.fetchImpl,
     allowed: kid => phones.allowed(kid),
+    onOldServer: () => say(t("This server is too old for sealed sessions on a phone. No phone can read this session. Stop and No still work.")),
     onUnknownPhone(peer) {
       phones.ask(peer); // when the list cannot be written the phone stays out and is told again
       const mark = RelayPhones.mark(peer);

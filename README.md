@@ -753,6 +753,10 @@ app with sealing. If the session cannot be sealed it is not started; there is no
   `~/.braavo/relay-phones.json` (public keys only).
 - Still readable for the relay: that a session exists, its times and sizes, its state, action ids and
   kinds of approvals, *reject* and *stop*. The session label and folder are not sent.
+- A phone takes part with its lasting key, which ends when you remove the phone or sign out on it.
+  Before a message or a yes from a phone is acted on, the list of phones is read again; when that is
+  not possible, nothing is done in the phone's name. *Stop* and *reject* always count at once. A phone
+  you allowed before this version asks again.
 - An approval counts only when the phone's sealed yes for exactly the shown text and the server's
   record of it have both arrived.
 - Command reviews (`command-review.v1`) keep their own readable format.
