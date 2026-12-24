@@ -167,8 +167,10 @@ describe("skills on agents", () => {
     expect(await read()).toEqual({ of: { good: undefined, "launch-post": undefined, other: "unchecked" }, community: [["good", "unchecked"], ["pulled", "revoked"]] });
   });
 
-  it("takes a revoked skill out of an open conversation, and only then changes the frozen text", async () => {
-    const { store, ag, registry, userDir } = await daemonWith();
+  it("takes a revoked skill out of an open conversation for good, and only then changes the frozen text", async () => {
+    const { store, ag, userDir } = await daemonWith();
+    const list: string[] = [];
+    const registry = new SkillRegistry(userDir, join(userDir, "none.json"), r => list.includes(`${r.name}@${r.version} ${r.sha256}`));
     skill(userDir, "pulled", "name: pulled\ndescription: d", "Pulled body."); installed(userDir, "pulled");
     store.setAgentSkills(ag.id, ["launch-post", "pulled"]);
     const fetchImpl = vi.fn(async () => sse("ok"));
@@ -181,11 +183,19 @@ describe("skills on agents", () => {
     skill(userDir, "launch-post", "name: launch-post\ndescription: d", "Newer body.");
     const before = await system();
     expect(before).toContain("Pulled body."); expect(before).not.toContain("Newer body.");
-    installed(userDir, "pulled", { revoked: { reason: "r", at: "2026-12-24T00:00:00.000Z" } });
+    // An update, or the removal of a folder, is no revocation: the text stays frozen.
+    skill(userDir, "pulled", "name: pulled\ndescription: d", "Second body."); installed(userDir, "pulled", { version: "1.0.1", sha256: "b".repeat(64) });
+    expect(await system()).toBe(before);
+    // Revoked after the update: the release that the conversation holds counts, not the installed one.
+    list.push(`pulled@1.0.0 ${"a".repeat(64)}`);
     const after = await system();
-    expect(after).not.toContain("Pulled body."); expect(after).toContain("Newer body.");
+    expect(after).not.toContain("Pulled body."); expect(after).toContain("Newer body."); expect(after).toContain("Second body.");
+    list.length = 0;
+    expect(await system()).toBe(after);
     rmSync(join(userDir, "pulled"), { recursive: true });
-    expect(await system()).not.toContain("Pulled body.");
+    expect(await system()).toBe(after);
+    // The user's own text cannot be mistaken for a release, and carries no line of ours.
+    expect(registry.promptFor(["launch-post"])).toBe("### Skill: launch-post\nd\n\nNewer body.");
   });
 
   it("puts an agent's skills into its conversations (frozen) and tasks", async () => {

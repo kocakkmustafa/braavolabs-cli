@@ -505,6 +505,11 @@ export function saveRevocations(skillsDir: string, list: RevocationList, now = D
 export const isRevoked = (entries: Revocation[], lock: { name: string; version: string; sha256: string }) =>
   entries.some(r => r.name === lock.name && (r.version === lock.version || r.sha256 === lock.sha256));
 
+/** For texts that hold a release: is it on the last verified list, however old that is? A revocation is never taken back. */
+export function releaseRevoked(skillsDir: string, release: { name: string; version: string; sha256: string }, key?: string): boolean {
+  return isRevoked(cachedRevocations(skillsDir, Infinity, Date.now(), key)?.entries ?? [], release);
+}
+
 /** Mark revoked installs (their lock gets `revoked`); returns the names newly revoked. */
 export function applyRevocations(skillsDir: string, entries: Revocation[], now = () => new Date()): string[] {
   const hit: string[] = [];
@@ -544,13 +549,18 @@ export async function refreshRevocations(d: RevocationDeps): Promise<string[]> {
   // A manual check may already have marked a lock, or a prior store update may have failed.
   const disabled = new Set([...installed(d.skillsDir)].filter(([, lock]) => lock.revoked).map(([name]) => name));
   if (!disabled.size) return revoked;
+  // Another command may have marked the lock before: the user still hears it when it leaves an agent.
+  const off = new Set(revoked);
   for (const company of d.store.listCompanies()) {
     for (const agent of d.store.listAgents(company.id)) {
       const skills = d.store.agentSkills(agent.id);
-      if (skills.some(s => disabled.has(s))) d.store.setAgentSkills(agent.id, skills.filter(s => !disabled.has(s)));
+      const gone = skills.filter(s => disabled.has(s));
+      if (!gone.length) continue;
+      d.store.setAgentSkills(agent.id, skills.filter(s => !disabled.has(s)));
+      gone.forEach(s => off.add(s));
     }
   }
-  if (!revoked.length) return revoked;
-  try { d.notify("Skill revoked", `${revoked.join(", ")}: switched off and removed from your agents. Delete with braavo skills remove.`); } catch { /* best effort */ }
-  return revoked;
+  if (!off.size) return [];
+  try { d.notify("Skill revoked", `${[...off].join(", ")}: switched off and removed from your agents. Delete with braavo skills remove.`); } catch { /* best effort */ }
+  return [...off];
 }

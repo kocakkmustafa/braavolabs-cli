@@ -8,7 +8,7 @@ import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  declaredPermissions, installVerdicts, registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, syncKeyRotation, fetchKeyRotation, skillsUsage, verifyPackage,
+  declaredPermissions, installVerdicts, registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, releaseRevoked, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, syncKeyRotation, fetchKeyRotation, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -527,7 +527,12 @@ describe("revocations", () => {
     const notify = vi.fn();
     await refreshRevocations({ skillsDir: dir, store, notify, key: KEY, fetchList: async () => current });
     expect(store.setAgentSkills).toHaveBeenCalledWith("a", ["other"]);
-    expect(notify).not.toHaveBeenCalled();
+    // The lock was marked before by another command; the user still hears that the skill left an agent.
+    expect(notify).toHaveBeenCalledWith("Skill revoked", expect.stringContaining(p.name));
+    // An open conversation asks for the release it froze, whatever the age of the list.
+    expect(releaseRevoked(dir, p, KEY)).toBe(true);
+    expect(releaseRevoked(dir, { ...p, version: "9.9.9", sha256: "0".repeat(64) }, KEY)).toBe(false);
+    expect(releaseRevoked(join(dir, "none"), p, KEY)).toBe(false);
   });
 
   it("marks a revoked install, hides it from agents' prompts and takes it off every agent", async () => {

@@ -1279,7 +1279,7 @@ async function main(): Promise<void> {
         if (action === "show") {
           const skill = positionals[1] ? registry.get(positionals[1], [process.cwd()]) : null;
           if (!skill) die(t("No such skill: {0}", positionals[1] ?? ""));
-          emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${skill!.dir}`, line(skill!.description), ...(skill!.files.length ? [`files: ${skill!.files.map(line).join(", ")}`] : []), "", display(skill!.body)].join("\n"));
+          emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${line(skill!.dir)}`, line(skill!.description), ...(skill!.files.length ? [`files: ${skill!.files.map(line).join(", ")}`] : []), "", display(skill!.body)].join("\n"));
           return;
         }
         if (action === "rotate") {
@@ -3290,7 +3290,8 @@ async function main(): Promise<void> {
           },
         });
         const { SkillRegistry } = await import("./daemon/skills");
-        const skills = new SkillRegistry(`${CONFIG_DIR}/skills`, `${CONFIG_DIR}/skills.json`);
+        const { releaseRevoked } = await import("./daemon/skill-market");
+        const skills = new SkillRegistry(`${CONFIG_DIR}/skills`, `${CONFIG_DIR}/skills.json`, r => releaseRevoked(`${CONFIG_DIR}/skills`, r));
         const browse = await import("./daemon/browse");
         const policyFile = `${CONFIG_DIR}/browser.json`;
         const browser = {

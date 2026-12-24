@@ -279,6 +279,7 @@ export class ChatService {
       // Frozen at the start, but never past a revocation.
       const skillText = agent && c.skills_snapshot
         ? this.deps.skills?.frozenPrompt?.(c.skills_snapshot, this.store.agentSkills(agent.id)) ?? c.skills_snapshot : "";
+      if (skillText !== (c.skills_snapshot ?? "")) this.store.setSkillsSnapshot(id, skillText); // the revoked text never returns
       const history: ChatMessage[] = folded.messages;
       const system = [
         agent ? withMemory(agent.system_prompt, c.memory_snapshot ?? "", [], skillText) : undefined,
