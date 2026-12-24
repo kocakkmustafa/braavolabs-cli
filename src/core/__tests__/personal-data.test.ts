@@ -50,6 +50,15 @@ describe("what is found", () => {
     ["----------ada@x.com it&rsquo;s bob@x.com&rsquo; &dash;c@x.com", ["ada@x.com", "bob@x.com", "c@x.com"]],
     [String.raw`{\"a\":\"ada@x.com\",\\nbob@x.com\\n}`, ["ada@x.com", "bob@x.com"]],
     ["+905321234567@x.com, 905321234567@x.com", ["+905321234567@x.com", "905321234567@x.com"]],
+    // Near an unclear value, and still a whole one.
+    [String.raw`\_ada@x.com, CORP\ada@x.com\\n \*bob@x.com\* \- c@x.com`, ["_ada@x.com", "ada@x.com", "bob@x.com", "c@x.com"]],
+    ["\u202aada@x.com\u202c \u2067bob@x.com\u2069. \u2018c@x.com\u2019 \u2013 d@x.com \u2013 e@x.com\u2014f@x.com", ["ada@x.com", "bob@x.com", "c@x.com", "d@x.com", "e@x.com", "f@x.com"]],
+    ["ada@x.com\u3002bob@x.com\u3001", ["ada@x.com", "bob@x.com"]],
+    ["\u202a+49 30 1234567\u202c, +49 30 1234567\n12, +49 30 1234567 (home)", ["+49 30 1234567", "+49 30 1234567", "+49 30 1234567"]],
+    ["0212 123 45 67 10:00, 0212 123 45 67 24.12.2026, 0212 123 45 67-68, 0532 123 45 67 12 adet", ["0212 123 45 67", "0212 123 45 67", "0212 123 45 67", "0532 123 45 67"]],
+    ["0532 123 45 67-+90 533 123 45 68", ["0532 123 45 67", "+90 533 123 45 68"]],
+    ["01234 567890 10:00, 06 12 34 56 78 2 x, +44 800 123 4567", ["01234 567890", "06 12 34 56 78", "+44 800 123 4567"]],
+    ["0532 123 45 67\u20130533 123 45 68, +90 444 1 234 \u2013 0534 123 45 67", ["0532 123 45 67", "0533 123 45 68", "0534 123 45 67"]],
   ])("%s", (text, values) => {
     expect(valuesOf(text)).toEqual(values);
   });
@@ -75,6 +84,17 @@ describe("what is found", () => {
     "49 (532) 123 45 67", "1(532 123 45 67)", "90/532 123 45 67", "+90 444 0 332 12 34", "+31 800 123 4567", "+61 1300 123 456",
     "o&rsquo;brien@x.com", "ayd&imath;n@x.com", "ay&lrm;e@x.com", "ada@x.co&imath;m", "a&NoBreak;b@x.com", "a&plus;b@x.com", "a&lowbar;b@x.com", "a&num;b@x.com",
     "__ada@x.com writes__", String.raw`o\\'brien@x.com`, String.raw`o\\u0027brien@x.com`, String.raw`ay\\u200be@x.com`, "Ada@Firma.Com.Tr", "@ada@x.com",
+    // A backslash of Markdown, also in JSON text; a sign of a name that is written as a code or has a hidden character beside it.
+    String.raw`mary\_ann@x.com`, String.raw`mary\.ann@x.com`, String.raw`mary\-ann@x.com`, String.raw`mary\+ann@x.com`, String.raw`mary\_ann\_b@x.com`,
+    String.raw`mary\\_ann@x.com`, String.raw`a\*b@x.com`, String.raw`_mary\_ann@x.com_`, String.raw`mary\+90532@x.com`, String.raw`ada@mail.xy\.com`, String.raw`ada@x.com\-y.org`,
+    "john&#95;doe@x.com", "john&#x5f;doe@x.com", String.raw`john\u005fdoe@x.com`, String.raw`john\x5fdoe@x.com`, "&#95;ada@x.com", "john_\u200bdoe@x.com",
+    "ay\u202de@x.com", "ay\u061ce@x.com", "ay\u2066e@x.com", "ay\u2069e@x.com", "ay\u2064e@x.com", "ada@x.co\u202em", "ada@x.com\u2067.tr", String.raw`ay\u202ae@x.com`, "ay&ZeroWidthSpace;e@x.com",
+    "o\u00b4brien@x.com", "o\u2018brien@x.com", "ada\u2013bob@x.com", "ada\u2212bob@x.com", "ada\uff0ebob@x.com", "ada\uff3fbob@x.com", "o&#0000039;brien@x.com", "ada&#0000046;bob@x.com",
+    "ada@x.com\uff0etr", "ada@x.com&#0000046;tr", "ada@x.com&#x000002e;tr",
+    // A number that may go on.
+    "+49 30 1234567\u201312", "+49 30 1234567\t12", "+49 30 1234567\u200912", "+49 30 1234567\u202f12", "+49 30 1234567 \u2013 12", "+49 30 1234567\u200b12",
+    String.raw`+49 30 1234567\u201312`, String.raw`+49 30 1234567\t12`, "+49 30 1234567&ndash;12", "+49 30 1234567&nbsp;12", "0301234567\u201312", "0301234567\u200b12",
+    "0211 123 45 67 89", "0211-123-45-67-89", "(0211) 123 45 67 89", "01512 345678 90", "+44 800 123456 5", "+44 (0)800 123456 5", "49\u2013532 123 45 67", "49\u2009532 123 45 67",
   ])("no mark for a value whose begin or end is unclear: %s", (text) => expect(one(text)).toBe(text));
 
   it("in JSON text, also in JSON inside JSON, an escape is never part of the value", () => {

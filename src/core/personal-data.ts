@@ -1,6 +1,6 @@
 /**
  * EK1-06: finds personal data in free text, for text that goes to a model without the server (model-text.ts).
- * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 7733f5bc), byte-identical in the command line
+ * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 94b9133e), byte-identical in the command line
  * (src/core/personal-data.ts) and the desktop app (src/personal-data.ts). Change it on the platform first, then in both.
  * Other than there: this header, where the chance comes from, no hasPersonalData; the switch is in model-text.ts.
  *
@@ -27,18 +27,20 @@ const EMAIL = /[\p{L}\p{N}_][\p{L}\p{M}\p{N}._+-]{0,63}@(?:[\p{L}\p{N}][\p{L}\p{
 const FILE = /\.(?:png|jpe?g|gif|webp|svg|js|css|html?|json|pdf)$/i;
 
 /** Characters nobody sees: an address with one inside looks whole and is not. */
-const HIDDEN = String.raw`\u00ad\u200b-\u200f\u2060\ufeff`;
+const HIDDEN = String.raw`\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff`;
 const HIDDEN_END = new RegExp(`[${HIDDEN}]+$`);
+const DASH = String.raw`\-\u2010-\u2015\u2212`;
 /** May stand in the name of an address, though EMAIL does not read it: behind a letter the name began earlier. */
-const GLUE = /['’&.+\-\u2010\u2011!#$*~^}]/;
+const GLUE = /['’&.+\-\u2010-\u2013\u2212!#$*~^}\u00b4\u2018\u201b\uff07\uff0b\uff0d\uff0e\uff3f]/;
 /** Stands for "a part of a word" where the text has a code of which only that is known. */
 const LETTER = "a";
 /** HTML names of letters and of characters nobody sees; any other name (&lt; &rdquo; &hellip;) ends a word. */
-const NAMED_LETTER = /(?:uml|acute|grave|circ|cedil|tilde|ring|slash|caron|breve|lig|nodot|ogon|strok|dot)$|^(?:eth|thorn|shy|zwn?j|lrm|rlm|imath|nobreak)$/i;
-const NAMED: Readonly<Record<string, string>> = { amp: "&", apos: "'", period: ".", commat: "@", rsquo: "’", plus: "+", hyphen: "-", dash: "-",
-  lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
+const NAMED_LETTER = /(?:uml|acute|grave|circ|cedil|tilde|ring|slash|caron|breve|lig|nodot|ogon|strok|dot)$|^(?:eth|thorn|shy|zwn?j|lrm|rlm|imath|nobreak|zerowidthspace)$/i;
+const NAMED: Readonly<Record<string, string>> = { amp: "&", apos: "'", period: ".", commat: "@", rsquo: "’", lsquo: "‘", plus: "+", hyphen: "-", dash: "-",
+  ndash: "–", minus: "−", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
 const named = (name: string) => NAMED[name.toLowerCase()] ?? (NAMED_LETTER.test(name) ? LETTER : "");
-const coded = (hex: string) => String.fromCharCode(parseInt(hex, 16));
+const point = (code: number) => (code <= 0x10ffff ? String.fromCodePoint(code) : "");
+const coded = (hex: string) => point(parseInt(hex, 16));
 
 /** The character that ends at `end`, read as text: codes of JSON and HTML count as their character, a line end as none. */
 function readBack(text: string, end: number, depth = 0): { char: string; from: number } {
@@ -47,41 +49,59 @@ function readBack(text: string, end: number, depth = 0): { char: string; from: n
   const view = near.replace(HIDDEN_END, "");
   if (!view || depth > 7) return { char: end > near.length ? LETTER : "", from: 0 };
   const from = end - (near.length - view.length);
-  const code = /\\{1,16}(?:[nrt"/]|(')|(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})))$|&(?:#(\d{1,6})|#[xX]([0-9a-fA-F]{1,5})|([a-zA-Z][a-zA-Z0-9]{1,8}));$/.exec(view);
+  const code = /\\{1,16}(?:[nrt"/]|(')|(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})))$|&(?:#(\d{1,9})|#[xX]([0-9a-fA-F]{1,8})|([a-zA-Z][a-zA-Z0-9]{1,14}));$/.exec(view);
   if (!code) return { char: view.slice(-1), from: from - 1 };
   const at = from - code[0].length;
   const hex = code[2] ?? code[3] ?? code[5];
-  const char = code[1] ?? (hex ? coded(hex) : code[4] ? String.fromCharCode(Number(code[4])) : code[6] ? named(code[6]) : "");
+  const char = code[1] ?? (hex ? coded(hex) : code[4] ? point(Number(code[4])) : code[6] ? named(code[6]) : "");
   return HIDDEN_END.test(char) ? readBack(text, at, depth + 1) : { char, from: at };
+}
+
+/** The same behind a sign: a backslash there is the one of Markdown (mary\_ann@, mary\.ann@) and counts as none. */
+function readBehind(text: string, end: number) {
+  let next = readBack(text, end);
+  for (let i = 0; next.char === "\\" && i < 16; i++) next = readBack(text, next.from);
+  return next;
 }
 
 /** Whether the name of the address may have begun before `start`: o'brien@, o''brien@, ayşe@, %20ada@, a@b-ada@ or a very long one. */
 function beganEarlier(text: string, start: number): boolean {
-  let { char, from } = readBack(text, start);
-  if (char === "%" || char === "@" || (char !== "_" && WORD.test(char))) return true;
+  let line = start; // before the signs of _ada@…_, which are not part of the name
+  while (text[line - 1] === "_") line--;
+  if (line < start && text[line - 1] === "\\") return true; // _mary\_ann@…_
+  let { char, from } = line === start && /[_+]/.test(text[start]!) ? readBehind(text, start) : readBack(text, start);
+  // Only a sign that stands there as it is was looked at before: john&#95;doe@ is one name.
+  if (char === "%" || char === "@" || (WORD.test(char) && !(char === "_" && line < start))) return true;
   for (let i = 0; GLUE.test(char); i++) {
     if (i > 63) return true;
-    ({ char, from } = readBack(text, from));
+    ({ char, from } = readBehind(text, from));
     if (WORD.test(char)) return true;
   }
   return false;
 }
 
-const AHEAD = new RegExp(String.raw`^(?:([${HIDDEN}]+)|\\{1,16}u([0-9a-fA-F]{4})|\\{1,16}x([0-9a-fA-F]{2})|&#(\d{1,6});|&#[xX]([0-9a-fA-F]{1,5});|&([a-zA-Z][a-zA-Z0-9]{1,8});)`);
-/** Whether the address may go on behind `end`: with a letter, or a point or hyphen and a letter, that is written as a code or stands behind a hidden character. */
+const AHEAD = new RegExp(String.raw`^(?:([${HIDDEN}]+)|\\{1,16}u([0-9a-fA-F]{4})|\\{1,16}x([0-9a-fA-F]{2})|&#(\d{1,9});|&#[xX]([0-9a-fA-F]{1,8});|&([a-zA-Z][a-zA-Z0-9]{1,14});|\\{1,16}(t))`);
+/** The character that begins at `at`, read as text; `hidden` for one nobody sees. */
+function readOn(text: string, at: number): { char: string; to: number; hidden: boolean } {
+  const view = text.slice(at, at + 24);
+  const code = AHEAD.exec(view);
+  if (!code) return { char: view.slice(0, 1), to: at + 1, hidden: false };
+  const hex = code[2] ?? code[3] ?? code[5];
+  const char = hex ? coded(hex) : code[4] ? point(Number(code[4])) : code[6] ? named(code[6]) : code[7] ? "\t" : "";
+  return { char, to: at + code[0].length, hidden: !!code[1] || HIDDEN_END.test(char) };
+}
+
+/** Whether the address may go on behind `end`: with a letter, or a point or hyphen and a letter, that is written as a code or stands behind a hidden character or a backslash of Markdown. */
 function goesOn(text: string, end: number): boolean {
   let at = end;
   let joint = false;
   for (let i = 0; i < 8; i++) {
-    const view = text.slice(at, at + 24);
-    const code = AHEAD.exec(view);
-    const hex = code?.[2] ?? code?.[3] ?? code?.[5];
-    const char = !code ? view.slice(0, 1) : hex ? coded(hex) : code[4] ? String.fromCharCode(Number(code[4])) : code[6] ? named(code[6]) : "";
+    at += /^\\{1,16}(?=[.\-])/.exec(text.slice(at, at + 17))?.[0].length ?? 0;
+    const { char, to, hidden } = readOn(text, at);
     if (/[\p{L}\p{M}\p{N}]/u.test(char)) return true;
-    const hidden = !!code?.[1] || HIDDEN_END.test(char);
-    if (!hidden && (joint || !/[.\-\u2010\u2011]/.test(char))) return false;
+    if (!hidden && (joint || !/[.\-\u2010\u2011\uff0e]/.test(char))) return false;
     joint ||= !hidden;
-    at += code ? code[0].length : 1;
+    at = to;
   }
   return true;
 }
@@ -162,6 +182,20 @@ const SERVICE = /^(?:90444|31[89]00|611[38]|4416977)/;
 /** The other countries: code, at most one short area code, one block, and nothing behind it that could belong to it. */
 const OTHER_COUNTRY = /^\(?(?:\+|00)[1-9]\d{0,2}\)?[ -]?(?:\(?\d{1,5}\)?[ \-/]?)?\d{4,10}(?![ ().\-/ ]{0,3}\d)/;
 
+const DASHES = new RegExp(`[${DASH}]`);
+const JOINT = new RegExp(String.raw`[^\S\r\n]|[().${DASH}/]`);
+/** Whether more digits may belong to the number that ends at `end`: behind up to `room` signs that `joint` allows, or behind a hidden character. */
+function moreDigits(text: string, end: number, joint: RegExp, room: number): boolean {
+  let at = end;
+  for (let i = 0, signs = 0; i < 8; i++) {
+    const { char, to, hidden } = readOn(text, at);
+    if (/\d/.test(char)) return true;
+    if (!hidden && (!joint.test(char) || ++signs > room)) return false;
+    at = to;
+  }
+  return true;
+}
+
 /** Length of the international number at the start of `text`, or 0. */
 function international(text: string): number {
   const ends: number[] = [];
@@ -177,11 +211,13 @@ function international(text: string): number {
     if (!national) continue;
     const need = size + national + (digits[size] === "0" ? 1 : 0); // +44 (0)20 …
     const end = ends[need - 1];
-    return end && !/\d/.test(text[end] ?? "") ? end : 0;
+    // +44 800 123456 5: that number has a digit less, and the next word is a 5.
+    const single = end! - ends[need - 2]! > 1 && ends[need - 2]! - ends[need - 3]! === 1;
+    return end && !single && !/\d/.test(text[end] ?? "") ? end : 0;
   }
   const other = OTHER_COUNTRY.exec(text)?.[0] ?? "";
   const count = other.replace(/^\(?00/, "").replace(/\D/g, "").length;
-  return count >= 8 && count <= 13 ? other.length : 0;
+  return count >= 8 && count <= 13 && !moreDigits(text, other.length, JOINT, 3) ? other.length : 0;
 }
 
 const S = String.raw`[ .\- ]`;
@@ -195,9 +231,12 @@ const CARDS = [
   shape(String.raw`\d{4}([ \-])\d{6}\1\d{4,5}${ALONE}`),
 ];
 /** Whole numbers with their leading 0 or 90. Each pattern has one possible count of digits, so nothing behind it is taken along. */
-const PHONES = [
+const TURKISH = [
   shape(String.raw`\(?0[ \-]?\(?(?:[2-5]\d|85)\d\)?${S}?${TAIL}`), // Turkish
   shape(String.raw`90[ \-]?\(?(?:[2-5]\d|85)\d\)?${S}?${TAIL}`), // the same as many systems store it
+];
+const PHONES = [
+  ...TURKISH,
   shape(String.raw`0\d(${S})\d{2}(?:\1\d{2}){3}${ALONE}`), // French
   shape(String.raw`(?:0\d{2} \d{4} \d{4}|0\d{3} \d{3} \d{4}|0\d{4} \d{6}|0\d{4} \d{3} \d{3})${ALONE}`), // British
   shape(String.raw`0[1-9]\d{8,9}${ALONE}`),
@@ -207,6 +246,12 @@ const SHORT_PHONES = [
   shape(String.raw`\(?5\d{2}\)?${S}${TAIL}`), // Turkish mobile; plain ten digits are more often a quantity
   shape(String.raw`(?:1${S})?\(?[2-9]\d{2}(?:\) ?|${S})\d{3}[ .\-]\d{4}${ALONE}`), // North American
 ];
+
+/** German numbers look like these and can be longer: 0211 123 45 67 89, 01512 345678 90. A Turkish mobile number cannot. */
+function onePairMore(text: string, value: string): boolean {
+  const sign = /([ .\-\u00a0])\d+$/.exec(value)?.[1];
+  return !!sign && !/^\(?0[ \-]?\(?5\d{2}/.test(value) && text[value.length] === sign && /^\d{2}(?![\p{L}\p{N}_]|[:.,/\-]\d)/u.test(text.slice(value.length + 1));
+}
 
 function numberAt(text: string, afterDigits: boolean): { length: number; kind: PersonalKind } | null {
   if (/^[2-6]/.test(text)) {
@@ -219,11 +264,20 @@ function numberAt(text: string, afterDigits: boolean): { length: number; kind: P
   if (id && turkishId(id)) return { length: id.length, kind: "ID" };
   for (const phone of afterDigits ? PHONES : [...PHONES, ...SHORT_PHONES]) {
     const m = phone.exec(text)?.[0];
-    if (m) return { length: m.length, kind: "PHONE" };
+    if (!m) continue;
+    if (/^\(?0/.test(m) && onePairMore(text, m)) return null;
+    // Behind a Turkish number may stand the next one: 0532 123 45 67-0533 …
+    if (!TURKISH.includes(phone) && moreDigits(text, m.length, DASHES, 1)) return null;
+    return { length: m.length, kind: "PHONE" };
   }
   return null;
 }
 
+const GAP = String.raw` \u00a0\u2000-\u200a\u202f\u205f${HIDDEN}()/`;
+/** A group of digits and what stands between it and the next one. */
+const GROUP = new RegExp(String.raw`\d([${GAP}]{1,3})$`);
+/** What is left of an unclear foreign number, up to the next plus or to a number with its own 0 behind a stroke. */
+const ABROAD = new RegExp(String.raw`\+?(?:(?! [/${DASH}] \(?[0+])[\d.${GAP}${DASH}])*`, "y");
 function numbers(text: string, found: Found[]) {
   const start = /\(?\+?\d/g;
   let lastEnd = -1;
@@ -233,13 +287,13 @@ function numbers(text: string, found: Found[]) {
     // No country code begins with 0: this plus is the one of a changed line (+0532 …) or of a sum.
     if (/^\+0/.test(text.slice(at, at + 2))) { start.lastIndex = at + 1; continue; }
     const last = before(text, at);
-    const joined = WORD.test(last) || (last === "+" && text[at] !== "0") || (/[-.]/.test(last) && /\d/.test(text[at - 2] ?? "") && lastEnd !== at - 1);
-    const view = text.slice(at, at + 40);
+    const joined = WORD.test(last) || (last === "+" && text[at] !== "0") || (text[at] !== "+" && (last === "." || DASHES.test(last)) &&/\d/.test(text[at - 2] ?? "") && lastEnd !== at - 1);
+    const view = text.slice(at, at + 80);
     const abroad = /^\(?(?:\+|00)/.test(view);
     const length = !joined && abroad ? international(view) : 0;
     const inside = last === "(";
     // A group of digits right before it, also with brackets between, could be the country code; a value already found is none.
-    const group = /\d([ \u00a0()/]{1,3})$/.exec(text.slice(Math.max(0, at - 4), at));
+    const group = GROUP.exec(text.slice(Math.max(0, at - 4), at));
     const afterDigits = !!group && lastEnd !== at - group[1]!.length;
     const hit = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, afterDigits);
     const value = hit ? text.slice(at, at + hit.length) : "";
@@ -251,9 +305,8 @@ function numbers(text: string, found: Found[]) {
       continue;
     }
     if (text[at] === "(") { start.lastIndex = at + 1; continue; }
-    // What is left of an unclear foreign number would read as another person's national one: skip it, up to the next plus or
-    // to a number with its own 0 behind a stroke.
-    const skip = abroad && !joined ? /\+?(?:(?! [/\-] \(?[0+])[\d \u00a0().\-/])*/y : /\(?\+?\d+/y;
+    // What is left of an unclear foreign number would read as another person's national one: skip it.
+    const skip = abroad && !joined ? ABROAD : /\(?\+?\d+/y;
     skip.lastIndex = at;
     skip.exec(text);
     start.lastIndex = Math.max(skip.lastIndex, at + 1);

@@ -108,7 +108,7 @@ export function modelQuestion(question: string): ModelQuestion {
   return { question: user.content, restore: restoreText, ...(system ? { system, messages: [{ role: "system", content: system }, user] } : { messages: [user] }) };
 }
 
-/** UTF-8 size of what a call with this system text and question sends, for an estimate made before the call. */
+/** UTF-8 size of what a call with this system text and question sends, for an estimate made before the call. Without tools: with them the note is one sentence longer. */
 export function modelTextBytes(system: string, question: string): number {
   const { request } = modelText<Conversation>({ system, messages: [{ role: "user", content: question }] });
   return Buffer.byteLength(request.system ?? "") + Buffer.byteLength(request.messages[0].content);
