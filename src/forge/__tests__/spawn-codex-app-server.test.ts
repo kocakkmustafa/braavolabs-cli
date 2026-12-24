@@ -21,7 +21,7 @@ const SAFE = { approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: 
 const NOT_STEERABLE = { code: -32600, message: "cannot steer a review turn", data: { message: "cannot steer a review turn", codexErrorInfo: { activeTurnNotSteerable: { turnKind: "review" } } } };
 
 /** `hold`: requests of these methods stay unanswered until `release(method)`. */
-interface ServerOptions { steerError?: Record<string, unknown>; silent?: boolean; hold?: string[]; effective?: Record<string, unknown> }
+interface ServerOptions { steerError?: Record<string, unknown>; startAnswer?: Record<string, unknown>; silent?: boolean; hold?: string[]; effective?: Record<string, unknown> }
 function fakeAppServer(o: ServerOptions = {}) {
   const held: any[] = [];
   const got: any[] = [];
@@ -33,6 +33,7 @@ function fakeAppServer(o: ServerOptions = {}) {
   const answer = (m: any) => {
     if (m.method === "initialize") emit({ id: m.id, result: { codexHome: "/x", platformFamily: "unix", platformOs: "macos", userAgent: "fake" } });
     else if (m.method === "thread/start") { emit({ id: m.id, result: { thread: { id: "th-1" }, ...(o.effective ?? SAFE) } }); emit({ method: "thread/started", params: { thread: { id: "th-1" } } }); }
+    else if (m.method === "turn/start" && o.startAnswer) emit({ id: m.id, ...o.startAnswer });
     else if (m.method === "turn/start") { const id = `turn-${++turns}`; emit({ id: m.id, result: { turn: turnObj(id) } }); emit({ method: "turn/started", params: { threadId: "th-1", turn: turnObj(id) } }); }
     else if (m.method === "turn/steer") emit(o.steerError ? { id: m.id, error: o.steerError } : { id: m.id, result: { turnId: m.params.expectedTurnId } });
     else if (m.method === "turn/interrupt") emit({ id: m.id, result: {} });
@@ -116,8 +117,32 @@ describe("braavo drives codex app-server", () => {
     const r = await start({ steerError: NOT_STEERABLE });
     await r.send({ type: "steer", message: "a", commandId: "cmd_00000001" });
     await r.send({ type: "steer", message: "b", commandId: "cmd_00000002" });
-    expect(r.of("command-receipt").at(-1)).toMatchObject({ commandId: "cmd_00000002", outcome: "refused_invalid" });
+    expect(r.of("command-receipt").at(-1)).toMatchObject({ commandId: "cmd_00000002", outcome: "refused_not_steerable" });
     expect(r.server.events.filter((e) => e === "turn/start")).toHaveLength(1);
+    await r.end();
+  });
+
+  it.each([
+    ["an error", { error: { code: -32603, message: "internal" } }, "refused_program"],
+    ["no turn id", { result: {} }, "write_failed"],
+  ])("a turn/start answered with %s is told as %s", async (_, startAnswer, outcome) => {
+    const r = await start({ startAnswer });
+    await r.send({ type: "steer", message: "a", commandId: "cmd_00000001" });
+    expect(r.of("command-receipt")).toMatchObject([{ commandId: "cmd_00000001", outcome }]);
+    expect(r.turns.snapshot().turns).toHaveLength(1);
+    await r.end();
+  });
+
+  it.each(["before", "after", "after, and over before"])("a turn/start error does not say that nothing started when a turn was announced %s it", async (order) => {
+    const r = await start({ startAnswer: { error: { code: -32603, message: "internal" } }, hold: ["turn/start"] });
+    await r.send({ type: "steer", message: "a", commandId: "cmd_00000001" });
+    const announce = () => r.server.emit({ method: "turn/started", params: { threadId: "th-1", turn: turnObj("turn-1") } });
+    if (order === "before") announce();
+    r.server.release("turn/start");
+    if (order !== "before") announce();
+    if (order.includes("over")) r.server.complete("turn-1");
+    await tick();
+    expect(r.of("command-receipt")).toMatchObject([{ commandId: "cmd_00000001", outcome: "write_failed" }]);
     await r.end();
   });
 
@@ -266,7 +291,7 @@ describe("effective thread settings", () => {
     const r = await start({ effective });
     expect(vi.mocked(process.stderr.write).mock.calls.join("\n")).toContain(`(${field})`);
     for (const n of [1, 2]) await r.send({ type: "steer", message: "work", commandId: `cmd_0000000${n}` });
-    expect(r.of("command-receipt").map((c) => c.outcome)).toEqual(["refused_invalid", "refused_invalid"]);
+    expect(r.of("command-receipt").map((c) => c.outcome)).toEqual(["refused_settings", "refused_settings"]);
     expect(count(r, "turn/start")).toBe(0);
     await r.end();
   });
@@ -289,6 +314,17 @@ describe("a turn/steer that loses the race with the end of its turn", () => {
     await r.send({ type: "steer", message: "b", commandId: "cmd_00000002" });
     r.server.complete("turn-1"); await tick();
     expect(r.of("command-receipt").at(-1)).toMatchObject({ commandId: "cmd_00000002", outcome: "refused_stale_turn" });
+    await r.end();
+  });
+});
+
+describe("a turn/steer error while its turn goes on", () => {
+  it("is told as an error of the program once the turn had time to end", async () => {
+    const r = await start({ steerError: { code: -32603, message: "internal" } });
+    await r.send({ type: "steer", message: "a", commandId: "cmd_00000001" });
+    await r.send({ type: "steer", message: "b", commandId: "cmd_00000002" });
+    await vi.waitFor(() => expect(r.of("command-receipt").at(-1)).toMatchObject({ commandId: "cmd_00000002", outcome: "refused_program" }), 2_000);
+    expect(count(r, "turn/start")).toBe(1);
     await r.end();
   });
 });
