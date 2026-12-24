@@ -1,6 +1,6 @@
 /**
  * EK1-06: finds personal data in free text, for text that goes to a model without the server (model-text.ts).
- * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 27985c84), byte-identical in the command line
+ * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 4bde9913), byte-identical in the command line
  * (src/core/personal-data.ts) and the desktop app (src/personal-data.ts). Change it on the platform first, then in both.
  * Other than there: this header, where the chance comes from, no hasPersonalData; the switch is in model-text.ts.
  *
@@ -109,11 +109,13 @@ function goesOn(text: string, end: number): boolean {
 /** Text without spaces between two scripts: the name or the ending has taken words along (連絡はada@…, …@x.com으로). */
 const mixed = (value: string) => {
   const name = value.slice(0, value.indexOf("@"));
-  return (/[A-Za-z]/.test(name) && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(name)) || /\.[A-Za-z][A-Za-z\d-]*[^\p{ASCII}][^.]*$/u.test(value);
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(name) && /[A-Za-z\d]/.test(name) || (/[A-Za-z]/.test(name) && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(name)) || /\.[A-Za-z][A-Za-z\d-]*[^\p{ASCII}][^.]*$/u.test(value);
 };
-/** Raw mail (quoted-printable): a line broken with = inside the address, or a sign written as =C3=BC. */
-const rawMail = (text: string, start: number, end: number) =>
-  /=\r?\n$|=[\dA-F]{2}=$/.test(text.slice(Math.max(0, start - 4), start)) || (text[start - 1] === "=" && text.startsWith("3D", start)) || /^=\r?\n/.test(text.slice(end, end + 3));
+/** Inside the address a <wbr>, or, in raw mail (quoted-printable), a line broken with = or a sign written as =C3=BC. */
+const broken = (text: string, start: number, end: number) =>
+  /<wbr ?\/?>$/i.test(text.slice(Math.max(0, start - 7), start)) || /^<wbr/i.test(text.slice(end, end + 4)) ||
+  /=(?:\r?\n|(?:\\{1,16}[rn]){1,2})$|=[\dA-F]{2}=$/.test(text.slice(Math.max(0, start - 36), start)) || /^=(?:\r?\n|\\{1,16}[rn])/.test(text.slice(end, end + 18))
+  || (text[start - 1] === "=" && /^(?:3D|[2-7C-F][\dA-F](?=[a-z]))/.test(text.slice(start, start + 3)));
 
 function emails(text: string, found: Found[]) {
   if (!text.includes("@")) return;
@@ -130,7 +132,7 @@ function emails(text: string, found: Found[]) {
     if (!/^[\p{L}\p{N}_+]/u.test(value) || value.includes("..") || /\.\p{L}{2,}\.\p{Lu}\p{Ll}+$/u.test(value)) continue;
     // _ada@x.com writes_: the first sign belongs to the phrase, not to the name.
     if (value.startsWith("_") && /^[^_\n]{0,200}[^\s_]_+(?![\p{L}\p{N}_])/u.test(text.slice(end, end + 204))) continue;
-    if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || rawMail(text, start, end)) continue;
+    if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || broken(text, start, end)) continue;
     found.push({ start, end, kind: "EMAIL" });
   }
 }
@@ -268,8 +270,8 @@ function pairsMore(text: string, value: string): number {
   return at > value.length ? at : 0;
 }
 
-/** An extension behind a dash: …4567-12. A longer group, or one more group behind it, is the next number. */
-const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) && !/^.(?:\d{5}|\d+\)?[ .\-\u00a0]\d|\()/.test(text.slice(end, end + 8));
+/** An extension behind a dash: …4567-12. Something that begins like a number of its own is the next number. */
+const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) && !/^.(?:\d{5}|0\d|\(|\d{3}[ .\-\u00a0]\d{3})/.test(text.slice(end, end + 8));
 
 /** The value at the start of `text`; without a kind it is unclear, and all of it is passed over. */
 function numberAt(text: string, afterDigits: () => boolean): { length: number; kind?: PersonalKind } | null {
@@ -288,7 +290,8 @@ function numberAt(text: string, afterDigits: () => boolean): { length: number; k
     const all = pairsMore(text, m);
     if (all) return { length: all };
     // 0212 123 45 67-68 are two Turkish lines, 0231 1234567-0 is a German one.
-    if (!/\d{3}[ .\-\u00a0]\d{2}[ .\-\u00a0]\d{2}$/.test(m) && !/^\(?0?[ \-]?\(?5\d{2}/.test(m) && extended(text, m.length)) return { length: m.length };
+    const line = /\d{3}[ .\-\u00a0]\d{2}[ .\-\u00a0]\d{2}$/.test(m) && /^-\d{2}(?!\d)/.test(text.slice(m.length));
+    if (!line && !/^\(?0?[ \-]?\(?5\d{2}/.test(m) && extended(text, m.length)) return { length: m.length };
     return { length: m.length, kind: "PHONE" };
   }
   return null;
@@ -326,7 +329,12 @@ function numbers(text: string, found: Found[]) {
     const length = !joined && abroad ? international(view) : 0;
     const inside = last === "(";
     const hit = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, () => digitsBefore(text, at, lastEnd));
-    if (hit && !hit.kind) { start.lastIndex = at + hit.length; continue; }
+    if (hit && !hit.kind) {
+      let end = at + hit.length; // a long list of pairs goes on behind the part that was looked at
+      for (const sign = text[end]; sign && /^[ .\-\u00a0]\d{2}(?!\d)/.test(text.slice(end, end + 4)) && text[end] === sign;) end += 3;
+      start.lastIndex = end;
+      continue;
+    }
     const value = hit ? text.slice(at, at + hit.length) : "";
     // 532) 123 45 67 behind a bracket is a part of something else.
     if (hit && !(inside && value.includes(")") && !value.includes("("))) {
