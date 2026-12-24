@@ -3432,7 +3432,7 @@ async function main(): Promise<void> {
             const options = await import("./forge/relay-sealed-setup").then(m => m.openSealedRelayWhenReachable(cfg, CONFIG_DIR, line => console.log(line),
               delayS => console.error(t("Relay unavailable; retrying in {0}s", delayS)), wait.signal)).catch((error: Error) => die(error.message));
             process.off("SIGTERM", stopWaiting); process.off("SIGINT", stopWaiting);
-            if (!options) { await daemon.close(); outbox?.close(); store.close(); clearState(paths); return; }
+            if (!options || wait.signal.aborted) { await daemon.close(); outbox?.close(); store.close(); clearState(paths); return; }
             transport = sealTransport(plain, options);
           }
           // A stored readable session is never resumed as a sealed one, nor the other way round.

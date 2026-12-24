@@ -37,7 +37,7 @@ export async function openSealedRelay(cfg: Config, configDir: string, say: (line
 
 const unreachable = (error: unknown) => error instanceof ApiError
   ? error.status >= 500 || error.status === 408 || error.status === 429
-  : error instanceof Error && (error.message === "fetch failed" || error.name === "TimeoutError" || error.name === "AbortError");
+  : error instanceof Error && (error.message === "fetch failed" || error.name === "TimeoutError" || error.name === "RequestTimeoutError" || error.name === "AbortError");
 
 /** For the daemon: a server that does not answer is asked again; any other problem is thrown. Null when `signal` ended the wait. */
 export async function openSealedRelayWhenReachable(cfg: Config, configDir: string, say: (line: string) => void, retrying: (delayS: number) => void,

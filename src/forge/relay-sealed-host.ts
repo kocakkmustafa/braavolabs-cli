@@ -18,7 +18,9 @@ import {
 } from "./relay-sealed-core";
 
 /** Why the host gave up: the session is unknown or not sealed, or this computer's key no longer counts. */
-export type SealedEnd = "gone" | "refused";
+export type SealedEnd = "refused";
+/** Open questions. `sealed`: the phone whose sealed Yes arrived. */
+export type SealedApprovals = Map<string, { kind: string; text: string; dialog: string; sealed: string | null; readable: boolean }>;
 /** Status of a failed relay call, if there was one. */
 const statusOf = (error: unknown) => (error as { status?: unknown } | null)?.status;
 
@@ -37,6 +39,8 @@ export interface SealedHostOptions {
   /** A command the phone sealed, or a readable one that may be used. */
   onCommand(command: Record<string, unknown>): void;
   onEnd?(why: SealedEnd): void;
+  /** Kept by the caller, so that a new host of the same session still knows the open questions. */
+  approvals?: SealedApprovals;
   now?(): number;
 }
 
@@ -73,7 +77,7 @@ export class SealedHost {
   private reported = new Set<string>();
   /** Newest valid announcement of a paired phone the owner has not allowed yet. */
   private waiting = new Map<string, SealedKeyFrame>();
-  private approvals = new Map<string, { kind: string; text: string; dialog: string; sealed: boolean; readable: boolean }>();
+  private readonly approvals: SealedApprovals;
   private sinceKeyFrame = 0;
   private keyFrameAt = 0;
   private keyFrameOwed = false;
@@ -86,7 +90,11 @@ export class SealedHost {
   private timer: ReturnType<typeof setInterval> | null = null;
   private ended = false;
 
-  constructor(private readonly o: SealedHostOptions) {}
+  constructor(private readonly o: SealedHostOptions) {
+    this.approvals = o.approvals ?? new Map();
+    // Half a Yes to an earlier host counts for nothing here.
+    for (const a of this.approvals.values()) { a.sealed = null; a.readable = false; }
+  }
 
   private now() { return (this.o.now ?? Date.now)(); }
 
@@ -102,7 +110,7 @@ export class SealedHost {
     await this.run(async () => {
       if (this.ended) return;
       this.setLive(await this.o.peers());
-      if (this.rotationOwed) await this.rotate();
+      if (this.rotationOwed || this.lost()) await this.rotate();
       else if (this.keyFrameOwed) await this.publishKeyFrame();
     });
     if (this.ended || this.timer) return;
@@ -116,7 +124,6 @@ export class SealedHost {
     this.timer = null;
     this.phones.clear();
     this.waiting.clear();
-    this.approvals.clear();
     this.content = new Uint8Array(0);
   }
 
@@ -149,8 +156,7 @@ export class SealedHost {
       try { this.setLive(await this.o.peers()); }
       catch (error) {
         const status = statusOf(error);
-        if (status === 404) this.end("gone");
-        else if (status === 409) this.end("refused");
+        if (status === 409) this.end("refused");
         if (this.ended) return;
         // Anything else says nothing about the phones. What the owner removed here still leaves now.
       }
@@ -252,7 +258,7 @@ export class SealedHost {
   /** The text goes sealed, first; the relay gets only the ids. Returns the readable part to post. */
   async approval(actionId: string, kind: string, dialogText: string): Promise<{ type: "approval-request"; actionId: string; kind: string; dialogText: string }> {
     this.approvals.delete(actionId);
-    this.approvals.set(actionId, { kind, text: dialogText, dialog: dialogDigest(this.o.crypto, dialogText), sealed: false, readable: false });
+    this.approvals.set(actionId, { kind, text: dialogText, dialog: dialogDigest(this.o.crypto, dialogText), sealed: null, readable: false });
     if (this.approvals.size > MAX_APPROVALS) this.approvals.delete(this.approvals.keys().next().value!);
     await this.event({ type: "approval-dialog", actionId, kind, dialogText });
     return { type: "approval-request", actionId, kind, dialogText: APPROVAL_PLACEHOLDER };
@@ -265,14 +271,18 @@ export class SealedHost {
     if (command.type === "kill" || command.type === "reject") {
       if (command.type === "reject") this.approvals.delete(String(command.actionId));
       this.o.onCommand(command);
-    } else if (command.type === "approve" && !this.ended) this.yes(String(command.actionId), "readable");
+    } else if (command.type === "approve" && !this.ended) this.yes(String(command.actionId));
   }
 
-  private yes(actionId: string, half: "sealed" | "readable"): void {
+  /** `kid`: the phone that sealed its Yes; without it, the server's record. */
+  private yes(actionId: string, kid?: string): void {
     const waiting = this.approvals.get(actionId);
     if (!waiting) return;
-    waiting[half] = true;
-    if (!waiting.sealed || !waiting.readable) return;
+    if (kid === undefined) waiting.readable = true;
+    else waiting.sealed = kid;
+    // A phone that was removed in between no longer says Yes.
+    if (waiting.sealed !== null && this.trusted(waiting.sealed) === undefined) waiting.sealed = null;
+    if (waiting.sealed === null || !waiting.readable) return;
     this.approvals.delete(actionId);
     this.o.onCommand({ type: "approve", actionId });
   }
@@ -292,7 +302,7 @@ export class SealedHost {
       const command = inner as Record<string, unknown> | null;
       if (command?.type === "steer") this.o.onCommand(command);
       else if (command?.type === "approve" && typeof command.actionId === "string" &&
-          this.approvals.get(command.actionId)?.dialog === command.dialog) this.yes(command.actionId, "sealed");
+          this.approvals.get(command.actionId)?.dialog === command.dialog) this.yes(command.actionId, frame.kid);
     }).catch(() => undefined);
   }
 

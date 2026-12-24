@@ -387,6 +387,31 @@ describe("a sealed session of the CLI", () => {
     expect(asked).toEqual([a.kid]);
   });
 
+  it("Stop still arrives when the server switched sealing off for a running session", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    await begin();
+    relay.peersStatus = 404;
+    vi.advanceTimersByTime(PEERS_EVERY_MS);
+    await new Promise(r => setTimeout(r, 30));
+    relay.command({ type: "kill" });
+    await wait(() => handlers.onKill.mock.calls.length === 1);
+  });
+
+  it("the Yes of a phone that was removed before the server's record arrives does not count", async () => {
+    await begin();
+    const phone = await join(a);
+    await bridge.emitApprovalRequest("act-1", "shell.exec", "run it?");
+    await phone.read();
+    await phone.phone.approve("act-1");
+    await phone.phone.steer({ message: "marker" });
+    await wait(() => handlers.onSteer.mock.calls.length === 1);
+    allow.delete(a.kid);
+    relay.command({ type: "approve", actionId: "act-1" });
+    relay.command({ type: "reject", actionId: "act-0" });
+    await wait(() => handlers.onReject.mock.calls.length === 1);
+    expect(handlers.onApprove).not.toHaveBeenCalled();
+  });
+
   it("a new epoch says the open questions again, so a phone that joins it can still answer", async () => {
     await begin();
     await join(b);
@@ -450,7 +475,7 @@ describe("opening it on this computer", () => {
     const { backend } = memorySecrets();
     let calls = 0;
     const fetchImpl = (async (url: string, init: RequestInit) => {
-      if (++calls === 1) throw new TypeError("fetch failed");
+      if (++calls === 1) throw calls && Object.assign(new Error("no answer"), { name: "RequestTimeoutError" });
       return calls === 2 ? new Response("{}", { status: 503 }) : fetch(url, init);
     }) as never;
     const waits: number[] = [];
