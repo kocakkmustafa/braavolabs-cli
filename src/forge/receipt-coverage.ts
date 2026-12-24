@@ -17,7 +17,7 @@ const label = (x: unknown, size = 160): x is string =>
 const runKey = (x: unknown): x is string => typeof x === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(x);
 const ZERO = BigInt(0);
 
-function usd(x: string) {
+export function usd(x: string) {
   const padded = x.padStart(7, "0");
   return "USD " + padded.slice(0, -6) + "." + padded.slice(-6);
 }
@@ -287,8 +287,11 @@ export function receiptLines(runId: string, detail: unknown): string[] {
   return lines;
 }
 
-/** The listed runs of a work session (work-session-coverage.v1). Never a session total. Empty when the server sent none. */
-export function sessionCoverageLines(detail: unknown): string[] {
+/**
+ * The listed runs of a work session (work-session-coverage.v1). Never a session total. Empty when the server sent none.
+ * `total`: the server's session total stands above these lines, so they do not say that there is none.
+ */
+export function sessionCoverageLines(detail: unknown, total = false): string[] {
   const usage = row(detail) ? detail.workSessionUsage : null;
   if (!row(usage) || usage.coverage === undefined) return [];
   const c = usage.coverage;
@@ -309,7 +312,7 @@ export function sessionCoverageLines(detail: unknown): string[] {
   if (c.listedRuns !== jobs.length || c.heldCalls !== held || c.pending !== open || BigInt(c.listedSettledMicroUsd) !== settled ||
       (c.pending > 0 && c.outsideMicroUsd !== null)) return [t("Coverage unavailable")];
   const lines = [
-    t("Listed runs only: {0} · no session total", String(c.listedRuns)),
+    ...(total ? [] : [t("Listed runs only: {0} · no session total", String(c.listedRuns))]),
     t("Settled on listed runs: {0}", usd(c.listedSettledMicroUsd)),
     c.listedRunsCovered ? t("Listed runs covered") : t("Listed runs not covered"),
   ];

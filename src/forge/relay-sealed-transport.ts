@@ -16,7 +16,9 @@ export interface SealedTransportOptions {
   cfg: Config;
   identity: { computerId: string; keyId: string; sign: SealedSigner["sign"] };
   allowed(kid: string): string | undefined;
-  onUnknownPhone?(peer: SealedPeer): void;
+  onUnknownPhone?(peer: SealedPeer, live: ReadonlySet<string>): void;
+  /** The server does not know the lasting keys of phones yet, so no phone can join. Told once. */
+  onOldServer?(): void;
   fetchImpl?: NonNullable<Parameters<typeof apiFetch>[1]>["fetchImpl"];
 }
 
@@ -35,6 +37,7 @@ export function sealTransport<T extends RelayTransport>(plain: T, o: SealedTrans
   const questions = new Map<string, SealedApprovals>();
   /** One listener per session: listening again ends the one before. */
   const listeners = new Map<string, () => void>();
+  let toldOld = false;
   const kid = `executor.${o.identity.computerId}.${o.identity.keyId}`;
   const api = (path: string, init: { method?: string; body?: unknown } = {}) =>
     apiFetch(path, { ...init, cfg: o.cfg, fetchImpl: o.fetchImpl, timeoutMs: TIMEOUT_MS });
@@ -68,7 +71,9 @@ export function sealTransport<T extends RelayTransport>(plain: T, o: SealedTrans
       async peers() {
         const res = await api(path(sessionId, "sealed-peers"));
         if (res?.host?.kid !== kid || !Array.isArray(res.phones)) throw new ApiError(404, t("Invalid relay registration response"));
-        return res.phones as SealedPeer[];
+        if (Object.hasOwn(res, "you")) return res.phones as SealedPeer[];
+        if (!toldOld) { toldOld = true; o.onOldServer?.(); }
+        return [];
       },
       onCommand: onCmd,
       approvals,

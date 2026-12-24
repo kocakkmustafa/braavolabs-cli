@@ -24,7 +24,7 @@ import { readEvidence, evidenceText } from "./server-evidence";
 import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { readFileSync, writeFileSync } from "node:fs";
-import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
+import { sessionUsage, sessionLines, hasSessionTotal, usageId, chatUsage } from "./forge/sessionUsage";
 import { receiptJson, receiptLines, receiptState, sessionCoverageJson, sessionCoverageLines } from "./forge/receipt-coverage";
 import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
@@ -694,7 +694,7 @@ async function main(): Promise<void> {
     const valid = result.status === 200 && !!cfg.token && isConfigOwnerCurrent(cfg);
     const view = sessionUsage(id, valid ? result.body : null);
     // MAL-03: what the listed runs' receipts cover, when the server says so.
-    const covered = "sessionId" in view ? sessionCoverageLines(result.body) : [];
+    const covered = "sessionId" in view ? sessionCoverageLines(result.body, hasSessionTotal(view)) : [];
     emit(flags, covered.length ? { ...view, coverage: sessionCoverageJson(result.body) } : view,
       () => [...sessionLines(view, getLocale()), ...covered].join("\n"));
     if (!valid) process.exitCode = 1;
@@ -735,11 +735,10 @@ async function main(): Promise<void> {
     if (result.status !== 200) throw new ApiError(result.status, t("Could not read the current run location."));
     // G21: only an explicit, current API claim is evidence. A missing
     // capability or a completed run cannot identify a computer.
-    const run = result.body;
-    const server = run?.status === "RUNNING" && run.executionHost === "server" &&
-      (run.id === undefined || run.id === id);
-    emit(flags, { executionHost: server ? "server" : "unknown" },
-      () => server ? t("Running on the server.") : t("Run location unknown."));
+    const { runHost } = await import("./forge/run-place");
+    const executionHost = runHost(id, result.body);
+    emit(flags, { executionHost }, () => executionHost === "server" ? t("Running on the server.")
+      : executionHost === "computer" ? t("Running on your computer.") : t("Run location unknown."));
     return;
   }
   if (cmd === "skills" && language.argv.some((a, i) => a === "--import-from=micro-app" ||
@@ -1876,10 +1875,12 @@ async function main(): Promise<void> {
           // stdout carries JSON-RPC only; the daemon is looked up per call, so it may start later.
           const { serveMcp } = await import("./forge/mcp-server");
           const { DaemonClient } = await import("./forge/daemon-client");
+          const { computerGate } = await import("./forge/computer-gate");
           const paths = daemonPaths();
           const version = (require("../package.json") as { version: string }).version;
           await serveMcp(process.stdin, process.stdout, {
             version,
+            computer: computerGate(process.env),
             daemon: () => {
               const live = runningDaemon(paths);
               if (!live) throw new Error("The Braavolabs daemon is not running. Start it: braavo daemon start");
@@ -2081,8 +2082,10 @@ async function main(): Promise<void> {
         console.log(t("No runs yet."));
         return;
       }
+      const { rowPlace } = await import("./forge/run-place");
+      const { plain } = await import("./forge/company-tui");
       for (const r of runs) {
-        console.log(`${statusText(r.status).padEnd(10)}  ${r.id}  ${r.pipelineId ?? ""}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}`);
+        console.log(`${statusText(plain(r.status)).padEnd(10)}  ${plain(r.id)}  ${plain(r.pipelineId)}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}${rowPlace(r)}`);
       }
       return;
     }

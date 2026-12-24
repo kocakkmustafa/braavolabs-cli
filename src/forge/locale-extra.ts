@@ -472,8 +472,6 @@ export const extraRows = [
 ["The system closed this approval.", "The system closed this approval.", "The system closed this approval.", "The system closed this approval.", "The system closed this approval.", "The system closed this approval.", "The system closed this approval."],
 ["Approval already decided.", "Approval already decided.", "Approval already decided.", "Approval already decided.", "Approval already decided.", "Approval already decided.", "Approval already decided."],
 ["Approval expired.", "Approval expired.", "Approval expired.", "Approval expired.", "Approval expired.", "Approval expired.", "Approval expired."],
-["Running on the server.","Running on the server.","Running on the server.","Running on the server.","Running on the server.","Running on the server.","Running on the server."],
-["Run location unknown.","Run location unknown.","Run location unknown.","Run location unknown.","Run location unknown.","Run location unknown.","Run location unknown."],
 ["Could not read the current run location.","Could not read the current run location.","Could not read the current run location.","Could not read the current run location.","Could not read the current run location.","Could not read the current run location.","Could not read the current run location."],
 ["Suggested models","Modelli suggeriti","Model yang disarankan","추천 모델","Sugerowane modele","सुझाए गए मॉडल","建议的模型"],
 ["Next: {0}","Poi: {0}","Berikutnya: {0}","다음: {0}","Dalej: {0}","आगे: {0}","下一步：{0}"],
