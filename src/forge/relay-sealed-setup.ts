@@ -28,8 +28,8 @@ export async function openSealedRelay(cfg: Config, configDir: string, say: (line
     cfg, identity, fetchImpl: o.fetchImpl,
     allowed: kid => phones.allowed(kid),
     onOldServer: () => say(t("This server is too old for sealed sessions on a phone. No phone can read this session. Stop and No still work.")),
-    onUnknownPhone(peer) {
-      phones.ask(peer); // when the list cannot be written the phone stays out and is told again
+    onUnknownPhone(peer, live) {
+      phones.ask(peer, live); // when the list cannot be written the phone stays out and is told again
       const mark = RelayPhones.mark(peer);
       say(t("A paired phone asks to read this computer's sessions: {0}. Only if the phone shows the same letters, run: {1}", mark, `braavo relay-phones allow ${mark}`));
     },

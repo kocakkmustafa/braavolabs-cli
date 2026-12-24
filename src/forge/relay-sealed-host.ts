@@ -38,7 +38,7 @@ export interface SealedHostOptions {
   /** The key the owner allowed on this computer for that phone, read again each time. */
   allowed(kid: string): string | undefined;
   /** A paired phone the owner has not allowed here yet. Called once per phone and key; again when it throws, and after an allowed phone was removed. */
-  onUnknownPhone?(peer: SealedPeer): void;
+  onUnknownPhone?(peer: SealedPeer, live: ReadonlySet<string>): void;
   /** A command the phone sealed, or a readable one that may be used. */
   onCommand(command: Record<string, unknown>): void;
   onEnd?(why: SealedEnd): void;
@@ -172,7 +172,7 @@ export class SealedHost {
       const name = `${kid} ${publicKey}`;
       if (this.o.allowed(kid) === publicKey) { this.reported.delete(name); continue; }
       if (this.reported.has(name)) continue;
-      try { this.o.onUnknownPhone?.({ kid, publicKey }); this.reported.add(name); } catch { /* not noted: the next look tells it again */ }
+      try { this.o.onUnknownPhone?.({ kid, publicKey }, new Set(this.live.keys())); this.reported.add(name); } catch { /* not noted: the next look tells it again */ }
     }
   }
 
@@ -305,10 +305,13 @@ export class SealedHost {
     this.approvals.delete(actionId);
     this.approvals.set(actionId, { kind, text: dialogText, dialog: dialogDigest(this.o.crypto, dialogText), sealed: new Set(), readable: false });
     if (this.approvals.size > MAX_APPROVALS) this.approvals.delete(this.approvals.keys().next().value!);
-    // Refused for the moment: the next epoch says the text again (repeat). The question itself goes out now, so that the
-    // phone has something to put the text to; until then it offers only No.
+    // Refused for the moment: the text is owed (repeat) and goes with the next event, look or epoch. The question itself goes
+    // out now, so that the phone has something to put the text to; until then it offers only No.
     try { await this.event({ type: "approval-dialog", actionId, kind, dialogText }); }
-    catch (error) { if (this.ended || statusOf(error) !== 409) throw error; }
+    catch (error) {
+      if (this.ended || statusOf(error) !== 409) throw error;
+      if (!this.repeatOwed.includes(actionId)) this.repeatOwed.push(actionId);
+    }
     return { type: "approval-request", actionId, kind, dialogText: APPROVAL_PLACEHOLDER };
   }
 

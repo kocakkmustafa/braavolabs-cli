@@ -16,7 +16,7 @@ export interface SealedTransportOptions {
   cfg: Config;
   identity: { computerId: string; keyId: string; sign: SealedSigner["sign"] };
   allowed(kid: string): string | undefined;
-  onUnknownPhone?(peer: SealedPeer): void;
+  onUnknownPhone?(peer: SealedPeer, live: ReadonlySet<string>): void;
   /** The server does not know the lasting keys of phones yet, so no phone can join. Told once. */
   onOldServer?(): void;
   fetchImpl?: NonNullable<Parameters<typeof apiFetch>[1]>["fetchImpl"];

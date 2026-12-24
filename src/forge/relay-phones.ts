@@ -43,13 +43,16 @@ export class RelayPhones {
     try { return this.list().find(r => r.kid === kid && r.state === "allowed")?.publicKey; } catch { return undefined; }
   }
   /** Remember a paired phone that asks to read. A new key of a known phone asks again; the allowed key stays as it was. */
-  ask(peer: SealedPeer): void {
+  ask(peer: SealedPeer, live: ReadonlySet<string> = new Set()): void {
     if (!isPhoneKid(peer.kid)) return;
     const rows = this.list();
     if (rows.some(r => r.kid === peer.kid && r.publicKey === peer.publicKey)) return;
-    // The oldest question goes first when the list is full. With only allowed phones in it the oldest of them goes: every
-    // new sign-in of a phone is a new entry, and a phone that is dropped asks again.
-    while (rows.length >= MAX_ROWS) rows.splice(Math.max(0, rows.findIndex(r => r.state === "asking")), 1);
+    // The oldest question goes first when the list is full, then the oldest phone, never one that is in use (the server
+    // names at most eight): every new sign-in of a phone is a new entry, and a phone that is dropped asks again.
+    while (rows.length >= MAX_ROWS) {
+      const question = rows.findIndex(r => r.state === "asking" && !live.has(r.kid));
+      rows.splice(Math.max(0, question >= 0 ? question : rows.findIndex(r => !live.has(r.kid))), 1);
+    }
     this.save([...rows, { kid: peer.kid, publicKey: peer.publicKey, state: "asking" }]);
   }
   static mark(row: { publicKey: string }): string { return fingerprint(nodeSealedCrypto, row.publicKey); }

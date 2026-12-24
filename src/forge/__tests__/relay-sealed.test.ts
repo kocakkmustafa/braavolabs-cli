@@ -22,6 +22,7 @@ import {
 import { KEY_FRAME_EVERY_EVENTS, PEERS_EVERY_MS } from "../relay-sealed-host";
 import { nodeSealedCrypto as c } from "../relay-sealed-node";
 import { openSealedRelay, openSealedRelayWhenReachable, relayPhonesCommand } from "../relay-sealed-setup";
+import { SealedHost } from "../relay-sealed-host.js";
 import { sealedRelayEnabled, sealTransport } from "../relay-sealed-transport";
 import { createRelayTransport } from "../relay-transport";
 import { SealedPhone, type ShownEvent } from "./relay-sealed-phone";
@@ -640,6 +641,28 @@ describe("the session is bound to the lasting key of a phone", () => {
     expect(p.phone.dialog(request)).toBe("run it?");
   });
 
+  it("a question asked in the pause gets its text at the next look, also when a look inside the pause had already started a new epoch", async () => {
+    const posted: any[] = [], refuse = [409, 409];
+    let quiet = false;
+    const sealedHost = new SealedHost({
+      sessionId: relay.sessionId, crypto: c, identity: host, allowed: () => undefined, peers: async () => [], onCommand: () => {},
+      async post(frame) {
+        const status = quiet ? refuse.shift() : undefined;
+        if (status) throw Object.assign(new Error("refused"), { status });
+        posted.push(frame);
+      },
+    });
+    await sealedHost.refresh();
+    quiet = true;
+    await expect(sealedHost.event({ type: "agent-turn", summary: "refused twice" })).rejects.toThrow();
+    await sealedHost.refresh(); // a new epoch, inside the pause
+    const at = posted.length, epoch = posted.at(-1).epoch;
+    expect(await sealedHost.approval("act-2", "shell.exec", "and this?")).toMatchObject({ type: "approval-request", actionId: "act-2" });
+    expect(posted).toHaveLength(at);
+    await sealedHost.refresh();
+    expect(posted.slice(at).map(f => [f.type, f.epoch])).toEqual([["sealed", epoch]]);
+  });
+
   it("a paired key is not a phone of a sealed session: it is not asked about, not let in and not kept in the list", async () => {
     const paired = identity(`device.${randomUUID()}.k`);
     relay.phones = [{ kid: paired.kid, publicKey: paired.publicKey }];
@@ -706,7 +729,10 @@ describe("opening it on this computer", () => {
     expect(said[0]).toContain(fingerprint(c, identity.publicKey));
     const phone = identityOf(phoneKid());
     const mark = fingerprint(c, phone.publicKey);
-    open.onUnknownPhone!(phone);
+    const kept = vi.spyOn(RelayPhones.prototype, "ask"), live = new Set([phone.kid]);
+    open.onUnknownPhone!(phone, live);
+    expect(kept).toHaveBeenCalledWith(phone, live); // so that a full list keeps the phones in use
+    kept.mockRestore();
     expect(said[1]).toContain(`braavo relay-phones allow ${mark}`);
     expect(open.allowed(phone.kid)).toBeUndefined();
     const run = (...args: string[]) => relayPhonesCommand(login, dir, args, say, { backend });
@@ -774,6 +800,13 @@ describe("the owner's list of phones", () => {
     expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
     expect(list.allowed(next.kid)).toBeUndefined();
     expect(list.allow(fingerprint(c, next.publicKey))).toBe(true);
+    // One that is in use stays, however old it is, and so does a question of a phone that is there.
+    const later = identity(phoneKid()), last = identity(phoneKid());
+    list.ask(later, new Set([phones[1]!.kid, later.kid]));
+    expect(list.allowed(phones[1]!.kid)).toBe(phones[1]!.publicKey);
+    expect(list.allowed(phones[2]!.kid)).toBeUndefined();
+    list.ask(last, new Set([later.kid, last.kid]));
+    expect(list.list().filter(r => r.state === "asking").map(r => r.kid)).toEqual([later.kid, last.kid]);
   });
 
   it("a full list drops the oldest question, never an allowed phone", () => {
