@@ -20,6 +20,7 @@ import { runPlaceRows } from "./locale-run-place";
 import { sealedRelayRows } from "./locale-sealed-relay";
 import { sessionTotalRows } from "./locale-session-total";
 import { signInRows } from "./locale-signin";
+import { secondStepRows } from "./locale-second-step";
 import { bundlePolicyRows } from "./locale-bundle-policy";
 import { signedBundleRows } from "./locale-signed-bundle";
 import { managedRows } from "./locale-managed";
@@ -721,7 +722,7 @@ for (const row of repairRows) { const all = [...columns, ...EXTRA_LOCALES]; all.
 // MAL-03: receipt coverage and match, same shape.
 for (const row of receiptRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
-for (const row of [...skillDraftRows, ...signInRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...skillDraftRows, ...signInRows, ...secondStepRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // ONY-05: global Stop, same shape.
 for (const row of [...scopeStopRows, ...phoneStopRows, ...sealedRelayRows, ...sessionTotalRows, ...runPlaceRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 // EK3-02: shared policy revision, same shape.

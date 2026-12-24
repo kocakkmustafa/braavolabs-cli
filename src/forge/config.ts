@@ -466,6 +466,18 @@ export function saveConfigIfCurrent(
   });
 }
 
+const tenantOf = (token?: string): string | undefined => {
+  try {
+    const { tenantId } = JSON.parse(Buffer.from(token?.split(".")[1] ?? "", "base64url").toString("utf8")) as { tenantId?: unknown };
+    return typeof tenantId === "string" && tenantId ? tenantId : undefined;
+  } catch { return undefined; }
+};
+/** True when both tokens name a workspace and it is not the same one. Read only to choose defaults, never as a proof. */
+export function otherTenant(before: string | undefined, after: string | undefined): boolean {
+  const [old, now] = [tenantOf(before), tenantOf(after)];
+  return old !== undefined && now !== undefined && old !== now;
+}
+
 /** Email-login may replace an unchanged present OR initially absent owner. */
 export function commitLoginIfCurrent(
   cfg: Config,
@@ -481,6 +493,8 @@ export function commitLoginIfCurrent(
       throw new Error(t("Invalid authentication response"));
     }
     const committed = { ...disk.config, token: pair.token, refreshToken: pair.refreshToken };
+    // The company of the account before belongs to another workspace.
+    if (otherTenant(disk.config.token, pair.token)) delete committed.defaultCompany;
     const nonce = writeNonce(path);
     persistConfig(committed, path);
     applyCommittedConfig(cfg, committed);

@@ -266,6 +266,8 @@ braavo login --api https://internal.example.com --token "..."
 
 Stores credentials in `~/.braavo/config.json` (with refresh-token support). Uses transparent single-retry on 401 to refresh expired tokens.
 
+If the account asks for a second step, `braavo login` then asks for the 6-digit code from your authenticator app or a recovery code. The code is typed in a terminal and is never stored; without a terminal (scripts, CI) the command ends at once with exit code 3. When a session was ended elsewhere, commands say so in one sentence and exit with code 3: sign in again.
+
 ### logout
 
 Clear stored credentials immediately, then attempt server-side refresh-token revocation.
