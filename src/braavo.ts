@@ -2915,10 +2915,19 @@ async function main(): Promise<void> {
             console.error(managedLines(question).join("\n"));
             requireConfirmation(flags, t("approve this action for your organization"));
             requireAuth(cfg);
-            const signed = await apiFetch("/approvals/managed/sign", { cfg, method: "POST", body: { requestId: question.id, actionHash: managed.managedActionHash(question.action), challenge: question.challenge } });
+            // Everything that would make a signature useless is checked first: the platform keeps a receipt of each one.
             // The registry key may have been replaced: the daemon reads the change from disk before it checks.
             const market = await import("./daemon/skill-market");
             await market.syncKeyRotation(`${CONFIG_DIR}/skills`, () => market.fetchKeyRotation(p => apiFetch(p, { cfg, auth: false, raw: true })));
+            if (!market.builtinPin()) return die(t("This version has no registry key, so nothing can be approved on a managed computer."), EXIT.VERIFICATION_FAILED);
+            const me = await apiFetch("/users/me", { cfg });
+            if (me.tenant?.id !== question.organization) return die(t("You are signed in to another organization than the one that manages this computer ({0}). Nothing was approved.", question.organization));
+            const signed = await apiFetch("/approvals/managed/sign", { cfg, method: "POST", body: { requestId: question.id, actionHash: managed.managedActionHash(question.action), challenge: question.challenge } }).catch((error: unknown) => {
+              const status = error instanceof ApiError ? error.status : 0;
+              if (status === 403) return die(t("Only an administrator of the organization can approve. Sign in as one and try again."));
+              if (status === 404 || status === 503) return die(t("The platform does not sign approvals at the moment. Nothing was approved."));
+              throw error;
+            });
             if (!managed.verifyManagedDecision(question, signed, market.builtinPin())) return die(t("The signed answer does not fit this question, this organization or the registry key of this version. Nothing was approved."), EXIT.VERIFICATION_FAILED);
             return call<Decided>("POST", path, { decision: "allow", signedDecision: signed.signedDecision, signature: signed.signature });
           });

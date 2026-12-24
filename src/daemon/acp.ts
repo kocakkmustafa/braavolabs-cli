@@ -164,6 +164,15 @@ function requestedCommand(input: unknown): PendingCommand | undefined {
   return undefined;
 }
 
+/** An administrator has to be able to read it; a longer request is refused rather than cut. */
+const MAX_MANAGED_REQUEST = 200_000;
+/** A read or a thought that names a command or changes files, or a thought that names files. */
+function moreThanItsLabel(tc: any, req: PermissionRequest): boolean {
+  return (tc.rawInput?.command !== undefined && tc.rawInput.command !== null) ||
+    (tc.content !== undefined && (!Array.isArray(tc.content) || tc.content.some((c: any) => c?.type !== "content"))) ||
+    (req.tool === "think" && req.paths.length > 0);
+}
+
 export interface WorkerTurn {
   command: string;
   args: string[];
@@ -171,7 +180,7 @@ export interface WorkerTurn {
   prompt: string;
   onEvent(e: WorkerEvent): void;
   /** The policy already said "ask": resolve with the user's decision (or a timeout reject). */
-  ask(req: PermissionRequest, localCommand?: PendingCommand): Promise<AskAnswer>;
+  ask(req: PermissionRequest, localCommand?: PendingCommand, wholeRequest?: string): Promise<AskAnswer>;
   onPromptClosed?(): void;
   policy: ApprovalPolicy;
   /** ENT-11: a managed computer: a person's allow counts only as the organization's signed one. */
@@ -253,9 +262,14 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     const options: Array<{ optionId: string; kind: string }> = Array.isArray(params?.options) ? params.options : [];
     const pick = (kinds: string[]) => kinds.map(k => options.find(o => o.kind === k)).find(Boolean);
     if (!promptOpen) return cancelled; // Stop: nothing new is asked or allowed
-    const verdict = policyDecision(t.policy, req.tool, req.paths, t.cwd);
+    let verdict = policyDecision(t.policy, req.tool, req.paths, t.cwd);
+    // ENT-11: the kind is the agent's own label. On a managed computer a request that carries more than its label says
+    // does not run on the label, and an administrator reads and signs the request exactly as it was sent, never a cut one.
+    const wholeRequest = t.managed ? JSON.stringify(tc) : undefined;
+    if (wholeRequest && wholeRequest.length > MAX_MANAGED_REQUEST) return cancelled;
+    if (t.managed && verdict === "allow" && moreThanItsLabel(tc, req)) verdict = t.policy === "readonly" ? "reject" : "ask";
     const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
-      verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined) : { decision: verdict, by: "policy" as const };
+      verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined, wholeRequest) : { decision: verdict, by: "policy" as const };
     let { decision, by } = answer;
     // ENT-11: the event names who decided. A person's answer counts only with a verified source.
     let source: DecisionSource = by === "policy" || by === "timeout" || by === "stop" ? by

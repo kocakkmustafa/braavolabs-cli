@@ -110,7 +110,7 @@ export class ApprovalCenter {
     for (const ob of this.observers) { try { ob.onSettled?.(info, status, by); } catch { /* an observer must not change a decision */ } }
   }
 
-  ask(agent: AgentRow, taskId: string | null, req: PermissionRequest, localCommand?: PendingCommand): Promise<AskAnswer> {
+  ask(agent: AgentRow, taskId: string | null, req: PermissionRequest, localCommand?: PendingCommand, wholeRequest?: string): Promise<AskAnswer> {
     // BRA-231: after a Stop nothing may ask a person (or the phone) for anything: refuse at once, leave no pending row.
     if (this.store.stoppedAt()) return Promise.resolve({ decision: "reject", by: "stop", source: "stop" });
     const actionHash = approvalActionHash(req);
@@ -139,7 +139,7 @@ export class ApprovalCenter {
         command: Array.isArray(command) ? Object.freeze([...command]) : command,
         ...(this.o.managed ? { question: {
           id, organization: this.o.managed.organization, challenge: randomBytes(32).toString("base64url"),
-          action: { companyId: agent.company_id, agentId: agent.id, agentName: agent.name, workdir: agent.workdir, callId: req.id, tool: req.tool, title: req.title, paths: [...req.paths], command: Array.isArray(command) ? [...command] : command ?? null },
+          action: { companyId: agent.company_id, agentId: agent.id, agentName: agent.name, workdir: agent.workdir, callId: req.id, tool: req.tool, title: req.title, paths: [...req.paths], command: Array.isArray(command) ? [...command] : command ?? null, request: wholeRequest ?? null },
         } } : {}),
         settle: (d, by, source) => { clearTimeout(timer); resolve({ decision: d, by, source, approvalId: id }); },
       });
@@ -288,7 +288,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
       command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
       policy, managed: deps.approvals.managed,
       onPromptClosed: () => { deps.approvals.cancelAll(task.id); },
-      ask: (req, command) => deps.approvals.ask(agent, task.id, req, command),
+      ask: (req, command, wholeRequest) => deps.approvals.ask(agent, task.id, req, command, wholeRequest),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,
     } satisfies WorkerTurn);

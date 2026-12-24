@@ -144,7 +144,7 @@ export class RelayApprovals {
     const entry = this.mirrored.get(info.id);
     if (!entry) return; // the phone never heard of it
     this.mirrored.delete(info.id);
-    const from = by.startsWith("phone") ? t("phone") : t("this computer");
+    const from = by.startsWith("phone") ? t("phone") : by.startsWith("org:") ? t("the organization") : t("this computer");
     // BRA-350: these lines carry the same hidden marker as the request line did; a title that cannot be read is written as empty (the line then has no marker), never a throw.
     let title = "";
     try { title = String(info.title ?? ""); } catch { /* unreadable: no title */ }

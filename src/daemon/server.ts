@@ -548,7 +548,9 @@ export class Daemon {
           if (body.decision !== "allow" && body.decision !== "reject") throw new HttpError(400, "decision must be allow or reject");
           if (body.decision === "allow" && this.o.approvals.managed && approval.status === "pending") {
             // ENT-11: the panel and this command line say yes only with the organization's signature.
-            if (!this.o.approvals.decideSigned(approval.id, body)) throw new HttpError(403, t("Not approved: this computer is managed by an organization. An administrator approves with: braavo company approve {0}", approvalRef(approval.id)), "managed_approval");
+            if (!this.o.approvals.decideSigned(approval.id, body)) throw body.signedDecision !== undefined
+              ? new HttpError(403, t("The signed answer does not fit this question, this organization or the registry key of this version. Nothing was approved."), "managed_proof")
+              : new HttpError(403, t("Not approved: this computer is managed by an organization. An administrator approves with: braavo company approve {0}", approvalRef(approval.id)), "managed_approval");
           } else if (!this.o.approvals.decide(approval.id, body.decision)) throw new HttpError(409, `approval is already ${store.getApproval(approval.id)?.status}`);
           const decided = store.getApproval(approval.id)!;
           this.emit({ type: "approval.decided", approvalId: approval.id, companyId: decided.company_id, status: decided.status });

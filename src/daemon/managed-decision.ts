@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import type { PendingCommand } from "./acp";
 import { verifySignature } from "./skill-registry-pins";
@@ -25,7 +25,8 @@ export function managedMode(file: string, env: NodeJS.ProcessEnv = process.env):
     const value = (JSON.parse(readFileSync(file, "utf8")) as { organization?: unknown } | null)?.organization;
     named.push(typeof value === "string" ? value : null);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") named.push(null);
+    // A link whose target is not there (yet) is a setting that cannot be read, not a missing one.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || lstatSync(file, { throwIfNoEntry: false })) named.push(null);
   }
   if (!named.length) return null;
   const [first] = named;
@@ -38,6 +39,8 @@ const action = z.strictObject({
   callId: z.string(), tool: z.string(), title: z.string(), paths: z.array(z.string()),
   /** The full command, never clipped; null when the agent named none that can be read. */
   command: z.union([z.string(), z.array(z.string())]).nullable(),
+  /** The tool call as the agent sent it (JSON): every argument, folder, variable and file content it named. Null when Braavolabs itself asks. */
+  request: z.string().nullable(),
 });
 export type ManagedAction = Omit<z.infer<typeof action>, "command"> & { command: PendingCommand | null };
 const question = z.strictObject({ id: z.string(), organization: z.string().nullable(), challenge: z.string(), action });
@@ -46,7 +49,7 @@ export const readManagedQuestion = (value: unknown): ManagedQuestion => question
 
 export function managedActionHash(a: ManagedAction): string {
   return createHash("sha256").update(JSON.stringify(["managed-agent-action.v1", a.companyId, a.agentId, a.agentName, a.workdir,
-    a.callId, a.tool, a.title, a.paths, a.command])).digest("hex");
+    a.callId, a.tool, a.title, a.paths, a.command, a.request])).digest("hex");
 }
 
 const statement = z.strictObject({

@@ -29,7 +29,7 @@ export function managedLines({ id, organization, action: a }: ManagedQuestion): 
     ...a.paths.map(path => t("File: {0}", showText(path))),
     ...(a.command !== null ? [renderInspection({ id, command: a.command }, false)]
       : a.tool === "execute" ? [t("The agent did not say which command it will run.")] : []),
-    ...(a.tool === "edit" ? [t("The new content of the files is not shown here and is not part of the signature.")] : []),
+    ...(a.request !== null ? [t("The agent's whole request, as it was sent:"), showText(a.request)] : []),
   ];
 }
 

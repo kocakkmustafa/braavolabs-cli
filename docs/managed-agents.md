@@ -12,9 +12,11 @@ An administrator reads the id with `braavo whoami --json` (`organization.id`). A
 What changes on a managed computer:
 
 - The panel, the terminal board and a plain approval over the local address answer "not approved"; the phone gets no card with an approve button. Rejecting works everywhere.
-- The setting `--approvals edits` counts as `ask`. What a rule allows without a question (reading inside the folder) stays as it is.
-- `braavo company approve <id> --yes` shows the whole action (agent, folder, files, full command), asks the platform to sign a yes to exactly that, and hands the statement to the daemon. It needs the sign-in of an administrator and a platform with `MANAGED_AGENT_DECISIONS=true`.
+- The setting `--approvals edits` counts as `ask`. What a rule allows without a question (reading inside the folder) stays as it is, but a request that names a command or changes files is asked even when the agent labels it as reading or thinking. A request of more than 200,000 characters is refused, never cut.
+- `braavo company approve <id> --yes` shows the whole action (agent, folder, files, full command, and the agent's request exactly as it was sent), asks the platform to sign a yes to exactly that, and hands the statement to the daemon. It needs the sign-in of an administrator and a platform with `MANAGED_AGENT_DECISIONS=true`.
 
 The daemon checks the statement itself: the signature against the registry key of this build (never a key from the environment), its organization, the question, the hash of the action and a random challenge that exists only while the question waits. It works once. The task record then names `org:<person>` as the one who decided. Without a registry key in the build nothing can be approved on a managed computer.
 
-What is not covered: the new content of an edited file is neither shown nor signed. Who controls the computer can remove the setting, change the program or use a saved sign-in of an administrator there, and an agent that may already run commands has the same rights. The platform's side and its limits: `docs/managed-agent-decisions.md` in its repository.
+The command line first checks its registry key and that you are signed in to the managing organization, so that the platform signs, and writes down, only a yes that can be used. After an update of the command line restart the daemon: an old one still has the old key.
+
+What is not covered: what the agent does not say in its request. An agent program that names less than it does, or labels a write as a read, is not found out here. Who controls the computer can remove the setting, change the program or use a saved sign-in of an administrator there, and an agent that may already run commands has the same rights. The platform's side and its limits: `docs/managed-agent-decisions.md` in its repository.
