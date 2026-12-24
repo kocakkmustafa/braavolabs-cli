@@ -25,6 +25,7 @@ import { renderHelp } from "./forge/help";
 import { createInterface } from "node:readline";
 import { readFileSync, writeFileSync } from "node:fs";
 import { sessionUsage, sessionLines, usageId, chatUsage } from "./forge/sessionUsage";
+import { receiptJson, receiptLines, receiptState, sessionCoverageJson, sessionCoverageLines } from "./forge/receipt-coverage";
 import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
@@ -656,8 +657,30 @@ async function main(): Promise<void> {
     });
     const valid = result.status === 200 && !!cfg.token && isConfigOwnerCurrent(cfg);
     const view = sessionUsage(id, valid ? result.body : null);
-    emit(flags, view, () => sessionLines(view, getLocale()).join("\n"));
+    // MAL-03: what the listed runs' receipts cover, when the server says so.
+    const covered = "sessionId" in view ? sessionCoverageLines(result.body) : [];
+    emit(flags, covered.length ? { ...view, coverage: sessionCoverageJson(result.body) } : view,
+      () => [...sessionLines(view, getLocale()), ...covered].join("\n"));
     if (!valid) process.exitCode = 1;
+    return;
+  }
+  if (cmd === "runs" && Object.keys(flags).some(k => k === "receipts" || k.startsWith("receipts="))) {
+    const id = flag(flags, "receipts");
+    if (!usageId(id) || positionals.length || Object.keys(flags).some(k => k !== "receipts" && k !== "json") ||
+        language.argv.filter(a => a === "--receipts").length !== 1 ||
+        (flags.json !== undefined && (flags.json !== true || language.argv.filter(a => a === "--json").length !== 1))) {
+      usage("usage: braavo runs --receipts <runId> [--json]");
+    }
+    const cfg = loadConfig();
+    requireAuth(cfg);
+    const result = await apiFetch("/runs/" + id, {
+      cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }),
+    });
+    const valid = result.status === 200 && !!cfg.token && isConfigOwnerCurrent(cfg);
+    const state = valid ? receiptState(id, result.body) : "invalid";
+    if (state === "invalid") throw new ApiError(result.status, t("Could not read the receipts of this run."));
+    const lines = receiptLines(id, result.body);
+    emit(flags, receiptJson(id, result.body), () => (lines.length ? lines : [state === "absent" ? t("The server sent no receipts for this run.") : t("The receipts of this run are not known.")]).join("\n"));
     return;
   }
   if (cmd === "runs" && Object.keys(flags).some(k => k === "execution-host" || k.startsWith("execution-host="))) {

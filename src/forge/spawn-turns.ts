@@ -1,7 +1,7 @@
 /**
  * braavo spawn — run and turn identity with an operation record (MOB-07 / BRA-231).
  *
- * Founder decision (2026-12-20): use the external program's OFFICIALLY exposed
+ * The rule: use the external program's OFFICIALLY exposed
  * session/turn identifier where one exists; where it does not, braavo wraps the
  * turn and mints the id itself, with an operation record. A provider id is NEVER
  * made up: it is stored only when the program (or its documented hook) reported
@@ -115,6 +115,14 @@ export type Outcome =
   | "refused_conflict"
   | "refused_source"
   | "refused_busy"
+  /** The relay blanked a part of the text («redacted»), for example a long code: never executed. */
+  | "refused_redacted"
+  /** The program did not confirm the restricted settings, so this run takes no instruction. */
+  | "refused_settings"
+  /** The program's running turn takes no message. */
+  | "refused_not_steerable"
+  /** The program answered with an error; the instruction did not start. */
+  | "refused_program"
   /** SOH-04: a queued instruction was accepted (durable receipt). Says nothing about delivery or effect. */
   | "queued"
   /** SOH-04: a queued instruction reached the head of the queue after its bound turn was no longer current; not written. */
@@ -152,9 +160,10 @@ export interface OpResult {
 /**
  * What happened to one line. An object: written into the program's official turn with this id (codex app-server).
  * `stale`: the program no longer has the turn the line was meant for. `busy`: an earlier start is still unanswered, not sent.
- * `unconfirmed`: sent, but not answered in time.
+ * `unconfirmed`: sent, but not answered in time. `refused`: not one plain line. `redacted`, `settings`, `not_steerable`,
+ * `program`: see the outcomes `refused_*` of the same name.
  */
-export type DeliverResult = "written" | "failed" | "refused" | "stale" | "busy" | "unconfirmed" | { providerTurnId: string };
+export type DeliverResult = "written" | "failed" | "refused" | "redacted" | "settings" | "not_steerable" | "program" | "stale" | "busy" | "unconfirmed" | { providerTurnId: string };
 
 /** How a run delivers a line to the program and ends it. Bound by `makeSpawnBridgeHandlers`. */
 export interface RunDriver {
@@ -308,6 +317,7 @@ export class RunTurns {
         return rec("write_failed", this.snap.currentTurnId, { detail: "write unconfirmed in time; it may still be written later, not retried" });
       }
       if (result === "refused") return rec("refused_invalid", this.snap.currentTurnId);
+      if (result === "redacted" || result === "settings" || result === "not_steerable" || result === "program") return rec(`refused_${result}`, this.snap.currentTurnId);
       if (result === "failed") return rec("write_failed", this.snap.currentTurnId, { detail: "stdin write failed or backpressure; not retried" });
       if (result === "busy") return rec("refused_busy", this.snap.currentTurnId, { detail: "an earlier instruction has no answer yet; not sent" });
       if (result === "stale") return rec("refused_stale_turn", this.snap.currentTurnId, { detail: "the program no longer has that turn; not written elsewhere" });

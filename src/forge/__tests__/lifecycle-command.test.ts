@@ -1202,6 +1202,59 @@ describe("opt-in execution host", () => {
   });
 });
 
+describe("run receipts", () => {
+  const args = ["runs", "--receipts", "run_1"];
+  const receiptUsage = { version: "run-receipts.v1", runId: "run_1", status: "partial", revision: 1, pending: 1, cancelled: 0, settled: null,
+    coverage: { version: "run-receipt-coverage.v1", heldCalls: 1, pending: 1, unpricedCalls: 0, unpricedTokens: null, toolCharges: 0,
+      outsideMicroUsd: null, covered: false },
+    match: { version: "run-receipt-match.v1", status: "pending", settledMicroUsd: "0", runRecordedMicroUsd: null, unassignedMicroUsd: null,
+      stepsOverRunMicroUsd: null, agents: [] }, causes: null };
+
+  it("shows coverage and match of the asked run, and only those", () => {
+    const answer = [{ body: { id: "run_1", input: "private", receiptUsage } }];
+    const result = run(args, answer);
+    expect(result.status, result.stderr).toBe(EXIT.OK);
+    expect(result.stdout).toContain("Not covered\n  Open holds (no amount yet): 1");
+    expect(result.stdout).toContain("Match pending");
+    expect(result.calls).toEqual([{ path: "/api/v1/runs/run_1", method: "GET", cache: "no-store", authorization: "Bearer synthetic-access" }]);
+    const json = run([...args, "--json"], answer);
+    expect(JSON.parse(json.stdout)).toEqual({ runId: "run_1", receipts: true, status: "shown", coverage: receiptUsage.coverage, match: receiptUsage.match, causes: null });
+    expect(result.stdout + json.stdout).not.toContain("private");
+  });
+
+  it("prints the coverage of the listed runs with --session-usage, as text and as JSON", () => {
+    const coverage = { version: "work-session-coverage.v1", listedRuns: 1, listedSettledMicroUsd: "0", heldCalls: 1, pending: 1, unpricedCalls: 0,
+      toolCharges: 0, outsideMicroUsd: null, listedRunsCovered: false };
+    const answer = [{ body: { id: "run_1", workSessionUsage: { version: "work-session-usage.v1", operation: "replace", sessionId: "s", closed: false, revision: 1,
+      complete: false, status: "unknown", totalMicroUsd: null, tokens: null, jobs: [{ runId: "run_1", pending: 1, cancelled: 0, settled: null }], coverage } } }];
+    expect(run(["runs", "--session-usage", "run_1"], answer).stdout).toContain("Listed runs not covered\n  Open holds (no amount yet): 1");
+    expect(JSON.parse(run(["runs", "--session-usage", "run_1", "--json"], answer).stdout)).toMatchObject({ sessionId: "s", coverage });
+  });
+
+  it("tells unknown receipts from none, and fails on an answer that is not this run", () => {
+    const unknown = run(args, [{ body: { id: "run_1", receiptUsage: { version: "run-receipts.v1", runId: "run_1", status: "unknown" } } }]);
+    expect(unknown.status).toBe(EXIT.OK);
+    expect(unknown.stdout).toContain("The receipts of this run are not known.");
+    for (const body of [{}, { id: "other", receiptUsage }]) {
+      const odd = run(args, [{ body }]);
+      expect(odd.status).toBe(EXIT.API);
+      expect(odd.stdout).toBe("");
+    }
+  });
+
+  it("says so when the server sent no receipts, and refuses a denied or ambiguous request", () => {
+    expect(run(args, [{ body: { id: "run_1" } }]).stdout).toContain("The server sent no receipts for this run.");
+    const denied = run(args, [{ status: 403, body: { error: "private" } }]);
+    expect(denied.status).toBe(EXIT.API);
+    expect(denied.stdout + denied.stderr).not.toContain("private");
+    for (const extra of [["--receipts"], ["--receipts", ".."], ["--receipts=run_1"], [...args.slice(1), "--yes"], [...args.slice(1), "more"]]) {
+      const refused = run(["runs", ...extra], []);
+      expect(refused.calls).toEqual([]);
+      expect(refused.status).toBe(EXIT.USAGE);
+    }
+  });
+});
+
 describe("watch cost attribution", () => {
   const source = { model: "deepseek-chat", keySource: "byok-default", payer: "tenant" };
   const attribution = { version: "run-cost-source.v1", status: "observed", sources: [source] };

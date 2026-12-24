@@ -184,7 +184,8 @@ export const SessionEventInputSchema = z.discriminatedUnion("type", [
 export const COMMAND_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 export const TURN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export type ReceiptOutcome =
-  | "written" | "signalled" | "refused_stale_turn" | "refused_not_running" | "refused_busy" | "refused_invalid" | "write_failed";
+  | "written" | "signalled" | "refused_stale_turn" | "refused_not_running" | "refused_busy" | "refused_invalid" | "write_failed"
+  | "refused_redacted" | "refused_settings" | "refused_not_steerable" | "refused_program";
 /** Ids only, never text. */
 export type TurnEvent = { type: "turn"; turnId: string | null };
 export type CommandReceiptEvent = { type: "command-receipt"; commandId: string; outcome: ReceiptOutcome; turnId?: string };

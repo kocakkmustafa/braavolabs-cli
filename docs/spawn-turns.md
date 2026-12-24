@@ -1,6 +1,6 @@
 # spawn run and turn identity (MOB-07, BRA-231)
 
-Founder decision 2026-12-20: use the external program's **officially exposed** session/turn id where one exists; where it
+The rule: use the external program's **officially exposed** session/turn id where one exists; where it
 does not, braavo wraps the turn and mints the id itself, with an operation record. A provider id is never made up: it is
 stored only when the program (or its documented hook) reports it, verbatim, with its source.
 
@@ -45,7 +45,7 @@ Each run serves a same-user unix socket (`<runId>.sock`, named pipe on Windows).
 `braavo spawn steer <runId> --queue [--turn <turnId>] <message>` (control request `bindAtReceipt: true`) binds the instruction to the turn that is current when it is **received**. Records, all in the same private operation record and none holding message text:
 
 1. `queue` / `queued` (the durable receipt; its `opId` is the `instructionId`): accepted and bound to turn T, not yet written.
-2. later `steer` with the same `instructionId`: `written` (opens a new wrapper turn; still not "applied"), `refused_expired` (T was no longer current when the instruction reached the head of the queue; nothing is written and it is never retargeted to newer work), `refused_not_running` (run ended; written at once by `exit`, so a process that ends before the queue drains still leaves a final record), `refused_invalid` (the driver rejected the text) or `write_failed`.
+2. later `steer` with the same `instructionId`: `written` (opens a new wrapper turn; still not "applied"), `refused_expired` (T was no longer current when the instruction reached the head of the queue; nothing is written and it is never retargeted to newer work), `refused_not_running` (run ended; written at once by `exit`, so a process that ends before the queue drains still leaves a final record), `refused_invalid`, `refused_redacted`, `refused_settings`, `refused_not_steerable`, `refused_program` (the driver or the program rejected it, see relay v2 below) or `write_failed`.
 
 The control answer to `steer --queue` is the `queued` receipt (with its `instructionId`), sent before delivery finishes; read the final state with `braavo spawn queue <runId>`. Because every delivered instruction opens a new turn, only ONE instruction can be written for a given turn: a second one bound to the same turn expires (never retargeted). Options go before the message (`steer <runId> [--turn id] [--queue] <message>`).
 
@@ -67,9 +67,9 @@ Not covered: the instruction text is held in memory only (a queue that survives 
 
 ## Relay commands v2, computer side (MOB-07, BRA-231)
 
-OFF by default; only `BRAAVO_RELAY_RECEIPTS=1` turns it on. Off: no new event is posted, `commandId` / `turnId` are dropped and nothing below happens. The platform and the phone have their own switches.
+OFF by default; only `BRAAVO_RELAY_RECEIPTS=1` turns it on. Off: no new event is posted, `commandId` / `turnId` are dropped and nothing below happens (the local operation record uses the same words for a refused line in both cases). The platform and the phone have their own switches.
 
-- Events (ids only): `turn` after registration and whenever the current turn changes (`null`: none open, or the run ended; posted one at a time, latest value wins); `command-receipt` with `written`, `signalled`, `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid` or `write_failed`. Best effort; at the end of a run braavo waits at most 2 s for posts still on their way.
+- Events (ids only): `turn` after registration and whenever the current turn changes (`null`: none open, or the run ended; posted one at a time, latest value wins); `command-receipt` with `written`, `signalled`, `refused_stale_turn`, `refused_not_running`, `refused_busy`, `refused_invalid` (not one plain line), `refused_redacted` (the relay blanked a part of the text, for example a run of 32 or more letters and digits), `refused_settings` (codex did not confirm the restricted settings), `refused_not_steerable` (the running turn takes no message), `refused_program` (the program answered with an error) or `write_failed`. The platform must know a word before a computer sends it: release the platform first. Best effort; at the end of a run braavo waits at most 2 s for posts still on their way.
 - A `steer` with `turnId` is delivered only while that turn is current. A `steer` with a malformed `commandId` or `turnId` is ignored; a Stop is never refused for them.
 - A `commandId` is executed once; a repeat gets the stored receipt again. A Stop counts as a repeat only of an earlier Stop, never of a steer with the same id. The last 500 ids are remembered, for the life of the braavo process.
 
@@ -79,7 +79,7 @@ With the switch on, `braavo spawn --bridge codex app-server` (stdio only; not it
 
 - Thread settings: `sandbox: read-only`, `approvalPolicy: untrusted` (only codex's own known-safe read commands run without asking; `never` would run any command in the sandbox unasked), `approvalsReviewer: user` (no automatic reviewer). Consequence: the agent cannot change files. The answer to `thread/start` must confirm all three; if one differs or is missing, every instruction is refused and stderr names it.
 - braavo has no approval gate: command and file approvals are answered `decline` (legacy `{denied: {rejection}}`), a permissions request grants nothing, an elicitation is declined, every other request of the server gets a JSON-RPC error. Never an approval.
-- A `turn/steer` the server refuses is never retried as a new turn (`refused_stale_turn` if the turn is gone, else `refused_invalid`). One deadline of 2.5 s covers the whole delivery; after it: `write_failed`. A turn that starts later is still recorded, and until that start is answered a new one is `refused_busy`. A slow program start has no limit: instructions work once it has answered.
+- A `turn/steer` the server refuses is never retried as a new turn (`refused_stale_turn` if the turn is gone, `refused_not_steerable` if it takes no message, else `refused_program`). One deadline of 2.5 s covers the whole delivery; after it: `write_failed`. A turn that starts later is still recorded, and until that start is answered a new one is `refused_busy`. A slow program start has no limit: instructions work once it has answered.
 - `turn/completed` closes the turn: the run then has no current turn until the next one, so a command naming the finished turn is stale, and `steer --queue` answers `refused_not_running` while idle.
 - The terminal and the relay mirror still show the server's raw output, as before. braavo keeps ids only.
 

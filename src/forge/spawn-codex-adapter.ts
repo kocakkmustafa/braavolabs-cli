@@ -162,6 +162,7 @@ export class CodexAppServerClient {
   private readonly waiting = new Map<string, (reply: Reply) => void>();
   private threadId: string | undefined;
   private activeTurn: string | undefined;
+  private announced: string | undefined; // the last turn that turn/started named
   private starting: PendingStart | undefined;
   private settingsRefused = false;
   private readonly endWaits = new Set<{ turn: string; done: () => void }>();
@@ -200,7 +201,7 @@ export class CodexAppServerClient {
     const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), left()); timer.unref?.(); });
     const ready = await Promise.race([this.ready, late]);
     clearTimeout(timer);
-    if (this.settingsRefused) return "refused";
+    if (this.settingsRefused) return "settings";
     if (!ready || this.closed || !this.threadId) return "failed";
     const input = [{ type: "text", text: message }];
     const expected = this.activeTurn;
@@ -208,10 +209,12 @@ export class CodexAppServerClient {
       const reply = await this.request("turn/steer", { threadId: this.threadId, expectedTurnId: expected, input }, { timeoutMs: left() });
       if (!reply) return "unconfirmed";
       if (reply.error === undefined) return { providerTurnId: expected };
-      return await this.turnIsOver(expected, reply.error, left()) ? "stale" : "refused";
+      if (await this.turnIsOver(expected, reply.error, left())) return "stale";
+      return notSteerable(reply.error) ? "not_steerable" : "program";
     }
     if (this.starting) return "busy"; // that start may still become a turn: a second one must not run beside it
     const start: PendingStart = { givenUp: false };
+    const before = this.announced;
     this.starting = start;
     const reply = await this.request("turn/start", { threadId: this.threadId, input }, {
       timeoutMs: left(),
@@ -232,7 +235,8 @@ export class CodexAppServerClient {
       return start.seen ? { providerTurnId: start.seen } : "unconfirmed"; // turn/started is proof enough
     }
     const id = idOf(obj(reply.result)?.turn);
-    return id ? { providerTurnId: id } : "refused";
+    if (id) return { providerTurnId: id };
+    return reply.error !== undefined && this.announced === before ? "program" : "unconfirmed"; // a turn was announced, or no error: it may have started
   }
 
   /** Whether a `turn/steer` error means that its turn had ended; the error may be read before `turn/completed`. */
@@ -311,7 +315,7 @@ export class CodexAppServerClient {
     const turn = idOf(p.turn);
     if (!turn) return;
     if (msg.method === "turn/started" && !this.completed.has(turn) && this.activeTurn !== turn) {
-      this.activeTurn = turn;
+      this.activeTurn = this.announced = turn;
       const start = this.starting;
       if (start && !start.givenUp && !start.seen) { start.seen = turn; return; } // most likely braavo's own: `deliver` tells it
       if (start) start.seen ??= turn;
