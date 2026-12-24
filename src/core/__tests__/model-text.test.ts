@@ -15,54 +15,10 @@ const all = async (source: AsyncIterable<StreamEvent>) => { const out: StreamEve
 const said = (events: StreamEvent[], type = "text") => events.map(e => (e.type === type && "text" in e ? e.text : "")).join("");
 async function* stream(...events: StreamEvent[]) { yield* events; }
 const PERSONAL = ["ada@x.com", "0532 123 45 67", "TR330006100519786457841326", "4111 1111 1111 1111", "10000000146"];
-
-/** Every value the text gives up, in its order. */
-function valuesOf(text: string): string[] {
-  const mask = personalDataMask([text]);
-  const masked = mask.mask(text);
-  expect(mask.restore(masked)).toBe(text);
-  return [...masked.matchAll(/\[(?:EMAIL|PHONE|IBAN|CARD|ID)_\w+\]/g)].map(m => mask.restore(m[0]));
-}
-
-describe("the detector is the platform's", () => {
-  it.each<[string, string[]]>([
-    ["Write to ada.l+x@mail.example.co.uk.", ["ada.l+x@mail.example.co.uk"]],
-    ["<şule@örnek.com>;b@x.io,_c_d@x.io _e@x.io_", ["şule@örnek.com", "b@x.io", "_c_d@x.io", "e@x.io"]],
-    ["+90 532 123 45 67 532 987 65 43", ["+90 532 123 45 67", "532 987 65 43"]],
-    ["(415) 555-2671, 020 7946 0958; 06 12 34 56 78; +49 30 1234567", ["(415) 555-2671", "020 7946 0958", "06 12 34 56 78", "+49 30 1234567"]],
-    ["IBAN TR33 0006 1005 1978 6457 8413 26, card 5500005555555559, TC 10000000146.", ["TR33 0006 1005 1978 6457 8413 26", "5500005555555559", "10000000146"]],
-    ["Revenue 5368709120 on 01.02.2024 15:30, icon@2x.png, git@github.com:a/b, 192.168.10.200, 1700000000000", []],
-    ["o'brien@x.com ada@x.com1 +49 30 1234 5678 4111111111111112", []],
-  ])("%s", (text, values) => expect(valuesOf(text)).toEqual(values));
-
-  it("a mark that already stands in the text keeps its own meaning, and the same text gives the same marks", () => {
-    const text = "[EMAIL_1] [email_7] is not ada@x.com";
-    const mask = personalDataMask([text]);
-    const masked = mask.mask(text);
-    const mark = /\[EMAIL_[0-9a-f]{8}_1\]/.exec(masked)![0];
-    expect(masked).toBe(`[EMAIL_1] [email_7] is not ${mark}`);
-    expect(mask.restore(`[EMAIL_1] [EMAIL_2] ${mark} ${mark.toLowerCase()}`)).toBe("[EMAIL_1] [EMAIL_2] ada@x.com ada@x.com");
-    expect(personalDataMask([text]).mask(text)).toBe(masked);
-    // Somebody who writes the next tag into the text gets another one.
-    const guess = mark.slice(7, 15);
-    const other = personalDataMask([text, guess]).mask(text);
-    expect(other).not.toContain(guess);
-  });
-
-  it("a tag is chance: another program gives the same text another one, so nobody can try values against it", async () => {
-    const tag = (mask: typeof personalDataMask) => mask(["x"], true).mask("ada@x.com");
-    vi.resetModules();
-    const other = (await import("../personal-data")).personalDataMask;
-    expect(tag(personalDataMask)).toMatch(/^\[EMAIL_[0-9a-f]{8}_1\]$/);
-    expect(tag(other)).not.toBe(tag(personalDataMask));
-  });
-
-  it("a short mark counts only as it was given out: `rows[email_1]` in an answer stays code", () => {
-    const mask = personalDataMask(["ada@x.com"]);
-    mask.mask("ada@x.com");
-    expect(mask.restore("rows[email_1] [EMAIL_1]")).toBe("rows[email_1] ada@x.com");
-  });
-});
+/** Every mark holds eight signs of chance, the same in the whole program: `real` puts them into a short mark, `short` takes them out. */
+const TAG = personalDataMask([]).mask("ada@x.com").slice("[EMAIL".length, -"1]".length);
+const real = (text: string) => text.replace(/(EMAIL|PHONE|IBAN|CARD|ID)_(?=\d+(?:\]|%5D))/g, `$1${TAG}`);
+const short = (text: string) => text.replaceAll(TAG, "_");
 
 describe("a request", () => {
   const messages: ChatMessage[] = [
@@ -90,13 +46,23 @@ describe("a request", () => {
     const before = structuredClone(messages);
     const { request } = modelText({ system: "for b@x.com", messages });
     expect(messages).toEqual(before);
-    expect(request.system).toMatch(/^for \[EMAIL_1\]\n\nSome personal data .* such as \[EMAIL_1\]\./);
-    expect(request.messages).toEqual([
+    expect(short(request.system!)).toMatch(/^for \[EMAIL_1\]\n\nSome personal data .* such as \[EMAIL_1\]\./);
+    expect(JSON.parse(short(JSON.stringify(request.messages)))).toEqual([
       { role: "user", content: "Mail [EMAIL_2]" },
       { role: "assistant", content: "", toolCalls: [{ id: "c", name: "send", argumentsJson: '{ "to":["[EMAIL_2]"], "n": 1.50, "phone":"[PHONE_1]" }' }] },
       { role: "tool", toolCallId: "c", content: "ok [EMAIL_2]" },
     ]);
   });
+
+  it("ON: a tool result that is JSON stays JSON, also with a bare number and with a very long text", () => {
+    on();
+    const sent = (content: string) => modelText({ messages: [{ role: "tool", toolCallId: "c", content }] }).request.messages[0]!.content;
+    expect(short(sent(`{"tc":10000000146,"n":[1,2.50]}`))).toBe(`{"tc":"[ID_1]","n":[1,2.50]}`);
+    expect(short(sent("ada@x.com, 10000000146"))).toBe("[EMAIL_1], [ID_1]");
+    const long = sent(JSON.stringify({ to: "ada@x.com", tc: 10000000146, text: "\n".repeat(5_000_000) }));
+    expect(long).not.toContain("ada@x.com");
+    expect(() => JSON.parse(long)).not.toThrow();
+  }, 60_000);
 
   it("ON without personal data: unchanged, no extra line for the model", () => {
     on();
@@ -109,8 +75,8 @@ describe("a request", () => {
   it("ON: a mark cut anywhere in the stream comes back whole, in its order, and nothing that is no mark is lost", async () => {
     on();
     const text = modelText({ messages });
-    const answer = "a[b] [EMAIL_1], [x](y) [EMAIL_1] [EMAIL_9] [";
-    const whole = "a[b] ada@x.com, [x](y) ada@x.com [EMAIL_9] [";
+    const answer = real("a[b] [EMAIL_1], [x](y) [EMAIL_1] [EMAIL_9] rows[email_1] 5% %5BEMAIL_1%5D [");
+    const whole = `a[b] ada@x.com, [x](y) ada@x.com ${real("[EMAIL_9]")} rows[email_1] 5% ada%40x.com [`;
     for (let size = 1; size <= answer.length; size++) {
       const parts: StreamEvent[] = [];
       for (let i = 0; i < answer.length; i += size) parts.push({ type: "text", text: answer.slice(i, i + size) }, { type: "reasoning", text: answer.slice(i, i + size) });
@@ -128,7 +94,7 @@ describe("a request", () => {
   it("ON: tools get the real values, and a broken stream still gives the text it held back", async () => {
     on();
     const text = modelText({ messages });
-    const call = { id: "1", name: "send", argumentsJson: '{"to":"[EMAIL_1]","tel":"[PHONE_1]"}' };
+    const call = { id: "1", name: "send", argumentsJson: real('{"to":"[EMAIL_1]","tel":"[PHONE_1]"}') };
     const events = await all(text.restoreStream(stream({ type: "text", text: "see [EMA" }, { type: "tool_call", call })));
     expect(events).toEqual([{ type: "text", text: "see " }, { type: "text", text: "[EMA" }, { type: "tool_call", call: { ...call, argumentsJson: '{"to":"ada@x.com","tel":"905321234567"}' } }]);
     const seen: StreamEvent[] = [];
@@ -148,20 +114,20 @@ describe("what really leaves", () => {
       let body = "";
       const res = await directChat(provider, key, "m", `Write to ${PERSONAL.join(", ")}`, { fetchImpl: async (_url, init) => {
         body = init.body;
-        const text = "Done: [EMAIL_1]";
+        const text = real("Done: [EMAIL_1]");
         return new Response(JSON.stringify(provider === "anthropic" ? { content: [{ type: "text", text }] } : { choices: [{ message: { content: text } }] }));
       } });
       return { body, content: res.content };
     };
     const off = await run();
-    expect(off.content).toBe("Done: [EMAIL_1]");
+    expect(off.content).toBe(real("Done: [EMAIL_1]"));
     expect(JSON.parse(off.body)).toEqual({ model: "m", ...(provider === "anthropic" ? { max_tokens: 4096 } : {}), messages: [{ role: "user", content: `Write to ${PERSONAL.join(", ")}` }] });
     on();
     const { body, content } = await run();
     for (const value of PERSONAL) expect(body).not.toContain(value);
-    expect(body).toContain("Write to [EMAIL_1], [PHONE_1], [IBAN_1], [CARD_1], [ID_1]");
+    expect(short(body)).toContain("Write to [EMAIL_1], [PHONE_1], [IBAN_1], [CARD_1], [ID_1]");
     expect(body).toContain("Never guess the value behind a mark.");
-    expect(provider === "anthropic" ? JSON.parse(body).system : JSON.parse(body).messages[0].role).toMatch(provider === "anthropic" ? /such as \[EMAIL_1\]/ : /^system$/);
+    expect(provider === "anthropic" ? short(JSON.parse(body).system) : JSON.parse(body).messages[0].role).toMatch(provider === "anthropic" ? /such as \[EMAIL_1\]/ : /^system$/);
     expect(content).toBe("Done: ada@x.com");
   });
 
@@ -170,7 +136,7 @@ describe("what really leaves", () => {
     let body = "";
     const res = await ollamaChat("http://127.0.0.1:1", "m", "Mail ada@x.com", { fetchImpl: async (_url, init) => {
       body = init.body;
-      return new Response(JSON.stringify({ message: { role: "assistant", content: "To [EMAIL_1]" }, done: true }));
+      return new Response(JSON.stringify({ message: { role: "assistant", content: real("To [EMAIL_1]") }, done: true }));
     } });
     expect(JSON.parse(body).messages.map((m: { role: string }) => m.role)).toEqual(["system", "user"]);
     expect(body).not.toContain("ada@x.com");
@@ -191,8 +157,8 @@ describe("what really leaves", () => {
       gate: { reserve: size => { sizes.push(size); return undefined; } },
       fetchImpl: (async (_url: unknown, init: RequestInit) => {
         body = String(init.body);
-        return sse({ choices: [{ delta: { content: "To [EMA" } }] }, { choices: [{ delta: { content: "IL_2] now" } }] },
-          { choices: [{ delta: { tool_calls: [{ index: 0, id: "1", function: { name: "send", arguments: '{"to":"[EMAIL_1]"}' } }] } }] });
+        return sse({ choices: [{ delta: { content: "To [EMA" } }] }, { choices: [{ delta: { content: `IL${TAG}2] now` } }] },
+          { choices: [{ delta: { tool_calls: [{ index: 0, id: "1", function: { name: "send", arguments: real('{"to":"[EMAIL_1]"}') } }] } }] });
       }) as never,
     });
     for (const value of [...PERSONAL, "b@x.com"]) expect(body).not.toContain(value);
@@ -209,7 +175,7 @@ describe("what really leaves", () => {
   it("a key in the answer is still taken out when a mark stands inside it", async () => {
     on();
     const start = randomUUID();
-    const call = prepareCall({ provider: "GROQ", model: "m" }, { keys: { get: () => `${start}ada@x.com` }, fetchImpl: (async () => sse({ choices: [{ delta: { content: `${start}[EMAIL_1] end` } }] })) as never });
+    const call = prepareCall({ provider: "GROQ", model: "m" }, { keys: { get: () => `${start}ada@x.com` }, fetchImpl: (async () => sse({ choices: [{ delta: { content: real(`${start}[EMAIL_1] end`) } }] })) as never });
     if (!call.ok) throw new Error(call.message);
     const events = await all(call.stream({ messages: [{ role: "user", content: "Mail ada@x.com" }] }, signal));
     expect(said(events)).not.toContain(start);
@@ -221,7 +187,7 @@ describe("what really leaves", () => {
     let sent = "";
     const events = await daemon("ANTHROPIC", { anthropicClient: async () => ({ messages: { async *stream(params) {
       sent = JSON.stringify(params);
-      yield { type: "content_block_delta", delta: { type: "text_delta", text: "To [EMAIL_2" } };
+      yield { type: "content_block_delta", delta: { type: "text_delta", text: `To [EMAIL${TAG}2` } };
       yield { type: "content_block_delta", delta: { type: "text_delta", text: "]" } };
       yield { type: "message_stop" };
     } } }) });

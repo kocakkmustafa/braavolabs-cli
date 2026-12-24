@@ -1,0 +1,140 @@
+import { describe, expect, it, vi } from "vitest";
+import { personalDataMask } from "../personal-data";
+
+/** The cases are the platform's (packages/api/src/lib/personal-data.test.ts). The same file stands in the command line and the desktop app. */
+const one = (text: string) => personalDataMask([text]).mask(text);
+
+/** Every value the text gives up, in its order: a mark with a cut value would send a model's letter to somebody else. */
+function valuesOf(text: string): string[] {
+  const mask = personalDataMask([text]);
+  const masked = mask.mask(text);
+  expect(mask.restore(masked)).toBe(text);
+  return [...masked.matchAll(/\[(?:EMAIL|PHONE|IBAN|CARD|ID)_\w+\]/g)].map((m) => mask.restore(m[0]));
+}
+
+describe("what is found", () => {
+  it.each<[string, string[]]>([
+    ["Write to ada.l+x@mail.example.co.uk.", ["ada.l+x@mail.example.co.uk"]],
+    ["<şule@örnek.com>;b@x.io,_c_d@x.io _e@x.io_ şule@x.com ada@x.xn--p1ai", ["şule@örnek.com", "b@x.io", "_c_d@x.io", "e@x.io", "şule@x.com", "ada@x.xn--p1ai"]],
+    ["ada@x.com'a yaz, mailto:b@x.io?x=1, name=c@x.io", ["ada@x.com", "b@x.io", "c@x.io"]],
+    ["+90 532 123 45 67, 0532 123 45 67 or 05321234567", ["+90 532 123 45 67", "0532 123 45 67", "05321234567"]],
+    ["+90 532 123 45 67 10:00", ["+90 532 123 45 67"]],
+    ["0532 123 45 67 2 adet", ["0532 123 45 67"]],
+    ["2026-02-01 05321234567, 2026-12-01 0532 123 45 67", ["05321234567", "0532 123 45 67"]],
+    ["+90 532 123 45 67 532 987 65 43", ["+90 532 123 45 67", "532 987 65 43"]],
+    ["+90 532 123 45 67den, +44 20 7946 0958x12, +44 (0)20 7946 0958", ["+90 532 123 45 67", "+44 20 7946 0958", "+44 (0)20 7946 0958"]],
+    ["(0532) 123 45 67 / 532 123 45 67", ["(0532) 123 45 67", "532 123 45 67"]],
+    ["05321234567 05329876543", ["05321234567", "05329876543"]],
+    ["(415) 555-2671, 415-555-2671, +1 (415) 555-2671 2", ["(415) 555-2671", "415-555-2671", "+1 (415) 555-2671"]],
+    ["020 7946 0958; 06 12 34 56 78; 07911 123456; +49 30 1234567; +4915112345678", ["020 7946 0958", "06 12 34 56 78", "07911 123456", "+49 30 1234567", "+4915112345678"]],
+    ["IBAN TR33 0006 1005 1978 6457 8413 26 AND DE89370400440532013000.", ["TR33 0006 1005 1978 6457 8413 26", "DE89370400440532013000"]],
+    ["card 4111 1111 1111 1111 123 12/27, 5500005555555559, 3782-822463-10005, 3056 930902 5904", ["4111 1111 1111 1111", "5500005555555559", "3782-822463-10005", "3056 930902 5904"]],
+    ["TC 10000000146.", ["10000000146"]],
+    // In brackets, also when the number has its own.
+    ["(0532 123 45 67) (4111 1111 1111 1111) (10000000146) (905321234567) (+90 532 123 45 67)", ["0532 123 45 67", "4111 1111 1111 1111", "10000000146", "905321234567", "+90 532 123 45 67"]],
+    ["f(05321234567), ((532) 123 45 67)", ["05321234567", "(532) 123 45 67"]],
+    // Lists: CSV, JSON, paths.
+    ["1,05321234567,3 [1,10000000146,4111111111111111] 7/10000000146", ["05321234567", "10000000146", "4111111111111111", "10000000146"]],
+    // A changed line of a diff; an unclear foreign number ends where the next one begins.
+    ["+05321234567\n+0532 123 45 67", ["05321234567", "0532 123 45 67"]],
+    ["+49 30 1234 5678 +90 532 123 45 67", ["+90 532 123 45 67"]],
+    ["__ada@x.com__ wait...bob@x.com &lt;c@x.com&gt; &nbsp;d@x.com&amp;e=1 x|f@x.com|", ["ada@x.com", "bob@x.com", "c@x.com", "d@x.com", "f@x.com"]],
+    ["\u200bada@x.com **bob@x.com**", ["ada@x.com", "bob@x.com"]],
+    ["+ada@x.com,1 -bob@x.com", ["ada@x.com", "bob@x.com"]],
+    ["&ldquo;ada@x.com&rdquo; &bull;bob@x.com&hellip; &apos;c@x.com&apos; &#39;d@x.com&#39; \\email{e@x.com}", ["ada@x.com", "bob@x.com", "c@x.com", "d@x.com", "e@x.com"]],
+    ["ada@x.com\\u200b, bob@x.com\u200b.", ["ada@x.com", "bob@x.com"]],
+    ["(+1 (415) 555-2671) (+90 (532) 123 45 67) (0 (532) 123 45 67)", ["+1 (415) 555-2671", "+90 (532) 123 45 67", "0 (532) 123 45 67"]],
+    ["+90 444 1 234 / 0532 123 45 67, +49 89 1234 5678 - 01711234567", ["0532 123 45 67", "01711234567"]],
+    ["902121234567 90 212 123 45 67 0850 123 45 67", ["902121234567", "90 212 123 45 67", "0850 123 45 67"]],
+    ["0532 123 45 67-0533 123 45 68", ["0532 123 45 67", "0533 123 45 68"]],
+    ["----------ada@x.com it&rsquo;s bob@x.com&rsquo; &dash;c@x.com", ["ada@x.com", "bob@x.com", "c@x.com"]],
+    [String.raw`{\"a\":\"ada@x.com\",\\nbob@x.com\\n}`, ["ada@x.com", "bob@x.com"]],
+    ["+905321234567@x.com, 905321234567@x.com", ["+905321234567@x.com", "905321234567@x.com"]],
+  ])("%s", (text, values) => {
+    expect(valuesOf(text)).toEqual(values);
+  });
+
+  it.each([
+    "Revenue 5368709120 of 1234567890 on 01.02.2024 15:30, 2026-12-24 10:00, 01-02-2024",
+    "2026-01-05 2026-01-12, 2026-01-24 103000, icon@2x.png, git@github.com:a/b",
+    "3.14159265358979, 0.5321234567, 12 345 678 901, v1.2.3, 192.168.10.200, 1700000000000",
+    "9f8b7c6d-1234-4234-8234-0532abcdef12, 4111111111111112, 12345678901, TR34 0006 1005 1978 6457 8413 26",
+    "@ada, name@host, a @ b.com, order 20241224001",
+  ])("not a value of a person: %s", (text) => {
+    expect(one(text)).toBe(text);
+  });
+
+  it.each([
+    "o'brien@x.com", "ada&amp;bob@x.com", "ada&bob@x.com", "%20ada@x.com", "a".repeat(70) + "@x.com", "ada@x.com1", "ada@x.com-1",
+    "+49 30 1234 5678", "+49 30 123456 10", "+49 532 123 45 67", "49 532 123 45 67", "+90 532 123",
+    String.raw`ay\u015fe@x.com`, String.raw`o\u0027brien@x.com`, String.raw`ada@x.co\u015f`, String.raw`ada@x.co\u00adm`, "ay&#351;e@x.com", "ay&#x15F;e@x.com",
+    "m&uuml;ller@x.com", "m&uuml;l@x.com", "ada@x.co&ouml;m", "ay\u200be@x.com", "ay\u00ade@x.com", "ada\u2011bob@x.com", "ada@x.co\u00adm",
+    "a!b@x.com", "a#b@x.com", "a$b@x.com", "a*b@x.com", "a~b@x.com", "a^b@x.com", "a}b@x.com", "ada@example.com.Please", "ada..b@x.com",
+    "o''brien@x.com", String.raw`o\'brien@x.com`, "a!!b@x.com", String.raw`ay\xc5e@x.com`, "ada@x.fir&#351;.com", "ada@x.com&#46;tr", String.raw`ada@x.com\u002etr`,
+    "ada@x.com\u200b.tr", "ada@x.co&#109;", "_ada@x.com writes_", "ada@x.com-bob@y.org", "(49) 532 123 45 67", "49  532 123 45 67", "ADA@EXAMPLE.COM.Please",
+    "49 (532) 123 45 67", "1(532 123 45 67)", "90/532 123 45 67", "+90 444 0 332 12 34", "+31 800 123 4567", "+61 1300 123 456",
+    "o&rsquo;brien@x.com", "ayd&imath;n@x.com", "ay&lrm;e@x.com", "ada@x.co&imath;m", "a&NoBreak;b@x.com", "a&plus;b@x.com", "a&lowbar;b@x.com", "a&num;b@x.com",
+    "__ada@x.com writes__", String.raw`o\\'brien@x.com`, String.raw`o\\u0027brien@x.com`, String.raw`ay\\u200be@x.com`, "Ada@Firma.Com.Tr", "@ada@x.com",
+  ])("no mark for a value whose begin or end is unclear: %s", (text) => expect(one(text)).toBe(text));
+
+  it("in JSON text, also in JSON inside JSON, an escape is never part of the value", () => {
+    let text = "to:\nada@x.com\t05321234567\r+905321234567\n0532 123 45 67\n+90 532 123 45 67\nTR330006100519786457841326 é05321234568 \u0001b@x.io";
+    const values = ["ada@x.com", "05321234567", "+905321234567", "0532 123 45 67", "+90 532 123 45 67", "TR330006100519786457841326", "b@x.io"];
+    for (let depth = 0; depth < 4; depth++) {
+      expect(valuesOf(text)).toEqual(values);
+      text = JSON.stringify({ text });
+    }
+    expect(valuesOf(String.raw`CORP\ada@x.com CORP\bob@x.com`)).toEqual(["ada@x.com", "bob@x.com"]);
+  });
+
+  it("a sum, a date and a decimal stay", () => {
+    for (const text of ["1,234,567.89", "3,14159265358979", "12/05/2024 24/12/2026", "1/2, 3/4", "f(x) = (1) + (2)", "(2024)"]) expect(one(text)).toBe(text);
+  });
+
+  it("the tag of the marks is one for the process, no function of the text, and a new one when it stands in it", () => {
+    const tagOf = (masked: string) => /_([0-9a-f]{8})_/.exec(masked)![1]!;
+    const tag = tagOf(one("ada@x.com"));
+    expect(tagOf(one("another text, b@x.com"))).toBe(tag);
+    const next = tagOf(one(`ada@x.com ${tag.toUpperCase()}`));
+    expect(next).not.toBe(tag);
+  });
+
+  it("only a whole mark comes back, also inside a web address", () => {
+    const mask = personalDataMask([]);
+    const mark = mask.mask("a+b@x.com");
+    expect(mask.restore(`https://x.io/?to=${encodeURIComponent(mark)}&n=%5BEMAIL_1%5D`)).toBe("https://x.io/?to=a%2Bb%40x.com&n=%5BEMAIL_1%5D");
+    for (const text of ["rows[email_1]", "[EMAIL_1]", mark.slice(0, -1), mark.replace("_1]", "_2]")]) expect(mask.restore(text)).toBe(text);
+  });
+
+  it("a mark that already stands in the text keeps its own meaning, and an unknown one stays", () => {
+    const text = "[EMAIL_1] [email_7] is not ada@x.com";
+    const mask = personalDataMask([text]);
+    const masked = mask.mask(text);
+    const mark = /\[EMAIL_[0-9a-f]{8}_1\]/.exec(masked)![0];
+    expect(masked).toBe(`[EMAIL_1] [email_7] is not ${mark}`);
+    expect(mask.restore(`[EMAIL_1] [EMAIL_2] ${mark} ${mark.toLowerCase()}`)).toBe("[EMAIL_1] [EMAIL_2] ada@x.com ada@x.com");
+    expect(personalDataMask([text]).mask(text)).toBe(masked);
+  });
+
+  it("another program has another tag, so nobody can try values against it", async () => {
+    vi.resetModules();
+    const other = (await import("../personal-data")).personalDataMask([]).mask("ada@x.com");
+    expect(other).toMatch(/^\[EMAIL_[0-9a-f]{8}_1\]$/);
+    expect(other).not.toBe(one("ada@x.com"));
+  });
+
+  it("long hostile text stays small, and twice the text takes about twice the time", () => {
+    const run = (part: string, size: number) => {
+      const text = part.repeat(size / part.length) + "!";
+      const start = performance.now();
+      expect(one(text).length).toBeLessThan(size * 5);
+      return performance.now() - start;
+    };
+    for (const part of ["a", "a@", "1", "1 ", "+(1", "+1 ", "a.", "TR33 ", "\\", "a@a.", "a@a.co ", "0532 ", "_", "'", "[EMAIL_1]", "(1", "((", "\\u200b", "\u200b", "&#8203;", "a@a.co\u00ad", "1,", "1/", "_@", "...a@a.co ", "(+0(", "'", "!", "''a@a.co", "&#46;"]) {
+      run(part, 100_000);
+      expect(run(part, 800_000), part).toBeLessThan(200 + 16 * run(part, 200_000));
+      expect(run(part, 800_000), part).toBeLessThan(5_000);
+    }
+  }, 60_000);
+});
+

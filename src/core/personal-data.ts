@@ -1,9 +1,8 @@
 /**
  * EK1-06: finds personal data in free text, for text that goes to a model without the server (model-text.ts).
- * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 0939e6f4), byte-identical in the command line
+ * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 7733f5bc), byte-identical in the command line
  * (src/core/personal-data.ts) and the desktop app (src/personal-data.ts). Change it on the platform first, then in both.
- * Only here: the tag is chance and not a hash of the text; `tagged`; a mark without a tag counts only exactly as it was given out;
- * no hasPersonalData; the switch is in model-text.ts.
+ * Other than there: this header, where the chance comes from, no hasPersonalData; the switch is in model-text.ts.
  *
  * Found by shape: e-mail addresses, phone numbers, IBANs, payment cards, Turkish identity numbers. The mark table lives in
  * the memory of one request; it is never stored or logged. What it does not find: docs/model-text-masking.md.
@@ -27,19 +26,82 @@ const before = (text: string, at: number) => (at > 0 && !afterEscape(text, at) ?
 const EMAIL = /[\p{L}\p{N}_][\p{L}\p{M}\p{N}._+-]{0,63}@(?:[\p{L}\p{N}][\p{L}\p{M}\p{N}-]{0,62}\.){1,8}(?:xn--[A-Za-z0-9-]{2,59}|\p{L}[\p{L}\p{M}]{1,23})(?![\p{L}\p{M}\p{N}]|-+[\p{L}\p{N}]|\.[\p{L}\p{N}])/gu;
 const FILE = /\.(?:png|jpe?g|gif|webp|svg|js|css|html?|json|pdf)$/i;
 
+/** Characters nobody sees: an address with one inside looks whole and is not. */
+const HIDDEN = String.raw`\u00ad\u200b-\u200f\u2060\ufeff`;
+const HIDDEN_END = new RegExp(`[${HIDDEN}]+$`);
+/** May stand in the name of an address, though EMAIL does not read it: behind a letter the name began earlier. */
+const GLUE = /['’&.+\-\u2010\u2011!#$*~^}]/;
+/** Stands for "a part of a word" where the text has a code of which only that is known. */
+const LETTER = "a";
+/** HTML names of letters and of characters nobody sees; any other name (&lt; &rdquo; &hellip;) ends a word. */
+const NAMED_LETTER = /(?:uml|acute|grave|circ|cedil|tilde|ring|slash|caron|breve|lig|nodot|ogon|strok|dot)$|^(?:eth|thorn|shy|zwn?j|lrm|rlm|imath|nobreak)$/i;
+const NAMED: Readonly<Record<string, string>> = { amp: "&", apos: "'", period: ".", commat: "@", rsquo: "’", plus: "+", hyphen: "-", dash: "-",
+  lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
+const named = (name: string) => NAMED[name.toLowerCase()] ?? (NAMED_LETTER.test(name) ? LETTER : "");
+const coded = (hex: string) => String.fromCharCode(parseInt(hex, 16));
+
+/** The character that ends at `end`, read as text: codes of JSON and HTML count as their character, a line end as none. */
+function readBack(text: string, end: number, depth = 0): { char: string; from: number } {
+  if (end <= 0) return { char: "", from: 0 };
+  const near = text.slice(Math.max(0, end - 28), end);
+  const view = near.replace(HIDDEN_END, "");
+  if (!view || depth > 7) return { char: end > near.length ? LETTER : "", from: 0 };
+  const from = end - (near.length - view.length);
+  const code = /\\{1,16}(?:[nrt"/]|(')|(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})))$|&(?:#(\d{1,6})|#[xX]([0-9a-fA-F]{1,5})|([a-zA-Z][a-zA-Z0-9]{1,8}));$/.exec(view);
+  if (!code) return { char: view.slice(-1), from: from - 1 };
+  const at = from - code[0].length;
+  const hex = code[2] ?? code[3] ?? code[5];
+  const char = code[1] ?? (hex ? coded(hex) : code[4] ? String.fromCharCode(Number(code[4])) : code[6] ? named(code[6]) : "");
+  return HIDDEN_END.test(char) ? readBack(text, at, depth + 1) : { char, from: at };
+}
+
+/** Whether the name of the address may have begun before `start`: o'brien@, o''brien@, ayşe@, %20ada@, a@b-ada@ or a very long one. */
+function beganEarlier(text: string, start: number): boolean {
+  let { char, from } = readBack(text, start);
+  if (char === "%" || char === "@" || (char !== "_" && WORD.test(char))) return true;
+  for (let i = 0; GLUE.test(char); i++) {
+    if (i > 63) return true;
+    ({ char, from } = readBack(text, from));
+    if (WORD.test(char)) return true;
+  }
+  return false;
+}
+
+const AHEAD = new RegExp(String.raw`^(?:([${HIDDEN}]+)|\\{1,16}u([0-9a-fA-F]{4})|\\{1,16}x([0-9a-fA-F]{2})|&#(\d{1,6});|&#[xX]([0-9a-fA-F]{1,5});|&([a-zA-Z][a-zA-Z0-9]{1,8});)`);
+/** Whether the address may go on behind `end`: with a letter, or a point or hyphen and a letter, that is written as a code or stands behind a hidden character. */
+function goesOn(text: string, end: number): boolean {
+  let at = end;
+  let joint = false;
+  for (let i = 0; i < 8; i++) {
+    const view = text.slice(at, at + 24);
+    const code = AHEAD.exec(view);
+    const hex = code?.[2] ?? code?.[3] ?? code?.[5];
+    const char = !code ? view.slice(0, 1) : hex ? coded(hex) : code[4] ? String.fromCharCode(Number(code[4])) : code[6] ? named(code[6]) : "";
+    if (/[\p{L}\p{M}\p{N}]/u.test(char)) return true;
+    const hidden = !!code?.[1] || HIDDEN_END.test(char);
+    if (!hidden && (joint || !/[.\-\u2010\u2011]/.test(char))) return false;
+    joint ||= !hidden;
+    at += code ? code[0].length : 1;
+  }
+  return true;
+}
+
 function emails(text: string, found: Found[]) {
   if (!text.includes("@")) return;
   for (const m of text.matchAll(EMAIL)) {
     const end = m.index + m[0].length;
     let start = m.index;
-    if (text[start - 1] === "\\") start += /^(?:[nrt]|u[0-9a-fA-F]{4})?/.exec(m[0])![0].length;
-    if (text[start] === "_" && text[end] === "_") start++; // _ada@…_ in Markdown
+    if (text[start - 1] === "\\") start += /^(?:[nrt]|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})?/.exec(m[0])![0].length;
+    for (let i = end; text[start] === "_" && text[i] === "_"; i++) start++; // _ada@…_ and __ada@…__ in Markdown
+    const dots = /^.*\.{3}/.exec(text.slice(start, end))?.[0].length ?? 0; // wait...ada@…: the name begins behind them
+    start += dots;
+    if (text[start - 1] === "+" && !WORD.test(text[start - 2] ?? "") && /^\d+@/.test(m[0])) start--; // +90532…@…, not a changed line
     const value = text.slice(start, end);
-    if (!/^[\p{L}\p{N}_]/u.test(value) || /^git@/i.test(value) || FILE.test(value)) continue;
-    // o'brien@, a&b@, %20ada@ or a name longer than any address: it began earlier.
-    const last = before(text, start);
-    if (last === "%" || (last !== "_" && WORD.test(last)) || (/['’&.+-]/.test(last) && WORD.test(text[start - 2] ?? "")) ||
-        /&(?:amp|apos|#\d+);$/.test(text.slice(Math.max(0, start - 8), start))) continue;
+    // Two dots stand in no address. ada@x.com.Please may be an address and the next sentence.
+    if (!/^[\p{L}\p{N}_+]/u.test(value) || value.includes("..") || /\.\p{L}{2,}\.\p{Lu}\p{Ll}+$/u.test(value)) continue;
+    // _ada@x.com writes_: the first sign belongs to the phrase, not to the name.
+    if (value.startsWith("_") && /^[^_\n]{0,200}[^\s_]_+(?![\p{L}\p{N}_])/u.test(text.slice(end, end + 204))) continue;
+    if (/^git@/i.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end)) continue;
     found.push({ start, end, kind: "EMAIL" });
   }
 }
@@ -95,6 +157,8 @@ function turkishId(digits: string): boolean {
 const NATIONAL: Readonly<Record<string, number>> = {
   1: 10, 7: 10, 30: 10, 31: 9, 33: 9, 34: 9, 40: 9, 41: 9, 44: 10, 45: 8, 47: 8, 48: 9, 52: 10, 61: 9, 90: 10, 91: 10, 351: 9, 380: 9, 420: 9, 421: 9, 966: 9,
 };
+/** Service numbers in those countries, which are shorter or have more than one length. */
+const SERVICE = /^(?:90444|31[89]00|611[38]|4416977)/;
 /** The other countries: code, at most one short area code, one block, and nothing behind it that could belong to it. */
 const OTHER_COUNTRY = /^\(?(?:\+|00)[1-9]\d{0,2}\)?[ -]?(?:\(?\d{1,5}\)?[ \-/]?)?\d{4,10}(?![ ().\-/ ]{0,3}\d)/;
 
@@ -107,6 +171,7 @@ function international(text: string): number {
     const char = text[at]!;
     if (/\d/.test(char)) { digits += char; ends.push(at + 1); gap = 0; } else if (++gap > 3 || !/[ ().\-/ ]/.test(char)) break;
   }
+  if (SERVICE.test(digits)) return 0;
   for (const size of [3, 2, 1]) {
     const national = NATIONAL[digits.slice(0, size)];
     if (!national) continue;
@@ -131,8 +196,8 @@ const CARDS = [
 ];
 /** Whole numbers with their leading 0 or 90. Each pattern has one possible count of digits, so nothing behind it is taken along. */
 const PHONES = [
-  shape(String.raw`\(?0[ \-]?\(?[2-5]\d{2}\)?${S}?${TAIL}`), // Turkish
-  shape(String.raw`90[ \-]?\(?5\d{2}\)?${S}?${TAIL}`), // the same as many systems store it
+  shape(String.raw`\(?0[ \-]?\(?(?:[2-5]\d|85)\d\)?${S}?${TAIL}`), // Turkish
+  shape(String.raw`90[ \-]?\(?(?:[2-5]\d|85)\d\)?${S}?${TAIL}`), // the same as many systems store it
   shape(String.raw`0\d(${S})\d{2}(?:\1\d{2}){3}${ALONE}`), // French
   shape(String.raw`(?:0\d{2} \d{4} \d{4}|0\d{3} \d{3} \d{4}|0\d{4} \d{6}|0\d{4} \d{3} \d{3})${ALONE}`), // British
   shape(String.raw`0[1-9]\d{8,9}${ALONE}`),
@@ -165,20 +230,30 @@ function numbers(text: string, found: Found[]) {
   for (let m = start.exec(text); m; m = start.exec(text)) {
     const at = m.index;
     if (/\\u$/.test(text.slice(Math.max(0, at - 2), at)) && /^[0-9a-fA-F]{4}/.test(text.slice(at, at + 4))) { start.lastIndex = at + 4; continue; }
+    // No country code begins with 0: this plus is the one of a changed line (+0532 …) or of a sum.
+    if (/^\+0/.test(text.slice(at, at + 2))) { start.lastIndex = at + 1; continue; }
     const last = before(text, at);
-    const joined = WORD.test(last) || last === "+" || (/[-.,/]/.test(last) && /\d/.test(text[at - 2] ?? ""));
+    const joined = WORD.test(last) || (last === "+" && text[at] !== "0") || (/[-.]/.test(last) && /\d/.test(text[at - 2] ?? "") && lastEnd !== at - 1);
     const view = text.slice(at, at + 40);
     const abroad = /^\(?(?:\+|00)/.test(view);
     const length = !joined && abroad ? international(view) : 0;
-    const afterDigits = lastEnd !== at - 1 && /[  )]/.test(last) && /\d/.test(text[at - 2] ?? "");
+    const inside = last === "(";
+    // A group of digits right before it, also with brackets between, could be the country code; a value already found is none.
+    const group = /\d([ \u00a0()/]{1,3})$/.exec(text.slice(Math.max(0, at - 4), at));
+    const afterDigits = !!group && lastEnd !== at - group[1]!.length;
     const hit = length ? { length, kind: "PHONE" as const } : joined || abroad ? null : numberAt(view, afterDigits);
-    if (hit) {
-      found.push({ start: at, end: at + hit.length, kind: hit.kind });
+    const value = hit ? text.slice(at, at + hit.length) : "";
+    // 532) 123 45 67 behind a bracket is a part of something else.
+    if (hit && !(inside && value.includes(")") && !value.includes("("))) {
+      // The bracket of (532) … belongs to the number, the one of (0532 123 45 67) does not.
+      found.push({ start: value.startsWith("(") && value.split("(").length > value.split(")").length ? at + 1 : at, end: at + hit.length, kind: hit.kind });
       start.lastIndex = lastEnd = at + hit.length;
       continue;
     }
-    // What is left of an unclear foreign number would read as another person's national one: skip all of it.
-    const skip = abroad && !joined ? /[+\d ().\-/ ]*/y : /\(?\+?\d+/y;
+    if (text[at] === "(") { start.lastIndex = at + 1; continue; }
+    // What is left of an unclear foreign number would read as another person's national one: skip it, up to the next plus or
+    // to a number with its own 0 behind a stroke.
+    const skip = abroad && !joined ? /\+?(?:(?! [/\-] \(?[0+])[\d \u00a0().\-/])*/y : /\(?\+?\d+/y;
     skip.lastIndex = at;
     skip.exec(text);
     start.lastIndex = Math.max(skip.lastIndex, at + 1);
@@ -195,13 +270,22 @@ function scan(text: string): Found[] {
   }
   numbers(text, found);
   // An address or IBAN wins over digits inside it.
-  found.sort((a, b) => a.start - b.start || b.end - a.end);
+  const strong = found.filter((one) => one.kind === "EMAIL" || one.kind === "IBAN").sort((a, b) => a.start - b.start);
+  const all = [...strong];
+  let near = 0;
+  for (const one of found) { // the numbers stand in their order
+    if (one.kind === "EMAIL" || one.kind === "IBAN") continue;
+    while (near < strong.length && strong[near]!.end <= one.start) near++;
+    if (near === strong.length || strong[near]!.start >= one.end) all.push(one);
+  }
+  all.sort((a, b) => a.start - b.start || b.end - a.end);
   const kept: Found[] = [];
-  for (const one of found) if (!kept.length || one.start >= kept[kept.length - 1]!.end) kept.push(one);
+  for (const one of all) if (!kept.length || one.start >= kept[kept.length - 1]!.end) kept.push(one);
   return kept;
 }
 
-const MARK = /\[(?:EMAIL|PHONE|IBAN|CARD|ID)_(?:[0-9a-f]{8}_)?\d{1,7}\]/gi;
+/** A mark as it is given out, and as a model writes it into a web address. */
+const MARK = /(?:\[|%5B)((?:EMAIL|PHONE|IBAN|CARD|ID)_[0-9a-f]{8}_\d{1,7})(?:\]|%5D)/gi;
 
 export interface PersonalDataMask {
   /** The first mark given out; undefined while no value became one. */
@@ -211,35 +295,33 @@ export interface PersonalDataMask {
   restore(text: string): string;
 }
 
-/** Pure chance, never made from the text: a tag made from it would let a provider that knows the rest try values until it fits. */
-const chance = () => [...crypto.getRandomValues(new Uint8Array(4))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-/** One for the whole program, so the same texts give the same marks and a provider can reuse its cache of a conversation. */
-let current = "";
-
 /**
- * `texts`: everything that will be masked with it; a mark that already stands in there gets no second meaning. `tagged`: for text
- * whose answer can be acted on. A short mark looks like code (`rows[email_1]`), one with a tag does not come about by itself.
+ * In every mark, so that text or code that looks like one (`rows[email_1]`) is none. Pure chance, never made from the text: whoever
+ * knows the rest of a text could try values until such a tag fits. One for the whole process, so the same texts give the same
+ * marks: the hold is measured on them before they are sent, and a provider can reuse its cache of a conversation.
  */
-export function personalDataMask(texts: readonly string[], tagged = false): PersonalDataMask {
-  let tag = "";
-  if (tagged || texts.some((text) => text.search(MARK) >= 0)) {
-    while (!current || texts.some((text) => text.toLowerCase().includes(current))) current = chance();
-    tag = `${current}_`;
-  }
+let current = "";
+const chance = () => [...crypto.getRandomValues(new Uint8Array(4))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** `texts`: everything that will be masked with it; a mark that already stands in there gets no second meaning. */
+export function personalDataMask(texts: readonly string[]): PersonalDataMask {
+  const plain = texts.filter((text) => typeof text === "string").map((text) => text.toLowerCase());
+  while (!current || plain.some((text) => text.includes(current))) current = chance();
+  const tag = current;
   const marks = new Map<string, string>();
   const values = new Map<string, string>();
   const count: Partial<Record<PersonalKind, number>> = {};
-  const exact = (mark: string) => mark.toLowerCase().replace(/^\[[a-z]+/, (kind) => kind.toUpperCase());
   return {
     get example() { return values.keys().next().value; },
     mask(text) {
+      if (typeof text !== "string") return text; // a transport may carry something else; it is no text
       let out = "";
       let at = 0;
       for (const { start, end, kind } of scan(text)) {
         const value = text.slice(start, end);
         let mark = marks.get(value);
         if (!mark) {
-          mark = `[${kind}_${tag}${(count[kind] = (count[kind] ?? 0) + 1)}]`;
+          mark = `[${kind}_${tag}_${(count[kind] = (count[kind] ?? 0) + 1)}]`;
           marks.set(value, mark);
           values.set(mark, value);
         }
@@ -248,6 +330,10 @@ export function personalDataMask(texts: readonly string[], tagged = false): Pers
       }
       return at ? out + text.slice(at) : text;
     },
-    restore: (text) => (values.size ? text.replace(MARK, (mark) => values.get(tag ? exact(mark) : mark) ?? mark) : text),
+    restore: (text) => (values.size && typeof text === "string" ? text.replace(MARK, (mark, name: string) => {
+      const [kind, chance, count] = name.split("_");
+      const value = values.get(`[${kind!.toUpperCase()}_${chance!.toLowerCase()}_${count}]`);
+      return value === undefined ? mark : mark.startsWith("%") ? encodeURIComponent(value) : value;
+    }) : text),
   };
 }

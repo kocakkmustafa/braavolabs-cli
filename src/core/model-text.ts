@@ -13,18 +13,29 @@ export const modelTextMaskingEnabled = (env: NodeJS.ProcessEnv = process.env) =>
 
 const note = (mark: string, tools: boolean) => `Some personal data in this conversation is replaced by marks such as ${mark}. Where you mean such a value, in an answer or in a tool call, write its mark exactly as it stands. Never guess the value behind a mark.${tools ? " A value may hold spaces, brackets or a plus sign: put its mark in quotes in a shell command." : ""}`;
 
-/** Arguments are JSON: every text and number in them is masked on its own; all else stays character for character. */
-function maskArguments(json: string, mask: PersonalDataMask["mask"]): string {
+/** Arguments are JSON, and so are many tool results: every text and number in them is masked on its own; all else stays character for character. */
+function maskJson(json: string, mask: PersonalDataMask["mask"]): string {
   try { JSON.parse(json); } catch { return mask(json); }
-  return json.replace(/"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[\d.eE+-]*/g, token => {
-    const value = token.startsWith("\"") ? JSON.parse(token) as string : token;
+  const token = /"|-?\d[\d.eE+-]*/g;
+  let out = "", from = 0;
+  for (let m = token.exec(json); m; m = token.exec(json)) {
+    if (m[0] === "\"") { // to the quote that has no backslash of its own; a pattern for it fails on very long texts
+      let end = m.index + 1;
+      while (json[end] !== "\"") end += json[end] === "\\" ? 2 : 1;
+      token.lastIndex = end + 1;
+    }
+    const raw = json.slice(m.index, token.lastIndex);
+    const value = m[0] === "\"" ? JSON.parse(raw) as string : raw;
     const next = mask(value);
-    return next === value ? token : JSON.stringify(next);
-  });
+    if (next === value) continue;
+    out += json.slice(from, m.index) + JSON.stringify(next);
+    from = token.lastIndex;
+  }
+  return from ? out + json.slice(from) : json;
 }
 
-/** An end of a text that can still become a mark with the next piece of the stream. */
-const OPEN_MARK = /\[(?:[a-z]{0,5}|(?:email|phone|iban|card|id)_[0-9a-f_]{0,16})$/i;
+/** An end of a text that can still become a mark with the next piece of the stream, also one in a web address (%5B…%5D). */
+const OPEN_MARK = /(?:\[|%5B)(?:[a-z]{0,5}|(?:email|phone|iban|card|id)_[0-9a-f_]{0,16}(?:%5?)?)$|%5?$/i;
 
 type Conversation = Pick<StreamRequest, "system" | "messages" | "tools">;
 export interface ModelText<R> {
@@ -39,11 +50,11 @@ export function modelText<R extends Conversation>(request: R): ModelText<R> {
   if (!modelTextMaskingEnabled()) return same;
   const calls = (m: R["messages"][number]) => (m.role === "assistant" && m.toolCalls) || [];
   const tools = !!request.tools?.length;
-  const data = personalDataMask([request.system ?? "", ...request.messages.flatMap(m => [m.content, ...calls(m).map(c => c.argumentsJson)])], tools);
+  const data = personalDataMask([request.system ?? "", ...request.messages.flatMap(m => [m.content, ...calls(m).map(c => c.argumentsJson)])]);
   const system = data.mask(request.system ?? "");
   const messages = request.messages.map(m => ({
-    ...m, content: data.mask(m.content),
-    ...(calls(m).length ? { toolCalls: calls(m).map(c => ({ ...c, argumentsJson: maskArguments(c.argumentsJson, data.mask) })) } : {}),
+    ...m, content: m.role === "tool" ? maskJson(m.content, data.mask) : data.mask(m.content),
+    ...(calls(m).length ? { toolCalls: calls(m).map(c => ({ ...c, argumentsJson: maskJson(c.argumentsJson, data.mask) })) } : {}),
   })) as R["messages"];
   if (!data.example) return same;
   return {
