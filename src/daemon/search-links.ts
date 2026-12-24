@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 /** More entries than this are not looked at: the search is asked then, because a link could be among the rest. */
@@ -59,7 +59,7 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
     const any = /^\*{2,}$/.test(part);
     const fits = any ? undefined : matcher(part);
     if (any && walk(at, i + 1)) return true;
-    let entries;
+    let entries: Dirent[];
     try {
       entries = readdirSync(at, { withFileTypes: true });
     } catch (e) {
