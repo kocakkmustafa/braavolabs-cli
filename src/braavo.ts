@@ -1369,6 +1369,52 @@ async function main(): Promise<void> {
           ].join("\n"));
           return;
         }
+        if (action === "bundle") {
+          // EK3-06: a whole package (agents, jobs, connections, skills) under one registry signature. Off by default.
+          const signed = await import("./daemon/signed-bundle");
+          if (!signed.signedBundlesEnabled()) die(t("Signed packages are switched off in this version."));
+          const [, step, target] = positionals;
+          const allowed = { export: ["requests", "out", "json"], verify: ["json"], apply: ["bindings", "yes", "approval", "json"] }[step ?? ""];
+          if (!allowed || !target || positionals.length !== 3 || Object.keys(flags).some(k => !allowed.includes(k)) || (flags.json !== undefined && flags.json !== true) ||
+              ["requests", "out", "bindings"].some(k => flags[k] !== undefined && !flag(flags, k)?.trim()) || (step === "export" && (!flag(flags, "requests") || !flag(flags, "out")))) {
+            return usage("usage: braavo skills bundle export <company-id> --requests <file.json> --out <new-file> | verify <file> | apply <file> [--bindings <file.json>] --yes [--json]");
+          }
+          const onDisk = <T>(path: string, act: () => T): T => { try { return act(); } catch { return die(t("Cannot read or write this file: {0}", line(path))); } };
+          await syncKey();
+          market.assertMarketAvailable();
+          const open = (value: unknown) => {
+            try { return signed.openSignedBundle(value); } catch (e) {
+              if (e instanceof market.MarketError) return die(e.message, EXIT.VERIFICATION_FAILED);
+              throw e;
+            }
+          };
+          const describe = (b: ReturnType<typeof open>) => [`${b.name}@${b.version}`,
+            t("Signed by Braavolabs on {0}. The package is unchanged since then. The signature does not mean that anyone reviewed it.", dateText(b.issuedAt)), ...signed.requestLines(b.report)];
+          if (step === "export") {
+            requireAuth(cfg);
+            const requests = onDisk(flag(flags, "requests")!, () => signed.readJsonFile(flag(flags, "requests")!));
+            const bundle = open(await apiFetch(`/export/${encodeURIComponent(target)}/micro-app/signed`, { cfg, method: "POST", body: requests }));
+            const out = flag(flags, "out")!;
+            onDisk(out, () => signed.writeBundle(out, bundle.bundle));
+            emit(flags, { file: out, name: bundle.name, version: bundle.version, issuedAt: bundle.issuedAt }, () => [...describe(bundle), t("Signed package written to {0}", line(out))].join("\n"));
+            return;
+          }
+          const bundle = open(onDisk(target, () => signed.readJsonFile(target)));
+          if (step === "verify") {
+            emit(flags, { signature: "valid", name: bundle.name, version: bundle.version, issuedAt: bundle.issuedAt, scopes: bundle.report.scopes }, () => describe(bundle).join("\n"));
+            return;
+          }
+          // What it asks for is shown before the question, also with --yes or --json.
+          console.error(describe(bundle).join("\n"));
+          requireConfirmation(flags, t("create a draft company from this package"));
+          requireAuth(cfg);
+          const file = flag(flags, "bindings");
+          const bindings = file ? onDisk(file, () => signed.readJsonFile(file)) : [];
+          const answer = await apiFetch("/export/micro-app/apply", { cfg, method: "POST", body: { ...bundle.bundle, confirm: true, bindings } });
+          const lines = signed.appliedLines(answer);
+          emit(flags, answer, () => lines.join("\n"));
+          return;
+        }
         // Registry commands stop here, before any network request, while this build has no registry key.
         if (action === "store" && !(await import("./daemon/skill-catalog")).skillStoreEnabled()) die(t("The skill catalog is switched off in this version."));
         if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
