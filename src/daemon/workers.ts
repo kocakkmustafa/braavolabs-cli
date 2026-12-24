@@ -180,11 +180,12 @@ export class ApprovalCenter {
 
   /**
    * Hard Stop (BRA-231): every waiting approval (of one task, or all) is rejected, decided_by `stop`, and its waiter
-   * hears "reject" at once; a later Allow finds nothing pending. Returns how many were cancelled; a second call returns 0.
+   * hears "reject" at once; a later Allow finds nothing pending. `callId` (managed only): just the question for that tool call. Returns how many were cancelled; a second call returns 0.
    */
-  cancelAll(taskId?: string, by = "stop"): number {
+  cancelAll(taskId?: string, by = "stop", callId?: string): number {
     let n = 0;
     for (const id of [...this.waiters.keys()]) {
+      if (callId !== undefined && this.waiters.get(id)?.question?.action.callId !== callId) continue;
       if (taskId !== undefined && this.store.getApproval(id)?.task_id !== taskId) continue;
       if (!this.store.decideApproval(id, "rejected", by)) continue;
       const w = this.waiters.get(id);
@@ -288,6 +289,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
       command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
       policy, managed: deps.approvals.managed,
       onPromptClosed: () => { deps.approvals.cancelAll(task.id); },
+      onQuestionVoid: callId => { deps.approvals.cancelAll(task.id, undefined, callId); },
       ask: (req, command, wholeRequest) => deps.approvals.ask(agent, task.id, req, command, wholeRequest),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,

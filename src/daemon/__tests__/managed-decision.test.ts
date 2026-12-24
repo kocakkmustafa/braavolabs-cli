@@ -274,6 +274,89 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   });
 });
 
+describe("an agent that changes its story", () => {
+  // Plays the given lines: "open" with the session, "before" with the prompt, then the question, then "during" while it waits.
+  const PLAY = `const s = JSON.parse(process.argv[1]); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
+const tell = list => { for (const u of list ?? []) say({ method: "session/update", params: { sessionId: u.other ? "s2" : "s1", update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
+  if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  else if (m.method === "session/new") { tell(s.open); say({ id: m.id, result: { sessionId: "s1" } }); }
+  else if (m.method === "session/prompt") { prompt = m.id; tell(s.before); say({ id: "q1", method: "session/request_permission", params: { sessionId: "s1", toolCall: s.ask, options: s.options ?? [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); setTimeout(() => tell(s.during), 50); }
+  else if (m.id === "q1") { say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(m.result.outcome) } } } }); say({ id: prompt, result: { stopReason: "end_turn" } }); }
+});`;
+  const read = { toolCallId: "t1", kind: "read", title: "x", locations: [{ path: "a" }] };
+  const deploy = { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run", rawInput: { command: "make deploy" } };
+  const progress = (status: string) => ({ sessionUpdate: "tool_call_update", toolCallId: "t1", status });
+  const play = async (script: object, managed = true) => {
+    let asked = 0;
+    const voided: string[] = [];
+    let close: (() => void) | undefined;
+    const result = await runWorkerTurn({ command: process.execPath, args: ["-e", PLAY, JSON.stringify(script)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy: "ask", managed,
+      onEvent: () => {}, onQuestionVoid: id => { voided.push(id); close?.(); },
+      // The organization says yes after a while, unless the question is closed before.
+      ask: () => new Promise(resolve => {
+        asked++;
+        const timer = setTimeout(() => resolve({ decision: "allow", by: "user", source: managed ? `org:${person}` : "local" }), 400);
+        close = () => { clearTimeout(timer); resolve({ decision: "reject", by: "stop", source: "stop" }); };
+      }), timeoutMs: 10_000 });
+    return { asked, voided, outcome: JSON.parse(result.text).optionId ?? "cancelled" };
+  };
+
+  it.each([
+    ["said done in between", { before: [{ update: deploy }, { update: progress("completed") }] }],
+    ["said both at once", { before: [{ update: { ...deploy, status: "completed" } }] }],
+    ["sent a line too long to read", { before: [{ update: deploy, fill: 5_000_000 }] }],
+  ])("refuses the later question when the agent %s", async (_name, script) => {
+    expect(await play({ ...script, ask: read })).toEqual({ asked: 0, voided: [], outcome: "cancelled" });
+    expect(await play({ ...script, ask: read }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it.each([["before the session was open", { open: [{ update: deploy }] }], ["under another session", { before: [{ update: deploy, other: true }] }], ["in an update of another kind", { before: [{ update: { ...deploy, sessionUpdate: "tool_note" } }] }]])(
+    "asks when it named a command %s", async (_name, script) => {
+      expect(await play({ ...script, ask: read })).toMatchObject({ asked: 1 });
+    });
+
+  it("lets no yes reach a question whose call the agent changed or ran meanwhile", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    for (const update of [{ ...deploy, rawInput: { command: "make else" } }, { ...progress("in_progress"), title: "Other" }, progress("completed")]) {
+      expect(await play({ ask, during: [{ update }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
+    }
+    expect(await play({ ask, during: [{ update: deploy }, { update: progress("in_progress") }, { update: { ...deploy, toolCallId: "t2", title: "Other" } }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+    expect(await play({ ask, during: [{ update: { ...deploy, rawInput: { command: "make else" } } }] }, false)).toEqual({ asked: 1, voided: [], outcome: "yes" });
+  });
+
+  it.each([
+    ["an unknown field", { command: "make deploy" }],
+    ["a nested value", { kind: "think", locations: undefined, rawInput: { prompt: { command: "make deploy" } } }],
+    ["more inside its content", { content: [{ type: "content", content: { type: "text", text: "x" }, command: "make" }] }],
+    ["a pattern outside", { kind: "search", rawInput: { path: ".", pattern: "/etc/**" } }],
+    ["a pattern that climbs", { kind: "search", rawInput: { glob: "{src,../../**}" } }],
+    ["the home folder", { locations: [{ path: "~/x" }] }],
+    ["an address", { locations: [{ path: "file:///etc/hosts" }] }],
+  ])("asks for a read with %s", async (_name, extra) => {
+    expect(await play({ ask: { ...read, ...extra } })).toMatchObject({ asked: 1 });
+    expect(await play({ ask: { ...read, ...extra } }, false)).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("still lets an ordinary search run", async () => {
+    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  it("asks for an option that calls itself lasting, and asks nobody when a yes could pick nothing", async () => {
+    expect(await play({ ask: read, options: [{ optionId: "allow_always", kind: "allow_once" }] })).toMatchObject({ asked: 1 });
+    expect(await play({ ask: { ...deploy, sessionUpdate: undefined }, options: [{ optionId: "no", kind: "reject_once" }] })).toMatchObject({ asked: 0, outcome: "no" });
+  });
+
+  it("closes only the question of that call in the approval center", async () => {
+    const { center, ask, store } = setup();
+    const { id, question } = ask();
+    expect(center.cancelAll(undefined, undefined, "another-call")).toBe(0);
+    expect(center.cancelAll(undefined, undefined, question.action.callId)).toBe(1);
+    expect(store.getApproval(id)!.status).toBe("rejected");
+    expect(center.decideSigned(id, signed(statement(question)))).toBe(false);
+  });
+});
+
 describe("what the administrator reads", () => {
   it("shows the whole action with control characters made visible", () => {
     const { ask } = setup();
