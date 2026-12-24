@@ -120,8 +120,8 @@ export async function runRoutine(store: DaemonStore, routineId: string, deps: Ru
     const signal = gate && stop ? AbortSignal.any([gate.signal, stop]) : stop ?? gate?.signal;
     const result = await runRoutineBody(store, routineId, signal ? { ...deps, signal } : deps);
     if (gate?.signal.aborted) return { ...STOPPED };
-    // An answer that was already complete and saved is not called stopped.
-    return stop?.aborted && result.outcome !== "ran" ? { ...STOPPED } : result;
+    // An answer that was already saved, or journals already archived, are not called stopped: the run is recorded with what it did.
+    return stop?.aborted && result.outcome !== "ran" && result.outcome !== "consolidated" ? { ...STOPPED } : result;
   } finally {
     gate?.end();
   }

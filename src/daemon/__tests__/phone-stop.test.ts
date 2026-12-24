@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonStore } from "../store";
 import { ChatService } from "../chat";
+import { CompanyMemory } from "../memory";
 import { Daemon } from "../server";
-import { companyCommand } from "../company";
+import { phoneCompany } from "../company";
 import { RelayChat } from "../relay-chat";
 import { runRoutine, type RunnerDeps } from "../runner";
 import { RunRegistry } from "../runs";
@@ -55,7 +56,7 @@ async function phone(o: Options = {}) {
   const chat = new ChatService(store, { keys, keyProviders: () => [], fetchImpl: fetchImpl as never });
   const relay = new RelayChat(chat, store, {
     defaultModel: async () => ({ provider: "GROQ", model: "openai/gpt-oss-20b" }), flushMs: 5, stopWaitMs: o.stopWaitMs,
-    company: (command, arg, signal) => companyCommand(store, command, arg, { run: (id, stop) => daemon.runNow(id, stop), canUse: () => true, memoryRoot: root }, signal),
+    company: phoneCompany(store, { run: (id, stop) => daemon.runNow(id, stop), canUse: () => true, memoryRoot: root }),
   });
   const events: Array<[string, string]> = [];
   let deliver!: (raw: unknown) => void;
@@ -73,7 +74,7 @@ async function phone(o: Options = {}) {
   const turns = () => events.filter(e => e[0] === "agent-turn").map(e => e[1]);
   const last = () => events.at(-1)?.[1];
   const modelSignal = (call: number) => fetchImpl.mock.calls[call]![1]!.signal!;
-  return { root, store, daemon, relay, routine, rt, fetchImpl, modelSignal, events, steer, stop, turns, last };
+  return { root, co, ag, deps, store, daemon, relay, routine, rt, fetchImpl, modelSignal, events, steer, stop, turns, last };
 }
 
 describe("Stop on the phone after /run (MOB-07)", () => {
@@ -175,6 +176,23 @@ describe("Stop on the phone after /run (MOB-07)", () => {
     p.stop();
     await until(() => p.last() === "idle");
   });
+});
+
+it("a memory consolidation cut between two agents is not called simply stopped: the saved half is said and recorded", async () => {
+  let calls = 0;
+  const p = await phone({ preflight: { type: "consolidate" }, model: init => (++calls === 1 ? sse("Short.") : hang(init)) });
+  const second = p.store.createAgent({ companyId: p.co.id, name: "Writer", role: "writer", systemPrompt: "x", provider: "GROQ", model: "openai/gpt-oss-20b" });
+  const memory = new CompanyMemory(join(p.root, "company"), p.store, { git: false });
+  p.deps.memory = memory;
+  const journal = Array.from({ length: 20 }, (_, i) => `## Entry ${i}\n\nDid thing ${i}.`).join("\n\n");
+  for (const agent of [p.ag, second]) memory.write(p.co.id, memory.agentPaths(agent).notes, journal, "test", "agent");
+  p.steer(`/run ${p.rt.id}`);
+  await until(() => calls === 2);
+  p.stop();
+  await until(() => p.last() === "idle");
+  expect(p.turns()).toHaveLength(1);
+  expect(p.turns()[0]).toMatch(/^Stopped before the end: Morning brief\. What was already done is saved\.\n\nMorning brief: consolidated · 1 journals/);
+  expect(p.store.executions(p.rt.id).map(e => e.outcome)).toEqual(["consolidated"]);
 });
 
 describe("Stop while a routine still reads its pages", () => {

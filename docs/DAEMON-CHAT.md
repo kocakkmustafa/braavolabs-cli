@@ -118,7 +118,8 @@ existing cloud relay. The relay protocol is unchanged, so no platform deploy is 
   - `/run <routine name>` runs a routine now: `running` when it starts, its result and `idle` when it ends;
   - `/pause <agent>` and `/resume <agent>` change an agent's state (name, role or id).
 - `kill` aborts the in-flight turn and every routine started with `/run` in this chat. It never stops a scheduled
-  routine, and the daemon and its relay session keep running. For a routine the answer says stopped, not stopped (it had
+  routine, and the daemon and its relay session keep running. For a routine the answer says stopped, stopped before the end
+  with what was already saved (memory consolidation), not stopped (it had
   already ended, or nothing started from this chat is running) or, when it has not ended after 10 seconds, that this is
   not known yet; the routine's own result then follows. `approve`/`reject` answer the mirrored approval of a CLI employee.
 - Daemon → phone, per turn:

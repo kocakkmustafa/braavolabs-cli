@@ -3585,13 +3585,13 @@ async function main(): Promise<void> {
           requireAuth(cfg);
           const { RelayChat } = await import("./daemon/relay-chat");
           const { hostname } = await import("node:os");
-          const { companyCommand } = await import("./daemon/company");
+          const { phoneCompany } = await import("./daemon/company");
           const relayChat = new RelayChat(chat, store, {
             defaultModel: async () => {
               const mid = (await chat.models()).suggestions.mid;
               return mid.status === "ok" ? { provider: mid.provider, model: mid.model } : undefined;
             },
-            company: (command, arg, signal) => companyCommand(store, command, arg, {
+            company: phoneCompany(store, {
               run: (routineId, stop) => daemon!.runNow(routineId, stop), canUse: p => chat.canUse(p), memoryRoot: `${CONFIG_DIR}/memory`,
             }),
           });
