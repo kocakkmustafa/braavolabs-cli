@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -199,6 +199,7 @@ describe("computer tools of braavo mcp serve (BIL-11)", () => {
       ["an undocumented code", (r, c) => void c.end(`${JSON.stringify({ ok: false, requestId: r.requestId, code: "later", reason: "x" })}\n`)],
       ["two answers", (r, c) => void c.end(`${JSON.stringify(good(r))}\n${JSON.stringify(good(r))}\n`)],
       ["the key", (r, c) => void c.end(`${JSON.stringify({ ok: false, requestId: r.requestId, code: "denied", reason: own.key })}\n`)],
+      ["the key, escaped", (r, c) => void c.end(`${JSON.stringify({ ok: false, requestId: r.requestId, code: "denied", reason: own.key }).replace("bvx_", "\\u0062vx_")}\n`)],
     ];
     for (const [name, act] of cases) {
       const gate = await fakeGate(act);
@@ -235,6 +236,26 @@ describe("computer tools of braavo mcp serve (BIL-11)", () => {
     await vi.waitFor(() => expect(gate.gone).toHaveLength(2));
     expect(out.map(m => m.id)).toEqual([9, 3]); // a cancelled call gets no answer
     unknownOutcome(out[1].result);
+  });
+
+  it("give the key to no link, also not to one that points to the gate", async () => {
+    const gate = await fakeGate();
+    const link = `${gate.socket}.link`;
+    symlinkSync(gate.socket, link);
+    expect(await call({ ...gate, socket: link }, "computer_click", click)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("not a socket of this user") }] });
+    expect(gate.asked).toEqual([]);
+  });
+
+  it("type a letter whole when the line arrives in single bytes", async () => {
+    const gate = await fakeGate();
+    const input = new PassThrough();
+    const served = serveMcp(input, new PassThrough(), { version: "x", daemon, computer: gate });
+    const line = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "computer_type", arguments: { app: NOTES, text: "şeker 👍", revision: 7 } } })}\n`);
+    for (const byte of line) input.write(Buffer.from([byte]));
+    await vi.waitFor(() => expect(gate.acts()).toHaveLength(1));
+    expect(gate.acts()[0]!.action.text).toBe("şeker 👍");
+    input.end();
+    await served;
   });
 
   it("ask for nothing when the call has no id or was taken back already", async () => {

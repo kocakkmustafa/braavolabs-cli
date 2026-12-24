@@ -1212,6 +1212,8 @@ describe("opt-in execution host", () => {
     expect(old[0]).toMatch(/ r1 {2}p$/);
     expect(marked.stdout.split("\n")).toEqual([`${old[0]}  on the server`, `${old[1]}  on your computer`, ...old.slice(2)]);
     for (const cells of runPlaceRows) expect(new Set(cells).size).toBe(14);
+    const escaped = run(["runs"], [{ body: { runs: [{ id: "r\u001b[2J1", status: "NEW\u001b[31m", pipelineId: "p\r\nq" }] } }]).stdout;
+    expect(escaped).toBe("NEW [31m    r [2J1  p  q\n");
   });
 
   it("reports unknown in plain text when the capability is off", () => {

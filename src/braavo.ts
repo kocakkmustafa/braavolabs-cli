@@ -2083,8 +2083,9 @@ async function main(): Promise<void> {
         return;
       }
       const { rowPlace } = await import("./forge/run-place");
+      const { plain } = await import("./forge/company-tui");
       for (const r of runs) {
-        console.log(`${statusText(r.status).padEnd(10)}  ${r.id}  ${r.pipelineId ?? ""}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}${rowPlace(r)}`);
+        console.log(`${statusText(plain(r.status)).padEnd(10)}  ${plain(r.id)}  ${plain(r.pipelineId)}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}${rowPlace(r)}`);
       }
       return;
     }

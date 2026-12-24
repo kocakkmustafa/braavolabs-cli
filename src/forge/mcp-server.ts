@@ -13,6 +13,7 @@
  * Tool failures come back as `isError` results (the model can read and react to them);
  * protocol mistakes — unknown method or tool, bad JSON — are JSON-RPC errors.
  */
+import { StringDecoder } from "node:string_decoder";
 import { callComputerTool, COMPUTER_TOOLS, isComputerTool, type ComputerGate } from "./computer-gate";
 import type { ChatStreamEvent } from "./daemon-client";
 
@@ -296,8 +297,9 @@ export async function serveMcp(input: NodeJS.ReadableStream, output: NodeJS.Writ
       pending.add(p); void p.finally(() => { pending.delete(p); if (call) asking.delete(call); });
     }
   };
+  const decoder = new StringDecoder("utf8"); // a letter can be split between two chunks
   for await (const chunk of input as AsyncIterable<Buffer | string>) {
-    buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
     let cut: number;
     while ((cut = buffer.indexOf("\n")) >= 0) {
       onLine(buffer.slice(0, cut));
@@ -305,6 +307,7 @@ export async function serveMcp(input: NodeJS.ReadableStream, output: NodeJS.Writ
     }
     if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) { send(fail(null, -32700, "message too large")); buffer = ""; }
   }
+  buffer += decoder.end();
   if (buffer.trim()) onLine(buffer);
   for (const c of asking) c.stop.abort(); // the client is gone
   await Promise.all(pending);

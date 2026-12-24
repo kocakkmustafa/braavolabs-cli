@@ -9,7 +9,7 @@
  * documented one, is "unconfirmed" for an input: something may have been sent.
  */
 import { randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { connect } from "node:net";
 import { isAbsolute } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -121,9 +121,9 @@ async function ask<T extends { requestId: string }>(gate: ComputerGate, body: Re
   if (!socket || !key) throw new NoAnswer("BRAAVO_COMPUTER_SOCKET and BRAAVO_COMPUTER_KEY are not set; both come from the computer pane of the Braavolabs desktop app", false);
   if (!isAbsolute(socket) || !/^bvx_[0-9a-f]{64}$/.test(key)) throw new NoAnswer("BRAAVO_COMPUTER_SOCKET or BRAAVO_COMPUTER_KEY is not what the computer pane of the Braavolabs desktop app shows", false);
   if (signal?.aborted) throw new NoAnswer("the request was taken back", false);
-  // The key is for a socket of this user only.
-  let found: ReturnType<typeof statSync>;
-  try { found = statSync(socket, { throwIfNoEntry: false }); } catch { throw new NoAnswer("BRAAVO_COMPUTER_SOCKET cannot be opened", false); }
+  // The key is for a socket of this user only, and not for what a link points to.
+  let found: ReturnType<typeof lstatSync>;
+  try { found = lstatSync(socket, { throwIfNoEntry: false }); } catch { throw new NoAnswer("BRAAVO_COMPUTER_SOCKET cannot be opened", false); }
   if (!found) throw new NoAnswer("the Braavolabs desktop app is not listening; the user starts a computer session there", false);
   if (!found.isSocket() || (process.getuid && found.uid !== process.getuid())) throw new NoAnswer("BRAAVO_COMPUTER_SOCKET is not a socket of this user", false);
   const requestId = randomUUID();
@@ -164,6 +164,8 @@ async function ask<T extends { requestId: string }>(gate: ComputerGate, body: Re
   const parsed = z.union([answer, refusal]).safeParse(value);
   // Only what the gate refuses before it reads the request has no id.
   if (!parsed.success || (parsed.data.requestId !== requestId && !("code" in parsed.data && parsed.data.requestId === null))) throw unusable;
+  // The key can also stand in the answer in escaped form.
+  if (JSON.stringify(parsed.data).includes(key)) throw unusable;
   return parsed.data;
 }
 
