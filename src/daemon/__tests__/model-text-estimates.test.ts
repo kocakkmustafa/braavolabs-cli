@@ -110,7 +110,10 @@ it("the reviewer sees every sign of the diff, and no number behind one", async (
     return sent.at(-1)!.at(-1)!.content;
   };
   const shown = await review();
-  expect(shown).toContain("--- a/x\n+++ b/x\n@@ -1,2 +1,5 @@\n- [PHONE_1]\n+ 12025550199\n+ [PHONE_2]\n+ [PHONE_3]\n+[EMAIL_1]\n+(a) => 1\n same\n");
+  // Every mark carries the tag of this process, the same one in all of them.
+  const tag = /\[PHONE_([0-9a-f]{8})_1\]/.exec(shown)?.[1];
+  expect(tag).toBeDefined();
+  expect(shown).toContain(`--- a/x\n+++ b/x\n@@ -1,2 +1,5 @@\n- [PHONE_${tag}_1]\n+ 12025550199\n+ [PHONE_${tag}_2]\n+ [PHONE_${tag}_3]\n+[EMAIL_${tag}_1]\n+(a) => 1\n same\n`);
   vi.stubEnv("BRAAVO_MODEL_TEXT_MASKING", "");
   expect(await review()).toContain(diff);
 });
