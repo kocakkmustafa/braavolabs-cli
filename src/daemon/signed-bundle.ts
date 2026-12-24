@@ -37,7 +37,7 @@ export const writeBundle = (path: string, bundle: SignedBundle): void =>
   writeFileSync(path, JSON.stringify(bundle) + "\n", { mode: 0o600, flag: "wx" });
 
 /** The package inside, only with the registry's signature over exactly this text. */
-export function openSignedBundle(value: unknown, key = registryKey(), now = Date.now()): { bundle: SignedBundle; issuedAt: string; name: string; version: string; report: Report; jobLines: string[] } {
+export function openSignedBundle(value: unknown, key = registryKey(), now = Date.now()): { bundle: SignedBundle; issuedAt: string; name: string; version: string; report: Report; jobs: z.infer<typeof jobs>; jobLines: string[] } {
   const refused = () => new MarketError(t("The signature of this package is not valid, or the package is damaged. Do not use it."));
   const parsed = envelope.safeParse(value);
   if (!parsed.success || !key || !verifySignature(parsed.data.signedBundle, parsed.data.signature, key)) throw refused();
@@ -49,7 +49,7 @@ export function openSignedBundle(value: unknown, key = registryKey(), now = Date
         steps.length !== list.length || list.some((job, i) => job.stepNames.length !== steps[i].length)) throw new Error("unreadable");
     const jobLines = list.map((job, i) => "  " + t("Job {0}: {1}", registryLine(job.name),
       registryLine([job.trigger, ...(job.schedule ? [job.schedule] : []), ...job.stepNames.map((name, n) => `${name} (${steps[i][n].agent})`)].join(", "))));
-    return { bundle: parsed.data, issuedAt, name: registryLine(manifest.name), version: registryLine(manifest.version), report, jobLines };
+    return { bundle: parsed.data, issuedAt, name: registryLine(manifest.name), version: registryLine(manifest.version), report, jobs: list, jobLines };
   } catch {
     throw new MarketError(t("The signature is valid, but this version cannot read the package. Update Braavolabs and check the clock of this computer."));
   }

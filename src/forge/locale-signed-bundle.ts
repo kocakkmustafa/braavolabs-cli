@@ -184,7 +184,7 @@ export const signedBundleRows = [
     "Die Agenten kommen ohne Anweisungen. Schreiben Sie diese, bevor Sie eine Aufgabe ausführen.",
     "Les agents arrivent sans instructions. Rédigez-les avant d’exécuter une tâche.",
     "エージェントには指示が含まれていません。ジョブを実行する前に指示を書いてください。",
-    "تصل الوكلاء من دون تعليمات. اكتبها قبل تشغيل أي مهمة.",
+    "يصل الوكلاء من دون تعليمات. اكتبها قبل تشغيل أي مهمة.",
     "Gli agenti arrivano senza istruzioni. Scrivile prima di eseguire un lavoro.",
     "Agen datang tanpa instruksi. Tulis instruksinya sebelum menjalankan pekerjaan.",
     "에이전트에는 지침이 포함되어 있지 않습니다. 작업을 실행하기 전에 지침을 작성하세요.",

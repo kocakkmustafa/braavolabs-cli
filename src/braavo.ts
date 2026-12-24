@@ -1401,7 +1401,7 @@ async function main(): Promise<void> {
           }
           const bundle = open(onDisk(target, () => signed.readJsonFile(target)));
           if (step === "verify") {
-            emit(flags, { signature: "valid", name: bundle.name, version: bundle.version, issuedAt: bundle.issuedAt, scopes: bundle.report.scopes }, () => describe(bundle).join("\n"));
+            emit(flags, { signature: "valid", name: bundle.name, version: bundle.version, issuedAt: bundle.issuedAt, scopes: bundle.report.scopes, jobs: bundle.jobs }, () => describe(bundle).join("\n"));
             return;
           }
           const file = flag(flags, "bindings");
