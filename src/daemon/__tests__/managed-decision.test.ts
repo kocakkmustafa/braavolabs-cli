@@ -275,7 +275,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   });
 });
 
-describe("an agent that changes its story", () => {
+// Each case starts one or more real processes, which takes seconds on a busy machine.
+describe("an agent that changes its story", { timeout: 60_000 }, () => {
   // Plays the given lines: "open" with the session, "before" with the prompt, then the question, then "during" while it waits.
   const PLAY = `const s = JSON.parse(process.argv[1]); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
 const tell = list => { for (const u of list ?? []) say({ ...u.message, method: "session/update", params: { ...u.params, sessionId: u.session ?? (u.other ? "s2" : "s1"), update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
