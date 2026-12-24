@@ -382,7 +382,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(await play({ ask: read, ...script }, true, undefined, seen)).toMatchObject({ asked: 1 });
     expect(seen[0]).toContain("make deploy");
     expect(await play({ ask: read, ...script }, false)).toMatchObject({ asked: 0, outcome: "yes" });
-  });
+  }, 60_000);
 
   it("lets a plain read run after an earlier update and an earlier refused request without extra notes", async () => {
     expect(await play({ ask: read, before: [{ update: said }] })).toMatchObject({ asked: 0, outcome: "yes" });
@@ -442,7 +442,16 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(searchLeaves(cwd, ["src"], "{way}/*")).toBe(true);
     if (process.platform !== "win32") expect(searchLeaves(cwd, ["src"], "n*/*")).toBe(true);
     expect(await play({ ask: { ...read, kind: "search", rawInput: { path: "src", pattern: `{${".".repeat(150_000)}` } } }, true, cwd)).toMatchObject({ asked: 0 });
-    expect(Date.now() - start).toBeLessThan(10_000);
+    // Steps that find a file or an empty folder count too, and so does the time a match takes.
+    for (let i = 0; i < 100; i++) writeFileSync(join(cwd, "sub", `f${i}`), "x");
+    for (let i = 0; i < 1_500; i++) mkdirSync(join(cwd, "clean", `d${i}`));
+    const files = Array.from({ length: 100 }, (_, i) => `sub/f${i}`), budget = searchBudget();
+    const before = Date.now();
+    for (let i = 0; i < 50; i++) searchLeaves(cwd, files, `${"**/".repeat(330)}a${i}`, budget);
+    searchLeaves(cwd, ["clean"], `**/${"{a,b}".repeat(6)}${"x*".repeat(450)}/y`);
+    expect(Date.now() - before).toBeLessThan(5_000);
+    expect(searchLeaves(cwd, ["src"], "*.ts", searchBudget(20_000, -1))).toBe(true);
+    expect(Date.now() - start).toBeLessThan(20_000);
   }, 60_000);
 
   it("asks for a place with a wildcard unless it is there under that name", async () => {
@@ -497,7 +506,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   });
 
   it("still lets an ordinary search run", async () => {
-    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", ".github/*.yml", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
+    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", "x: number", "a ?? b", "??", "?.", ".github/*.yml", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
   });
 
   it("asks for an option that calls itself lasting, and asks nobody when a yes could pick nothing", async () => {

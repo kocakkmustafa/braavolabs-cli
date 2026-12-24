@@ -184,7 +184,7 @@ const OUTSIDE_PATTERN = /(^|[{,(|\s"'`])([/\\~$%]|[A-Za-z]:[/\\]|file:|[A-Za-z][
 const PLAIN_GLOB = /^(?:[\w.*/-]|\{\w[\w-]*(?:,\w[\w-]*)*\})+$/;
 const DOT_SEGMENT = /(^|\/)\.[.*{]/;
 /** `..` or a drive spelled without a slash: `[.][.]`, `.{.,x}`, `\.\.`, `.?`, `C:*`. No part of it is read twice: the text is the agent's. */
-const SPELLED_PARENT = /^(?:[.?]|\\\.|\[[^\].]*\.[^\]]*\]|\{[^}.]*\.[^}]*\}){2}$|^[A-Za-z]:/;
+const SPELLED_PARENT = /^(?:\.|\\\.|\[[^\].]*\.[^\]]*\]|\{[^}.]*\.[^}]*\})(?:[.?]|\\\.|\[[^\].]*\.[^\]]*\]|\{[^}.]*\.[^}]*\})$|^[A-Za-z]:(?!\s)/; // `??`, `?.` and `x: number` are ordinary searches
 const namesOutside = (v: string) => SPELLED_PARENT.test(v) || /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && (!PLAIN_GLOB.test(v) || DOT_SEGMENT.test(v)));
 /** Words of an option that sounds like more than this one time. */
 const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
@@ -221,8 +221,8 @@ function searchLeavesFolder(calls: any[], workdir: string): boolean {
   return [...patterns].some(pattern => searchLeaves(workdir, [...bases], pattern, budget));
 }
 
-/** An answer the agent offers: three texts, and nothing in their place either. */
-const plainOption = (o: any, notes: string[] = []) => onlyKeys(o, ["optionId", "name", "kind", ...notes]) && ["optionId", "name", "kind"].every(key => o[key] === undefined || typeof o[key] === "string");
+/** An answer the agent offers: three texts (or none), and nothing else in their place. */
+const plainOption = (o: any, notes: string[] = []) => onlyKeys(o, ["optionId", "name", "kind", ...notes]) && ["optionId", "name", "kind"].every(key => o[key] === undefined || o[key] === null || typeof o[key] === "string");
 /** What stands beside a call in a message: its fields the protocol does not name, and `_meta`, wherever they are. */
 interface Beside { params?: object; message?: object; options?: unknown[] }
 function besideCall(msg: any, known: string[], request: boolean): Beside | undefined {

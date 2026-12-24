@@ -2,10 +2,10 @@ import { type Dirent, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 /**
- * What one request may cost, all its patterns and places together: names read and places looked up. Past it the search
+ * What one request may cost, all its patterns and places together: names read, steps taken, and time. Past it the search
  * is asked, because a link could be among the rest. The agent chooses the patterns, and the daemon waits meanwhile.
  */
-export const searchBudget = (left = 20_000) => ({ left });
+export const searchBudget = (left = 20_000, ms = 500) => ({ left, until: performance.now() + ms });
 const MAX_SPELLINGS = 64;
 const MAX_PATTERN = 1_000;
 class TooMany extends Error {}
@@ -56,9 +56,12 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
   if (pattern.length > MAX_PATTERN) return true;
   const spend = (cost: number) => {
     budget.left -= cost;
-    if (budget.left < 0) throw new TooMany();
+    if (budget.left < 0 || performance.now() > budget.until) throw new TooMany();
   };
   const parts = pattern.split("/").filter((part) => part !== "" && part !== ".");
+  /** What each part can stand for, written out once. */
+  const known = new Map<number, string[]>();
+  const spelled = (i: number) => known.get(i) ?? (known.set(i, spellings(parts[i] ?? "")).get(i) as string[]);
   let root: string;
   try {
     root = realpathSync(workdir);
@@ -73,6 +76,7 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
 
   /** Does the walk leave from the real folder or file `at` with the parts from `i` on? */
   function walk(at: string, i: number): boolean {
+    spend(1); // Every step counts, also one that finds an empty folder or a file.
     if (!inside(at)) return true;
     if (i >= parts.length) return false;
     const key = `${i}:${at}`;
@@ -81,8 +85,9 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
     const part = parts[i]!;
     if (!/[*{]/.test(part)) return follow(join(at, part), i + 1);
     const any = /^\*{2,}$/.test(part);
-    const fits = any ? undefined : spellings(part);
+    const fits = any ? undefined : spelled(i);
     if (any && walk(at, i + 1)) return true;
+    if (any && /^\*{2,}$/.test(parts[i + 1] ?? "")) return false; // The next `**` goes through the same folders.
     let entries: Dirent[];
     try {
       entries = readdirSync(at, { withFileTypes: true });
@@ -93,6 +98,7 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
     spend(entries.length);
     const next = any ? i : i + 1;
     return entries.some((entry) => {
+      if (performance.now() > budget.until) throw new TooMany();
       const name = entry.name.toLowerCase();
       if (fits && !fits.some((one) => fitsName(name, one))) return false;
       const path = join(at, entry.name);
