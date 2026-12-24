@@ -1,0 +1,117 @@
+{
+  "description": "ONY-15 sealed relay frames v1 contract vectors. Byte fills: hostAgreementSeed 0x01*32, phoneAgreementSeed 0x02*32, contentKey 0x03*32, wrapNonce 0x04*12, frameNonce 0x05*12, commandNonce 0x06*12. ES256 bindings are randomized: verify them with the device public JWKs, do not reproduce them. Increment 2: hostIdentityHex is the host key as the server enrols it (executor_credentials.public_key, uncompressed P-256 hex) and as GET /relay/sessions/:id/sealed-peers returns it; it is the same key as hostDevicePublicJwk. On a sealed session, key ids are sealed kids (sealedKidExamples).",
+  "suite": "X25519-HKDF-SHA256-A256GCM",
+  "sessionId": "sess_00000000-0000-4000-8000-000000000001",
+  "epoch": 1,
+  "hostKeyId": "host-key-1",
+  "phoneKeyId": "phone-key-1",
+  "hostAgreementSeedHex": "0101010101010101010101010101010101010101010101010101010101010101",
+  "phoneAgreementSeedHex": "0202020202020202020202020202020202020202020202020202020202020202",
+  "hostAgreementPub": "pOCSkrZRwni5dyxWn1-puxPZBrRqtoyd-dwrRAn4ogk",
+  "phoneAgreementPub": "zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk",
+  "contentKeyHex": "0303030303030303030303030303030303030303030303030303030303030303",
+  "kekHex": "fe6f05843c7062f1c73153e06a73366e8a3a451ad9d6b4edd2b67c3028966785",
+  "commandKdfHex": "c7cacb14fe0ac731500525a5af84ed135f42801e18bc433909922dab9a4ac0ff",
+  "hostDevicePublicJwk": {
+    "kty": "EC",
+    "x": "diglmrkrg-0LAGRR15adGltetNCTyHJm90S_9XB5s9I",
+    "y": "oiI11749fNofUAsO98QDo6ly5au74q9ruPEFGz8Mae0",
+    "crv": "P-256"
+  },
+  "hostIdentityHex": "047628259ab92b83ed0b006451d7969d1a5b5eb4d093c87266f744bff57079b3d2a22235d7be3d7cda1f500b0ef7c403a3a972e5abbbe2af6bb8f1051b3f0c69ed",
+  "sealedKidExamples": {
+    "host": "executor.0b1c2d3e-4f50-4612-8a3b-4c5d6e7f8091.hk1",
+    "phone": "device.dev-1.pk1",
+    "invalid": [
+      "executor.NOT-A-UUID.hk1",
+      "device.dev-1",
+      "device.a.b.c",
+      "server.x.y"
+    ]
+  },
+  "phoneDevicePublicJwk": {
+    "kty": "EC",
+    "x": "ThyLxW7SYxpoRDP6njllDUWdf0uJGgwDbar6QLPMAdQ",
+    "y": "r_1jMLNyW2UKtNxfNDXfnG_uKY7IXlwq8904Oe5Cxts",
+    "crv": "P-256"
+  },
+  "inner": {
+    "type": "agent-turn",
+    "summary": "Private plan: move the billing customers to the new vendor on Monday"
+  },
+  "command": {
+    "type": "steer",
+    "message": "Private: also email the new vendor contract"
+  },
+  "hostKeyFrame": {
+    "type": "sealed-key",
+    "v": 1,
+    "suite": "X25519-HKDF-SHA256-A256GCM",
+    "epoch": 1,
+    "sender": {
+      "keyId": "host-key-1",
+      "agreementPub": "pOCSkrZRwni5dyxWn1-puxPZBrRqtoyd-dwrRAn4ogk",
+      "binding": "kKPtP0J3Ts2m-Yz91tD6hJ8wLYv7nDNmIOg1WHghr-o-CxuzO2SLPPEYzns3zgw6KT2TsK5z1lMH92arbT0v4Q"
+    },
+    "wraps": [
+      {
+        "keyId": "phone-key-1",
+        "nonce": "BAQEBAQEBAQEBAQE",
+        "ct": "uflO9BNav18AtllNQRtHTZh31MzOqmrfbGNFgN7Gp67GN7ZAdeHeJC0-syQv0P04"
+      }
+    ]
+  },
+  "phoneKeyFrame": {
+    "type": "sealed-key",
+    "v": 1,
+    "suite": "X25519-HKDF-SHA256-A256GCM",
+    "epoch": 1,
+    "sender": {
+      "keyId": "phone-key-1",
+      "agreementPub": "zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk",
+      "binding": "-Hse4AwQsiKRqBZsrSej1FDBTISarHBlGCZv8jZhDvreLzd9DmLHbzDbUVtoxNVYCOP4Cq0M7ys-Hz1HFMZ4Ww"
+    },
+    "wraps": []
+  },
+  "eventFrame": {
+    "type": "sealed",
+    "v": 1,
+    "suite": "X25519-HKDF-SHA256-A256GCM",
+    "epoch": 1,
+    "kid": "host-key-1",
+    "ctr": 1,
+    "nonce": "BQUFBQUFBQUFBQUF",
+    "ct": "bQCrHcK5NXuIb61mvZNqJkI1FhNdFIVuSnA4f3IJ7xpmw-A8ffu9JTtXKKZKh4YClM6RmzR25YuiMieWNj6iHGJ9rvMhzRm-ARjyFnYuhJbNmjw6Wxo5DX_2EsbY8eYWPlR5WdsQz8orLHCNmI2DDvh63FintQ"
+  },
+  "commandFrame": {
+    "type": "sealed",
+    "v": 1,
+    "suite": "X25519-HKDF-SHA256-A256GCM",
+    "epoch": 1,
+    "kid": "phone-key-1",
+    "ctr": 1,
+    "nonce": "BgYGBgYGBgYGBgYG",
+    "ct": "j4Grm5_pISr0O_0t53dyB_cwEtO1lyd99vcISbXVMRQdFk6sX6l8njY3h7pD_8RguNpZj9KhIvGocmW7qZdKWh1Z_0oickkD7JNvMLwn2TnFNnKBodLurQ"
+  },
+  "authenticatedEvent": {
+    "inner": {
+      "type": "approval-dialog",
+      "actionId": "act-1",
+      "kind": "shell.exec",
+      "dialogText": "Private: run the billing export for “Ölçüm”?"
+    },
+    "eventMacHkdfHex": "02c471973ba13cb592380abd7745aad57ae19d108e45ecaf3d60bda99f90279a",
+    "digest": "5l-Kn7Yf1iFtRuhau8dw9r1oqB-VTu7x7MQjpWKrQh0",
+    "mac": "ZSBaSeT-B4nj24HzHONmSA",
+    "frame": {
+      "type": "sealed",
+      "v": 1,
+      "suite": "X25519-HKDF-SHA256-A256GCM",
+      "epoch": 1,
+      "kid": "host-key-1",
+      "ctr": 2,
+      "nonce": "BwcHBwcHBwcHBwcH",
+      "ct": "bw-0gS5K4fkY6gKTQkqGzxLcAvWLu4RpK7T-dMo86sN0IPkeRkFUTwMdQf58BKEGhzzjT-JMV8wsaIB0Qvxqy25pM5z-9hitSjzGdx-XJ14HioBC_NvxSvVsR3cdINwoXfMY8mj0N6kpPzY1TVTR0oiqr4yVz4kbHddAGksJ3tXlYlbsc63dp0AJczt1VFzujk2xzPP2-AqssobKPwGw4RU9q8Za-hTBHS6b_DFTxl-3ECHEt_jkMCJnsjfOSzPLgtZnijPjMvye-O2QWnye6wUGI9vghprbfw"
+    }
+  }
+}

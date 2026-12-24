@@ -36,7 +36,7 @@ describe("executor key store", () => {
     expect(b.computerId).toBe(a.computerId);
     expect(store().open()!.keyId).toBe(a.keyId);
     expect(stub.calls).toEqual(["enroll"]);
-    expect(Object.keys(a).sort()).toEqual(["computerId", "keyId", "sign", "tenantId", "userId"]); // no key material
+    expect(Object.keys(a).sort()).toEqual(["computerId", "keyId", "publicKey", "sign", "tenantId", "userId"]); // no private key material
   });
 
   it("refuses without a safe store and sends nothing", async () => {

@@ -1,0 +1,346 @@
+/**
+ * Host side of a sealed relay session: the computer that runs the work.
+ * Kept byte for byte the same in the CLI and the desktop app. Contract:
+ * platform docs/relay-sealed-envelope.md, "Client contract".
+ *
+ * Two rules decide everything here:
+ *  - a phone reads and writes only after its key frame verifies against a key
+ *    the owner allowed ON THIS COMPUTER. The relay's list of phones only says
+ *    which of those are still paired; it can take a phone away, never add one;
+ *  - what arrives readable is not trusted. A readable `steer` is dropped, and
+ *    a readable `approve` waits for the phone's sealed yes to the same text.
+ */
+import {
+  APPROVAL_PLACEHOLDER, MAX_WRAPS, RELAY_BUFFER, SEALED_KEY, SEALED_SUITE,
+  bindingStatement, commandContext, derive, dialogDigest, eventAuthContext, eventDigest, eventMac, fromB64u, isPublicKey, open, parseSealed,
+  seal, toB64u, verifyBinding, wrapContext, wrapFor,
+  type AnySealedFrame, type SealedCrypto, type SealedKeyFrame, type SealedPeer, type SealedSigner, type SealedWrap,
+} from "./relay-sealed-core";
+
+/** Why the host gave up: the session is unknown or not sealed, or this computer's key no longer counts. */
+export type SealedEnd = "refused";
+/** Open questions. `sealed`: the phones whose sealed Yes arrived. */
+export type SealedApprovals = Map<string, { kind: string; text: string; dialog: string; sealed: Set<string>; readable: boolean }>;
+/** Status of a failed relay call, if there was one. */
+const statusOf = (error: unknown) => (error as { status?: unknown } | null)?.status;
+
+export interface SealedHostOptions {
+  sessionId: string;
+  crypto: SealedCrypto;
+  identity: SealedSigner;
+  /** Post one frame. Rejects when the relay did not take it. */
+  post(frame: AnySealedFrame): Promise<void>;
+  /** GET sealed-peers: the phones the server still counts as paired. */
+  peers(): Promise<SealedPeer[]>;
+  /** The key the owner allowed on this computer for that phone, read again each time. */
+  allowed(kid: string): string | undefined;
+  /** A paired phone the owner has not allowed here yet. Called once per phone and key; again when it throws, and after an allowed phone was removed. */
+  onUnknownPhone?(peer: SealedPeer): void;
+  /** A command the phone sealed, or a readable one that may be used. */
+  onCommand(command: Record<string, unknown>): void;
+  onEnd?(why: SealedEnd): void;
+  /** Kept by the caller, so that a new host of the same session still knows the open questions. */
+  approvals?: SealedApprovals;
+  now?(): number;
+}
+
+interface Phone {
+  publicKey: string; agreementPub: string; commandKey: Uint8Array; authKey: Uint8Array; wrap: SealedWrap; lastCtr: number;
+  /** Agreement keys this phone used before in this epoch. An old one announced again changes nothing. */
+  retired: Set<string>;
+}
+
+export const PEERS_EVERY_MS = 30_000;
+export const KEY_FRAME_EVERY_EVENTS = 50;
+/** The relay forgets a quiet session's frames after an hour. */
+export const KEY_FRAME_EVERY_MS = 20 * 60_000;
+export const EPOCH_MAX_MS = 24 * 3_600_000;
+const EPOCH_MAX_EVENTS = 1_000_000;
+/** A phone that needs more fresh keys than this in one epoch gets a new epoch instead. */
+const MAX_REJOINS = 32;
+const MAX_APPROVALS = 200;
+/** Questions whose text a new epoch says again, newest first. */
+const MAX_REPEATED = 20;
+/** Epoch numbers follow the clock, so a restarted host always starts above its last one. */
+const EPOCH_ZERO_MS = Date.UTC(2026, 0, 1);
+
+export class SealedHost {
+  private epoch = 0;
+  private epochStarted = 0;
+  private content: Uint8Array = new Uint8Array(0);
+  private agreement!: ReturnType<SealedCrypto["agreement"]>;
+  private binding = "";
+  private ctr = 0;
+  private phones = new Map<string, Phone>();
+  private sent: Array<{ ctr: number; digest: string }> = [];
+  private live = new Map<string, string>();
+  private reported = new Set<string>();
+  /** Newest valid announcement of a paired phone the owner has not allowed yet. */
+  private waiting = new Map<string, SealedKeyFrame>();
+  private readonly approvals: SealedApprovals;
+  private sinceKeyFrame = 0;
+  private keyFrameAt = 0;
+  private keyFrameOwed = false;
+  private vouchOwed = false;
+  /** Open questions whose text this epoch has not said again yet. */
+  private repeatOwed: string[] = [];
+  /** No epoch yet, or a phone was lost and the new epoch could not start: nothing more is sealed in the old one. */
+  private rotationOwed = true;
+  private queue: Promise<unknown> = Promise.resolve();
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private ended = false;
+
+  constructor(private readonly o: SealedHostOptions) {
+    this.approvals = o.approvals ?? new Map();
+    // Half a Yes to an earlier host counts for nothing here.
+    for (const a of this.approvals.values()) { a.sealed.clear(); a.readable = false; }
+  }
+
+  private now() { return (this.o.now ?? Date.now)(); }
+
+  /** One thing at a time: counters, key frames and epochs must reach the relay in order. */
+  private run<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  /** Reads the peers and publishes the first key frame. Rejects when that failed; it may be called again. */
+  async start(): Promise<void> {
+    await this.run(async () => {
+      if (this.ended) return;
+      this.setLive(await this.o.peers());
+      if (this.ended) return;
+      if (this.rotationOwed || this.lost()) await this.rotate();
+      else if (this.keyFrameOwed) await this.publishKeyFrame();
+    });
+    if (this.ended || this.timer) return;
+    this.timer = setInterval(() => { void this.refresh(); }, PEERS_EVERY_MS);
+    (this.timer as { unref?: () => void }).unref?.();
+  }
+
+  stop(): void {
+    this.ended = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.phones.clear();
+    this.waiting.clear();
+    this.content = new Uint8Array(0);
+  }
+
+  private end(why: SealedEnd): void {
+    if (this.ended) return;
+    this.stop();
+    this.o.onEnd?.(why);
+  }
+
+  private setLive(peers: SealedPeer[]): void {
+    this.live = new Map(peers.filter(p => isPublicKey(p.publicKey)).map(p => [p.kid, p.publicKey]));
+    for (const [kid, publicKey] of this.live) {
+      const name = `${kid} ${publicKey}`;
+      if (this.o.allowed(kid) === publicKey) { this.reported.delete(name); continue; }
+      if (this.reported.has(name)) continue;
+      try { this.o.onUnknownPhone?.({ kid, publicKey }); this.reported.add(name); } catch { /* not noted: the next look tells it again */ }
+    }
+  }
+
+  /** Allowed here AND still paired there, with one and the same key. */
+  private trusted(kid: string): string | undefined {
+    const key = this.o.allowed(kid);
+    return key !== undefined && isPublicKey(key) && this.live.get(kid) === key ? key : undefined;
+  }
+
+  /** Regular look: who is still paired, who was allowed meanwhile, is the key frame still in the relay's buffer. */
+  async refresh(): Promise<void> {
+    await this.run(async () => {
+      if (this.ended) return;
+      try { this.setLive(await this.o.peers()); }
+      catch (error) {
+        const status = statusOf(error);
+        if (status === 409) this.end("refused");
+        // Anything else says nothing about the phones. What the owner removed here still leaves now.
+      }
+      if (this.ended) return;
+      if (this.lost() || this.rotationOwed || this.now() - this.epochStarted > EPOCH_MAX_MS || this.ctr > EPOCH_MAX_EVENTS) return await this.rotate();
+      for (const [kid, frame] of [...this.waiting]) {
+        if (!this.live.has(kid)) { this.waiting.delete(kid); continue; }
+        if (this.trusted(kid) === undefined) continue;
+        this.waiting.delete(kid);
+        await this.accept(frame);
+      }
+      if (this.keyFrameOwed || this.now() - this.keyFrameAt > KEY_FRAME_EVERY_MS) await this.publishKeyFrame();
+      await this.repeat();
+      if (this.vouchOwed) await this.vouch();
+    }).catch(() => undefined);
+  }
+
+  /** A phone in this epoch that may not read any more. */
+  private lost(): boolean { return [...this.phones].some(([kid, p]) => this.trusted(kid) !== p.publicKey); }
+
+  private async rotate(): Promise<void> {
+    this.rotationOwed = true;
+    const { crypto: c, identity } = this.o;
+    const epoch = Math.max(this.epoch + 1, Math.floor((this.now() - EPOCH_ZERO_MS) / 1000), 1);
+    const agreement = c.agreement();
+    const binding = await identity.sign(bindingStatement(identity.kid, toB64u(agreement.publicKey), this.o.sessionId, epoch));
+    if (this.ended) return;
+    // From here on nothing of the old epoch is used or accepted any more.
+    this.epoch = epoch;
+    this.epochStarted = this.now();
+    this.agreement = agreement;
+    this.binding = binding;
+    this.content = c.random(32);
+    this.ctr = 0;
+    this.phones.clear();
+    this.waiting.clear();
+    this.sent = [];
+    this.vouchOwed = false;
+    this.rotationOwed = false;
+    this.repeatOwed = [...this.approvals.keys()].slice(-MAX_REPEATED);
+    await this.publishKeyFrame();
+    await this.repeat();
+  }
+
+  /** A phone that joins this epoch needs the text of the questions that are still open. */
+  private async repeat(): Promise<void> {
+    for (let actionId = this.repeatOwed[0]; actionId !== undefined; actionId = this.repeatOwed[0]) {
+      const open = this.approvals.get(actionId);
+      if (open) await this.sendInner({ type: "approval-dialog", actionId, kind: open.kind, dialogText: open.text }, true);
+      this.repeatOwed.shift();
+    }
+  }
+
+  private async publishKeyFrame(): Promise<void> {
+    const frame: SealedKeyFrame = {
+      type: SEALED_KEY, v: 1, suite: SEALED_SUITE, epoch: this.epoch,
+      sender: { keyId: this.o.identity.kid, agreementPub: toB64u(this.agreement.publicKey), binding: this.binding },
+      wraps: [...this.phones.values()].map(p => p.wrap),
+    };
+    this.keyFrameOwed = true;
+    await this.o.post(frame);
+    this.keyFrameOwed = false;
+    this.sinceKeyFrame = 0;
+    this.keyFrameAt = this.now();
+  }
+
+  /** Tell phones that joined late which of the buffered events were really ours. */
+  private async vouch(): Promise<void> {
+    this.vouchOwed = true;
+    if (this.sent.length) await this.sendInner({ type: "vouch", frames: this.sent.slice(-RELAY_BUFFER) }, false);
+    this.vouchOwed = false;
+  }
+
+  /** Seal and post one event. Rejects when the relay did not take it; the mirror is best effort. */
+  event(inner: Record<string, unknown>): Promise<void> {
+    return this.run(async () => {
+      if (this.ended) throw new Error("sealed session is over");
+      if (this.rotationOwed || this.lost()) await this.rotate();
+      if (this.keyFrameOwed || this.sinceKeyFrame >= KEY_FRAME_EVERY_EVENTS) await this.publishKeyFrame();
+      await this.repeat();
+      if (this.vouchOwed) await this.vouch();
+      await this.sendInner(inner, true);
+    });
+  }
+
+  private async sendInner(inner: Record<string, unknown>, remember: boolean): Promise<void> {
+    const { crypto: c, sessionId, identity: { kid } } = this.o;
+    const ctr = ++this.ctr;
+    const p = JSON.stringify(inner);
+    const digest = eventDigest(c, sessionId, this.epoch, kid, ctr, p);
+    const m = Object.fromEntries([...this.phones].map(([phone, k]) => [phone, eventMac(c, k.authKey, digest)]));
+    if (remember) {
+      this.sent.push({ ctr, digest: toB64u(digest) });
+      if (this.sent.length > RELAY_BUFFER) this.sent.shift();
+    }
+    this.sinceKeyFrame++;
+    await this.o.post(seal(c, this.content, sessionId, "events", this.epoch, kid, ctr, { p, m }));
+  }
+
+  /** The text goes sealed, first; the relay gets only the ids. Returns the readable part to post. */
+  async approval(actionId: string, kind: string, dialogText: string): Promise<{ type: "approval-request"; actionId: string; kind: string; dialogText: string }> {
+    this.approvals.delete(actionId);
+    this.approvals.set(actionId, { kind, text: dialogText, dialog: dialogDigest(this.o.crypto, dialogText), sealed: new Set(), readable: false });
+    if (this.approvals.size > MAX_APPROVALS) this.approvals.delete(this.approvals.keys().next().value!);
+    await this.event({ type: "approval-dialog", actionId, kind, dialogText });
+    return { type: "approval-request", actionId, kind, dialogText: APPROVAL_PLACEHOLDER };
+  }
+
+  // ── from the phone ─────────────────────────────────────────────────────
+
+  /** A readable command. Stop and No are always honoured, also when sealing has ended; Yes only together with the sealed Yes. */
+  readable(command: Record<string, unknown>): void {
+    if (command.type === "kill" || command.type === "reject") {
+      if (command.type === "reject") this.approvals.delete(String(command.actionId));
+      this.o.onCommand(command);
+    } else if (command.type === "approve" && !this.ended) this.yes(String(command.actionId));
+  }
+
+  /** `kid`: the phone that sealed its Yes; without it, the server's record. */
+  private yes(actionId: string, kid?: string): void {
+    const waiting = this.approvals.get(actionId);
+    if (!waiting) return;
+    if (kid === undefined) waiting.readable = true;
+    else waiting.sealed.add(kid);
+    // A phone that was removed in between no longer says Yes.
+    if (!waiting.readable || ![...waiting.sealed].some(by => this.trusted(by) !== undefined)) return;
+    this.approvals.delete(actionId);
+    this.o.onCommand({ type: "approve", actionId });
+  }
+
+  /** A sealed frame as the relay delivered it. Anything that does not verify is dropped without a word. */
+  async receive(raw: unknown): Promise<void> {
+    const frame = parseSealed(raw);
+    if (!frame) return;
+    await this.run(async () => {
+      if (this.ended || frame.epoch !== this.epoch) return;
+      if (frame.type === SEALED_KEY) return await this.announced(frame);
+      const phone = this.phones.get(frame.kid);
+      if (!phone || this.trusted(frame.kid) !== phone.publicKey || frame.ctr <= phone.lastCtr) return;
+      let inner: unknown;
+      try { inner = open(this.o.crypto, phone.commandKey, this.o.sessionId, "commands", frame); } catch { return; }
+      phone.lastCtr = frame.ctr;
+      const command = inner as Record<string, unknown> | null;
+      if (command?.type === "steer") this.o.onCommand(command);
+      else if (command?.type === "approve" && typeof command.actionId === "string" &&
+          this.approvals.get(command.actionId)?.dialog === command.dialog) this.yes(command.actionId, frame.kid);
+    }).catch(() => undefined);
+  }
+
+  private async announced(frame: SealedKeyFrame): Promise<void> {
+    const { keyId, agreementPub } = frame.sender;
+    if (frame.wraps.length || keyId === this.o.identity.kid) return;
+    const known = this.phones.get(keyId);
+    if (known && (known.agreementPub === agreementPub || known.retired.has(agreementPub))) return;
+    // A phone paired a moment ago is not in the last list yet.
+    if (!this.live.has(keyId)) { try { this.setLive(await this.o.peers()); } catch { return; } }
+    if (this.ended) return;
+    const listed = this.live.get(keyId);
+    if (listed === undefined || !verifyBinding(this.o.crypto, listed, frame, this.o.sessionId)) return;
+    if (this.trusted(keyId) === undefined) { this.waiting.set(keyId, frame); return; }
+    await this.accept(frame);
+  }
+
+  private async accept(frame: SealedKeyFrame): Promise<void> {
+    const { crypto: c, sessionId, identity } = this.o;
+    const { keyId, agreementPub } = frame.sender;
+    const publicKey = this.trusted(keyId);
+    if (frame.epoch !== this.epoch || publicKey === undefined || !verifyBinding(c, publicKey, frame, sessionId)) return;
+    const known = this.phones.get(keyId);
+    if (!known && this.phones.size >= MAX_WRAPS) return;
+    if (known && known.retired.size >= MAX_REJOINS) return await this.rotate();
+    let shared: Uint8Array;
+    try { shared = this.agreement.shared(fromB64u(agreementPub)); } catch { return; }
+    // A restarted phone brings a new agreement key, so its counter may start again: the command key is new as well.
+    const kek = derive(c, shared, sessionId, wrapContext(this.epoch, identity.kid, keyId));
+    this.phones.set(keyId, {
+      publicKey, agreementPub, lastCtr: 0,
+      commandKey: derive(c, shared, sessionId, commandContext(this.epoch, keyId, identity.kid)),
+      authKey: derive(c, shared, sessionId, eventAuthContext(this.epoch, identity.kid, keyId)),
+      wrap: wrapFor(c, kek, this.content, this.epoch, identity.kid, keyId),
+      retired: known ? new Set([...known.retired, known.agreementPub]) : new Set(),
+    });
+    this.vouchOwed = true;
+    await this.publishKeyFrame();
+    await this.vouch();
+  }
+}

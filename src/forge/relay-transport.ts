@@ -32,6 +32,7 @@ import type { RelayTransport, SessionGone, SubscribeOptions } from "./relay-brid
 import { parseControlCommand, type SessionEventInput, type SessionRegistration } from "./relay-protocol";
 
 import type { PairingInput } from "./owner-enrollment";
+import { isSealedPayload } from "./relay-sealed-core";
 import { createOwnerSession, type EnrolledPair, type GrantAsk, type OwnerPrompt } from "./relay-owner";
 
 type FetchLike = (url: string, init?: any) => Promise<any>;
@@ -78,7 +79,7 @@ function retryable(error: unknown): boolean {
 }
 
 /** The server emits id:seq plus a session-bound command envelope. */
-function parseCommandFrame(block: string, sessionId: string, receipts: boolean) {
+function parseCommandFrame(block: string, sessionId: string, receipts: boolean, sealed: boolean) {
   const payload = parseSseEvent(block);
   if (!payload || typeof payload !== "object") return null;
   const envelope = payload as { sessionId?: unknown; seq?: unknown; ts?: unknown };
@@ -89,7 +90,8 @@ function parseCommandFrame(block: string, sessionId: string, receipts: boolean) 
     if (line.startsWith("id:")) id = line.slice(3).trim();
   }
   if (!/^\d+$/.test(id) || Number(id) !== envelope.seq) return null;
-  const command = parseControlCommand(payload, receipts);
+  // Sealed frames go on as they are; the sealed layer checks and opens them (relay-sealed-transport.ts).
+  const command: unknown = sealed && isSealedPayload(payload) ? payload : parseControlCommand(payload, receipts);
   return command ? { command, seq: envelope.seq } : null;
 }
 
@@ -103,6 +105,8 @@ export interface RelayTransportOptions {
   save?: (c: Config) => void;
   /** MOB-07 relay v2 (BRAAVO_RELAY_RECEIPTS=1): keep `commandId` / `turnId` on inbound commands. Default off. */
   receipts?: boolean;
+  /** ONY-15: also ask for sealed frames and hand them on unopened. Default off. */
+  sealed?: boolean;
 }
 
 // ── pure SSE framing (unit-tested independent of any real network) ──────
@@ -214,7 +218,8 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
           controller.signal.addEventListener("abort", abortConnection, { once: true });
           let reader: any;
           try {
-            const cursor = lastSeq > 0 ? `?lastEventId=${lastSeq}` : "";
+            const query = [...(lastSeq > 0 ? [`lastEventId=${lastSeq}`] : []), ...(opts.sealed ? ["include=sealed"] : [])].join("&");
+            const cursor = query && `?${query}`;
             const res = await apiFetch(`/relay/sessions/${encodeURIComponent(sessionId)}/commands${cursor}`, {
               cfg, fetchImpl: opts.fetchImpl, save: opts.save,
               stream: true, signal: connection.signal,
@@ -239,7 +244,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
                   gone = "done";
                   break;
                 }
-                const frame = parseCommandFrame(block, sessionId, opts.receipts === true);
+                const frame = parseCommandFrame(block, sessionId, opts.receipts === true, opts.sealed === true);
                 if (!frame || frame.seq <= lastSeq) continue;
                 // Record delivery before the callback: it may throw after
                 // taking effect, which must not cause that command to replay.

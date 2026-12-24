@@ -410,6 +410,7 @@ braavo daemon start     # detached; prints pid and port
 braavo daemon status [--json]
 braavo daemon stop
 braavo daemon run [--relay] [--migration-report]       # foreground (desktop sidecar, launchd/systemd)
+braavo relay-phones [allow|remove FINGERPRINT]       # only with BRAAVO_SEALED_RELAY=1
 braavo daemon install [--relay] [--dry-run]   # macOS: per-user LaunchAgent, starts at login
 braavo daemon uninstall
 ```
@@ -697,7 +698,7 @@ Set `BRAAVO_STEER_FEEDBACK=1` to send a brief audit notice to the companion when
 By default `spawn` is the opaque `stdio:"inherit"` passthrough described below — braavo never reads
 a byte of the vendor's output. **`--bridge`** is a narrow, deliberate, opt-in exception: it TEEs the
 vendor's stdout/stderr to BOTH your terminal (unchanged — you still see everything live) AND a
-companion (mobile panel) over the sealed relay control plane, so you can watch and steer a spawned
+companion (mobile panel) over the relay control plane, so you can watch and steer a spawned
 session remotely.
 
 - Requires login (`braavo login`) — registering the session with the relay needs the same bearer
@@ -735,6 +736,24 @@ session remotely.
 - Implementation: `src/forge/relay-protocol.ts` / `relay-bridge.ts` / `relay-transport.ts` (the CLI-side
   mirror of the sealed relay contract, ported from the Braavolabs Desktop app's own companion bridge)
   and `spawnVendorBridged` in `src/forge/spawn.ts`.
+
+##### Sealed relay (`BRAAVO_SEALED_RELAY=1`, off by default)
+
+With the flag, `spawn --bridge` and `daemon run --relay` seal what they send: the relay stores and
+forwards the text of turns, output, approvals and messages, but cannot read it. It needs a server that
+offers sealing, this computer enrolled (`BRAAVO_EXECUTOR=1 braavo executor enroll --yes`) and a phone
+app with sealing. If the session cannot be sealed it is not started; there is no readable fallback.
+
+- The server names your paired phones, but a phone reads only after you allowed it here:
+  `braavo relay-phones` lists the phones that asked, `braavo relay-phones allow <fingerprint>` and
+  `remove <fingerprint>` decide. Allow a phone only when it shows the same fingerprint itself, and
+  check on the phone that it shows this computer's fingerprint. The list is
+  `~/.braavo/relay-phones.json` (public keys only).
+- Still readable for the relay: that a session exists, its times and sizes, its state, action ids and
+  kinds of approvals, *reject* and *stop*. The session label and folder are not sent.
+- An approval counts only when the phone's sealed yes for exactly the shown text and the server's
+  record of it have both arrived.
+- Command reviews (`command-review.v1`) keep their own readable format.
 
 #### Lane-B safety contract
 

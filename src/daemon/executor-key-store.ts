@@ -21,6 +21,8 @@ export interface ExecutorActor { tenantId: string; userId: string }
 export interface ExecutorIdentity extends ExecutorActor {
   computerId: string;
   keyId: string;
+  /** Uncompressed P-256, lowercase hex. */
+  publicKey: string;
   /** ES256 over the UTF-8 statement: raw r||s, base64url without padding. */
   sign(statement: string): Promise<string>;
 }
@@ -104,7 +106,7 @@ export function executorKeyStore(o: {
     catch { throw new ExecutorError(t("The executor key could not be removed from the credential store. Run revoke again.")); }
   };
   const identity = ({ record, key }: { record: KeyRecord; key: KeyObject }): ExecutorIdentity => ({
-    ...actor, computerId: record.computerId, keyId: record.keyId,
+    ...actor, computerId: record.computerId, keyId: record.keyId, publicKey: record.publicKey,
     sign: async statement => sign("sha256", Buffer.from(statement, "utf8"), { key, dsaEncoding: "ieee-p1363" }).toString("base64url"),
   });
   // Permanent on the server. 409 also means "no live credential with this id".
