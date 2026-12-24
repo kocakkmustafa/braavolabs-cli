@@ -2,7 +2,8 @@
  * EK1-06: finds personal data in free text, for text that goes to a model without the server (model-text.ts).
  * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 0939e6f4), byte-identical in the command line
  * (src/core/personal-data.ts) and the desktop app (src/personal-data.ts). Change it on the platform first, then in both.
- * Only here: `tagOf` in place of node:crypto, which a web page does not have; no hasPersonalData; the switch is in model-text.ts.
+ * Only here: the tag is chance and not a hash of the text; `tagged`; a mark without a tag counts only exactly as it was given out;
+ * no hasPersonalData; the switch is in model-text.ts.
  *
  * Found by shape: e-mail addresses, phone numbers, IBANs, payment cards, Turkish identity numbers. The mark table lives in
  * the memory of one request; it is never stored or logged. What it does not find: docs/model-text-masking.md.
@@ -210,23 +211,20 @@ export interface PersonalDataMask {
   restore(text: string): string;
 }
 
-/** Eight hex digits of all texts: the same texts give the same. No secret; the caller looks whether it already stands in a text. */
-function tagOf(texts: readonly string[], round: number): string {
-  let hash = 0x811c9dc5;
-  const add = (text: string) => { for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193); };
-  for (const text of texts) { add(text); add("\0"); }
-  add(String(round));
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
+/** Pure chance, never made from the text: a tag made from it would let a provider that knows the rest try values until it fits. */
+const chance = () => [...crypto.getRandomValues(new Uint8Array(4))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+/** One for the whole program, so the same texts give the same marks and a provider can reuse its cache of a conversation. */
+let current = "";
 
-/** `texts`: everything that will be masked with it; a mark that already stands in there gets no second meaning. */
-export function personalDataMask(texts: readonly string[]): PersonalDataMask {
+/**
+ * `texts`: everything that will be masked with it; a mark that already stands in there gets no second meaning. `tagged`: for text
+ * whose answer can be acted on. A short mark looks like code (`rows[email_1]`), one with a tag does not come about by itself.
+ */
+export function personalDataMask(texts: readonly string[], tagged = false): PersonalDataMask {
   let tag = "";
-  // The same texts give the same marks: the hold is measured on them before they are sent.
-  if (texts.some((text) => text.search(MARK) >= 0)) {
-    let round = 0;
-    do { tag = tagOf(texts, round++); } while (texts.some((text) => text.toLowerCase().includes(tag)));
-    tag += "_";
+  if (tagged || texts.some((text) => text.search(MARK) >= 0)) {
+    while (!current || texts.some((text) => text.toLowerCase().includes(current))) current = chance();
+    tag = `${current}_`;
   }
   const marks = new Map<string, string>();
   const values = new Map<string, string>();
@@ -250,6 +248,6 @@ export function personalDataMask(texts: readonly string[]): PersonalDataMask {
       }
       return at ? out + text.slice(at) : text;
     },
-    restore: (text) => (values.size ? text.replace(MARK, (mark) => values.get(exact(mark)) ?? mark) : text),
+    restore: (text) => (values.size ? text.replace(MARK, (mark) => values.get(tag ? exact(mark) : mark) ?? mark) : text),
   };
 }

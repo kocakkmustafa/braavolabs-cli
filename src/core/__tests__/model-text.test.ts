@@ -48,6 +48,20 @@ describe("the detector is the platform's", () => {
     const other = personalDataMask([text, guess]).mask(text);
     expect(other).not.toContain(guess);
   });
+
+  it("a tag is chance: another program gives the same text another one, so nobody can try values against it", async () => {
+    const tag = (mask: typeof personalDataMask) => mask(["x"], true).mask("ada@x.com");
+    vi.resetModules();
+    const other = (await import("../personal-data")).personalDataMask;
+    expect(tag(personalDataMask)).toMatch(/^\[EMAIL_[0-9a-f]{8}_1\]$/);
+    expect(tag(other)).not.toBe(tag(personalDataMask));
+  });
+
+  it("a short mark counts only as it was given out: `rows[email_1]` in an answer stays code", () => {
+    const mask = personalDataMask(["ada@x.com"]);
+    mask.mask("ada@x.com");
+    expect(mask.restore("rows[email_1] [EMAIL_1]")).toBe("rows[email_1] ada@x.com");
+  });
 });
 
 describe("a request", () => {
@@ -95,7 +109,7 @@ describe("a request", () => {
   it("ON: a mark cut anywhere in the stream comes back whole, in its order, and nothing that is no mark is lost", async () => {
     on();
     const text = modelText({ messages });
-    const answer = "a[b] [EMAIL_1], [x](y) [email_1] [EMAIL_9] [";
+    const answer = "a[b] [EMAIL_1], [x](y) [EMAIL_1] [EMAIL_9] [";
     const whole = "a[b] ada@x.com, [x](y) ada@x.com [EMAIL_9] [";
     for (let size = 1; size <= answer.length; size++) {
       const parts: StreamEvent[] = [];
@@ -104,6 +118,10 @@ describe("a request", () => {
       expect(said(events)).toBe(whole);
       expect(said(events, "reasoning")).toBe(whole);
       expect(events.at(-1)).toEqual({ type: "done", stopReason: "end_turn" });
+      // A provider that counts along with every piece, and a stream that just ends.
+      const counted = await all(text.restoreStream(stream(...parts.flatMap((part): StreamEvent[] => [{ type: "usage", inputTokens: 1, outputTokens: 1 }, part]))));
+      expect(said(counted)).toBe(whole);
+      expect(counted.filter(e => e.type === "usage")).toHaveLength(parts.length);
     }
   });
 
@@ -186,6 +204,16 @@ describe("what really leaves", () => {
     } else expect(sizes).toEqual([]);
     expect(said(events)).toBe("To ada@x.com now");
     expect(events.find(e => e.type === "tool_call")).toMatchObject({ call: { name: "send", argumentsJson: '{"to":"b@x.com"}' } });
+  });
+
+  it("a key in the answer is still taken out when a mark stands inside it", async () => {
+    on();
+    const start = randomUUID();
+    const call = prepareCall({ provider: "GROQ", model: "m" }, { keys: { get: () => `${start}ada@x.com` }, fetchImpl: (async () => sse({ choices: [{ delta: { content: `${start}[EMAIL_1] end` } }] })) as never });
+    if (!call.ok) throw new Error(call.message);
+    const events = await all(call.stream({ messages: [{ role: "user", content: "Mail ada@x.com" }] }, signal));
+    expect(said(events)).not.toContain(start);
+    expect(said(events)).toContain("end");
   });
 
   it("the daemon with Anthropic's SDK", async () => {

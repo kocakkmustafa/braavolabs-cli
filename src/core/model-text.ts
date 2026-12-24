@@ -11,7 +11,7 @@ import type { StreamRequest } from "./stream";
  */
 export const modelTextMaskingEnabled = (env: NodeJS.ProcessEnv = process.env) => env.BRAAVO_MODEL_TEXT_MASKING === "1";
 
-const note = (mark: string) => `Some personal data in this conversation is replaced by marks such as ${mark}. Where you mean such a value, in an answer or in a tool call, write its mark exactly as it stands. Never guess the value behind a mark.`;
+const note = (mark: string, tools: boolean) => `Some personal data in this conversation is replaced by marks such as ${mark}. Where you mean such a value, in an answer or in a tool call, write its mark exactly as it stands. Never guess the value behind a mark.${tools ? " A value may hold spaces, brackets or a plus sign: put its mark in quotes in a shell command." : ""}`;
 
 /** Arguments are JSON: every text and number in them is masked on its own; all else stays character for character. */
 function maskArguments(json: string, mask: PersonalDataMask["mask"]): string {
@@ -26,7 +26,7 @@ function maskArguments(json: string, mask: PersonalDataMask["mask"]): string {
 /** An end of a text that can still become a mark with the next piece of the stream. */
 const OPEN_MARK = /\[(?:[a-z]{0,5}|(?:email|phone|iban|card|id)_[0-9a-f_]{0,16})$/i;
 
-type Conversation = Pick<StreamRequest, "system" | "messages">;
+type Conversation = Pick<StreamRequest, "system" | "messages" | "tools">;
 export interface ModelText<R> {
   request: R;
   restoreText(answer: string): string;
@@ -38,7 +38,8 @@ export function modelText<R extends Conversation>(request: R): ModelText<R> {
   const same: ModelText<R> = { request, restoreText: answer => answer, restoreStream: source => source };
   if (!modelTextMaskingEnabled()) return same;
   const calls = (m: R["messages"][number]) => (m.role === "assistant" && m.toolCalls) || [];
-  const data = personalDataMask([request.system ?? "", ...request.messages.flatMap(m => [m.content, ...calls(m).map(c => c.argumentsJson)])]);
+  const tools = !!request.tools?.length;
+  const data = personalDataMask([request.system ?? "", ...request.messages.flatMap(m => [m.content, ...calls(m).map(c => c.argumentsJson)])], tools);
   const system = data.mask(request.system ?? "");
   const messages = request.messages.map(m => ({
     ...m, content: data.mask(m.content),
@@ -46,7 +47,7 @@ export function modelText<R extends Conversation>(request: R): ModelText<R> {
   })) as R["messages"];
   if (!data.example) return same;
   return {
-    request: { ...request, system: (system ? `${system}\n\n` : "") + note(data.example), messages },
+    request: { ...request, system: (system ? `${system}\n\n` : "") + note(data.example, tools), messages },
     restoreText: data.restore,
     // The values hold no quote, backslash or control character, so arguments stay JSON.
     async *restoreStream(source) {
@@ -60,7 +61,9 @@ export function modelText<R extends Conversation>(request: R): ModelText<R> {
       }
       try {
         for await (const event of source) {
-          if (event.type === "text" || event.type === "reasoning") {
+          // Some providers count along with every piece: a count ends no text.
+          if (event.type === "usage") yield event;
+          else if (event.type === "text" || event.type === "reasoning") {
             const text = held[event.type] + event.text;
             const open = text.search(OPEN_MARK);
             held[event.type] = open < 0 ? "" : text.slice(open);

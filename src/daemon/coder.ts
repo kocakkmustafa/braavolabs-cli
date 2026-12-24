@@ -2,6 +2,7 @@ import { RunEvidence, type LocalReport } from "./run-evidence";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
+import { modelTextMaskingEnabled } from "../core/model-text";
 import type { ChatMessage, ChatToolCall, ChatToolDef } from "../core/providers";
 import type { PreparedCall } from "./provider";
 import { isIP } from "node:net";
@@ -422,12 +423,14 @@ function runSandboxed(argv: string[], root: string, home: string, timeoutMs: num
 /** Ask the reviewer model for a verdict on one change; unreadable answers count as risky. */
 export async function reviewChange(reviewer: Extract<PreparedCall, { ok: true }>, task: string, change: { path: string; diff: string }, signal?: AbortSignal): Promise<Review> {
   const mask = reviewer.mask ?? identityText;
+  // A number right behind the plus or minus of its line would be read as a foreign one and take the sign with it.
+  const diff = modelTextMaskingEnabled() ? change.diff.replace(/^[+-](?=[(+]{0,2}\d)/gm, "$& ") : change.diff;
   const prompt = [
     "You review one file change proposed by a coding agent before it is written to the user's disk.",
     'Answer with JSON only: {"verdict":"ok"|"risky","reason":"<one short sentence>"}.',
     "risky = deletes or weakens security checks, adds secrets or credentials, touches CI/deploy/auth, sends data to the network, removes large unrelated code, or does not match the task.",
     `Task: ${mask(task).slice(0, 2000)}`,
-    `<untrusted part="diff" path="${change.path}">`, mask(change.diff).slice(0, 30_000), "</untrusted>",
+    `<untrusted part="diff" path="${change.path}">`, mask(diff).slice(0, 30_000), "</untrusted>",
   ].join("\n");
   let text = "";
   try {

@@ -11,7 +11,8 @@ Before a request leaves for a language model, values found by their shape are re
 `[IBAN_1]`, `[CARD_1]`, `[ID_1]`. The same value gets the same mark within one request. In the answer, and in the arguments of the
 tool calls the model asks for, marks become values again, so the person and the tools see the real ones, also while the answer is
 still arriving. One line in the system prompt tells the model to use the marks as they stand. If the text already holds such marks,
-others are used (`[EMAIL_3f9a01bc_1]`).
+others are used (`[EMAIL_3f9a01bc_1]`), and always when the model can ask for tools, because `rows[email_1]` is also ordinary code. The
+eight signs are chance and say nothing about the value.
 
 It covers the system prompt, all messages, tool results and earlier tool calls: `braavo direct`, `braavo local`, `braavo fix` and
 `braavo monitor` with their direct or local model, and every model call of the daemon and of `braavo code` (chat, routines, tasks,
@@ -41,18 +42,28 @@ Nobody may promise more than the list above.
 - e-mail addresses with other characters in the name (`o'brien@`, `a&b@`), in quotes, on a bare IP, or glued to more text;
 - numbers in another shape: ten Turkish digits without the 0 and without spaces, German and other national numbers in groups, foreign
   numbers in more groups than above, a national number right behind its country code without `+`, digits written as words or in
-  non-Latin digits, or split by a line break;
+  non-Latin digits, or split by a line break; a number with a plus sign glued before it that is no foreign phone number, as in an added
+  line of a diff (`+05321234567`); the coder's review of a change does find those;
 - values that are encoded: a percent sign and 40 or a JSON escape in place of the @ sign, base64;
-- a value typed with one wrong digit (checksum), or cut in two by another process;
+- a value typed with one wrong digit (checksum), or cut in two, by another process or by a limit on length here;
 - text that goes elsewhere: embeddings for the memory search (your own Ollama), web pages the daemon opens, connectors and MCP
-  servers, and everything a coding program started by `braavo spawn` or a coder run (Claude Code, Codex and others) sends itself;
+  servers, and everything another coding program (Claude Code, Codex, Gemini and others) sends itself: one started by `braavo spawn` or
+  a coder run, an employee from `braavo company hire-cli` with the tasks and memory it is given, and one that reads tasks, answers
+  and memory through `braavo mcp serve`;
+- `braavo direct` or `braavo local` started inside a command that the coder runs: such a command gets a clean environment, without
+  this switch;
 - the definitions of tools (names, descriptions, schemas), pictures, sound and files;
 - text already sent before the switch was turned on.
 
 ## Side effects
 - A number that only looks like one of these is masked too (about one in ten long ids that start with 2 to 6 passes the check digit
   of a card). The person sees no difference, but the model cannot calculate with it or judge it ("is this address valid?").
+- In a shell command a value with spaces or brackets needs quotes around its mark. The model is told so; the approval shows the
+  command as it runs.
 - A value that stood as a bare number in JSON comes back as text when the model repeats it; a tool that insists on a number refuses it.
 - In plain text a backslash and n, r or t right before an address reads as a line end: `CORP\nancy@…` would give `ancy@…`. JSON text,
   where this is right, is far more common.
-- A mark that the model changes or invents stays visible as a mark.
+- A mark that the model changes stays visible as a mark. One it invents does too, unless it is the mark of a value in this request:
+  then the value stands there.
+- It is no protection against hostile instructions in a page or file: a model that follows them can write a mark into a web address,
+  and the value goes there, as it would without masking.

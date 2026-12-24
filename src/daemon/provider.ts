@@ -2,7 +2,7 @@ import { isAIProvider, LOCAL_PROVIDERS, type StreamEvent } from "../core/provide
 import { credentialScope } from "./credential-scope";
 import { ProviderHttpError, streamAnthropic, streamOpenAICompatible, type AnthropicStreamingClient, type StreamRequest } from "../core/stream";
 import { modelText } from "../core/model-text";
-import { planAgentEffort,type AgentEffortPlan } from "../core/effort";
+import { planAgentEffort, type AgentEffortPlan } from "../core/effort";
 /**
  * One provider call for the daemon (routines and chat share it), through the
  * @braavo/core streaming client mirrored in src/core.
