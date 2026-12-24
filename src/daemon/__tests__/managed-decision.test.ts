@@ -22,6 +22,13 @@ const pair = generateKeyPairSync("ed25519"), other = generateKeyPairSync("ed2551
 const spki = (key: typeof pair) => key.publicKey.export({ type: "spki", format: "der" }).toString("base64");
 const WHOLE = JSON.stringify({ kind: "execute", rawInput: { command: "make release", cwd: "/elsewhere", env: { MODE: "\u202eprod" } } });
 const closers: Array<() => unknown> = [];
+/** What an agent in these tests is to say, in a file: Linux takes no single argument of 128 KiB or more, macOS does. */
+const scriptFile = (...values: unknown[]) => {
+  const dir = mkdtempSync(join(tmpdir(), "braavo-managed-said-")), file = join(dir, "said.json");
+  closers.push(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(file, JSON.stringify(values));
+  return file;
+};
 afterEach(async () => { while (closers.length) await closers.pop()!(); });
 
 const statement = (q: ManagedQuestion, change: object = {}) => ({
@@ -226,17 +233,17 @@ describe("the agent's side", () => {
 
 describe("what the agent asks for", () => {
   // An agent that sends one tool call as it is given on the command line, and ends.
-  const ONE = `const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
+  const ONE = `const [call, before] = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
   if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
   else if (m.method === "session/new") say({ id: m.id, result: { sessionId: "s1" } });
-  else if (m.method === "session/prompt") { prompt = m.id; const before = JSON.parse(process.argv[2]); if (before) say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call", toolCallId: "t1", ...before } } });
-    say({ id: "q1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1", ...JSON.parse(process.argv[1]) }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); }
+  else if (m.method === "session/prompt") { prompt = m.id; if (before) say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "tool_call", toolCallId: "t1", ...before } } });
+    say({ id: "q1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1", ...call }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); }
   else if (m.id === "q1") say({ id: prompt, result: { stopReason: "end_turn" } });
 });`;
   const turn = async (toolCall: object, managed: boolean, policy: "ask" | "readonly" = "ask", before?: object) => {
     const asked: Array<string | undefined> = [], events: WorkerEvent[] = [];
-    await runWorkerTurn({ command: process.execPath, args: ["-e", ONE, JSON.stringify(toolCall), JSON.stringify(before ?? null)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy, managed,
+    await runWorkerTurn({ command: process.execPath, args: ["-e", ONE, scriptFile(toolCall, before ?? null)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy, managed,
       onEvent: e => events.push(e), ask: async (_req, _command, whole) => { asked.push(whole); return { decision: "reject", by: "user", source: "local" }; }, timeoutMs: 10_000 }).catch(() => undefined);
     const event = events.find(e => e.kind === "permission");
     return { asked, decision: event?.kind === "permission" ? event.decision : undefined };
@@ -278,7 +285,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 // Each case starts one or more real processes, which takes seconds on a busy machine.
 describe("an agent that changes its story", { timeout: 60_000 }, () => {
   // Plays the given lines: "open" with the session, "before" with the prompt, then the question, then "during" while it waits.
-  const PLAY = `const s = JSON.parse(process.argv[1]); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
+  const PLAY = `const [s] = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const say = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n"); let prompt;
 const tell = list => { for (const u of list ?? []) say({ ...u.message, method: "session/update", params: { ...u.params, sessionId: u.session ?? (u.other ? "s2" : "s1"), update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
   if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
@@ -294,7 +301,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     let asked = 0;
     const voided: string[] = [];
     let close: (() => void) | undefined;
-    const result = await runWorkerTurn({ command: process.execPath, args: ["-e", PLAY, JSON.stringify(script)], cwd, prompt: "p", policy: "ask", managed,
+    const result = await runWorkerTurn({ command: process.execPath, args: ["-e", PLAY, scriptFile(script)], cwd, prompt: "p", policy: "ask", managed,
       onEvent: () => {}, onQuestionVoid: id => { voided.push(id); close?.(); },
       // The organization says yes after a while, unless the question is closed before.
       ask: (_req, _command, whole) => new Promise(resolve => {
