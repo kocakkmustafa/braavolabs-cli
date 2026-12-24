@@ -416,6 +416,10 @@ export class DaemonStore {
     return this.db.prepare("SELECT * FROM approval WHERE company_id = ? AND (? IS NULL OR status = ?) ORDER BY created_at DESC LIMIT 100").all(companyId, status ?? null, status ?? null) as unknown as ApprovalRow[];
   }
 
+  setSkillsSnapshot(conversationId: string, text: string): void {
+    this.db.prepare("UPDATE conversation SET skills_snapshot = ? WHERE id = ?").run(text || null, conversationId);
+  }
+
   /** The agent's skills in the order the user gave them (plan 5.3). */
   agentSkills(agentId: string): string[] {
     return (this.db.prepare("SELECT skill FROM agent_skill WHERE agent_id = ? ORDER BY position").all(agentId) as Array<{ skill: string }>).map(r => r.skill);

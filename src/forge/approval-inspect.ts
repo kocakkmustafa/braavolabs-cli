@@ -1,5 +1,7 @@
 import { showText } from "../daemon/approval-summary";
 import type { PendingCommand } from "../daemon/acp";
+import type { ManagedQuestion } from "../daemon/managed-decision";
+import { t } from "./locale";
 
 export interface ApprovalInspection { id: string; command: PendingCommand }
 
@@ -16,6 +18,19 @@ export function renderInspection({ id, command }: ApprovalInspection, json: bool
   const detail = typeof command === "string" ? "command = " + quote(command)
     : command.map((part, i) => "argv[" + i + "] = " + quote(part)).join("\n");
   return showText(id) + "\n" + detail;
+}
+
+/** ENT-11: the whole action, before an administrator says yes to it. Nothing is clipped, every control character is visible. */
+export function managedLines({ id, organization, action: a }: ManagedQuestion): string[] {
+  return [
+    t("Managed computer: organization {0} approves what CLI employees ask.", showText(organization ?? "?")),
+    t("{0} asks for: {1}", showText(a.agentName), showText(`${a.tool} · ${a.title}`)),
+    ...(a.workdir ? [t("Folder: {0}", showText(a.workdir))] : []),
+    ...a.paths.map(path => t("File: {0}", showText(path))),
+    ...(a.command !== null ? [renderInspection({ id, command: a.command }, false)]
+      : a.tool === "execute" ? [t("The agent did not say which command it will run.")] : []),
+    ...(a.request !== null ? [t("The agent's whole request, as it was sent:"), showText(a.request)] : []),
+  ];
 }
 
 /** This hint is meant to be copied. An agent-supplied title is never part of it. */

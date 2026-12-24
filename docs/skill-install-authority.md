@@ -18,4 +18,5 @@ Everything else installs nothing: 404 (issuer off or without a store), 409 (refu
 mismatch, an expired approval, a network error. A lost `/consume` answer burns the approval; run the command again.
 
 State: closed. The registry key pin is empty in this build and the platform flag `SKILL_INSTALL_AUTHORITY` is OFF, so no
-community skill can be installed yet. The desktop verdict display is a separate task.
+community skill can be installed yet. The desktop shows the verdict of each installed
+community skill on the agent card (signed and unchanged, changed, revoked, or not checkable in this version).

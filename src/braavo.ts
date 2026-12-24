@@ -1252,12 +1252,19 @@ async function main(): Promise<void> {
       market.loadKeyRotation(skillsDir);
       const pub = (path: string) => apiFetch(path, { cfg, auth: false });
       const syncKey = () => market.syncKeyRotation(skillsDir, () => market.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })));
+      // What a fresh list revokes is switched off at once, whichever command fetched it.
+      const learnRevocations = (list: import("./daemon/skill-market").RevocationList) => {
+        const entries = market.saveRevocations(skillsDir, list);
+        const off = market.applyRevocations(skillsDir, entries);
+        if (off.length) console.error(t("Revoked and switched off: {0}", off.join(", ")));
+        return entries;
+      };
       const freshRevocations = async () => {
         // Installing wants a list at most an hour old; otherwise fetch and verify a new one.
         const cached = market.cachedRevocations(skillsDir, 60 * 60_000);
         if (cached) return cached.entries;
         const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
-        return market.saveRevocations(skillsDir, list);
+        return learnRevocations(list);
       };
       const permissionLine = (list: string[]) => `${t("Skill permissions ({0})", list.length)}: ${list.join(", ")}`;
       // The platform approves exactly these permissions, so they are shown even with --yes or --json.
@@ -1267,6 +1274,7 @@ async function main(): Promise<void> {
         if (!process.stdin.isTTY) die(t("Confirmation needed: run in a terminal or pass --yes."));
         return /^(y|yes|e|evet)$/i.test(await prompt(`${question} [y/N] `));
       };
+      const { registryText: display, registryLine: line } = market;
       const installFromRegistry = async (name: string, version?: string, previous?: string) => {
         const info = await pub(`/skills/${encodeURIComponent(name)}`);
         const v = version ?? info.latest?.version;
@@ -1274,14 +1282,13 @@ async function main(): Promise<void> {
         const pkg = await pub(`/skills/${encodeURIComponent(name)}/versions/${encodeURIComponent(v)}`);
         const verified = market.verifyPackage(pkg, { name, version: v });
         const { manifest, files } = verified;
-        const display = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "�");
         const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? String(n) : "?";
         const skillSource = files.find(f => f.path === "SKILL.md")!.content;
         const skillMd = display(skillSource);
         const permissions = market.requirePermissions(skillSource, manifest.name, manifest.version);
         if (!has(flags, "json")) {
           console.log([`${manifest.name}@${v} · ${manifest.trust} · ${manifest.publisher} · ${t("downloads: {0}", count(info.downloads))} · ${t("open reports: {0}", count(info.openReports))}`,
-            `files: ${files.map(f => display(f.path)).join(", ")}`, "", skillMd].join("\n"));
+            `files: ${files.map(f => line(f.path)).join(", ")}`, "", skillMd].join("\n"));
           if (previous !== undefined) {
             const { diffLines } = await import("./forge/monitor");
             const d = diffLines(display(previous), skillMd);
@@ -1296,14 +1303,14 @@ async function main(): Promise<void> {
         if (action === "list") {
           const skills = registry.list([process.cwd()]);
           emit(flags, { skills, projects: registry.config().projects }, () => skills.length
-            ? skills.map(s => `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${s.description.replace(/\s+/g, " ").slice(0, 100)}`).join("\n")
+            ? skills.map(s => `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${line(s.description).slice(0, 100)}`).join("\n")
             : t("No skills yet. Put a folder with SKILL.md in {0}, or run: braavo skills add-dir <project>", `${CONFIG_DIR}/skills`));
           return;
         }
         if (action === "show") {
           const skill = positionals[1] ? registry.get(positionals[1], [process.cwd()]) : null;
           if (!skill) die(t("No such skill: {0}", positionals[1] ?? ""));
-          emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${skill!.dir}`, skill!.description, ...(skill!.files.length ? [`files: ${skill!.files.join(", ")}`] : []), "", skill!.body].join("\n"));
+          emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${line(skill!.dir)}`, line(skill!.description), ...(skill!.files.length ? [`files: ${skill!.files.map(line).join(", ")}`] : []), "", display(skill!.body)].join("\n"));
           return;
         }
         if (action === "rotate") {
@@ -1393,19 +1400,105 @@ async function main(): Promise<void> {
           ].join("\n"));
           return;
         }
+        if (action === "bundle") {
+          // EK3-06: a whole package (agents, jobs, connections, skills) under one registry signature. Off by default.
+          const signed = await import("./daemon/signed-bundle");
+          if (!signed.signedBundlesEnabled()) die(t("Signed packages are switched off in this version."));
+          const [, step, target] = positionals;
+          const allowed = { export: ["requests", "out", "json"], verify: ["json"], apply: ["bindings", "yes", "approval", "json"] }[step ?? ""];
+          if (!allowed || !target || positionals.length !== 3 || Object.keys(flags).some(k => !allowed.includes(k)) || (flags.json !== undefined && flags.json !== true) ||
+              ["requests", "out", "bindings"].some(k => flags[k] !== undefined && !flag(flags, k)?.trim()) || (step === "export" && (!flag(flags, "requests") || !flag(flags, "out")))) {
+            return usage("usage: braavo skills bundle export <company-id> --requests <file.json> --out <new-file> | verify <file> | apply <file> [--bindings <file.json>] --yes [--json]");
+          }
+          const onDisk = <T>(path: string, act: () => T): T => { try { return act(); } catch { return die(t("Cannot read or write this file: {0}", line(path))); } };
+          await syncKey();
+          market.assertMarketAvailable();
+          const open = (value: unknown) => {
+            try { return signed.openSignedBundle(value); } catch (e) {
+              if (e instanceof market.MarketError) return die(e.message, EXIT.VERIFICATION_FAILED);
+              throw e;
+            }
+          };
+          const describe = (b: ReturnType<typeof open>) => [`${b.name}@${b.version}`,
+            t("Signed by Braavolabs on {0}. The package is unchanged since then. The signature does not mean that anyone reviewed it.", dateText(b.issuedAt)), ...signed.requestLines(b.report), ...b.jobLines];
+          if (step === "export") {
+            requireAuth(cfg);
+            const requests = onDisk(flag(flags, "requests")!, () => signed.readJsonFile(flag(flags, "requests")!));
+            const bundle = open(await apiFetch(`/export/${encodeURIComponent(target)}/micro-app/signed`, { cfg, method: "POST", body: requests }));
+            const out = flag(flags, "out")!;
+            onDisk(out, () => signed.writeBundle(out, bundle.bundle));
+            emit(flags, { file: out, name: bundle.name, version: bundle.version, issuedAt: bundle.issuedAt }, () => [...describe(bundle), t("Signed package written to {0}", line(out))].join("\n"));
+            return;
+          }
+          const bundle = open(onDisk(target, () => signed.readJsonFile(target)));
+          if (step === "verify") {
+            emit(flags, { signature: "valid", name: bundle.name, version: bundle.version, issuedAt: bundle.issuedAt, scopes: bundle.report.scopes, jobs: bundle.jobs }, () => describe(bundle).join("\n"));
+            return;
+          }
+          const file = flag(flags, "bindings");
+          const { bindings, lines: given } = file ? onDisk(file, () => signed.readBindings(file)) : { bindings: [], lines: [] };
+          // What it asks for and what it is given are shown before the question, also with --yes or --json.
+          console.error([...describe(bundle), ...given].join("\n"));
+          requireConfirmation(flags, t("create a draft company from this package"));
+          requireAuth(cfg);
+          const answer = await apiFetch("/export/micro-app/apply", { cfg, method: "POST", body: { ...bundle.bundle, confirm: true, bindings } });
+          const lines = signed.appliedLines(answer);
+          emit(flags, answer, () => lines.join("\n"));
+          return;
+        }
         // Registry commands stop here, before any network request, while this build has no registry key.
+        if (action === "store" && !(await import("./daemon/skill-catalog")).skillStoreEnabled()) die(t("The skill catalog is switched off in this version."));
         if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
         market.gateSkillsAction(action);
+        if (action === "store") {
+          // EK3-03: the whole curated catalog, or the full chain of up to five named skills. Read only; installs nothing.
+          const catalog = await import("./daemon/skill-catalog");
+          const names = [...new Set(positionals.slice(1))];
+          // `--verify name` would take the name as the value of the flag.
+          if (typeof flags.verify === "string" || typeof flags.json === "string" || Object.keys(flags).some(k => !["verify", "json", "api", "allow-custom-host"].includes(k)) || names.length > 5) return usage("usage: braavo skills store [--verify] | store <name> [<name> ...] [--json]   (options come last)");
+          const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
+          const answer: unknown = await pub("/skills/catalog");
+          let opened: ReturnType<typeof catalog.openCatalog>;
+          try { opened = catalog.openCatalog(answer, learnRevocations(list)); } catch (e) {
+            if (e instanceof market.MarketError) die(e.message, EXIT.VERIFICATION_FAILED);
+            throw e; // e.g. a folder that cannot be written: not a bad signature
+          }
+          const { issuedAt, skills } = opened;
+          const load = (s: { name: string; version: string }) => pub(`/skills/${encodeURIComponent(s.name)}/versions/${encodeURIComponent(s.version)}`) as Promise<import("./daemon/skill-market").RegistryPackage>;
+          if (names.length) {
+            const rows = names.map(name => skills.find(s => s.name === name) ?? die(t("Not in the catalog: {0}", name.replace(/[^\x20-\x7e]/g, "?")), EXIT.NOT_FOUND));
+            const { sampleProvenance } = await import("./daemon/sample-provenance");
+            const report = sampleProvenance(rows.map(({ license: _license, ...row }) => row), await Promise.all(rows.map(load)), list, market.registryKey());
+            if (!report.ok) process.exitCode = EXIT.VERIFICATION_FAILED;
+            emit(flags, report, () => report.ok ? report.samples.map(s => [
+              `${s.name}@${s.version} · ${s.trust} · ${s.publisher}`, t("Source: {0}", `${s.sourceRepo}@${s.sourceRef}`),
+              `sha256: ${s.bundleSha256}`, t("Signed by the registry on {0}; not revoked on {1}.", dateText(s.approvedAt), dateText(s.revocationListIssuedAt)),
+            ].join("\n")).join("\n\n") : t("The signature or the source of these skills does not verify."));
+            return;
+          }
+          // One package after the other: the registry counts each reading as a download, so this runs only when it is asked for.
+          const checked: Array<import("./daemon/skill-catalog").CatalogSkill & { verified?: boolean | null }> = [];
+          // A package that cannot be read (null) is not called bad, and it does not lose the answers for the others.
+          for (const s of skills) checked.push(has(flags, "verify") ? { ...s, verified: await load(s).then(p => catalog.checkCatalogSkill(s, p, list), () => null) } : s);
+          if (checked.some(s => s.verified === null)) process.exitCode = EXIT.API;
+          if (checked.some(s => s.verified === false)) process.exitCode = EXIT.VERIFICATION_FAILED;
+          emit(flags, { issuedAt, skills: checked }, () => [
+            t("Skills in the catalog: {0}. The registry signed this list on {1}.", String(checked.length), dateText(issuedAt)),
+            ...checked.map(s => [`${`${s.name}@${s.version}`.padEnd(32)} ${s.publisher} · ${s.license}`, `  ${t("Source: {0}", `${s.sourceRepo}@${s.sourceRef}`)}`,
+              ...(s.verified === undefined ? [] : [`  ${s.verified === null ? t("Package signature: not checked, the package could not be read") : s.verified ? t("Package signature: valid") : t("Package signature: NOT VALID, do not use it")}`])].join("\n")),
+          ].join("\n"));
+          return;
+        }
         if (action === "search") {
           const { skills } = await pub(`/skills?q=${encodeURIComponent(positionals.slice(1).join(" "))}`) as { skills: Array<{ name: string; trust: string; latest: string; downloads: number; description: string }> };
-          emit(flags, skills, () => skills.length ? skills.map(s => `${`${s.name}@${s.latest}`.padEnd(32)} ${s.trust.padEnd(10)} ${s.description.replace(/\s+/g, " ").slice(0, 90)}`).join("\n") : t("No community skills found."));
+          emit(flags, skills, () => skills.length ? skills.map(s => `${line(`${s.name}@${s.latest}`).padEnd(32)} ${line(s.trust).padEnd(10)} ${line(s.description).slice(0, 90)}`).join("\n") : t("No community skills found."));
           return;
         }
         if (action === "info") {
           if (!positionals[1]) usage(skillsUsage);
           const info = await pub(`/skills/${encodeURIComponent(positionals[1])}`);
-          emit(flags, info, () => [`${info.name} · ${info.trust} · ${info.publisher?.handle ?? "?"} · ${t("downloads: {0}", String(info.downloads))} · ${t("open reports: {0}", String(info.openReports))}`, info.description,
-            `versions: ${info.versions.map((v: { version: string }) => v.version).join(", ")}`, `files: ${(info.latest?.files ?? []).map((f: { path: string }) => f.path).join(", ")}`, "", info.latest?.skillMd ?? ""].join("\n"));
+          emit(flags, info, () => [line(`${info.name} · ${info.trust} · ${info.publisher?.handle ?? "?"} · ${t("downloads: {0}", String(info.downloads))} · ${t("open reports: {0}", String(info.openReports))}`), line(info.description),
+            line(`versions: ${info.versions.map((v: { version: string }) => v.version).join(", ")}`), line(`files: ${(info.latest?.files ?? []).map((f: { path: string }) => f.path).join(", ")}`), "", display(info.latest?.skillMd)].join("\n"));
           return;
         }
         if (action === "install") {
@@ -1945,7 +2038,7 @@ async function main(): Promise<void> {
     case "whoami": {
       requireAuth(cfg);
       const d = await apiFetch("/users/me", { cfg });
-      console.log(`${d.email}  ·  ${d.tenant?.name ?? "?"} (${d.tenant?.plan ?? "?"})`);
+      emit(flags, { email: d.email, role: d.role, organization: d.tenant ?? null }, () => `${d.email}  ·  ${d.tenant?.name ?? "?"} (${d.tenant?.plan ?? "?"})`);
       return;
     }
 
@@ -2845,7 +2938,36 @@ async function main(): Promise<void> {
       if (sub === "approve") {
         const ref = positionals[1];
         if (!ref) usage(companyUsage);
-        const { approval } = await call<{ approval: { id: string; status: string; title: string } }>("POST", `/approvals/${encodeURIComponent(ref!)}`, { decision: has(flags, "deny") ? "reject" : "allow" });
+        const path = `/approvals/${encodeURIComponent(ref!)}`;
+        type Decided = { approval: { id: string; status: string; title: string } };
+        const { approval } = has(flags, "deny") ? await call<Decided>("POST", path, { decision: "reject" })
+          : await client.json<Decided>("POST", path, { decision: "allow" }).catch(async (error: unknown) => {
+            if (!(error instanceof DaemonRequestError)) throw error;
+            if (error.code !== "managed_approval") return die(error.message);
+            // ENT-11: a managed computer. Show the whole action, have the platform sign a yes to exactly that, hand it to the daemon.
+            const managed = await import("./daemon/managed-decision");
+            const question = managed.readManagedQuestion((await call<{ question: unknown }>("GET", path + "/managed")).question);
+            if (!question.organization) return die(t("This computer is managed, but its organization cannot be read. Check BRAAVO_ACP_MANAGED and managed.json. Nothing was approved."));
+            const { managedLines } = await import("./forge/approval-inspect");
+            console.error(managedLines(question).join("\n"));
+            requireConfirmation(flags, t("approve this action for your organization"));
+            requireAuth(cfg);
+            // Everything that would make a signature useless is checked first: the platform keeps a receipt of each one.
+            // The registry key may have been replaced: the daemon reads the change from disk before it checks.
+            const market = await import("./daemon/skill-market");
+            await market.syncKeyRotation(`${CONFIG_DIR}/skills`, () => market.fetchKeyRotation(p => apiFetch(p, { cfg, auth: false, raw: true })));
+            if (!market.builtinPin()) return die(t("This version has no registry key, so nothing can be approved on a managed computer."), EXIT.VERIFICATION_FAILED);
+            const me = await apiFetch("/users/me", { cfg });
+            if (me.tenant?.id !== question.organization) return die(t("You are signed in to another organization than the one that manages this computer ({0}). Nothing was approved.", question.organization));
+            const signed = await apiFetch("/approvals/managed/sign", { cfg, method: "POST", body: { requestId: question.id, actionHash: managed.managedActionHash(question.action), challenge: question.challenge } }).catch((error: unknown) => {
+              const status = error instanceof ApiError ? error.status : 0;
+              if (status === 403) return die(t("Only an administrator of the organization can approve. Sign in as one and try again."));
+              if (status === 404 || status === 503) return die(t("The platform does not sign approvals at the moment. Nothing was approved."));
+              throw error;
+            });
+            if (!managed.verifyManagedDecision(question, signed, market.builtinPin())) return die(t("The signed answer does not fit this question, this organization or the registry key of this version. Nothing was approved."), EXIT.VERIFICATION_FAILED);
+            return call<Decided>("POST", path, { decision: "allow", signedDecision: signed.signedDecision, signature: signed.signature });
+          });
         emit(flags, approval, () => t("Approval {0}: {1}", approval.title, statusText(approval.status)));
         return;
       }
@@ -3280,7 +3402,8 @@ async function main(): Promise<void> {
           },
         });
         const { SkillRegistry } = await import("./daemon/skills");
-        const skills = new SkillRegistry(`${CONFIG_DIR}/skills`, `${CONFIG_DIR}/skills.json`);
+        const { releaseRevoked } = await import("./daemon/skill-market");
+        const skills = new SkillRegistry(`${CONFIG_DIR}/skills`, `${CONFIG_DIR}/skills.json`, r => releaseRevoked(`${CONFIG_DIR}/skills`, r));
         const browse = await import("./daemon/browse");
         const policyFile = `${CONFIG_DIR}/browser.json`;
         const browser = {
@@ -3324,7 +3447,13 @@ async function main(): Promise<void> {
         const { loadAdapters } = await import("./daemon/acp");
         // RelayApprovals owns the phone notice. Mirroring the local notification
         // here would send the raw title before the approval privacy checks.
-        const approvals = new ApprovalCenter(store, { notify: notifyLocal, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
+        // ENT-11: on a managed computer an employee's action needs the organization's signed yes (docs/managed-agents.md).
+        const managed = (await import("./daemon/managed-decision")).managedMode(`${CONFIG_DIR}/managed.json`);
+        if (managed) console.error(managed.organization ? t("Managed computer: organization {0} approves what CLI employees ask.", managed.organization)
+          : t("This computer is managed, but its organization cannot be read. Check BRAAVO_ACP_MANAGED and managed.json. Nothing was approved."));
+        const registry = await import("./daemon/skill-market");
+        const registryKey = () => { registry.loadKeyRotation(`${CONFIG_DIR}/skills`); return registry.builtinPin(); };
+        const approvals = new ApprovalCenter(store, { managed, registryKey, notify: notifyLocal, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
         const worker = {
           keys, notify, memory, approvals, runs, adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
           context: (agent: { id: string }) => [memory.snapshot(agent.id), skills.promptFor(store.agentSkills(agent.id))].filter(Boolean).join("\n\n"),
@@ -3405,6 +3534,9 @@ async function main(): Promise<void> {
           skillsDir: `${CONFIG_DIR}/skills`, store, notify,
           fetchList: () => apiFetch("/skills/revocations", { cfg, auth: false }),
           fetchKeyChange: () => skillMarket.fetchKeyRotation(path => apiFetch(path, { cfg, auth: false, raw: true })),
+        }).then(off => {
+          // An open app shows it at once.
+          if (off.length) for (const company of store.listCompanies()) daemon?.emit({ type: "company.changed", companyId: company.id });
         }).catch(() => undefined);
         setTimeout(checkSkillRevocations, 60_000).unref();
         setInterval(checkSkillRevocations, skillMarket.REVOCATIONS_MAX_AGE_MS).unref();
