@@ -100,6 +100,11 @@ export function fingerprint(c: SealedCrypto, publicKeyHex: string): string {
   return hex.toUpperCase().match(/.{4}/g)!.join(" ");
 }
 
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const PHONE_KID = new RegExp(`^phone\\.${UUID}\\.${UUID}$`);
+/** The lasting key of a phone. A paired key (`device.…`) is not an identity of a sealed session. */
+export const isPhoneKid = (v: unknown): v is string => typeof v === "string" && PHONE_KID.test(v);
+
 export const isPublicKey = (v: unknown): v is string => typeof v === "string" && /^04[0-9a-f]{128}$/.test(v);
 
 // ── strict parsing of what the relay delivers ───────────────────────────

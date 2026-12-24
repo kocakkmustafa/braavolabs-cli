@@ -753,6 +753,10 @@ app with sealing. If the session cannot be sealed it is not started; there is no
   `~/.braavo/relay-phones.json` (public keys only).
 - Still readable for the relay: that a session exists, its times and sizes, its state, action ids and
   kinds of approvals, *reject* and *stop*. The session label and folder are not sent.
+- A phone takes part with its lasting key, which ends when you remove the phone or sign out on it.
+  Before a message or a yes from a phone is acted on, the list of phones is read again; when that is
+  not possible, nothing is done in the phone's name. *Stop* and *reject* always count at once. A phone
+  you allowed before this version asks again.
 - An approval counts only when the phone's sealed yes for exactly the shown text and the server's
   record of it have both arrived.
 - Command reviews (`command-review.v1`) keep their own readable format.
@@ -930,6 +934,8 @@ claude mcp add braavo -- braavo mcp serve      # Claude Code
 codex mcp add braavo -- braavo mcp serve       # Codex
 ```
 
+Five more tools can ask the desktop app for computer control. They are off; see [docs/computer-mcp-tools.md](docs/computer-mcp-tools.md).
+
 > **Scope note (deliberately narrow).** This P-C4 slice ships `--repo` context, `fix`, and an MCP stdio client. **Sandbox/isolation parity** for spawned commands and MCP servers (containerized execution, filesystem/network confinement) is **not** in this CLI slice — it is deferred to the **desktop app, Phase D**. Until then, `fix --cmd` and MCP servers run with your own user's privileges; run only commands and servers you trust.
 
 ### models
@@ -1105,9 +1111,12 @@ retrieval            $1.27
 
 Use `braavo runs --execution-host <runId> [--json]` for a fresh location
 lookup. Only an explicit server claim for a running job returns `server`.
+`computer` needs the server's live assignment for the step that is running.
 Missing, unrecognized or unavailable evidence returns `unknown`. A denied
 request exits with an error. This lookup never starts a job or identifies
 a device. It cannot determine whether a computer should stay awake.
+The list says "on the server" or "on your computer" after a running job when
+the server sends it, and nothing otherwise.
 
 Use `braavo runs --receipts <runId> [--json]` to see what a run's receipts
 cover and whether they match its recorded cost, per agent and per model. The
