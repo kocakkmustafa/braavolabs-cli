@@ -1,13 +1,21 @@
 /** Actual command cases from braavo.ts; real client, synthetic persistence/network only. */
 import "../../test-support/no-real-keychain";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { runInNewContext } from "node:vm";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as client from "../client";
 import * as locale from "../locale";
 import { otherTenant, type Config } from "../config";
+import { AccessStore, accessFile } from "../../daemon/gateway-store";
+import { daemonPaths } from "../../daemon/lifecycle";
+import { accessEnd } from "../../test-support/access-end";
+
+let root = "";
+beforeAll(() => { root = mkdtempSync(join(tmpdir(), "braavo-session-command-")); });
+afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
 const source = ts.createSourceFile("braavo.ts", readFileSync(join(process.cwd(), "src", "braavo.ts"), "utf8"), ts.ScriptTarget.Latest, true);
 function commandCase(command: string, context: Record<string, unknown>) {
@@ -18,9 +26,10 @@ function commandCase(command: string, context: Record<string, unknown>) {
   }
   visit(source);
   if (!found) throw Error("Missing actual command " + command);
-  const compiled = ts.transpileModule(`async function actualCommand(){${found.statements.map(node => node.getText(source)).join("\n")}}\nactualCommand;`,
-    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return runInNewContext(compiled, { ...client, ...locale, ...context }) as () => Promise<void>;
+  const access = accessEnd(source, root);
+  const compiled = ts.transpileModule(`${access.source}\nasync function actualCommand(){${found.statements.map(node => node.getText(source)).join("\n")}}\nactualCommand;`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText.replace(...access.imports);
+  return runInNewContext(compiled, { ...client, ...locale, ...access.scope, ...context }) as () => Promise<void>;
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -53,6 +62,20 @@ describe("actual CLI logout command owner", () => {
     const cfg = { ...cfgA(), token: undefined }; const logout = vi.fn(async () => ({}));
     await commandCase("logout", { cfg, logout, clearConfig: vi.fn(), ui: { ok: vi.fn() } })();
     expect(logout).toHaveBeenCalledOnce(); expect(cfg.refreshToken).toBeUndefined();
+  });
+
+  it("ends what other tools were given, and a file that cannot be read does not stop the sign-out", async () => {
+    const file = accessFile(daemonPaths(root).dir); mkdirSync(dirname(file), { recursive: true });
+    const given = () => { const store = new AccessStore(file); try { return store.list(); } finally { store.close(); } };
+    const store = new AccessStore(file);
+    store.create({ name: "tool", companyId: "c", models: ["m"], limitMicros: 1, expiresAt: "2999-01-01T00:00:00.000Z", account: { apiUrl: cfgA().apiUrl, owner: "t:u" } }); store.close();
+    const leave = async () => { const cfg = cfgA(), logout = vi.fn(async () => ({})), ui = { ok: vi.fn(), fail: vi.fn((text: string) => text) }, error = vi.fn();
+      await commandCase("logout", { cfg, logout, clearConfig: vi.fn(), ui, console: { error } })();
+      expect(cfg.token).toBeUndefined(); expect(logout).toHaveBeenCalledOnce(); expect(ui.ok).toHaveBeenCalledOnce(); return error; };
+    expect(await leave()).not.toHaveBeenCalled(); expect(given().map(a => a.endedWhy)).toEqual(["signed-out"]);
+    for (const extra of ["-wal", "-shm"]) rmSync(file + extra, { force: true });
+    writeFileSync(file, "not a database, longer than its header would be ".repeat(9));
+    expect(await leave()).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("access of other tools")); rmSync(file);
   });
 
   it("prevents an outstanding refresh from saving credentials after the command clears them", async () => {
