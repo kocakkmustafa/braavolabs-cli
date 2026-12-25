@@ -54,6 +54,19 @@ describe("the code at sign-in", () => {
     await expect(login(cfg(), creds, { fetchImpl: closed.fetchImpl })).rejects.toMatchObject({ status: 403, message: "This account is closed" });
   });
 
+  it("sends no bearer with the password or the code, also when an old session is still there", async () => {
+    const sent: Array<Record<string, string>> = [];
+    const answers = [question, session];
+    const fetchImpl: FetchLike = async (_url, init) => { sent.push({ ...(init?.headers as Record<string, string>) }); return answers.shift()!; };
+    const old = randomUUID();
+    await login({ ...cfg(), token: old, refreshToken: randomUUID() }, creds, { fetchImpl, askCode: person("123456").askCode });
+    expect(sent).toHaveLength(2);
+    for (const headers of sent) {
+      expect(Object.keys(headers).map(name => name.toLowerCase())).not.toContain("authorization");
+      expect(JSON.stringify(headers)).not.toContain(old);
+    }
+  });
+
   it("sends the handle and the code and returns the session", async () => {
     const { calls, fetchImpl } = server(question, session);
     const { askCode, notices } = person(" 123 456 ");

@@ -53,6 +53,10 @@ describe("API client contract (drift-guard vs the Desktop port)", () => {
   }
 
   it("keeps the login call public (auth:false — no bearer sent on sign-in)", () => {
-    expect(clientSrc).toMatch(/\/auth\/login[\s\S]{0,200}auth:\s*false/);
+    // Both sign-in calls go through one local helper, and that helper is the public one. What is really
+    // sent is measured in second-step.test.ts.
+    expect(clientSrc).toMatch(/const post = \([\s\S]{0,160}auth:\s*false/);
+    expect(clientSrc).toMatch(/await post\("\/auth\/login"/);
+    expect(clientSrc).not.toMatch(/apiFetch\([^)]{0,80}\/auth\/(login|second-step)/);
   });
 });
