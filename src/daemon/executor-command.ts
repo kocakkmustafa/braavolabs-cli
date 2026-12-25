@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import { endAllAccess } from "./gateway-store";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Config } from "../forge/config";
 import { t } from "../forge/locale";
@@ -122,7 +123,7 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   const actor = await sessionActor(o.cfg, o.fetchImpl);
   const keys = executorKeyStore({ apiUrl: o.cfg.apiUrl, actor, request, backend: o.backend });
   if (action === "enroll") { print(t("This computer is enrolled: {0}", (await keys.enroll({ code, ask: o.askCode })).computerId)); return 0; }
-  if (action === "revoke") { print(await keys.revoke() ? t("This computer is revoked and its key removed.") : t("This computer is not enrolled.")); return 0; }
+  if (action === "revoke") { endAllAccess(join(o.configDir, "daemon"), "computer-removed"); print(await keys.revoke() ? t("This computer is revoked and its key removed.") : t("This computer is not enrolled.")); return 0; }
 
   const identity = keys.open();
   if (!identity) { print(t("This computer is not enrolled. Run: {0}", "braavo executor enroll --yes")); return action === "status" ? 0 : 1; }

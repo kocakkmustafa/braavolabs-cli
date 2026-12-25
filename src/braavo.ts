@@ -552,6 +552,11 @@ async function main(): Promise<void> {
     process.exitCode = await (await import("./daemon/repair-cli")).repairCli(language.argv, positionals, flags, usage, die);
     return;
   }
+  // EK1-06, OFF: without the flag the command does not exist.
+  if (cmd === "local-access" && process.env.BRAAVO_LOCAL_ADDRESS === "1") {
+    process.exitCode = await (await import("./forge/local-access")).localAccessCommand({ args: positionals, flags });
+    return;
+  }
   // EK2-04 b, OFF: without the flag the command does not exist.
   if (cmd === "executor" && process.env.BRAAVO_EXECUTOR === "1") {
     const cfg = loadConfig();
@@ -971,6 +976,9 @@ async function main(): Promise<void> {
       cfg.token = undefined;
       cfg.refreshToken = undefined;
       clearConfig();
+      // EK1-06: what other tools were given ends with the sign-in, also while no daemon runs. A running one sees it within a second.
+      try { (await import("./daemon/gateway-store")).endAllAccess(daemonPaths().dir, "signed-out"); }
+      catch { console.error(ui.fail(t("The access of other tools could not be ended in its file. Run braavo logout again."))); }
       if (departing.token || departing.refreshToken) {
         try {
           await logout(departing);
@@ -3551,7 +3559,13 @@ async function main(): Promise<void> {
           store, replyFor: id => triggers.slackReplyFor(id), ask: (agent, id, req) => approvals.ask(agent, id, req),
           botToken: () => keys.get(sl.SLACK_BOT_KEY), fetch: ghFetch, notify,
         });
+        // EK1-06: models for other tools on this computer, only with BRAAVO_LOCAL_ADDRESS=1 (docs/local-address.md).
+        const localAddress = await (await import("./daemon/gateway-setup")).openLocalAddress({
+          store, runs, keys, usageFor, link: companyId => outbox?.getLink(companyId), dir: paths.dir, notify,
+          onChange: companyId => daemon?.emit({ type: "company.changed", companyId }), log: line => console.error(line),
+        });
         daemon = new Daemon({
+          ...(localAddress ? { localAddress } : {}),
           interactiveGithub: { keys, config: cfg },
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
           ...(outbox ? { usage: { outbox, account: () => accountOf(loadConfig()) } } : {}),
@@ -3632,7 +3646,7 @@ async function main(): Promise<void> {
             const options = await import("./forge/relay-sealed-setup").then(m => m.openSealedRelayWhenReachable(cfg, CONFIG_DIR, line => console.log(line),
               delayS => console.error(t("Relay unavailable; retrying in {0}s", delayS)), wait.signal)).catch((error: Error) => die(error.message));
             process.off("SIGTERM", stopWaiting); process.off("SIGINT", stopWaiting);
-            if (!options || wait.signal.aborted) { await daemon.close(); outbox?.close(); store.close(); clearState(paths); return; }
+            if (!options || wait.signal.aborted) { await localAddress?.close(); await daemon.close(); outbox?.close(); store.close(); clearState(paths); return; }
             transport = sealTransport(plain, options);
           }
           // A stored readable session is never resumed as a sealed one, nor the other way round.
@@ -3686,6 +3700,7 @@ async function main(): Promise<void> {
           process.once("SIGTERM", stop); process.once("SIGINT", stop);
         });
         await relayStop?.();
+        await localAddress?.close();
         await daemon.close(); outbox?.close(); store.close(); clearState(paths);
         return;
       }
@@ -3735,7 +3750,7 @@ async function main(): Promise<void> {
           return;
         }
         const { realpathSync } = await import("node:fs");
-        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1", masking: process.env.BRAAVO_MODEL_TEXT_MASKING === "1" };
+        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1", masking: process.env.BRAAVO_MODEL_TEXT_MASKING === "1", localAddress: process.env.BRAAVO_LOCAL_ADDRESS === "1" };
         if (has(flags, "dry-run")) {
           const plan = launchd.planInstall(target);
           emit(flags, plan, () => `${plan.path}\n\n${plan.plist}`);
