@@ -1,6 +1,6 @@
 /**
  * EK1-06: finds personal data in free text, for text that goes to a model without the server (model-text.ts).
- * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 5eb5cfa6), byte-identical in the command line
+ * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 381857ca), byte-identical in the command line
  * (src/core/personal-data.ts) and the desktop app (src/personal-data.ts). Change it on the platform first, then in both.
  * Other than there: this header, where the chance comes from, no hasPersonalData; the switch is in model-text.ts.
  *
@@ -41,7 +41,7 @@ const LETTER = "a";
 /** HTML names of letters and of characters nobody sees; any other name (&lt; &rdquo; &hellip;) ends a word. */
 const NAMED_LETTER = /(?:uml|acute|grave|circ|cedil|tilde|ring|slash|caron|breve|lig|nodot|ogon|strok|dot)$|^(?:eth|thorn|shy|zwn?j|lrm|rlm|imath|nobreak|zerowidthspace)$/i;
 const NAMED: Readonly<Record<string, string>> = { amp: "&", apos: "'", period: ".", commat: "@", rsquo: "’", lsquo: "‘", plus: "+", hyphen: "-", dash: "-",
-  ndash: "–", minus: "−", sol: "/", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
+  ndash: "–", mdash: "—", horbar: "―", minus: "−", sol: "/", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
 const named = (name: string) => NAMED[name.toLowerCase()] ?? (NAMED_LETTER.test(name) ? LETTER : "");
 const point = (code: number) => (code <= 0x10ffff ? String.fromCodePoint(code) : "");
 const coded = (hex: string) => point(parseInt(hex, 16));
