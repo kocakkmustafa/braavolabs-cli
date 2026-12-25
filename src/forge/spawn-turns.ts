@@ -204,6 +204,10 @@ export class RunTurns {
   private readonly onOperation?: (op: OperationRecord) => void;
   private readonly writeTimeoutMs: number;
   private queued = 0;
+  /** A question about a phone got no answer in time; until the queue is empty again it is not asked once more, so the wait does not add up. */
+  private silent = false;
+  /** Ends a running question: a Stop or the end of the run must not wait for its answer. */
+  private wake: () => void = () => undefined;
   /** SOH-04: queued instructions without a final record yet (instructionId, message length). */
   private readonly pendingIx = new Map<string, number>();
   private driver: RunDriver | null = null;
@@ -292,6 +296,7 @@ export class RunTurns {
       return Promise.resolve(this.record("steer", "refused_busy", target, this.snap.currentTurnId, { messageLength: message.length, detail: "earlier steers are still unconfirmed" }));
     }
     const ask = this.queued > 0 ? t.stillAllowed : undefined;
+    if (!this.queued) this.silent = false;
     this.queued++;
     return this.chain(async () => {
       try { return await this.steerNow(message, { runId: t.runId, expectedTurnId: expected }, instructionId, ask); } finally { this.queued--; }
@@ -322,7 +327,9 @@ export class RunTurns {
       let refusal = refused();
       if (refusal) return refusal;
       if (ask) {
-        const allowed = await inTime(ask()).catch(() => false);
+        const over = new Promise<false>((resolve) => { this.wake = () => resolve(false); });
+        const allowed = this.silent ? false : await inTime(Promise.race([ask(), over])).catch(() => false);
+        if (allowed === "timeout") this.silent = true;
         // A Stop, the end of the run or of the turn may have come during the question.
         refusal = refused();
         if (refusal) return refusal;
@@ -359,6 +366,7 @@ export class RunTurns {
     if (refusal) return this.record("stop", refusal, target, this.snap.currentTurnId);
     if (!this.driver || this.driver.stop() === "no_child") return this.record("stop", "refused_not_running", target, this.snap.currentTurnId);
     this.snap.state = "stopping";
+    this.wake();
     return this.record("stop", "accepted", target, this.snap.currentTurnId, { detail: "process group signalled" });
   }
 
@@ -396,6 +404,7 @@ export class RunTurns {
     const cur = this.currentTurn();
     if (cur && cur.state === "open") cur.state = this.snap.state === "stopping" ? "aborted" : "ended";
     this.snap.state = "ended"; this.snap.exitCode = code; this.snap.control = undefined;
+    this.wake();
     // instructions still waiting get their final record now (the process may end before the queue drains)
     for (const [instructionId, messageLength] of [...this.pendingIx]) {
       this.pendingIx.delete(instructionId);

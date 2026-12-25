@@ -175,13 +175,13 @@ export class SealedHost {
 
   /**
    * Whether the phone of a waiting message still counts. It is asked outside the queue, where a slow post would hold it up, so it
-   * changes nothing here: an answer that overtakes a newer one must not bring a phone back.
+   * changes nothing here, and what this computer learned meanwhile counts as well: a slow old answer brings no phone back.
    */
   private async stillCounts(kid: string, publicKey: string): Promise<boolean> {
     for (let attempt = 0; attempt < 2 && !this.ended; attempt++) {
       try {
         const live = this.listed(await this.o.peers());
-        return !this.ended && live.get(kid) === publicKey && this.o.allowed(kid) === publicKey;
+        return !this.ended && live.get(kid) === publicKey && this.trusted(kid) === publicKey;
       } catch { /* once more */ }
     }
     return false;

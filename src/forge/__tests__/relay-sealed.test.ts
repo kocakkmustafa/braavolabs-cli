@@ -487,7 +487,7 @@ describe("the session is bound to the lasting key of a phone", () => {
     handlers = { onSteer: vi.fn(), onApprove: vi.fn(async () => {}), onReject: vi.fn(async () => {}), onKill: vi.fn(async () => {}), currentTurnId: vi.fn(() => null) };
     const config: Config = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() };
     bridge = new RelayBridge(sealTransport(createRelayTransport({ cfg: config, fetchImpl: relay.fetch, sealed: true }), {
-      cfg: config, fetchImpl: relay.fetch, identity: { computerId: COMPUTER, keyId: "hk1", sign: host.sign },
+      cfg: config, fetchImpl: (url: string, init: any) => relay.fetch(url, init), identity: { computerId: COMPUTER, keyId: "hk1", sign: host.sign },
       allowed: kid => allow.get(kid), onUnknownPhone: p => { asked.push(p.kid); }, onOldServer: () => { oldServer++; },
     }), handlers as unknown as BridgeHandlers);
   });
@@ -591,20 +591,41 @@ describe("the session is bound to the lasting key of a phone", () => {
       expect(outcomes(run.turns)).toEqual(["written", "refused_not_running", "refused_not_running"]);
     });
 
-    it("an old answer to the question brings no removed phone back", async () => {
+    it("a slow old answer to the question brings no removed phone back; another key under the same id and an ended session are a no", async () => {
       await begin();
-      const phone = await join(a);
-      await phone.phone.steer({ message: "one" });
+      const [gone, stays] = [await join(a), await join(b)];
+      await gone.phone.steer({ message: "one" });
       await wait(() => handlers.onSteer.mock.calls.length === 1);
       const { stillAllowed } = handlers.onSteer.mock.calls[0]![1] as { stillAllowed: () => Promise<boolean> };
-      const looks = relay.looks;
       expect(await stillAllowed()).toBe(true);
-      expect(relay.looks).toBe(looks + 1);
-      remove(a);
+      const paired = relay.phones;
+      relay.phones = paired.map(p => (p.kid === a.kid ? { ...p, publicKey: identityOf(a.kid).publicKey } : p));
       expect(await stillAllowed()).toBe(false);
-      await phone.phone.steer({ message: "two" });
-      await pause();
-      expect(handlers.onSteer).toHaveBeenCalledTimes(1);
+      relay.phones = paired;
+      // The relay reads the list with the phone in it, and its answer is late.
+      let answer: (() => void) | undefined;
+      const plain = relay.fetch;
+      relay.fetch = async (url: string, init?: any) => {
+        const res = await plain(url, init);
+        if (!url.endsWith("/sealed-peers") || answer) return res;
+        const old = await res.json();
+        await new Promise<void>(resolve => { answer = resolve; });
+        return { ...res, json: async () => old };
+      };
+      const asked = stillAllowed();
+      await wait(() => answer !== undefined);
+      remove(a);
+      await stays.phone.steer({ message: "two" }); // the computer reads the phones again
+      await wait(() => handlers.onSteer.mock.calls.length === 2);
+      answer!();
+      expect(await asked).toBe(false);
+      const epoch = Math.max(...relay.events.map(e => e.epoch ?? 0));
+      await bridge.emitAgentTurn("not for the lost phone");
+      expect(relay.events.filter(e => e.type === "sealed").at(-1).epoch).toBeGreaterThan(epoch);
+      const last = handlers.onSteer.mock.calls[1]![1] as { stillAllowed: () => Promise<boolean> };
+      expect(await last.stillAllowed()).toBe(true);
+      await bridge.stop();
+      expect(await last.stillAllowed()).toBe(false);
     });
   });
 

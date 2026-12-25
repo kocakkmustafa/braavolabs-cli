@@ -70,7 +70,36 @@ describe("RunTurns robustness", () => {
       expect(writes).toEqual(["first", "after"]);
     });
 
-    it("is not written when a Stop, the end of the run or a newer turn comes during the question", async () => {
+    it("a server that does not answer costs the waiting lines one wait together, and the next jam asks again", async () => {
+      const { t, release, head } = waiting(60);
+      let asked = 0;
+      const silent = () => { asked++; return new Promise<boolean>(() => undefined); };
+      const lines = [1, 2, 3].map((n) => t.steer(`line ${n}`, { stillAllowed: silent }));
+      release();
+      await head;
+      expect((await Promise.all(lines)).map((r) => r.outcome)).toEqual(["refused_phone", "refused_phone", "refused_phone"]);
+      expect(asked).toBe(1);
+      const next = t.steer("alone"), waits = t.steer("asked again", { stillAllowed: async () => { asked++; return true; } });
+      expect([(await next).outcome, (await waits).outcome, asked]).toEqual(["written", "written", 2]);
+    });
+
+    it("a Stop or the end of the run does not wait for the answer: every waiting line has its record at once", async () => {
+      for (const end of [(t: RunTurns) => t.stop(), (t: RunTurns) => t.exit(0)]) {
+        const { t, writes, release, head } = waiting(60_000);
+        let asked!: () => void;
+        const question = new Promise<void>((resolve) => { asked = resolve; });
+        const phone = t.steer("phone", { stillAllowed: () => { asked(); return new Promise(() => undefined); } });
+        const local = t.steer("local");
+        release();
+        await head;
+        await question;
+        end(t);
+        expect([(await phone).outcome, (await local).outcome]).toEqual(["refused_not_running", "refused_not_running"]);
+        expect(writes).toEqual(["first"]);
+      }
+    });
+
+    it("is not written when a Stop, the end of the run or of its turn comes during the question", async () => {
       for (const [during, outcome] of [
         [(t: RunTurns) => { t.stop(); }, "refused_not_running"],
         [(t: RunTurns) => { t.exit(0); }, "refused_not_running"],
