@@ -185,6 +185,20 @@ describe("two programs on one computer", () => {
     expect(told).not.toHaveBeenCalled();
   });
 
+  it("the other one was slower than the wait: its pair is taken at the next request", async () => {
+    const { path, running } = daemon();
+    const other = loadConfig(path);
+    const { calls, fetchImpl } = server(over, over, over, answer(200, { fine: true }));
+    const run = () => apiFetch("/runs", { cfg: running, fetchImpl, save: () => {} });
+    await expect(run()).rejects.toBeInstanceOf(SessionEndedError);
+    const before = { ...other };
+    Object.assign(other, { token: randomUUID(), refreshToken: randomUUID() });
+    saveConfigIfCurrent(other, before, path);
+    expect(await run()).toEqual({ fine: true });
+    expect(calls.map(call => call.path)).toEqual(["/runs", "/auth/refresh", "/runs", "/runs"]);
+    expect(running.token).toBe(other.token);
+  });
+
   it("another sign-in is never taken over", async () => {
     const { path, running } = daemon();
     const before = { ...running };
@@ -201,6 +215,14 @@ describe("two programs on one computer", () => {
     await expect(run()).rejects.toMatchObject({ status: 401, message: "Invalid or expired token" });
     await expect(run()).rejects.toMatchObject({ status: 403, message: "This account is closed" });
     expect(calls).toHaveLength(4);
+  });
+
+  it("a closed account is not asked again at every request", async () => {
+    const { running } = daemon();
+    const { calls, fetchImpl } = server(over, answer(403, { error: "This account is closed", code: "ACCOUNT_CLOSED" }), over, over);
+    const run = () => apiFetch("/runs", { cfg: running, fetchImpl, save: () => {} });
+    for (let i = 0; i < 3; i++) await expect(run()).rejects.toMatchObject({ status: 403, message: "This account is closed" });
+    expect(calls.map(call => call.path)).toEqual(["/runs", "/auth/refresh", "/runs", "/runs"]);
   });
 });
 

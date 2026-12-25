@@ -90,6 +90,8 @@ const refreshes = new WeakMap<Config, { owner: SessionSnapshot; promise: Promise
 
 /** The refresh token the server refused, per config: a running program does not send it a second time. */
 const refused = new WeakMap<Config, string>();
+/** A closed account stays closed: its answer is repeated here instead of asking the server at every request. */
+const closedAccounts = new WeakMap<Config, { refreshToken: string; status: number; message: string }>();
 let sessionEnded: ((cfg: Config) => void) | undefined;
 /** For a program that keeps running: told once when the server refuses to renew the sign-in. */
 export function onSessionEnded(listener: ((cfg: Config) => void) | undefined): void { sessionEnded = listener; }
@@ -119,6 +121,16 @@ function assertSession(cfg: Config, owner: SessionSnapshot): void {
   if (!isCurrentSession(cfg, owner)) throw new SessionChangedError();
 }
 
+/** The pair another program saved for this same sign-in, if there is one. A config file that is busy counts as none yet. */
+function takeRenewedPair(cfg: Config, state: SessionSnapshot, apiUrl: string): string | undefined {
+  const before = cfg.token;
+  try { if (!adoptRenewedPair(cfg)) return undefined; }
+  catch { return undefined; }
+  state.token = cfg.token; state.refreshToken = cfg.refreshToken;
+  if (cfg.token) callerSessionRenewed(apiUrl, before, cfg.token);
+  return cfg.token;
+}
+
 /** One refresh per captured owner/pair. Rotation itself keeps that owner alive. */
 async function refreshSession(
   cfg: Config,
@@ -139,7 +151,11 @@ async function refreshSession(
   if (current.token !== owner.token || current.refreshToken !== owner.refreshToken) {
     return current.token; // A late 401 can reuse the already rotated pair.
   }
-  if (!owner.refreshToken || refused.get(cfg) === owner.refreshToken) return undefined;
+  if (!owner.refreshToken) return undefined;
+  const closed = closedAccounts.get(cfg);
+  if (closed && closed.refreshToken === owner.refreshToken) throw new TransientRefreshError(closed.status, closed.message);
+  // A refused token is not sent again, but another program may have saved a newer pair in the meantime.
+  if (refused.get(cfg) === owner.refreshToken) return takeRenewedPair(cfg, current, owner.apiUrl);
   let flight = refreshes.get(cfg);
   if (!flight || flight.owner.revision !== owner.revision || flight.owner.apiUrl !== owner.apiUrl ||
       flight.owner.token !== owner.token || flight.owner.refreshToken !== owner.refreshToken) {
@@ -159,7 +175,10 @@ async function refreshSession(
         // Something between here and the server may refuse too: only these two are the server's word about the sign-in.
         if (r.status !== 400 && r.status !== 401) {
           const body = await scope.wait(r.json()).catch(() => undefined) as { code?: unknown; error?: unknown } | undefined;
-          if (body?.code === "ACCOUNT_CLOSED" && typeof body.error === "string") throw new TransientRefreshError(r.status, body.error);
+          if (body?.code === "ACCOUNT_CLOSED" && typeof body.error === "string") {
+            closedAccounts.set(cfg, { refreshToken: owner.refreshToken!, status: r.status, message: body.error });
+            throw new TransientRefreshError(r.status, body.error);
+          }
           return undefined;
         }
         // Another program on this computer may be renewing the same sign-in right now; its new pair is on disk in a moment.
@@ -167,12 +186,8 @@ async function refreshSession(
           await scope.wait(new Promise(resolve => setTimeout(resolve, 250)));
         }
         assertSession(cfg, owner);
-        const before = cfg.token;
-        if (adoptRenewedPair(cfg)) {
-          current.token = cfg.token; current.refreshToken = cfg.refreshToken;
-          if (cfg.token) callerSessionRenewed(owner.apiUrl, before, cfg.token);
-          return cfg.token;
-        }
+        const renewed = takeRenewedPair(cfg, current, owner.apiUrl);
+        if (renewed) return renewed;
         refused.set(cfg, owner.refreshToken!);
         if (isConfigOwnerCurrent(cfg)) sessionEnded?.(cfg);
         return undefined;
