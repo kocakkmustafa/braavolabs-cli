@@ -15,7 +15,7 @@ import { TurnLog, type ApprovalSummary } from "./approval-summary";
  * sends the task as one prompt, and turns the agent's `session/update` stream into
  * structured events (message, tool call, diff, plan). Every `session/request_permission`
  * goes through the employee's approval policy; "ask" waits for the user's decision in the
- * panel (or times out to a reject). The client offers no file-system or terminal
+ * panel, for as long as this process lives. The client offers no file-system or terminal
  * capabilities: the agent works with its own tools inside its folder, under its own
  * sign-in — the daemon never sees the vendor's credentials.
  */
@@ -57,7 +57,7 @@ const READ_KINDS = new Set(["read", "search"]);
 const EDIT_KINDS = new Set(["edit", "move"]);
 
 /** Real location of a path that may not exist yet (a new file): resolve the nearest existing parent. */
-function realLocation(p: string): string {
+export function realLocation(p: string): string {
   let cur = resolve(p); const rest: string[] = [];
   for (let i = 0; i < 64; i++) {
     try { return join(realpathSync(cur), ...rest.reverse()); }
@@ -254,7 +254,7 @@ export interface WorkerTurn {
   cwd: string;
   prompt: string;
   onEvent(e: WorkerEvent): void;
-  /** The policy already said "ask": resolve with the user's decision (or a timeout reject). */
+  /** The policy already said "ask": resolves with the person's decision, whenever it comes. The time limit of the turn stands still meanwhile. */
   ask(req: PermissionRequest, localCommand?: PendingCommand, wholeRequest?: string): Promise<AskAnswer>;
   onPromptClosed?(): void;
   /** ENT-11, managed only: the agent said something else about a call whose question is open: nobody may answer it any more. */
@@ -262,6 +262,7 @@ export interface WorkerTurn {
   policy: ApprovalPolicy;
   /** ENT-11: a managed computer: a person's allow counts only as the organization's signed one. */
   managed?: boolean;
+  /** The agent's own working time; the time a person takes to answer is not counted. Default 30 minutes. */
   timeoutMs?: number;
   /** Hard Stop (BRA-231): aborting ends the turn as "stopped" and the whole process tree is killed (see `stopGraceMs`). */
   signal?: AbortSignal;
@@ -277,6 +278,26 @@ const ACP_PROTOCOL_VERSION = 1;
 export const MAX_PERMISSIONS_PER_TURN = 30;
 
 export class AcpError extends Error {}
+
+/**
+ * The time limit of a turn counts the agent's work, not the person's reading: while a question is open the agent
+ * waits, so the turn must not end under a question that still stands.
+ */
+function workingTime(limitMs: number) {
+  let left = limitMs, since = 0, questions = 0, ended = false;
+  let over: (() => void) | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const run = () => { if (over && !ended && questions === 0) { since = performance.now(); timer = setTimeout(over, left); } };
+  const pause = () => { if (timer) { clearTimeout(timer); timer = undefined; left = Math.max(0, left - (performance.now() - since)); } };
+  return {
+    start(onOver: () => void) { over = onOver; run(); },
+    end() { ended = true; pause(); },
+    async standStill<T>(question: () => Promise<T>): Promise<T> {
+      questions += 1; pause();
+      try { return await question(); } finally { questions -= 1; run(); }
+    },
+  };
+}
 
 /** One prompt to a fresh agent process; resolves after the agent's prompt response (or a failure). */
 export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
@@ -306,6 +327,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   const ambiguous = new Set<string | number>();
   const cancelled = { outcome: { outcome: "cancelled" } };
   let asked = 0;
+  const clock = workingTime(t.timeoutMs ?? 30 * 60_000);
   let stderr = "";
   const turnLog = new TurnLog(); // BRA-236: counts and paths of what the agent reported this turn, for the approval card
   const send = (m: object) => { try { child.stdin.write(`${JSON.stringify(m)}\n`); } catch { /* process gone */ } };
@@ -397,7 +419,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (t.managed && verdict === "ask" && !once) verdict = "reject"; // A yes could pick nothing: nobody is asked for one.
     if (t.managed) open.set(tc.toolCallId, { request: id, shown: [...before, tc] });
     const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
-      verdict === "ask" ? await t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined, wholeRequest) : { decision: verdict, by: "policy" as const };
+      verdict === "ask" ? await clock.standStill(() => t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined, wholeRequest)) : { decision: verdict, by: "policy" as const };
     let { decision, by } = answer;
     // ENT-11: the event names who decided. A person's answer counts only with a verified source.
     let source: DecisionSource = by === "policy" || by === "timeout" || by === "stop" ? by
@@ -501,7 +523,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     setTimeout(() => killTree("SIGKILL"), grace.kill).unref();
     setTimeout(() => { for (const p of pending.values()) p.reject(new AcpError("stopped")); pending.clear(); }, grace.kill + 1_000).unref();
   };
-  const timer = setTimeout(stop, t.timeoutMs ?? 30 * 60_000);
+  clock.start(stop);
   t.signal?.addEventListener("abort", hardStop, { once: true });
   try {
     await request("initialize", { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
@@ -522,7 +544,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     return { stopReason: "error", text: text.trim(), error: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
   } finally {
     closePrompt();
-    clearTimeout(timer);
+    clock.end();
     t.signal?.removeEventListener("abort", hardStop);
     try { child.stdin.end(); } catch { /* gone */ }
     setTimeout(() => { if (child.exitCode === null) kill(); }, 1_000).unref();

@@ -644,11 +644,12 @@ export class DaemonStore {
     return Number(r.changes) === 1;
   }
   /** OPEN tasks with an assignee, highest priority and oldest first. */
-  runnableTasks(limit = 10): TaskRow[] {
+  runnableTasks(limit = 10, exceptAgents: readonly string[] = []): TaskRow[] {
     return this.db.prepare(`SELECT t.* FROM task t JOIN agent a ON a.id = t.assignee_agent_id
         -- Goal steps are run by the manager's ledger loop, never by the tick (plan 4.5).
         WHERE t.status = 'OPEN' AND t.locked_by_run_id IS NULL AND a.status IN ('idle', 'running') AND t.origin != 'goal'
-        ORDER BY t.priority DESC, t.created_at LIMIT ?`).all(limit) as unknown as TaskRow[];
+          AND a.id NOT IN (SELECT value FROM json_each(?))
+        ORDER BY t.priority DESC, t.created_at LIMIT ?`).all(JSON.stringify(exceptAgents), limit) as unknown as TaskRow[];
   }
   setCompanyBudget(id: string, monthlyBudgetUsd: number | null): void {
     this.db.prepare("UPDATE company SET monthly_budget_usd = ?, updated_at = ? WHERE id = ?").run(monthlyBudgetUsd, this.now(), id);

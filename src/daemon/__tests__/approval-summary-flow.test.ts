@@ -70,7 +70,7 @@ function setup() {
   const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
   store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
   const agent = store.getAgent(created.id)!;
-  const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
+  const center = new ApprovalCenter(store);
   const bridge = new FakeBridge();
   const relay = new RelayApprovals(center, bridge);
   return { store, co, agent, center, bridge, relay };
@@ -162,7 +162,7 @@ describe("approval summary, end to end (BRA-236 phase 1)", () => {
   it("no summary (an older request, or a worker engine that sent nothing): the card and the stored row are exactly as before", () => {
     const { store, co, agent, center, bridge } = setup();
     void center.ask(agent, null, { id: "c1", title: "GET https://example.com", tool: "fetch", paths: [] });
-    expect(bridge.requests[0].text).toBe("Codex asks to use fetch: GET https://example.com. It is rejected automatically in 1 min.");
+    expect(bridge.requests[0].text).toBe("Codex asks to use fetch: GET https://example.com. It waits until you decide.");
     expect(store.listApprovals(co.id)[0].summary).toBeNull();
     center.cancelAll();
   });

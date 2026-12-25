@@ -18,7 +18,7 @@ function request(title: string, options: { tool?: string; paths?: string[]; agen
   stores.push(store);
   const company = store.createCompany({ name: "Test" });
   const agent = store.createAgent({ companyId: company.id, name: options.agentName ?? "Helper", role: "test", provider: "ACP", model: "test", engine: "codex" });
-  const center = new ApprovalCenter(store, { timeoutMs: 10_000 });
+  const center = new ApprovalCenter(store);
   let info!: ApprovalInfo;
   center.observe({ onRequest: request => { info = request; } });
   const cards: string[] = [], audits: string[] = [];
@@ -143,14 +143,14 @@ describe("BRA-337 phone approval privacy", () => {
     },
   );
 
-  it.each(["local", "expiry"])("keeps the title out of a %s receipt", async how => {
+  it.each(["local", "ending"])("keeps the title out of a %s receipt", async how => {
     vi.useFakeTimers();
     const r = request("TOKEN=" + sample);
     if (how === "local") r.center.decide(r.info.id, "allow");
-    else vi.advanceTimersByTime(10_000);
+    else r.center.end();
     await r.answer;
     const line = r.audits.at(-1);
-    expect(line).toContain(how === "local" ? "Approved (this computer)" : "Expired and rejected automatically");
+    expect(line).toContain(how === "local" ? "Approved (this computer)" : "The computer ended the question; nobody decided");
     expect(line).toContain(approvalRef(r.info.id));
     expect(line).toContain(markerText(null));
     expect(line).not.toContain(sample);

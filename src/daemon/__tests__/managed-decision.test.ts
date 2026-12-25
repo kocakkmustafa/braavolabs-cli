@@ -49,7 +49,7 @@ function setup(managed: ManagedMode | null = { organization }, policy = "ask") {
   const made = store.createAgent({ companyId: company.id, name: "Gemini CLI", role: "engineer", provider: "ACP", model: "gemini", engine: "gemini" });
   store.setWorker(made.id, { workdir, approvalPolicy: policy });
   const agent = store.getAgent(made.id)!;
-  const center = new ApprovalCenter(store, { timeoutMs: 5_000, managed, registryKey: () => spki(pair) });
+  const center = new ApprovalCenter(store, { managed, registryKey: () => spki(pair) });
   closers.push(() => center.cancelAll()); // before the store closes: no timer is left behind
   let id = "";
   center.observe({ onRequest: info => { id = info.id; } });

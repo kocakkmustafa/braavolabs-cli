@@ -30,7 +30,7 @@ class FakeBridge implements ApprovalRelayBridge {
 
 const READ = { id: "tc1", title: "Fetch https://example.invalid/page", tool: "fetch", paths: [] as string[] }; // the only kind a phone can approve with one tap (a read inside the folder is allowed without asking)
 
-function setup(timeoutMs = 5_000) {
+function setup() {
   const store = new DaemonStore(":memory:");
   closers.push(() => store.close());
   const workdir = mkdtempSync(join(tmpdir(), "braavo-phone-"));
@@ -39,7 +39,7 @@ function setup(timeoutMs = 5_000) {
   const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
   store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
   const agent = store.getAgent(created.id)!;
-  const center = new ApprovalCenter(store, { timeoutMs });
+  const center = new ApprovalCenter(store);
   const bridge = new FakeBridge();
   const relay = new RelayApprovals(center, bridge);
   const ask = (req: { id: string; title: string; tool: string; paths: string[] } = READ) => center.ask(agent, null, req);
@@ -92,62 +92,67 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
   });
 
   it("negative: an unknown or made-up id is refused and tells the phone", async () => {
-    const { store, bridge, relay, ask } = setup(200);
+    const { center, store, bridge, relay, ask } = setup();
     const answer = ask();
     expect(await relay.remote("ap_00000000-0000-0000-0000-000000000000", "allow")).toBe("unknown");
     expect(await relay.remote("ap_x", "reject")).toBe("unknown");
     expect(bridge.audits.filter(a => a === "Approval refused: unknown or old request.")).toHaveLength(2);
-    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
+    center.end(); // nobody answered while this process lived
+    expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
     expect(store.listApprovals(store.listCompanies()[0].id).map(a => a.status)).toEqual(["expired"]);
   });
 
-  it("negative: a decision from another relay session is refused (session-bound) and the request falls to its timeout reject", async () => {
-    const { store, bridge, relay, ask, lastId } = setup(200);
+  it("negative: a decision from another relay session is refused (session-bound) and the request goes on waiting", async () => {
+    const { center, store, bridge, relay, ask, lastId } = setup();
     const answer = ask();
     const id = lastId();
     bridge.sid = "sess-other-0000"; // the relay forgot our session and registered a new one
     expect(await relay.remote(id, "allow")).toBe("unknown");
     expect(store.getApproval(id)!.status).toBe("pending");
-    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
-    expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "timeout" });
+    center.end(); // nobody answered while this process lived
+    expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
+    expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "end" });
   });
 
   it("negative: a request made while the relay was down was never shown on the phone and cannot be approved from it", async () => {
-    const { bridge, relay, ask, pendingId } = setup(200);
+    const { center, bridge, relay, ask, pendingId } = setup();
     bridge.sid = null;
     const answer = ask();
     expect(bridge.requests).toHaveLength(0);
     bridge.sid = "sess-1234567890"; // relay comes back
     expect(await relay.remote(pendingId(), "allow")).toBe("unknown");
-    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
+    center.end(); // nobody answered while this process lived
+    expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
   });
 
-  it("negative: timeout is a reject, the phone is told, and a late approve changes nothing", async () => {
-    const { store, bridge, relay, ask, lastId } = setup(50);
+  it("negative: the end of the process is no yes, the phone is told, and a late approve changes nothing", async () => {
+    const { center, store, bridge, relay, ask, lastId } = setup();
     const answer = ask();
     const id = lastId();
-    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
-    expect(bridge.audits).toContain("Expired and rejected automatically: Fetch https://example.invalid/page");
+    center.end(); // nobody answered while this process lived
+    expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
+    expect(bridge.audits).toContain("The computer ended the question; nobody decided: Fetch https://example.invalid/page");
     expect(await relay.remote(id, "allow")).not.toBe("settled");
-    expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "timeout" });
+    expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "end" });
   });
 
   it("negative: after a daemon restart an old approve (relay command replay) cannot approve anything", async () => {
-    const { store, bridge, ask, lastId } = setup(60_000);
+    const { store, bridge, ask, lastId } = setup();
     void ask();
     const id = lastId();
-    const restarted = new ApprovalCenter(store, { timeoutMs: 60_000 }); // closes what was pending
+    const restarted = new ApprovalCenter(store); // closes what was pending
     const relay2 = new RelayApprovals(restarted, bridge);
     expect(await relay2.remote(id, "allow")).toBe("unknown");
     expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "restart" });
   });
 
-  it("negative: a relay that fails never decides anything; the local answer still works and unanswered requests time out to a reject", async () => {
-    const { store, bridge, center, ask, pendingId, co } = setup(100);
+  it("negative: a relay that fails never decides anything; the local answer still works and an unanswered request is no yes", async () => {
+    const { store, bridge, center, ask, pendingId, co } = setup();
     bridge.failing = true;
     const answer = ask();
     const id = pendingId();
-    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
+    center.cancelAll(); // nobody answered: a Stop here, no yes
+    expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
     const second = ask({ id: "tc2", title: "ls", tool: "execute", paths: [] });
     const id2 = store.listApprovals(co.id)[0].id;
     expect(id2).not.toBe(id);
@@ -204,7 +209,7 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
     ["fetch", "Fetch a local file", ["/etc/hosts"]],
   ] as Array<[string, string, string[]]>) {
     it(`negative: a ${tool} request is not shown as a card, the phone is told to approve it on the computer, a phone approve is refused visibly, and nothing runs`, async () => {
-      const { store, bridge, relay, ask, pendingId } = setup(300);
+      const { center, store, bridge, relay, ask, pendingId } = setup();
       const answer = ask({ id: "tcd", title, tool, paths });
       const id = pendingId();
       expect(bridge.requests).toHaveLength(0);
@@ -212,7 +217,8 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
       expect(await relay.remote(id, "allow")).toBe("local-only");
       expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id.slice(0, 11)}).`);
       expect(store.getApproval(id)!.status).toBe("pending");
-      expect(await answer).toMatchObject({ decision: "reject", by: "timeout" }); // nobody approved locally: default reject
+      center.end(); // nobody answered while this process lived
+      expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
     });
   }
 
@@ -236,26 +242,28 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
   });
 
   it("negative: phone APPROVE of an edit that creates a new file does not run it and is a visible refusal; the file is never written", async () => {
-    const { store, workdir, relay, bridge, ask, pendingId } = setup(300);
+    const { center, store, workdir, relay, bridge, ask, pendingId } = setup();
     const answer = ask({ id: "tce", title: "Create fresh.md", tool: "edit", paths: ["fresh.md"] });
     const id = pendingId();
     expect(bridge.requests).toHaveLength(0); // not shown as a card
     expect(await relay.remote(id, "allow")).toBe("local-only");
     expect(bridge.audits.at(-1)).toBe(`Approval refused: approve this on your computer (braavo company approve ${id.slice(0, 11)}).`);
     expect(store.getApproval(id)!.status).toBe("pending");
-    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
+    center.end(); // nobody answered while this process lived
+    expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
     expect(existsSync(join(workdir, "fresh.md"))).toBe(false);
   });
 
   it("negative: a read that was inside the folder when asked but is a symlink out of it when the phone approves is refused", async () => {
-    const { store, workdir, relay, bridge, ask, lastId } = setup(300);
+    const { center, store, workdir, relay, bridge, ask, lastId } = setup();
     const answer = ask({ id: "tcs", title: "Read later.md", tool: "read", paths: ["later.md"] });
     const id = lastId();
     expect(bridge.requests).toHaveLength(1); // inside the folder: a card
     symlinkSync(mkdtempSync(join(tmpdir(), "braavo-outside-")), join(workdir, "later.md")); // swapped for a link out of the folder
     expect(await relay.remote(id, "allow")).toBe("local-only");
     expect(store.getApproval(id)!.status).toBe("pending");
-    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
+    center.end(); // nobody answered while this process lived
+    expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
   });
 
   it("a phone REJECT of a read outside the folder is allowed", async () => {
@@ -287,12 +295,13 @@ describe("destructive class: no one-tap approval from the phone (Orchestration m
   });
 
   it("a request made on a daemon that is not on the relay is never mirrored", async () => {
-    const { store, bridge, ask } = setup(100);
+    const { center, store, bridge, ask } = setup();
     bridge.sid = null; // not registered on the relay
     const answer = ask({ id: "tcd", title: "rm -rf build", tool: "execute", paths: [] });
     expect(bridge.audits).toEqual([]);
     expect(bridge.requests).toEqual([]);
-    expect(await answer).toMatchObject({ decision: "reject", by: "timeout" });
+    center.end(); // nobody answered while this process lived
+    expect(await answer).toMatchObject({ decision: "reject", by: "stop" });
     expect(store.listApprovals(store.listCompanies()[0].id)[0].status).toBe("expired");
   });
 });
@@ -334,7 +343,7 @@ describe("hand-offs", () => {
 });
 
 describe("end to end over ACP: only the right answer lets the employee act", () => {
-  function e2e(policy: string, timeoutMs = 600) {
+  function e2e(policy: string) {
     const store = new DaemonStore(":memory:"); closers.push(() => store.close());
     const workdir = mkdtempSync(join(tmpdir(), "braavo-phone-"));
     writeFileSync(join(workdir, "notes.md"), "old\n");
@@ -342,7 +351,7 @@ describe("end to end over ACP: only the right answer lets the employee act", () 
     const worker = store.createAgent({ companyId: co.id, name: "Gemini CLI", role: "engineer", provider: "ACP", model: "gemini", engine: "gemini" });
     store.setWorker(worker.id, { workdir, approvalPolicy: policy });
     const bridge = new FakeBridge();
-    const center = new ApprovalCenter(store, { timeoutMs });
+    const center = new ApprovalCenter(store);
     const relay = new RelayApprovals(center, bridge);
     const deps: WorkerDeps = { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, verifiedAdapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals: center, timeoutMs: 10_000 };
     const task = store.createTask({ companyId: co.id, title: "Update the notes", assigneeAgentId: worker.id, createdBy: "user" });
@@ -357,8 +366,8 @@ describe("end to end over ACP: only the right answer lets the employee act", () 
       onRequest: info => {
         setTimeout(async () => {
           if (info.tool === "edit") { results.editPhone = await relay.remote(info.id, "allow"); center.decide(info.id, "allow"); } // refused on the phone, approved at the desk
-          else if (info.tool === "execute") { results.executePhone = await relay.remote(info.id, "allow"); } // refused; nobody approves it → timeout reject
-          else if (info.tool === "read") { results.readPhone = await relay.remote(info.id, "allow"); } // /etc/hosts: outside the folder, refused; nobody approves it → timeout reject
+          else if (info.tool === "execute") { results.executePhone = await relay.remote(info.id, "allow"); center.decide(info.id, "reject"); } // refused; at the desk the answer is no
+          else if (info.tool === "read") { results.readPhone = await relay.remote(info.id, "allow"); center.decide(info.id, "reject"); } // /etc/hosts: outside the folder, refused; at the desk the answer is no
           else if (info.tool === "fetch") results.fetchPhone = await relay.remote(info.id, "allow");
         }, 10);
       },
@@ -368,12 +377,12 @@ describe("end to end over ACP: only the right answer lets the employee act", () 
     const perms = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => e.data as { tool: string; decision: string; by: string });
     expect(perms).toEqual([
       expect.objectContaining({ tool: "edit", decision: "allow", by: "user" }),
-      expect.objectContaining({ tool: "execute", decision: "reject", by: "timeout" }),
-      expect.objectContaining({ tool: "read", decision: "reject", by: "timeout" }),
+      expect.objectContaining({ tool: "execute", decision: "reject", by: "user" }),
+      expect.objectContaining({ tool: "read", decision: "reject", by: "user" }),
       expect.objectContaining({ tool: "fetch", decision: "allow", by: "user" }),
     ]);
     const rows = store.listApprovals(store.listCompanies()[0].id).reverse();
-    expect(rows.map(r => [r.tool, r.status, r.decided_by?.split(":")[0]])).toEqual([["edit", "allowed", "local"], ["execute", "expired", "timeout"], ["read", "expired", "timeout"], ["fetch", "allowed", "phone"]]);
+    expect(rows.map(r => [r.tool, r.status, r.decided_by?.split(":")[0]])).toEqual([["edit", "allowed", "local"], ["execute", "rejected", "local"], ["read", "rejected", "local"], ["fetch", "allowed", "phone"]]);
     expect(bridge.audits.filter(a => a.startsWith("Approval refused: approve this on your computer"))).toHaveLength(3);
   });
 

@@ -23,7 +23,7 @@ class FakeBridge implements ApprovalRelayBridge {
   async emitAudit(text: string) { this.audits.push(text); }
 }
 
-function setup(timeoutMs = 400) {
+function setup() {
   const store = new DaemonStore(":memory:");
   closers.push(() => store.close());
   const workdir = mkdtempSync("/tmp/b350");
@@ -32,7 +32,7 @@ function setup(timeoutMs = 400) {
   const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
   store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
   const agent = store.getAgent(created.id)!;
-  const center = new ApprovalCenter(store, { timeoutMs });
+  const center = new ApprovalCenter(store);
   const bridge = new FakeBridge();
   const relay = new RelayApprovals(center, bridge);
   const ask = (req: { id: string; title: string; tool: string; paths: string[] }) => center.ask(agent, null, req);
@@ -205,14 +205,15 @@ describe("BRA-350 L4: lines after a decision carry the hidden marker", () => {
     await t.relay.remote(t.pendingId(), "reject"); await a;
     expect(t.bridge.audits.at(-1)).toMatch(/^Rejected \(phone\): .*\[\d+ characters hidden; see it on your computer\]$/);
   });
-  it("a local approve line and an expiry line of a hidden request end with the marker", async () => {
+  it("a local approve line and the line of an ended question of a hidden request end with the marker", async () => {
     const t = setup();
     const a = t.ask({ id: "t", title: longTitle, tool: "fetch", paths: [] });
     t.center.decide(t.pendingId(), "allow", "local"); await a;
     expect(t.bridge.audits.at(-1)).toMatch(/^Approved \(this computer\): .*\[\d+ characters hidden; see it on your computer\]$/);
-    const t2 = setup(50);
-    await t2.ask({ id: "t", title: longTitle, tool: "fetch", paths: [] });
-    expect(t2.bridge.audits.at(-1)).toMatch(/^Expired and rejected automatically: .*\[\d+ characters hidden; see it on your computer\]$/);
+    const t2 = setup();
+    const ended = t2.ask({ id: "t", title: longTitle, tool: "fetch", paths: [] });
+    t2.center.end(); await ended;
+    expect(t2.bridge.audits.at(-1)).toMatch(/^The computer ended the question; nobody decided: .*\[\d+ characters hidden; see it on your computer\]$/);
   });
   it("a request that hides nothing: the line after the decision is exactly as before", async () => {
     const t = setup();

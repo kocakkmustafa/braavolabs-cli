@@ -96,7 +96,7 @@ describe("r11 · N4: a file path is shown as it is", () => {
       const co = store.createCompany({ name: "Acme" });
       const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
       store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
-      const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
+      const center = new ApprovalCenter(store);
       const sent: string[] = [];
       const bridge = { getSessionId: () => "sess-1234567890", emitApprovalRequest: async (_a: string, _k: string, text: string) => { sent.push(text); }, emitAudit: async (text: string) => { sent.push(text); } };
       void new RelayApprovals(center, bridge as never);

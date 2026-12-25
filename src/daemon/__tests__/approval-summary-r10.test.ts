@@ -127,7 +127,7 @@ describe("r10 · L5: the card's command is no longer exempt from the bridge's fi
     const co = store.createCompany({ name: "Acme" });
     const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
     store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
-    const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
+    const center = new ApprovalCenter(store);
     const bridge = new Bridge();
     void new RelayApprovals(center, bridge as never);
     return { agent: store.getAgent(created.id)!, center, bridge };

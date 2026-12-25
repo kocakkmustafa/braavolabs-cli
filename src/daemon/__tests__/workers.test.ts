@@ -27,7 +27,7 @@ function setup(policy = "edits") {
   return { store, co, worker: store.getAgent(worker.id)!, workdir };
 }
 function deps(store: DaemonStore, over: Partial<WorkerDeps> & { onAsk?: (id: string) => void } = {}): WorkerDeps {
-  const approvals = over.approvals ?? new ApprovalCenter(store, { timeoutMs: 2_000, onRequest: id => over.onAsk?.(id) });
+  const approvals = over.approvals ?? new ApprovalCenter(store, { onRequest: id => over.onAsk?.(id) });
   return { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, verifiedAdapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 10_000, ...over };
 }
 
@@ -74,17 +74,16 @@ describe("approval policy (3.1)", () => {
 });
 
 describe("CLI employee tasks over ACP", () => {
-  it("runs the task in its folder, records plan/tool/diff/approval events, asks the user for a command, refuses outside reads on timeout", async () => {
+  it("runs the task in its folder, records plan/tool/diff/approval events, asks the user for a command, refuses outside reads on a no", async () => {
     const { store, co, worker, workdir } = setup("edits");
     const task = store.createTask({ companyId: co.id, title: "Update the notes", assigneeAgentId: worker.id, createdBy: "user" });
     let approvals!: ApprovalCenter;
     const asked: string[] = [];
     approvals = new ApprovalCenter(store, {
-      timeoutMs: 300,
       onRequest: id => {
         asked.push(id);
-        // The user rejects the shell command; the outside read is left to time out.
-        if (store.getApproval(id)!.tool === "execute") setTimeout(() => approvals.decide(id, "reject"), 20);
+        // The user rejects the shell command; and the outside read.
+        setTimeout(() => approvals.decide(id, "reject"), 20);
       },
     });
     const result = await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals, context: () => "Company memory: be brief." }) });
@@ -97,10 +96,10 @@ describe("CLI employee tasks over ACP", () => {
     expect(permissions).toEqual([
       expect.objectContaining({ tool: "edit", decision: "allow", by: "policy" }),
       expect.objectContaining({ tool: "execute", decision: "reject", by: "user" }),
-      expect.objectContaining({ tool: "read", decision: "reject", by: "timeout" }),
+      expect.objectContaining({ tool: "read", decision: "reject", by: "user" }),
     ]);
     expect(store.taskEvents(task.id).find(e => e.kind === "diff")!.data).toMatchObject({ path: "notes.md", oldText: "old", newText: "new line\nsecond" });
-    expect(asked.map(id => store.getApproval(id)!.status)).toEqual(["rejected", "expired"]);
+    expect(asked.map(id => store.getApproval(id)!.status)).toEqual(["rejected", "rejected"]);
     expect(store.spend(co.id, "2000-01-01T00:00:00Z")).toEqual({ usd: 0, unpriced: 1 });
     expect(store.getAgent(worker.id)!.status).toBe("idle");
     expect(workdir).toBeTruthy();
@@ -110,10 +109,10 @@ describe("CLI employee tasks over ACP", () => {
     const { store, co, worker } = setup("edits");
     const task = store.createTask({ companyId: co.id, title: "New feed item", assigneeAgentId: worker.id, createdBy: "trigger:tg_1", origin: "trigger" });
     const asked: string[] = [];
-    const approvals: ApprovalCenter = new ApprovalCenter(store, { timeoutMs: 200, onRequest: id => asked.push(store.getApproval(id)!.tool) });
+    const approvals: ApprovalCenter = new ApprovalCenter(store, { onRequest: id => { asked.push(store.getApproval(id)!.tool); setTimeout(() => approvals.decide(id, "reject"), 20); } });
     await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) });
     const edit = store.taskEvents(task.id).find(e => e.kind === "permission" && (e.data as { tool: string }).tool === "edit")!.data;
-    expect(edit).toMatchObject({ decision: "reject", by: "timeout" });
+    expect(edit).toMatchObject({ decision: "reject", by: "user" });
     expect(asked[0]).toBe("edit");
   });
 
@@ -188,18 +187,18 @@ describe("CLI employee tasks over ACP", () => {
     expect(store.recentActivity(co.id, 20).some(a => a.verb === "edits-lowered" && a.summary.includes("could not be checked"))).toBe(true);
   });
 
-  it.each(["goal", "mcp", "phone", "routine", "relay", "some-future-origin"])("negative (BRA-247): a task with origin '%s' never auto-edits under 'edits'; the edit waits for a person and times out to a reject", async origin => {
+  it.each(["goal", "mcp", "phone", "routine", "relay", "some-future-origin"])("negative (BRA-247): a task with origin '%s' never auto-edits under 'edits'; the edit waits for a person", async origin => {
     const { store, co, worker } = setup("edits");
     const task = store.createTask({ companyId: co.id, title: "Run from the phone", assigneeAgentId: worker.id, createdBy: "user", origin });
     const asked: string[] = [];
-    const approvals: ApprovalCenter = new ApprovalCenter(store, { timeoutMs: 200, onRequest: id => asked.push(store.getApproval(id)!.tool) });
+    const approvals: ApprovalCenter = new ApprovalCenter(store, { onRequest: id => { asked.push(store.getApproval(id)!.tool); setTimeout(() => approvals.decide(id, "reject"), 20); } });
     if (origin === "goal") {
       expect((await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) })).outcome).toBe("skipped");
       // Preserve the worker policy regression even though goal dispatch is gated.
       await runWorkerTask(store, task, worker, deps(store, { approvals }));
     } else await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) });
     const edit = store.taskEvents(task.id).find(e => e.kind === "permission" && (e.data as { tool: string }).tool === "edit")!.data;
-    expect(edit).toMatchObject({ decision: "reject", by: "timeout" });
+    expect(edit).toMatchObject({ decision: "reject", by: "user" });
     expect(asked[0]).toBe("edit");
     expect(store.taskEvents(task.id).some(e => e.kind === "diff")).toBe(false); // nothing was written
   });
@@ -207,7 +206,7 @@ describe("CLI employee tasks over ACP", () => {
   it("asks for edits under the default policy and applies the user's allow", async () => {
     const { store, co, worker } = setup("ask");
     const task = store.createTask({ companyId: co.id, title: "Edit", assigneeAgentId: worker.id, createdBy: "user" });
-    const approvals: ApprovalCenter = new ApprovalCenter(store, { timeoutMs: 300, onRequest: id => { if (store.getApproval(id)!.tool === "edit") approvals.decide(id, "allow"); } });
+    const approvals: ApprovalCenter = new ApprovalCenter(store, { onRequest: id => { setTimeout(() => approvals.decide(id, store.getApproval(id)!.tool === "edit" ? "allow" : "reject"), 20); } });
     await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(store, { approvals }) });
     const permissions = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => (e.data as { tool: string; by: string; decision: string }));
     expect(permissions[0]).toMatchObject({ tool: "edit", decision: "allow", by: "user" });
@@ -347,7 +346,7 @@ describe("CLI employee tasks over ACP", () => {
 describe("CLI employees over the loopback API", () => {
   it("hires a worker, refuses bad input, serves events and approvals", async () => {
     const { store, co, workdir } = setup();
-    const approvals = new ApprovalCenter(store, { timeoutMs: 60_000 });
+    const approvals = new ApprovalCenter(store);
     const token = "t".repeat(43);
     const daemon = new Daemon({ store, token, version: "test", approvals });
     const port = await daemon.listen(0);

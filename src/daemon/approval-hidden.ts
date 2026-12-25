@@ -104,12 +104,11 @@ export function phoneText(info: ApprovalInfo): PhoneText {
       audit: t("Approve on your computer: the request could not be shown") + " (" + approvalRef(info.id) + ")",
     };
   }
-  const minutes = Math.max(1, Math.round(info.timeoutMs / 60_000));
   return {
     what, cut: full.length - what.length, upstreamCut,
     invisible: invisibleCount(full, agent, extra),
     audit: t("Approve on your computer: {0} ({1}). Run: braavo company approve {2}", what, tool, approvalRef(info.id)) + extra,
-    dialog: t("{0} asks to use {1}: {2}. It is rejected automatically in {3} min.", agent, tool, what, minutes) + extra,
+    dialog: t("{0} asks to use {1}: {2}. It waits until you decide.", agent, tool, what) + extra,
   };
 }
 
