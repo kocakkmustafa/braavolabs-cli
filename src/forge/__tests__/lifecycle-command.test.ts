@@ -1626,7 +1626,12 @@ describe("an outside program asks (OTO-02)", () => {
   });
   it("an older server that names no kind is approved as before", () => {
     const result = run(["approve", "approval1", "--yes"], [waiting({ id: "approval1", description: "Send mail" }), older, yes]);
-    expect([result.status, result.stderr, result.stdout]).toEqual([0, "", "APPROVED  approval1\n"]);
+    expect([result.status, result.stderr, result.stdout]).toEqual([0, "  > Send mail\n", "APPROVED  approval1\n"]);
+  });
+  it("an older server: the card is printed before the yes of --yes", () => {
+    const result = run(["approve", "approval1", "--yes"], [waiting({ ...spend, amountUsd: 12.5, metadata: { toolName: "send_email" } }), older, yes]);
+    expect([result.status, result.stdout]).toEqual([0, "APPROVED  approval1\n"]);
+    for (const part of ["SPEND  send_email", "12.5", "  > Send mail"]) expect(result.stderr).toContain(part);
   });
   it.each<[string, Step]>([["a bare list without it", { body: [{ ...spend, id: "approval2" }] }], ["a row without an id", { body: { groups: [{ approvals: [{ type: "SPEND" }] }] } }], ["no list", { body: {} }]])(
     "an answer it cannot read gets no yes (%s)", (_name, step) => {
@@ -1775,8 +1780,24 @@ describe("an approval waits until a person decides (OTO-02)", () => {
   it("a no and an answer to a question go straight to the decision, however old", () => {
     const no = run(["approve", "approval1", "--deny", "--yes"], [{ body: { success: true, decision: "REJECTED" } }]);
     expect([no.status, paths(no)]).toEqual([0, ["/approval1/decide"]]);
-    const answer = run(["approve", "approval1", "--yes"], [waiting({ ...card, type: "INPUT", shown: undefined }), yes]);
+    const answer = run(["approve", "approval1", "--yes", "--answer", " The blue one "], [waiting({ ...card, type: "INPUT", shown: undefined }), yes]);
     expect([answer.status, paths(answer)]).toEqual([0, ["list", "/approval1/decide"]]);
+    expect(answer.calls[1].body).toEqual({ decision: "APPROVED", reason: "via braavo cli", note: "The blue one" });
+  });
+  it("a question gets no yes without an answer: it is printed, and nothing is sent; nor does an approval take one", () => {
+    const question = { ...card, type: "INPUT", description: "Which colour?", shown: undefined };
+    for (const args of [[], ["--yes"]]) for (const on of [question, { ...question, openEnded: undefined }]) {
+      const text = run(["approve", "approval1", ...args], [waiting(on)]);
+      expect([text.status, paths(text)]).toEqual([EXIT.CONFIRMATION_REQUIRED, ["list"]]);
+      expect(text.stderr).toContain("  > Which colour?");
+      expect(text.stderr).toContain("braavo approve approval1 --yes --answer <text>");
+    }
+    const json = run(["approve", "approval1", "--yes", "--json"], [waiting(question)]);
+    expect([json.status, json.stdout, paths(json)]).toEqual([EXIT.CONFIRMATION_REQUIRED, "", ["list"]]);
+    expect(JSON.parse(json.stderr)).toMatchObject({ reason: "answer_needed", card: { text: expect.stringContaining("Which colour?") } });
+    const other = run(["approve", "approval1", "--yes", "--answer", "x"], [waiting(spend), older]);
+    expect([other.status, paths(other)]).toEqual([EXIT.CONFIRMATION_REQUIRED, OPENED]);
+    expect(run(["approve", "approval1", "--deny", "--yes", "--answer", "x"], []).status).toBe(EXIT.USAGE);
   });
   it.each([
     ["run_over", "The run is over."], ["workspace_gone", "The company is archived."], ["connection_gone", "The connection was deleted."], ["step_gone", "no longer in the plan"], ["takeover_gone", "Taking this over"],
@@ -1796,7 +1817,7 @@ describe("an approval waits until a person decides (OTO-02)", () => {
   ])("%s: still open, and nothing is sent again by itself", (code, reason, sentence) => {
     const refused = { status: 409, body: { error: "x", code } };
     const text = run(say(A), [waiting(card), open(), refused]);
-    expect(text.status).toBe(EXIT.API);
+    expect(text.status).toBe(EXIT.STILL_OPEN);
     expect(text.stderr).toContain(sentence);
     expect(text.stderr).toContain("braavo approve approval1");
     expect(text.stderr).not.toContain("Do not resend");

@@ -29,6 +29,9 @@ export const EXIT = {
   API: 7,
   /** A local verification failed (e.g. `audit verify` hash-chain mismatch). */
   VERIFICATION_FAILED: 8,
+  /** The API took no decision and nothing was sent: the approval still waits.
+   *  An approval that is over ends with API instead. */
+  STILL_OPEN: 9,
   /** Ctrl-C stopped a local wait; remote work may still be running. */
   INTERRUPTED: 130,
 } as const;
@@ -50,5 +53,6 @@ export const EXIT_MEANING: Record<keyof typeof EXIT, string> = {
   NOT_FOUND: "resource not found or not visible to this tenant",
   API: "the API returned an error",
   VERIFICATION_FAILED: "local verification failed",
+  STILL_OPEN: "nothing was decided; the approval still waits",
   INTERRUPTED: "interrupted while waiting; remote work may still be running",
 };

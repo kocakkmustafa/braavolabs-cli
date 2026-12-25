@@ -67,19 +67,19 @@ export function waitingLines(row: Row): string[] {
   return [...at("Waiting since {0}", row.createdAt), ...(isOutside(row) ? at("The program waits until {0}", row.expiresAt) : [])];
 }
 
-/** A card of our own agents that waits: everything a person decides on. Every line that is not ours carries the mark. */
+/** A card of our own agents: everything a person decides on. Every line that is not ours carries the mark. */
 function waitingText(row: Row, width?: number): string {
   const own = ownContent(row), hidden = hiddenFields(row), tool = isObj(row.metadata) ? words(row.metadata.toolName) : null;
   const amount = row.amountUsd === null || row.amountUsd === undefined ? null : Number(row.amountUsd);
   const said = (v: unknown) => words(v) ? [quoted(seen(v as string), width)] : [];
   const named = (label: string, v: unknown) => words(v) ? [`${label}:`, ...said(v)] : [];
-  return [[line(row.type), tool && line(tool)].filter(Boolean).join("  "), ...waitingLines(row),
+  return [...[[line(row.type), tool && line(tool)].filter(Boolean).join("  ")].filter(Boolean), ...waitingLines(row),
     ...(amount === null ? [] : [t("Amount: {0}", Number.isFinite(amount) ? moneyText(amount) : line(row.amountUsd))]),
     ...said(row.description), ...said(own?.title), ...said(own?.body),
     ...named(t("Full target"), escapeTarget(row)), ...named(t("Text from the agent"), row.additionalText),
     ...(hidden.names.length ? [`${t("Not shown here are the values of these fields:")} ${hidden.names.map(line).join(", ")}`] : []),
     ...(hidden.more ? [t("Further input values that are not shown here: {0}", hidden.more)] : []),
-    ...(contentCut(row) ? [t("This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text.")] : []),
+    ...(waits(row) && contentCut(row) ? [t("This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text.")] : []),
   ].join("\n");
 }
 
@@ -110,7 +110,7 @@ export function quoted(text: string, width = columns(process.stderr, process.std
 
 /** What is shown before a yes. Our own lines first; the foreign text comes last and is marked. */
 export function cardText(row: Row, width?: number): string {
-  if (!isOutside(row) && waits(row) && !unknownKind(row)) return waitingText(row, width);
+  if (!isOutside(row) && !unknownKind(row)) return waitingText(row, width);
   if (!isOutside(row)) return t("This version of braavo does not know this kind of approval, so it cannot be approved here. You can still deny it.");
   const ask = outsideAsk(row);
   const head = [t("An outside program asks for an approval"), t("This is not a step of an agent.")];

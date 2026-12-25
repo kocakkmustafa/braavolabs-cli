@@ -45,6 +45,8 @@ export async function reviewDraft(lease: OwnerLease, pipelineId: string, draft: 
   const close = (one: Sent) => { ask.sent = ask.sent.filter(s => s !== one); ask.closed = one; };
   const withdraw = async (one: Sent) => { if (await client.withdraw(one.revision, one.approvalId)) close(one); };
   // Every publishing that may still hold an answer is read, matched by the digest of the text. The first answer counts, once.
+  // The platform keeps every review and says 403 for one it knows no answer of. Any other status is no word about it (404: the way is switched
+  // off there, so publishing would not work either), and as long as a signature may be there, nothing goes out a second time.
   const read = async () => {
     let first: (ReviewEnd & { outcome: { decidedAtMs: number } }) | undefined;
     unheard = false;
@@ -174,7 +176,7 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
     const draft: Draft = { kind, sessionId: name, revision, text }, ask = question(text);
     const wait = io.wait ?? pause;
     const password = (signal: AbortSignal, origin: string) => io.read(signal, origin + " · " + t("Password: "));
-    const stillOpen = t("Nobody has answered yet. The question is still open. Sign in to show it on the phone again; Ctrl+C withdraws it.");
+    const stillOpen = t("Nobody has answered yet. The question is still open. Sign in to show it on the phone again. Ctrl+C ends it here; on the phone it is gone after five minutes at the latest.");
     let end: ReviewEnd | undefined;
     let failed = 0;
     // One turn is one sign-in, at most five minutes. A person signs in each time, so nothing is published while nobody is here or the computer sleeps.

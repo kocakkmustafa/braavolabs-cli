@@ -3664,16 +3664,19 @@ async function main(): Promise<void> {
           // A stored readable session is never resumed as a sealed one, nor the other way round.
           const relayScope = sealed ? `${cfg.apiUrl}#sealed` : cfg.apiUrl;
           ownerGrant = transport.askGrant;
+          let showWaiting: (() => void) | undefined; // questions that still wait, for a new relay session
           const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
             onSessionId: id => { if (id) sessionStore.save(id, 0, relayScope); else sessionStore.clear(); },
             onCommandSeq: (id, seq) => sessionStore.save(id, seq, relayScope),
-            onRegistered: () => { relayChat.registered(); pushSnapshot(); },
+            onRegistered: () => { relayChat.registered(); showWaiting?.(); pushSnapshot(); },
           });
           relayChat.attach(bridge);
           // BRA-228: CLI employees' approvals go to the phone, and its approve/reject settles only those (session-bound, once).
           const { RelayApprovals } = await import("./daemon/relay-approval");
-          relayChat.attachApprovals(new RelayApprovals(approvals, bridge, !!pairOwner));
+          const relayApprovals = new RelayApprovals(approvals, bridge, !!pairOwner);
+          relayChat.attachApprovals(relayApprovals);
+          showWaiting = () => relayApprovals.registered();
           relayAudit = text => { void bridge.emitAudit(text.slice(0, 4000)); };
           // Opt-in panel snapshot for the phone: on start and after company changes, at most every 10 s.
           const { panel, panelSnapshot } = await import("./daemon/company");
@@ -3711,6 +3714,7 @@ async function main(): Promise<void> {
           const stop = () => resolve();
           process.once("SIGTERM", stop); process.once("SIGINT", stop);
         });
+        daemon.endQuestions(); // while the phone can still hear of it
         await relayStop?.();
         await localAddress?.close();
         await daemon.close(); outbox?.close(); store.close(); clearState(paths);
@@ -3783,7 +3787,7 @@ async function main(): Promise<void> {
     case "approve": {
       requireAuth(cfg);
       const id = positionals[0];
-      const approveUsage = "usage: braavo approve <approvalId> [--deny] [--yes [--seen <value>]] | <approvalId> --advice [--json] | --list [--json]";
+      const approveUsage = "usage: braavo approve <approvalId> [--deny] [--yes [--seen <value> | --answer <text>]] | <approvalId> --advice [--json] | --list [--json]";
       if (flags.list !== undefined) { // reads only, never together with a decision
         if (flags.list !== true || positionals.length || Object.keys(flags).some(k => !["list", "json", "api", "allow-custom-host"].includes(k))) usage(approveUsage);
         const { rows, more } = await listWaiting(path => apiFetch(path, { cfg }));
@@ -3792,10 +3796,11 @@ async function main(): Promise<void> {
       }
       if (!id) usage(approveUsage);
       // Read strictly: a word or flag this command does not know ("deny", "--reject", "--deny=true") must not end as an approval.
-      if (positionals.length !== 1 || Object.keys(flags).some(k => !["deny", "yes", "seen", "reason", "approval", "advice", "json", "api", "allow-custom-host"].includes(k)) ||
+      if (positionals.length !== 1 || Object.keys(flags).some(k => !["deny", "yes", "seen", "answer", "reason", "approval", "advice", "json", "api", "allow-custom-host"].includes(k)) ||
           ["deny", "json", "allow-custom-host"].some(k => flags[k] !== undefined && !has(flags, k))) usage(approveUsage);
       // The value printed below a card that waits: a yes to exactly that card, never a word of its own.
       if (flags.seen !== undefined && (typeof flags.seen !== "string" || !SHOWN.test(flags.seen) || flags.yes !== true || flags.deny !== undefined || flags.advice !== undefined)) usage(approveUsage);
+      if (flags.answer !== undefined && (typeof flags.answer !== "string" || !flags.answer.trim() || flags.answer.length > 4_000 || flags.yes !== true || flags.deny !== undefined || flags.seen !== undefined || flags.advice !== undefined)) usage(approveUsage);
       if (flags.advice !== undefined) { // ONY-07: reads only, never together with a decision.
         if (flags.advice !== true || flags.deny !== undefined || flags.yes !== undefined || flags.reason !== undefined) usage(approveUsage);
         const response = await apiFetch(`/approvals/${encodeURIComponent(id)}/advice`, { cfg, raw: true });
@@ -3818,7 +3823,7 @@ async function main(): Promise<void> {
           : conflict.reason === "only_deny" ? errorUi.fail(`${conflict.message} ${denyWith}`)
           : conflict.reason === "run_not_waiting" ? errorUi.fail(`API 409: ${conflict.message}`)
           : errorUi.fail(`API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`));
-        process.exitCode = EXIT.API;
+        process.exitCode = open ? EXIT.STILL_OPEN : EXIT.API;
       };
       // An approval waits until a person decides, so before a yes the server says how it stands now. An answer to a question needs no such step.
       // Null: this server has no such step for it, and everything goes as it always did.
@@ -3831,7 +3836,15 @@ async function main(): Promise<void> {
       }
       const row = opened?.card ?? card?.row;
       const quiet = !!flags.json && (flags.yes === true || !!opened);
-      if (!quiet && row && (outsideAsk(row) || noYes(row) || waits(row))) console.error(cardText(row));
+      if (!quiet && row) console.error(cardText(row));
+      // A question is answered, never approved: without the text the run would go on with no answer.
+      if (row && !noYes(row) && (row.type === "INPUT") !== (flags.answer !== undefined)) {
+        const command = `braavo approve ${id} --yes${row.type === "INPUT" ? " --answer <text>" : ""}`;
+        console.error(flags.json ? JSON.stringify({ reason: row.type === "INPUT" ? "answer_needed" : "no_question", retryable: true, next: "approve", command, card: { ...shownRow(row), text: cardText(row, Infinity) } })
+          : t(row.type === "INPUT" ? "This is a question. To answer it: {0}" : "This is not a question, so it takes no answer. Nothing was sent. Without one: {0}", command));
+        process.exitCode = EXIT.CONFIRMATION_REQUIRED;
+        return;
+      }
       if (opened?.blocked) {
         const gone = isGone(opened.blocked);
         console.error(flags.json ? JSON.stringify({ reason: gone ? "gone" : "only_deny", blocked: opened.blocked, retryable: false, next: gone ? "refresh" : "deny" })
@@ -3889,7 +3902,7 @@ async function main(): Promise<void> {
       try {
         const response = await apiFetch(`/approvals/${id}/decide`, {
           method: "POST",
-          body: { decision, reason: flag(flags, "reason") ?? "via braavo cli", ...(opened?.window ? { window: opened.window } : {}) },
+          body: { decision, reason: flag(flags, "reason") ?? "via braavo cli", ...(opened?.window ? { window: opened.window } : {}), ...(typeof flags.answer === "string" ? { note: flags.answer.trim() } : {}) },
           cfg, raw: true,
         });
         if (response.status === 409) return failConflict(response.body);
