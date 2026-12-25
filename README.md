@@ -114,6 +114,18 @@ stderr; without `--yes` nothing is decided. With `--yes --json` the words are in
 the result instead. An approval that this version cannot read gets no yes: exit
 code 8, with `--json` the reason `not_readable` and `next: "deny"`.
 
+On a server where approvals wait until a person decides, `braavo approve <id>`
+prints the whole card and the exact command for a yes to it, with
+`--seen <value>`. The value stands for the card that was printed. Without it, or
+when the card reads differently by now, the card is printed (again) and nothing
+is sent: exit code 4, with `--json` the reason `read_first` or `changed`, the
+`command` and the `card` on stderr. The reasons `changed`, `window_over`,
+`open_again` and `budget_no_room` with `status: 409` and `next: "open"` mean that
+the approval is still open and nothing was sent. `only_deny` can name why in
+`blocked`; `gone` says that nobody has to decide any more. A card without a limit
+has `openEnded: true` and `expiresAt: null` in `--list --json`. A no needs no
+`--seen` and always works.
+
 ### Language and bounded waiting
 
 `braavo --lang tr help` selects Turkish. Supported codes are `tr`, `en`,
