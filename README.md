@@ -1082,7 +1082,7 @@ passwords. The flow involves redirecting users to an authorization server,
 where they approve the scope of access requested. The server then issues tokens
 that the application can use to access resources on behalf of the user.
 
-── gpt-4 ──
+── gpt-6-sol ──
 OAuth 2.0 is an authorization protocol used for secure delegated access. Key
 components include an authorization server (provider), resource server, client
 application, and resource owner. The authorization code grant type is the most
@@ -1104,7 +1104,7 @@ single owner; when it goes out of scope, memory is automatically freed. You can
 borrow values immutably (multiple readers) or mutably (single writer), enforced
 by the borrow checker.
 
-claude-opus/claude-3-opus-20250514 · tier=4 · confidence=97% · no escalation · $0.0156
+claude-opus/claude-opus-5-5 · tier=4 · confidence=97% · no escalation · $0.0156
 ```
 
 ### braavo savings
