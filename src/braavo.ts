@@ -31,6 +31,7 @@ import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personC
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, otherTenant, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice";
+import { cardText, findWaiting, listText, listWaiting, noYes, outsideAsk, seen, shownRow, whyNotWaiting } from "./forge/outside-ask";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
 import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
@@ -3781,7 +3782,13 @@ async function main(): Promise<void> {
     case "approve": {
       requireAuth(cfg);
       const id = positionals[0];
-      const approveUsage = "usage: braavo approve <approvalId> [--deny] [--yes] | <approvalId> --advice [--json]";
+      const approveUsage = "usage: braavo approve <approvalId> [--deny] [--yes] | <approvalId> --advice [--json] | --list [--json]";
+      if (flags.list !== undefined) { // reads only, never together with a decision
+        if (flags.list !== true || positionals.length || Object.keys(flags).some(k => !["list", "json", "api", "allow-custom-host"].includes(k))) usage(approveUsage);
+        const { rows, more } = await listWaiting(path => apiFetch(path, { cfg }));
+        emit(flags, { approvals: rows.map(shownRow), more }, () => listText(rows, more));
+        return;
+      }
       if (!id) usage(approveUsage);
       // Read strictly: a word or flag this command does not know ("deny", "--reject", "--deny=true") must not end as an approval.
       if (positionals.length !== 1 || Object.keys(flags).some(k => !["deny", "yes", "reason", "approval", "advice", "json", "api", "allow-custom-host"].includes(k)) ||
@@ -3795,7 +3802,33 @@ async function main(): Promise<void> {
         throw new ApiError(response.status === 200 ? 502 : response.status, t("No advice is available for this approval."));
       }
       const decision = has(flags, "deny") ? "REJECTED" : "APPROVED";
+      // OTO-02: a yes is only sent for an approval this command read whole. The card comes before the confirmation, so without --yes this only
+      // reads. With --yes --json nobody watches: the words are in the result, and stderr stays one JSON document.
+      const card = decision === "APPROVED" && flags.approval === undefined && (flags.yes === undefined || flags.yes === true)
+        ? await findWaiting(id, path => apiFetch(path, { cfg })) : null;
+      const quiet = !!flags.json && flags.yes === true;
+      if (!quiet && card?.row && (outsideAsk(card.row) || noYes(card.row))) console.error(cardText(card.row));
+      const unread = !card || card.row ? null : t(card.complete ? "This approval is not among the waiting ones. Nothing was approved." : "The waiting approvals could not be read. Nothing was approved.");
+      if (unread && flags.yes === undefined) console.error(unread);
       requireConfirmation(flags, getLocale() === "en" ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}` : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id));
+      if (card && !card.row) {
+        if (card.error) throw card.error;
+        if (card.complete && (await import("./daemon/relay-approval")).looksLikeWorkerApproval(id)) throw new ApiError(404, t("This looks like a worker approval. Use: braavo company approve {0}", id));
+        if (!card.complete) throw new ApiError(502, unread!);
+        // Told as the server tells it to a decision: not found, or a conflict with its reason.
+        const why = await whyNotWaiting(id, path => apiFetch(path, { cfg }));
+        if (why === "unknown") throw new ApiError(404, unread!);
+        const said = why === "expired" ? t("Approval expired.") : why === "closed" ? t("The system closed this approval.") : why ? t("Approval already decided.") : "";
+        console.error(flags.json ? JSON.stringify({ status: 409, reason: why ?? "not_waiting", retryable: false, next: "refresh" }) : errorUi.fail(said ? `${said} ${unread}` : unread!));
+        process.exitCode = EXIT.API;
+        return;
+      }
+      if (card?.row && noYes(card.row) && quiet) {
+        console.error(JSON.stringify({ reason: "not_readable", retryable: false, next: "deny" }));
+        process.exitCode = EXIT.VERIFICATION_FAILED;
+        return;
+      }
+      if (card?.row && noYes(card.row)) die(t("To deny it: {0}", `braavo approve ${id} --deny --yes`), EXIT.VERIFICATION_FAILED);
       let d;
       try {
         const response = await apiFetch(`/approvals/${id}/decide`, {
@@ -3806,7 +3839,8 @@ async function main(): Promise<void> {
         if (response.status === 409) {
           const conflict = approvalConflict(response.body);
           console.error(flags.json
-            ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: false, next: "refresh" })
+            ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: false, next: conflict.reason === "only_deny" ? "deny" : "refresh" })
+            : conflict.reason === "only_deny" ? errorUi.fail(`${conflict.message} ${t("To deny it: {0}", `braavo approve ${id} --deny --yes`)}`)
             : errorUi.fail(`API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`));
           process.exitCode = EXIT.API;
           return;
@@ -3824,7 +3858,8 @@ async function main(): Promise<void> {
       let outcome;
       try { outcome = parseApprovalDecision(d, decision); }
       catch (error) { throw new ApiError(502, (error as Error).message); }
-      emit(flags, { id, decision, result: d }, () => outcome.claimFailed
+      const asked = card?.row ? outsideAsk(card.row) : null;
+      emit(flags, { id, decision, ...(asked ? { outsideAsk: asked } : {}), result: d }, () => outcome.claimFailed
         ? `${statusText("APPROVED")}  ${id} — ${t("approval recorded; handoff incomplete")}: ${outcome.error ?? "?"}. ${t("Check the run.")}`
         : `${statusText(decision)}  ${id}`);
       if (outcome.claimFailed) process.exitCode = EXIT.API;
@@ -3971,7 +4006,7 @@ async function main(): Promise<void> {
       const list: any[] = Array.isArray(d) ? d : [];
       emit(flags, { connections: list }, () =>
         list.length
-          ? list.map((c) => `${statusText(c.status).padEnd(8)}  ${String(c.platform ?? "").padEnd(7)}  ${c.label}  ${c.baseUrl}`).join("\n")
+          ? list.map((c) => `${statusText(c.status).padEnd(8)}  ${String(c.platform ?? "").padEnd(7)}  ${seen(String(c.label ?? ""))}  ${seen(String(c.baseUrl ?? ""))}`).join("\n")
           : t("No connections."),
       );
       return;

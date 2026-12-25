@@ -1,6 +1,7 @@
 import { pairingRows } from "./locale-pairing";
 import { draftReviewRows } from "./locale-draft-review";
 import { adviceRows } from "./locale-advice";
+import { outsideAskRows } from "./locale-outside-ask";
 /** Authored CLI text only. Values, protocol tokens, provider output and JSON stay verbatim. */
 import { EXTRA_LOCALES, extraRows } from "./locale-extra";
 import { runCostRows } from "./locale-run-cost";
@@ -730,7 +731,7 @@ for (const row of [...scopeStopRows, ...phoneStopRows, ...sealedRelayRows, ...se
 for (const row of [...signedBundleRows, ...managedRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // ONY-07: advice on a waiting approval, same shape.
-for (const row of adviceRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...adviceRows, ...outsideAskRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of memberRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 // MAL-02: cost limit approval, same shape.
 for (const row of runCostRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
