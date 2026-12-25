@@ -77,6 +77,7 @@ function fixture(config?: Record<string, unknown>) {
     writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
   }
   return {
+    home,
     config: () => existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined,
     calls: () => existsSync(callsPath)
       ? readFileSync(callsPath, "utf8").trim().split("\n").map((line) => JSON.parse(line))
@@ -99,6 +100,23 @@ function fixture(config?: Record<string, unknown>) {
 
 const authenticated = { apiUrl: "https://braavolabs.com/api/v1", token: "synthetic-access" };
 const loginArgs = ["login", "--email", "fixture@example.invalid", "--password", "synthetic-password"];
+
+describe("models for other tools (EK1-06)", () => {
+  it("signing out ends every access in the file, with the switch off and no daemon running", async () => {
+    const { AccessStore, accessFile } = await import("../../daemon/gateway-store");
+    const f = fixture(authenticated); const dir = join(f.home, ".braavo", "daemon"); mkdirSync(dir, { mode: 0o700 });
+    const open = () => new AccessStore(accessFile(dir));
+    const before = open(); before.create({ name: "x", companyId: "c", models: ["GROQ/m"], limitMicros: 1, expiresAt: "2999-01-01T00:00:00.000Z", account: { apiUrl: "a", owner: "t:u" } }); before.close();
+    expect(f.run(["logout"]).status).toBe(EXIT.OK);
+    const after = open(); expect(after.list()[0]).toMatchObject({ endedWhy: "signed-out" }); after.close();
+  });
+  it("signing out makes no file where there was none, and the command exists only with the switch", () => {
+    const f = fixture(authenticated); expect(f.run(["logout"]).status).toBe(EXIT.OK);
+    expect(existsSync(join(f.home, ".braavo", "daemon"))).toBe(false);
+    expect(f.run(["local-access"]).status).toBe(EXIT.USAGE);
+    const on = f.run(["local-access"], { BRAAVO_LOCAL_ADDRESS: "1" }); expect(on.status).toBe(EXIT.GENERAL); expect(on.stderr).toContain("daemon is not running");
+  });
+});
 
 describe("compiled CLI version and exit contract", () => {
   for (const alias of ["--version", "-v"]) {
@@ -445,20 +463,37 @@ describe("stop-all", () => {
       ["POST", "/api/v1/governance/scope-stop/release", { scope: "agent", id: "agt_1" }],
     ]);
   });
-  it("exits with an error when a run could not be cancelled, the server refuses or the state is unknown", () => {
-    const f = fixture(authenticated);
-    const partial = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_RESPONSE: JSON.stringify({ success: false, scope: "tenant", latchId: "l1", stopped: [], ended: [], failed: ["r1"] }) });
-    expect(partial.status).toBe(EXIT.GENERAL); expect(partial.stdout).toContain("could not be cancelled: 1");
-    const refused = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_STATUS: "403", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Insufficient permissions" }) });
-    expect(refused.status).toBe(EXIT.API); expect(refused.stderr).toContain("Insufficient permissions");
-    const unknown = f.run(["stop-all"], { BRAAVO_TEST_RESPONSE: "{}" });
-    expect(unknown.status).toBe(EXIT.API); expect(unknown.stdout).toBe(""); expect(unknown.stderr).toContain("unknown");
-    const elsewhere = fixture(authenticated).run(["stop-all", "team", "--yes", "--api", "https://elsewhere.example/api/v1"]);
-    expect(elsewhere.status).toBe(EXIT.UNTRUSTED_HOST); expect(elsewhere.stderr).not.toContain("may or may not");
-    const off = f.run(["stop-all"], { BRAAVO_TEST_STATUS: "404" });
-    expect(off.status).toBe(EXIT.NOT_FOUND); expect(off.stderr).toContain("does not offer");
-    const either = f.run(["stop-all", "company", "cmp_1", "--yes"], { BRAAVO_TEST_STATUS: "404", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Not found" }) });
-    expect(either.status).toBe(EXIT.NOT_FOUND); expect(either.stderr).toContain("does not offer the global Stop, or it does not know this company");
+  // One process a test: six in a row needed more than the time of one test on a loaded machine.
+  describe("exits with an error when", () => {
+    it("a run could not be cancelled", () => {
+      const f = fixture(authenticated);
+      const partial = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_RESPONSE: JSON.stringify({ success: false, scope: "tenant", latchId: "l1", stopped: [], ended: [], failed: ["r1"] }) });
+      expect(partial.status).toBe(EXIT.GENERAL); expect(partial.stdout).toContain("could not be cancelled: 1");
+    });
+    it("the server refuses", () => {
+      const f = fixture(authenticated);
+      const refused = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_STATUS: "403", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Insufficient permissions" }) });
+      expect(refused.status).toBe(EXIT.API); expect(refused.stderr).toContain("Insufficient permissions");
+    });
+    it("the state is unknown", () => {
+      const f = fixture(authenticated);
+      const unknown = f.run(["stop-all"], { BRAAVO_TEST_RESPONSE: "{}" });
+      expect(unknown.status).toBe(EXIT.API); expect(unknown.stdout).toBe(""); expect(unknown.stderr).toContain("unknown");
+    });
+    it("the host is not trusted", () => {
+      const elsewhere = fixture(authenticated).run(["stop-all", "team", "--yes", "--api", "https://elsewhere.example/api/v1"]);
+      expect(elsewhere.status).toBe(EXIT.UNTRUSTED_HOST); expect(elsewhere.stderr).not.toContain("may or may not");
+    });
+    it("the server does not have it", () => {
+      const f = fixture(authenticated);
+      const off = f.run(["stop-all"], { BRAAVO_TEST_STATUS: "404" });
+      expect(off.status).toBe(EXIT.NOT_FOUND); expect(off.stderr).toContain("does not offer");
+    });
+    it("the server does not have it or does not know the company", () => {
+      const f = fixture(authenticated);
+      const either = f.run(["stop-all", "company", "cmp_1", "--yes"], { BRAAVO_TEST_STATUS: "404", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Not found" }) });
+      expect(either.status).toBe(EXIT.NOT_FOUND); expect(either.stderr).toContain("does not offer the global Stop, or it does not know this company");
+    });
   });
 });
 

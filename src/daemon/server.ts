@@ -29,6 +29,8 @@ import { isAbsolute } from "node:path";
 import { CompanyError, hire, panel, updateAgent } from "./company";
 import { AGENT_TEMPLATES } from "../core/templates";
 import { codexEmployeeUnavailable } from "../core/subscription-policy";
+import { LocalAddressError, type LocalAddress } from "./gateway";
+import type { EndedWhy } from "./gateway-store";
 /**
  * Local daemon API (platform docs/ai-company/TASARIM.tr.md §9). Loopback only,
  * bearer token from ~/.braavo/daemon/token (0600), JSON in/out, one SSE event
@@ -94,6 +96,12 @@ export interface DaemonOptions {
   usage?: { outbox: UsageOutbox; account(): Account | null };
   /** Computer execution (EK2-04): asks the owner's phone for one effect; the route answers 404 without it. */
   askGrant?: (assignmentId: string, requestId: string) => Promise<GrantAsk>;
+  /** Models for other tools on this computer (EK1-06); routes answer 404 without it. The tools never come here. */
+  localAddress?: LocalAddress;
+  /** Ends what other tools were given while the address is switched off: a sign-out holds for the day it is switched on again. */
+  endAccess?: (why: EndedWhy) => Promise<number>;
+  /** Switched on, but the port or the file cannot be used. That is not "off": what was given works again when it opens. */
+  localAddressClosed?: boolean;
 }
 
 export type DaemonEvent =
@@ -799,15 +807,32 @@ export class Daemon {
           await this.streamTurn(id, body.content, res);
           return;
         }
+        case "GET /local-access":
+          return this.json(res, 200, { address: this.localAddress().address, access: this.localAddress().list() });
+        case "POST /local-access": {
+          const body = await readJson(req);
+          const gone = new AbortController();
+          res.on("close", () => { if (!res.writableFinished) gone.abort(); }); // nobody is there to take the token
+          return this.json(res, 201, await this.localAddress().give(body, gone.signal));
+        }
+        case "GET /local-access/:id":
+          return this.json(res, 200, { calls: this.localAddress().calls(id) });
+        case "DELETE /local-access/:id":
+          return this.json(res, 200, { ended: this.localAddress().end("taken-back", id) });
+        case "DELETE /local-access": {
+          const why = url.searchParams.get("why") === "signed-out" ? "signed-out" : "taken-back";
+          if (!this.o.localAddress && this.o.endAccess && (why === "signed-out" || this.o.localAddressClosed)) return this.json(res, 200, { ended: await this.o.endAccess(why) });
+          return this.json(res, 200, { ended: this.localAddress().end(why) });
+        }
         case "GET /search":
           return this.json(res, 200, { results: this.chat().search(url.searchParams.get("q"), Number(url.searchParams.get("limit") ?? 20) || 20) });
         default:
           throw new HttpError(404, "not found");
       }
     } catch (error) {
-      const known = error instanceof HttpError || error instanceof ChatError || error instanceof CompanyError || error instanceof MemoryError || error instanceof SkillError || error instanceof BrowseError;
+      const known = error instanceof HttpError || error instanceof ChatError || error instanceof CompanyError || error instanceof MemoryError || error instanceof SkillError || error instanceof BrowseError || error instanceof LocalAddressError;
       const status = known ? error.status : 500;
-      const code = error instanceof ChatError ? error.code : error instanceof HttpError ? error.code : undefined;
+      const code = error instanceof ChatError || error instanceof LocalAddressError ? error.code : error instanceof HttpError ? error.code : undefined;
       this.json(res, status, { error: known ? error.message : "internal error", ...(code ? { code } : {}) });
     }
   }
@@ -815,6 +840,12 @@ export class Daemon {
   private chat(): ChatService {
     if (!this.o.chat) throw new HttpError(404, "chat is not enabled on this daemon");
     return this.o.chat;
+  }
+
+  private localAddress(): LocalAddress {
+    if (this.o.localAddressClosed) throw new LocalAddressError(503, t("The local address for other tools is not open: its file or port cannot be used."), "CLOSED");
+    if (!this.o.localAddress) throw new HttpError(404, "the local address for other tools is off on this daemon");
+    return this.o.localAddress;
   }
 
   private browser(): NonNullable<DaemonOptions["browser"]> {

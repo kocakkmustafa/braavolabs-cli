@@ -3,6 +3,7 @@ import type { Ui } from "./ui";
 import { wrapTerminalText } from "./terminal-text";
 import { CALLER_GRANTS_SYNTAX } from "./caller-grants";
 import { callerIdentityEnabled } from "./caller-proof";
+import { LOCAL_ACCESS_SYNTAX, localAddressEnabled } from "./local-access-syntax";
 /** Command tokens and option syntax stay stable in every language. */
 export const COMMAND_HELP = [
 ["login", "braavo login [--api <url>] [--token <jwt> | --email <e> --password <p>]", "Sign in"],
@@ -64,6 +65,7 @@ export function renderHelp(ui: Ui, command?: string, width = process.stdout.isTT
     // EK1-06, OFF: listed only when the commands exist.
     if (_name === "media-key" && callerIdentityEnabled()) lines.push(ui.primary(CALLER_GRANTS_SYNTAX),
       `  ${t("See, add or revoke the models a connected app may use")}`);
+    if (_name === "keys" && localAddressEnabled()) lines.push(ui.primary(LOCAL_ACCESS_SYNTAX), `  ${t("Let another tool on this computer use chosen models, with its own limit")}`);
     if (_name === "audit")lines.push(ui.primary("braavo audit evidence --run <runId> [--json]"),
       "  Show matched server receipts and evidence sources (no independent verification).");
   }

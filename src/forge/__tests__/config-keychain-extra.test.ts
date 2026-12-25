@@ -1,11 +1,11 @@
 /** YENI-19 r2 extra guards: fallback file mode, service names, disabled backend, pair deletion, fallback warning text. */
 import "../../test-support/no-real-keychain";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memorySecrets } from "../../test-support/memory-secrets";
-import { loadConfig, resetSessionKeychainState, saveConfig, SESSION_KEYCHAIN_SERVICE } from "../config";
+import { loadConfig, loadConfigStrict, resetSessionKeychainState, saveConfig, SESSION_KEYCHAIN_SERVICE } from "../config";
 import { KEYCHAIN_SERVICE } from "../keys";
 import { getSecretBackend, KeychainDisabledError, setSecretBackend } from "../secret-store";
 
@@ -52,6 +52,16 @@ describe("keychain extra guards", () => {
     saveConfig({ ...base, token: "T2" }, path);
     expect(kc.values()).toEqual(["T2"]);
     expect(loadConfig(path).refreshToken).toBeUndefined();
+  });
+
+  it("strict: a store or a file that cannot be read throws, a sign-in that is not there does not", () => {
+    const kc = memorySecrets(); setSecretBackend(kc.backend);
+    expect(loadConfigStrict(path).token).toBeUndefined();
+    saveConfig({ ...base, token: "T" }, path); expect(loadConfigStrict(path).token).toBe("T");
+    setSecretBackend({ ...kc.backend, get: () => { throw new Error("locked"); } });
+    expect(loadConfig(path).token).toBeUndefined(); expect(() => loadConfigStrict(path)).toThrow("locked");
+    setSecretBackend({ ...kc.backend, get: () => { throw new KeychainDisabledError(); } }); expect(loadConfigStrict(path).token).toBeUndefined();
+    setSecretBackend(kc.backend); writeFileSync(path, "{"); expect(() => loadConfigStrict(path)).toThrow();
   });
 
   it("fallback warning names the 0600 config file", () => {
