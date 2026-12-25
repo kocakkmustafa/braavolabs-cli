@@ -632,7 +632,7 @@ async function main(): Promise<void> {
     requireAuth(cfg);
     const { readOwner } = await import("./forge/owner-prompt");
     const code = await draftReviewCommand(language.argv.slice(1), { cfg, config: CONFIG_DIR, read: readOwner,
-      say: line => console.error(line), print: value => console.log(JSON.stringify(value)) });
+      say: line => console.error(line), print: value => console.log(JSON.stringify(value)), gone: () => process.stdin.readableEnded || process.stdin.destroyed });
     if (code === undefined) usage(draftReviewUsage);
     process.exitCode = code;
     return;

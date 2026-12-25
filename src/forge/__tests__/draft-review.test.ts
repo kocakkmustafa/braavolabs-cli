@@ -20,7 +20,9 @@ let dirs: string[];
 beforeEach(() => { dirs = ["cfg", "work", "file"].map(n => mkdtempSync(join(tmpdir(), "kod07-" + n + "-"))); });
 afterEach(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
 
-function fixture(answers = ["first", ...pairing], body = text) {
+type Answer = string | (() => string);
+type Review = { approvalId: string; revision: string; decision?: "APPROVED" | "REJECTED" | "INVALIDATED"; at?: number };
+function fixture(answers: Answer[] = ["first", ...pairing], body = text) {
   const [config, work, files] = dirs;
   const file = join(files, "plan.txt");
   writeFileSync(file, body);
@@ -30,35 +32,50 @@ function fixture(answers = ["first", ...pairing], body = text) {
   const approvalId = randomUUID();
   const now = Date.now();
   const row = { deviceId: "phone3", keyId: "key3", fingerprint, intentId: "45".repeat(32), expiresAtMs: now + 120_000 };
+  const reviews: Review[] = [];
+  let exhausted = false;
   const server = { published: undefined as undefined | string, decision: undefined as undefined | "APPROVED" | "REJECTED" | "INVALIDATED",
     publish: undefined as undefined | (() => Response), workflow: 200, onAbort: () => {}, onCall: (_op: string) => {}, down: false, revision };
   const calls: { op: string; body: any; headers: any }[] = [];
   const denied = () => Response.json({ error: "denied" }, { status: 403 });
   const replies: Record<string, (body: any) => Response> = {
     "pairing-session": () => Response.json({ handle }, { status: 201 }),
-    issue: () => Response.json({ qrText, link: "braavolabs://pair/v1#" + "ab".repeat(32), expiresAtMs: row.expiresAtMs }),
+    issue: () => { row.expiresAtMs = Date.now() + 120_000; return Response.json({ qrText, link: "braavolabs://pair/v1#" + "ab".repeat(32), expiresAtMs: row.expiresAtMs }); },
     review: () => Response.json(row),
     decide: () => Response.json({ decision: "APPROVE", validUntil: Date.now() + 50_000 }),
-    status: () => Response.json({ ...row, expiresAtMs: now + 250_000 }),
+    status: () => Response.json({ ...row, expiresAtMs: row.expiresAtMs + 130_000 }),
     "pipe-1": () => Response.json({ id: "pipe-1" }, { status: server.workflow }),
-    publish: body => { if (server.publish) return server.publish(); server.published = body.draft.revision; return Response.json({ approvalId }); },
-    outcome: () => {
-      const base = { version: "artifact-review.v1", approvalId, revision: server.revision, executes: false, decision: server.decision };
-      return !server.decision ? denied() : Response.json(server.decision === "INVALIDATED" ? { ...base, committed: false }
-        : { ...base, committed: true, receiptRef: "ab".repeat(16), decidedAtMs: now });
+    publish: body => { if (server.publish) return server.publish(); server.published = body.draft.revision;
+      reviews.push({ approvalId: reviews.length ? randomUUID() : approvalId, revision: body.draft.revision }); return Response.json({ approvalId: reviews.at(-1)!.approvalId }); },
+    outcome: body => {
+      const review = reviews.find(r => r.approvalId === body.approvalId);
+      const decision = review?.decision ?? (review === reviews.at(-1) ? server.decision : undefined);
+      const base = { version: "artifact-review.v1", approvalId: body.approvalId, revision: server.revision !== revision ? server.revision : review?.revision ?? revision, executes: false, decision };
+      return !decision ? denied() : Response.json(decision === "INVALIDATED" ? { ...base, committed: false }
+        : { ...base, committed: true, receiptRef: "ab".repeat(16), decidedAtMs: review?.at ?? now });
     },
     abort: body => {
       server.onAbort();
-      if (body.revision !== server.published) return denied();
-      server.decision ??= "INVALIDATED";
+      // As on the platform: what was signed is not withdrawn, so `aborted` always means that nobody signed.
+      const review = reviews.find(r => r.revision === body.revision);
+      const decision = review?.decision ?? (review === reviews.at(-1) ? server.decision : undefined);
+      if ((!review && body.revision !== server.published) || (decision && decision !== "INVALIDATED")) return denied();
+      if (review) review.decision = "INVALIDATED";
       return Response.json({ aborted: true });
     },
   };
   const said: string[] = [], printed: any[] = [];
-  const wait = vi.fn(async () => {});
+  const wait = vi.fn(async (_ms: number, _signal: AbortSignal) => {});
+  const screens: string[] = [];
   const run = (argv = ["--draft-review", "feature", work, "PLAN", revision, "pipe-1", file]) => draftReviewCommand(argv, {
-    cfg: { apiUrl: api, token: "test" } as never, config, env: { BRAAVO_ARTIFACT_REVIEW: "true" }, say: l => said.push(l), print: v => printed.push(v), wait,
-    read: async signal => { signal.throwIfAborted(); return answers.shift() ?? "CANCEL"; },
+    cfg: { apiUrl: api, token: "test" } as never, config, env: { BRAAVO_ARTIFACT_REVIEW: "true" }, say: l => said.push(l), print: v => printed.push(v), wait, gone: () => exhausted,
+    read: async (signal, screen) => {
+      signal.throwIfAborted();
+      screens.push(screen);
+      const next = answers.shift();
+      exhausted = next === undefined;
+      return typeof next === "function" ? next() : next ?? "CANCEL";
+    },
     fetchImpl: (async (url: string, init: any) => {
       const op = String(url).split("/").pop()!;
       calls.push({ op, body: init?.body ? JSON.parse(init.body) : undefined, headers: init?.headers });
@@ -68,7 +85,8 @@ function fixture(answers = ["first", ...pairing], body = text) {
       return replies[op](calls.at(-1)!.body);
     }) as typeof fetch,
   });
-  return { run, server, calls, said, printed, wait, store, revision, approvalId, file, work, ops: () => calls.map(c => c.op) };
+  return { run, server, calls, said, printed, wait, store, revision, approvalId, file, work, reviews, screens, ops: () => calls.map(c => c.op),
+    published: () => calls.filter(c => c.op === "publish").map(c => c.body.draft) };
 }
 
 it("asks for the password, links the phone, sends the draft and shows the signed answer", async () => {
@@ -93,7 +111,7 @@ it("reports a rejection with a failure code", async () => {
   expect(f.printed[0]).toMatchObject({ state: "decided", decision: "REJECTED" });
 });
 
-it("withdraws a draft nobody decided on, and an interrupt does the same", async () => {
+it("withdraws a draft nobody decided on when the terminal is gone, and an interrupt does the same", async () => {
   for (const how of ["time", "interrupt"]) {
     const f = fixture();
     const start = Date.now();
@@ -118,6 +136,97 @@ it("tells the truth when the signature arrived before the withdrawal", async () 
   f.server.onAbort = () => { f.server.decision = "APPROVED"; };
   expect(await f.run()).toBe(0);
   expect(f.printed[0]).toMatchObject({ state: "decided", decision: "APPROVED" });
+});
+
+/** The clock moves only while the command waits. */
+function clock(f: ReturnType<typeof fixture>, each: (ms: number, now: number) => void = () => {}) {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  f.wait.mockImplementation(async ms => { now += ms; each(ms, now); });
+}
+
+it("nobody answered: the same draft is published again after a new sign-in, once per sign-in, and the answer to it counts", async () => {
+  const f = fixture(["first", ...pairing, "second", ...pairing, "third", ...pairing]);
+  clock(f, () => { if (f.reviews.length === 3) f.server.decision = "APPROVED"; });
+  expect(await f.run()).toBe(0);
+  const drafts = f.published();
+  expect(drafts).toHaveLength(3);
+  expect(drafts[0].revision).toBe(f.revision);
+  expect(new Set(drafts.map(d => d.revision)).size).toBe(3);
+  for (const d of drafts) expect(d).toEqual({ kind: "PLAN", sessionId: "feature", revision: d.revision, digest, text });
+  expect(f.calls.filter(c => c.op === "publish").every(c => c.body.replaces === null)).toBe(true);
+  expect(f.ops().filter(op => op === "publish" || op === "abort")).toEqual(["publish", "abort", "publish", "abort", "publish"]);
+  expect(f.printed).toEqual([expect.objectContaining({ state: "decided", decision: "APPROVED", revision: f.revision, publishedRevision: drafts[2].revision, approvalId: f.reviews[2].approvalId })]);
+  expect(f.store.read().phase).toBe("ready");
+  expect(f.said).toContain("This question is there as long as Braavo is open on your computer.");
+  expect(f.screens.filter(s => s.startsWith("Nobody has answered yet."))).toHaveLength(2);
+  expect(f.said.filter(l => l.startsWith("braavo code --draft-outcome ")).map(l => l.split(" ")[4])).toEqual(drafts.map(d => d.revision));
+});
+
+it("an interrupt while it asks for the next sign-in withdraws the question", async () => {
+  const keep = () => {};
+  process.on("SIGINT", keep);
+  try {
+    const f = fixture(["first", ...pairing, () => { process.emit("SIGINT", "SIGINT"); return ""; }]);
+    clock(f);
+    expect(await f.run()).toBe(130);
+    expect(f.published()).toHaveLength(1);
+    expect(f.printed).toEqual([expect.objectContaining({ state: "withdrawn", authorized: false })]);
+    expect(f.store.read().phase).toBe("cancelled");
+  } finally { process.off("SIGINT", keep); }
+});
+
+it("an answer that arrived while the connection was lost is read after the next sign-in, and nothing is published again", async () => {
+  const f = fixture(["first", ...pairing, () => { f.server.down = false; return "second"; }, ...pairing]);
+  clock(f, () => { f.server.down = true; f.reviews[0].decision = "REJECTED"; });
+  expect(await f.run()).toBe(1);
+  expect(f.published()).toHaveLength(1);
+  expect(f.printed).toEqual([expect.objectContaining({ state: "decided", decision: "REJECTED", approvalId: f.approvalId })]);
+  expect(f.calls.at(-1)!.body).toEqual({ approvalId: f.approvalId, draft: { revision: f.revision, digest, sessionId: "feature" } });
+});
+
+it("never two at a time: a draft that could not be withdrawn is published again only when nobody can sign it any more; the first answer counts once", async () => {
+  const f = fixture(["first", ...pairing, () => { f.server.down = false; return "second"; }, ...pairing]);
+  const first = Date.now();
+  let again = 0;
+  clock(f, (_ms, now) => {
+    if (f.reviews.length === 1 && again === 0 && now > first + 60_000 && f.published().length === 1 && !f.server.down && f.ops().filter(o => o === "pairing-session").length === 1) f.server.down = true;
+    if (f.reviews.length === 2 && !again) { again = now; f.reviews[0].decision = "REJECTED"; f.reviews[0].at = first + 50_000; }
+  });
+  expect(await f.run()).toBe(1);
+  expect(f.published()).toHaveLength(2);
+  expect(again).toBeGreaterThan(first + 300_000);
+  expect(f.printed).toEqual([expect.objectContaining({ state: "decided", decision: "REJECTED", approvalId: f.approvalId })]);
+  expect(f.reviews[1].decision).toBe("INVALIDATED");
+});
+
+it("a refused publishing is tried again with a growing pause and never without end", async () => {
+  const f = fixture(["first", ...pairing, "second", ...pairing]);
+  const pauses: number[] = [];
+  clock(f, ms => { if (f.reviews.length) f.server.publish = () => Response.json({ error: "denied" }, { status: 403 }); if (ms !== 3_000) pauses.push(ms); });
+  expect(await f.run()).toBe(1);
+  expect(pauses.slice(0, 5)).toEqual([10_000, 20_000, 40_000, 80_000, 160_000]);
+  expect(f.published()).toHaveLength(6);
+  expect(new Set(f.published().map(d => d.revision)).size).toBe(6);
+  expect(f.said).toContain("The draft was not taken this time. It is sent again in 10 seconds.");
+  expect(f.printed[0]).toMatchObject({ state: "withdrawn" });
+});
+
+it("a sign-in that fails keeps the question open, says so and publishes nothing", async () => {
+  const f = fixture(["first", ...pairing, "", "wrong", "PAIR", "REVIEW", fingerprint, "CANCEL", "right", ...pairing]);
+  clock(f, () => { if (f.reviews.length === 2) f.server.decision = "APPROVED"; });
+  expect(await f.run()).toBe(0);
+  expect(f.published()).toHaveLength(2);
+  expect(f.said.filter(l => l === "The sign-in did not work. The question is still open.")).toHaveLength(2);
+});
+
+it("a draft that was replaced on the computer is not published again", async () => {
+  const f = fixture(["first", ...pairing, () => { f.store.begin("PLAN"); return "second"; }, ...pairing]);
+  clock(f);
+  expect(await f.run()).toBe(1);
+  expect(f.published()).toHaveLength(1);
+  expect(f.printed[0]).toMatchObject({ state: "withdrawn" });
+  expect(f.store.read().phase).not.toBe("cancelled");
 });
 
 it("says unsent only when the draft was refused or withdrawn, and unknown when it may still arrive", async () => {

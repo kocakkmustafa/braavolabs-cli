@@ -24,7 +24,7 @@ export const PIPELINE = /^[A-Za-z0-9_-]{1,200}$/;
 /** Half pairs, NUL and signs that turn the writing direction: the platform and the phone refuse a draft that has one. */
 export const UNSHOWABLE = /[\uD800-\uDFFF\u0000\u202A-\u202E\u2066-\u2069]/u;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const LEASE_MS = 300_000;
+export const LEASE_MS = 300_000;
 
 export function artifactReviewEnabled(env: NodeJS.ProcessEnv = process.env) {
   return env.BRAAVO_ARTIFACT_REVIEW === "true";
@@ -153,19 +153,20 @@ export function createArtifactReviewClient(options: ClientOptions) {
     },
 
     /** Publish the complete cleared draft. Refuses unless the text still matches
-     * the local ready draft. The review hangs on the named workflow. */
-    async publish(pipelineId: string, draft: { kind: DraftKind; sessionId: string; revision: string; text: string }, local: LocalDraft,
+     * the local ready draft. The review hangs on the named workflow. The platform takes each revision once, so the same draft
+     * published again carries `sentAs`; the local revision stays. */
+    async publish(pipelineId: string, draft: { kind: DraftKind; sessionId: string; revision: string; text: string; sentAs?: string }, local: LocalDraft,
       replaces: string | null = null): Promise<PublishResult> {
       const no = (reason: Exclude<PublishResult, { ok: true }>["reason"]): PublishResult => ({ ok: false, reason, authorizes: false });
       if (!artifactReviewEnabled(options.env)) return no("disabled");
-      if (!PIPELINE.test(pipelineId) || !UUID.test(draft.revision) || (replaces !== null && !UUID.test(replaces)) || !draft.sessionId.trim() ||
+      if (!PIPELINE.test(pipelineId) || !UUID.test(draft.revision) || (draft.sentAs !== undefined && !UUID.test(draft.sentAs)) || (replaces !== null && !UUID.test(replaces)) || !draft.sessionId.trim() ||
           !draft.text.trim() || draft.text.length > MAX_TEXT || UNSHOWABLE.test(draft.text) || Buffer.byteLength(draft.text) > 1_000_000 || Buffer.from(draft.text).toString("utf8") !== draft.text) return no("local");
       try { local.match(draft.kind, draft.revision, draft.text); } catch { return no("local"); }
       if (!ready()) return no("lease");
       const digest = createHash("sha256").update(draft.text, "utf8").digest("hex");
       aborted.delete(draft.revision);
-      const { kind, sessionId, revision, text } = draft;
-      const r = await post(REVIEW_BASE + "/publish", { pipelineId, replaces, draft: { kind, sessionId, revision, digest, text } });
+      const { kind, sessionId, revision, text, sentAs = revision } = draft;
+      const r = await post(REVIEW_BASE + "/publish", { pipelineId, replaces, draft: { kind, sessionId, revision: sentAs, digest, text } });
       if (!r || !exactKeys(r, ["approvalId"]) || typeof r.approvalId !== "string" || !UUID.test(r.approvalId))
         return no(refused && !ended ? "rejected" : "unknown");
       // An abort or a replacement of the local draft during the request wins:
@@ -174,9 +175,14 @@ export function createArtifactReviewClient(options: ClientOptions) {
       if (current) try { local.match(kind, revision, text); } catch { current = false; }
       if (!current) {
         // Withdrawn, or it may still be signed.
-        return no((await post(REVIEW_BASE + "/abort", { revision, approvalId: r.approvalId }))?.aborted === true ? "local" : "unknown");
+        return no((await post(REVIEW_BASE + "/abort", { revision: sentAs, approvalId: r.approvalId }))?.aborted === true ? "local" : "unknown");
       }
       return { ok: true, approvalId: r.approvalId, authorizes: false };
+    },
+
+    /** Take back one publishing and keep the local draft. True: nobody signed it, and nobody can any more. */
+    async withdraw(revision: string, approvalId?: string): Promise<boolean> {
+      return UUID.test(revision) && (await post(REVIEW_BASE + "/abort", { revision, ...(approvalId && UUID.test(approvalId) ? { approvalId } : {}) }))?.aborted === true;
     },
 
     /** Abort. The local draft is invalidated first and unconditionally, so a
