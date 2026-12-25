@@ -31,6 +31,8 @@ const isObject = (v: unknown): v is Record<string, any> => typeof v === "object"
 const object = (v: unknown, where: string): Record<string, any> => (isObject(v) ? v : bad(`${where} must be an object`));
 const text = (v: unknown, where: string): string => (typeof v === "string" ? v : bad(`${where} must be text`));
 const filled = (v: unknown, where: string): string => text(v, where) || bad(`${where} must not be empty`);
+/** Leaves as it is, past the masking of personal data: so it can only look like an id. */
+const callId = (v: unknown, where: string): string => { const id = filled(v, where); return /^[A-Za-z0-9_.:|/+=-]{1,256}$/.test(id) ? id : bad(`${where} is not an id`); };
 const list = (v: unknown, where: string): unknown[] => (Array.isArray(v) ? v : bad(`${where} must be a list`));
 const number = (v: unknown, where: string, max: number): number | undefined =>
   v === undefined || v === null ? undefined : typeof v === "number" && v >= 0 && v <= max ? v : bad(`${where} must be a number from 0 to ${max}`);
@@ -95,13 +97,13 @@ function openaiMessages(raw: unknown): Pick<WireCall, "system" | "messages"> {
       messages.push({ role: "user", content: plain(m.content, `${at}.content`) });
     } else if (m.role === "tool") {
       only(m, ["role", "content", "tool_call_id", "name"], `${at}.`);
-      messages.push({ role: "tool", toolCallId: filled(m.tool_call_id, `${at}.tool_call_id`), content: plain(m.content, `${at}.content`) });
+      messages.push({ role: "tool", toolCallId: callId(m.tool_call_id, `${at}.tool_call_id`), content: plain(m.content, `${at}.content`) });
     } else if (m.role === "assistant") {
       only(m, ["role", "content", "tool_calls", "name", ...(Array.isArray(m.annotations) && !m.annotations.length ? ["annotations"] : [])], `${at}.`);
       const calls = m.tool_calls == null ? [] : list(m.tool_calls, `${at}.tool_calls`).map((c, j) => {
         const where = `${at}.tool_calls[${j}]`; const call = object(c, where); const fn = object(call.function, `${where}.function`);
         if (call.type !== undefined && call.type !== "function") bad(`${where}: only function tools are supported`);
-        return { id: filled(call.id, `${where}.id`), name: toolName(fn.name, `${where}.function.name`), argumentsJson: argumentsOf(fn.arguments, `${where}.function.arguments`) };
+        return { id: callId(call.id, `${where}.id`), name: toolName(fn.name, `${where}.function.name`), argumentsJson: argumentsOf(fn.arguments, `${where}.function.arguments`) };
       });
       messages.push({ role: "assistant", content: m.content == null ? "" : plain(m.content, `${at}.content`), ...(calls.length ? { toolCalls: calls } : {}) });
     } else bad(`${at}.role is not supported`);
@@ -187,13 +189,13 @@ function anthropicMessages(raw: unknown): ChatMessage[] {
         words += text(b.text, `${where}.text`);
       } else if (b.type === "tool_use" && m.role === "assistant") {
         only(b, ["type", "id", "name", "input", "cache_control"], `${where}.`);
-        calls.push({ id: filled(b.id, `${where}.id`), name: toolName(b.name, `${where}.name`), argumentsJson: JSON.stringify(object(b.input, `${where}.input`)) });
+        calls.push({ id: callId(b.id, `${where}.id`), name: toolName(b.name, `${where}.name`), argumentsJson: JSON.stringify(object(b.input, `${where}.input`)) });
       } else if (b.type === "tool_result" && m.role === "user") {
         only(b, ["type", "tool_use_id", "content", "is_error", "cache_control"], `${where}.`);
         if (words) bad(`${where}: a tool result must come before text`);
         const result = b.content == null ? "" : plain(b.content, `${where}.content`);
         // The shared client has no field for a failed tool; the model must still learn of it.
-        out.push({ role: "tool", toolCallId: filled(b.tool_use_id, `${where}.tool_use_id`), content: flag(b.is_error, `${where}.is_error`) ? `Error: ${result}` : result });
+        out.push({ role: "tool", toolCallId: callId(b.tool_use_id, `${where}.tool_use_id`), content: flag(b.is_error, `${where}.is_error`) ? `Error: ${result}` : result });
       } else bad(`${where}: this kind of content is not supported by the local address`);
     });
     if (m.role === "assistant") out.push({ role: "assistant", content: words, ...(calls.length ? { toolCalls: calls } : {}) });

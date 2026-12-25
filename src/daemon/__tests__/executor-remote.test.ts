@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -166,6 +166,9 @@ describe("executor command, end to end against the stub", () => {
     access.create({ name: "x", companyId: "c", models: ["GROQ/m"], limitMicros: 1, expiresAt: "2999-01-01T00:00:00.000Z", account: { apiUrl: "a", owner: "t:u" } });
     expect(await cmd(["revoke"])).toBe(0);
     expect(access.list()[0]).toMatchObject({ endedWhy: "computer-removed" }); access.close();
+    // A file nobody can read must not keep the computer enrolled; the command says so.
+    expect(await cmd(["enroll"])).toBe(0); writeFileSync(accessFile(own), "no database");
+    expect(await cmd(["revoke"])).toBe(1); expect([...stub.computers.values()].every(c => c.revoked)).toBe(true);
   });
 
   it("enrolls, runs one step of the named run and prints clean output", async () => {

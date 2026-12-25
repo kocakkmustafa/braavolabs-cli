@@ -115,10 +115,14 @@ export class AccessStore {
   }
 }
 
-/** Signing out and removing the computer end every access, also while no daemon runs or the switch is off. Returns how many. */
-export function endAllAccess(daemonDir: string, why: EndedWhy): number {
+/** Signing out and removing the computer end every access, also while no daemon runs or the switch is off. Returns how many.
+ * `keep`: only those of other accounts end (somebody signed in). */
+export function endAllAccess(daemonDir: string, why: EndedWhy, keep?: { apiUrl: string; owner: string } | null): number {
   const file = accessFile(daemonDir);
   if (!existsSync(file)) return 0;
   const store = new AccessStore(file);
-  try { return store.end(why); } finally { store.close(); }
+  try {
+    if (!keep) return store.end(why);
+    return store.list().filter(a => a.endedAt === null && (a.apiUrl !== keep.apiUrl || a.owner !== keep.owner)).reduce((n, a) => n + store.end(why, a.id), 0);
+  } finally { store.close(); }
 }

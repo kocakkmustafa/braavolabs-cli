@@ -9,19 +9,24 @@ import type { LocalAddress } from "../gateway";
 import type { Confirmation } from "../gateway-confirm";
 import { openLocalAddress } from "../gateway-setup";
 import { accessFile, AccessStore, endAllAccess } from "../gateway-store";
+import { apiExecutorRequest, executorKeyStore } from "../executor-key-store";
 import { RunRegistry, stopEverything } from "../runs";
 import { Daemon } from "../server";
 import { DaemonStore } from "../store";
+import { memorySecrets } from "../../test-support/memory-secrets";
+import { executorStub, tenantId, token as stubToken, userId } from "./executor-stub";
 
 const NAME = "llama-3.3-70b-versatile"; const MODEL = `GROQ/${NAME}`;
 const claims = (tenantId: string, userId = "u1") => `x.${Buffer.from(JSON.stringify({ tenantId, userId })).toString("base64url")}.${randomUUID()}`;
 const sse = (...chunks: unknown[]) => [...chunks.map(c => `data: ${JSON.stringify(c)}\n\n`), "data: [DONE]\n\n"].join("");
 const piece = (content: string, finish_reason: string | null = null) => ({ choices: [{ delta: { content }, finish_reason }] });
+/** Longer than what is held back so that the pieces say nothing about the key. */
+const LONG = "x".repeat(60);
 const USED = { choices: [], usage: { prompt_tokens: 20, completion_tokens: 4 } };
 const whole = () => new Response(sse(piece("hel"), piece("lo", "stop"), USED), { status: 200 });
 /** An answer that starts and then stays open until its request is ended. */
 const open = (init: RequestInit) => new Response(new ReadableStream({ start(c) {
-  c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(piece("begin"))}\n\n`));
+  c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(piece(`begin${LONG}`))}\n\n`));
   init.signal!.addEventListener("abort", () => c.error(new Error("aborted")));
 } }), { status: 200 });
 
@@ -34,7 +39,7 @@ let changed: string[];
 
 const start = async (env: NodeJS.ProcessEnv = { BRAAVO_LOCAL_ADDRESS: "1" }, more: object = {}) => address = await openLocalAddress({
   store, runs, dir, keys: { get: () => secret }, usageFor: () => undefined, link: () => ({ platformCompanyId: "cmp_1", apiUrl: cfg.apiUrl, owner: "t1:u1" }),
-  log: () => undefined, onChange: id => changed.push(id), env, load: () => ({ ...cfg }) as never, port: 0, confirm, providerFetch: provider as never,
+  log: () => undefined, onChange: id => changed.push(id), env, load: () => ({ ...cfg }) as never, port: 0, confirm, backend: memorySecrets().backend, providerFetch: provider as never,
   fetchImpl: async (url: string, init?: { method?: string }) => {
     const path = new URL(url).pathname.replace("/api/v1", "").replace(/holds\/.*\//, "holds/ID/"); asked.push(path);
     const { status, body } = (platform[path] ?? (() => ({ status: 404, body: { error: "Not found" } })))();
@@ -90,7 +95,7 @@ describe("who may use it", () => {
     const text = await (await post(token, { stream: true, stream_options: { include_usage: true }, model: NAME })).text();
     const lines = text.trim().split("\n\n"); expect(lines.at(-1)).toBe("data: [DONE]");
     const chunks = lines.slice(0, -1).map(l => JSON.parse(l.slice(6)));
-    expect(chunks.map(c => c.choices[0]?.delta?.content ?? c.choices[0]?.finish_reason ?? c.usage.total_tokens)).toEqual(["", "hel", "lo", "stop", 24]);
+    expect(chunks.map(c => c.choices[0]?.delta?.content ?? c.choices[0]?.finish_reason ?? c.usage.total_tokens)).toEqual(["", "hello", "stop", 24]);
     expect((provider.mock.calls[0][1].headers as Record<string, string>).Authorization).toBe(`Bearer ${secret}`);
   });
 
@@ -100,7 +105,7 @@ describe("who may use it", () => {
       body: JSON.stringify({ model: MODEL, max_tokens: 10, stream, system: "s", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }) });
     expect(await (await send(false)).json()).toMatchObject({ type: "message", role: "assistant", content: [{ type: "text", text: "hello" }], stop_reason: "end_turn", usage: { input_tokens: 20, output_tokens: 4 } });
     const events = [...(await (await send(true)).text()).matchAll(/^event: (.*)$/gm)].map(m => m[1]);
-    expect(events).toEqual(["message_start", "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop", "message_delta", "message_stop"]);
+    expect(events).toEqual(["message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"]);
   });
 
   it("refuses a web page and another host, also with a good token", async () => {
@@ -205,6 +210,25 @@ describe("giving", () => {
   });
 });
 
+it("the pieces of an answer say nothing about the provider key: a right guess looks like a wrong one", async () => {
+  await start(); const { token } = await give();
+  const pieces = async (guess: string) => {
+    provider.mockImplementation(async () => new Response(sse(piece(guess), piece("\n"), piece(LONG), piece("end", "stop"), USED), { status: 200 }));
+    return [...(await (await post(token, { stream: true })).text()).matchAll(/"content":"((?:[^"\\]|\\.)*)"/g)].map(m => (JSON.parse(`"${m[1]}"`) as string).length);
+  };
+  const right = await pieces(secret.slice(0, 12)); const wrong = await pieces(`${secret.slice(0, 11)}#`);
+  expect(right).toEqual(wrong); expect(right.length).toBeGreaterThan(2);
+  provider.mockImplementation(async () => new Response(sse(piece(LONG + secret.slice(0, 20)), piece(secret.slice(20) + LONG, "stop"), USED), { status: 200 }));
+  const text = await (await post(token, { stream: true })).text(); expect(text).toContain("[redacted]"); expect(text).not.toContain(secret.slice(0, 20));
+});
+
+it("an id cannot carry personal data past the masking", async () => {
+  await start(); const { token } = await give();
+  const messages = (id: string) => [{ role: "user", content: "x" }, { role: "assistant", tool_calls: [{ id, type: "function", function: { name: "f", arguments: "{}" } }] }, { role: "tool", tool_call_id: id, content: "y" }];
+  expect((await post(token, { messages: messages("a.person@example.com") })).status).toBe(400); expect(provider).not.toHaveBeenCalled();
+  expect((await post(token, { messages: messages("functions.f:0") })).status).toBe(200);
+});
+
 describe("the end of an access", () => {
   const running = async () => {
     provider.mockImplementation(async (_url, init) => open(init));
@@ -231,6 +255,46 @@ describe("the end of an access", () => {
     expect(await rest()).not.toContain("[DONE]");
     expect((await post(token)).status).toBe(401);
     expect(address!.list()[0]).toMatchObject({ state: "ended", endedWhy: "signed-out" });
+  });
+
+  it("removing the computer on the platform ends it, also when this service runs no steps", async () => {
+    const stub = await executorStub(); const { backend } = memorySecrets();
+    try {
+      const own = await executorKeyStore({ apiUrl: stub.url, actor: { tenantId, userId }, request: apiExecutorRequest({ apiUrl: stub.url, token: stubToken } as never), backend }).enroll();
+      cfg = { apiUrl: stub.url, token: claims(tenantId, userId) }; let computers = [{ computerId: own.computerId }];
+      platform["/executor/v1/computers"] = () => ({ status: 200, body: { computers } });
+      await start(undefined, { backend }); const { token, access } = await give(); expect((await post(token)).status).toBe(200);
+      computers = [];
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 16_000 });
+      try { expect((await post(token)).status).toBe(401); } finally { vi.useRealTimers(); }
+      expect(address!.list().find(a => a.id === access.id)).toMatchObject({ endedWhy: "computer-removed" });
+    } finally { await stub.close(); }
+  });
+
+  it("a sign-in as somebody else ends only what other accounts gave, without a daemon", () => {
+    const file = new AccessStore(accessFile(dir));
+    for (const owner of ["t1:u1", "t1:u2"]) file.create({ name: owner, companyId, models: [MODEL], limitMicros: 1, expiresAt: "2999-01-01T00:00:00.000Z", account: { apiUrl: "a", owner } });
+    expect(endAllAccess(dir, "signed-out", { apiUrl: "a", owner: "t1:u2" })).toBe(1);
+    expect(file.list().filter(a => a.endedAt === null).map(a => a.name)).toEqual(["t1:u2"]);
+    expect(endAllAccess(dir, "signed-out", null)).toBe(1); file.close();
+  });
+
+  it("closing starts nothing new, also for a request whose body is still arriving", async () => {
+    // The provider's side ends a moment after it was told to.
+    provider.mockImplementation(async (_url, init) => new Response(new ReadableStream({ start(c) {
+      c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(piece(LONG))}\n\n`)); init.signal!.addEventListener("abort", () => setTimeout(() => c.error(new Error("aborted")), 400));
+    } }), { status: 200 }));
+    await start(); const { token } = await give(); const first = post(token, { stream: true }).then(r => r.text());
+    await soon(() => expect(provider).toHaveBeenCalledTimes(1));
+    const body = JSON.stringify({ model: MODEL, max_tokens: 10, messages: [{ role: "user", content: "late" }] });
+    const late = new Promise<number>(resolve => {
+      const req = httpRequest({ host: "127.0.0.1", port: new URL(address!.address!).port, path: "/v1/chat/completions", method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": body.length, Authorization: `Bearer ${token}` } }, res => { res.resume(); resolve(res.statusCode!); });
+      req.on("error", () => resolve(0)); req.write(body.slice(0, 10)); setTimeout(() => req.end(body.slice(10)), 200);
+    });
+    await new Promise(resolve => setTimeout(resolve, 100)); const closed = address!.close(); address = undefined;
+    expect(await late).toBe(403); await first; await closed;
+    expect(provider).toHaveBeenCalledTimes(1); expect(store.costEvents(companyId)).toHaveLength(1);
   });
 
   it("another account, or none, ends it for good, even when the first one comes back", async () => {
@@ -317,6 +381,21 @@ describe("money", () => {
     expect(address!.list()[0].spentUsd).toBeCloseTo(spent.usd, 5);
   });
 
+  it("warns about the budget after a cut call too", async () => {
+    provider.mockImplementation(async (_url, init) => open(init)); const notify = vi.fn();
+    await start(undefined, { notify }); const { token, access } = await give(); store.setCompanyBudget(companyId, 1.5);
+    const res = await post(token, { stream: true }); address!.end("taken-back", access.id); await res.text();
+    await soon(() => expect(store.costEvents(companyId)).toHaveLength(1)); expect(store.costEvents(companyId)[0].usd).toBeGreaterThan(1.2);
+    await soon(() => expect(store.recentActivity(companyId, 20).map(a => a.verb).join()).toMatch(/budget/));
+  });
+
+  it("a failure before the start leaves no place taken", async () => {
+    let locked = false; await start(undefined, { link: () => { if (locked) throw new Error("locked"); return null; } });
+    const { token } = await give(); locked = true;
+    for (let i = 0; i < 9; i++) expect((await post(token)).status).toBe(503);
+    locked = false; expect(runs.size).toBe(0); expect((await post(token)).status).toBe(200);
+  });
+
   it("a crash keeps the worst case of what was open", async () => {
     const before = new AccessStore(accessFile(dir));
     const { access } = before.create({ name: "x", companyId, models: [MODEL], limitMicros: 100, expiresAt: "2999-01-01T00:00:00.000Z", account: { apiUrl: "a", owner: "b" } });
@@ -348,10 +427,17 @@ describe("money", () => {
     await start(); const { token, access } = await give({ models: ["OLLAMA/llama3"], limitUsd: 0.01 });
     expect((await post(token, { model: "OLLAMA/llama3" })).status).toBe(200);
     expect(address!.calls(access.id)).toMatchObject([{ model: "OLLAMA/llama3", usd: 0, state: "done" }]);
+    // Its cost row must not take the place of a paid call that ended in the same moment.
+    const row = vi.spyOn(store, "recordCost"); await post(token, { model: "OLLAMA/llama3" }); expect(row.mock.calls[0][0]).toMatchObject({ standIn: true });
+    // A demanded tool whose arguments were cut is no whole answer, although a free call proves no end.
+    const asks = { model: "OLLAMA/llama3", tools: [{ type: "function", function: { name: "look" } }], tool_choice: { type: "function", function: { name: "look" } } };
+    const tool = (json: string) => provider.mockImplementation(async () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "look", arguments: json } }] } }] })}\n\n`, { status: 200 }));
+    tool('{"a":'); expect((await post(token, asks)).status).toBe(502);
+    tool('{"a":1}'); expect((await post(token, asks)).status).toBe(200);
   });
 
   it("a stream without an end is not given as a whole answer", async () => {
-    provider.mockImplementation(async () => new Response(`data: ${JSON.stringify(piece("half"))}\n\n`, { status: 200 }));
+    provider.mockImplementation(async () => new Response(`data: ${JSON.stringify(piece(`half${LONG}`))}\n\n`, { status: 200 }));
     await start(); const { token } = await give(); expect((await post(token)).status).toBe(502);
     const text = await (await post(token, { stream: true })).text(); expect(text).toContain("half"); expect(text).not.toContain("[DONE]");
     // With a named tool the shared client does not ask for the proof itself.

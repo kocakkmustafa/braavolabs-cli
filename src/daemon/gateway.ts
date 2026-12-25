@@ -30,7 +30,7 @@ export const MAX_DAYS = 90;
 export const DEFAULT_DAYS = 30;
 export const MAX_LIMIT_USD = 10_000;
 export const DEFAULT_LIMIT_USD = 5;
-const MAX_MODELS = 20;
+const MAX_MODELS = 10;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const CALLS_AT_ONCE = 8;
 const WATCH_MS = 1_000;
@@ -72,12 +72,14 @@ interface Running { accessId: string; cut(refused: Refused): void }
 const micros = (usd: number) => Math.max(0, Math.ceil(usd * 1e6 - 1e-6)); // the rounding of a product of prices never adds a unit
 const free = (provider: string, model: string) => LOCAL_PROVIDERS.has(provider as never) && !/cloud/i.test(model);
 const split = (id: string) => { const at = id.indexOf("/"); return { provider: id.slice(0, at), model: id.slice(at + 1) }; };
+const isObject = (json: string): boolean => { try { const v: unknown = JSON.parse(json); return typeof v === "object" && v !== null && !Array.isArray(v); } catch { return false; } };
 
 export class LocalAddress {
   readonly server: Server;
   private readonly running = new Set<Running>();
   private readonly now: () => Date;
   private asking = false;
+  private closing = false;
   private port = 0;
   private sweeper?: NodeJS.Timeout;
 
@@ -102,10 +104,12 @@ export class LocalAddress {
   get address(): string | null { return this.port ? `http://127.0.0.1:${this.port}` : null; }
 
   async close(): Promise<void> {
+    this.closing = true; // a request whose body is still arriving starts nothing any more
     clearInterval(this.sweeper);
     for (const call of [...this.running]) call.cut(this.refusal("stopped"));
     const closed = new Promise<void>(resolve => { if (this.port) this.server.close(() => resolve()); else resolve(); });
-    for (let i = 0; i < 30 && this.running.size; i++) await new Promise(resolve => setTimeout(resolve, 100)); // the amounts are written first
+    for (let i = 0; i < 100 && this.running.size; i++) await new Promise(resolve => setTimeout(resolve, 100)); // the amounts are written first; giving a reservation back can take 8.5 s
+    await new Promise(resolve => setImmediate(resolve)); // the company's row of a cut call is written one turn after its end (call-holds.ts)
     this.server.closeAllConnections();
     await closed;
     this.d.access.close();
@@ -125,7 +129,7 @@ export class LocalAddress {
     const wrong = (message: string) => new LocalAddressError(400, message, "INVALID");
     const name = typeof input.name === "string" ? input.name.trim() : "";
     // The name stands in the system's question: nothing in it may hide or turn around text.
-    if (!name || [...name].length > 60 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)) throw wrong(t("Give the tool a name of 1 to 60 characters."));
+    if (!name || [...name].length > 60 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"“”„«»「」]/u.test(name)) throw wrong(t("Give the tool a name of 1 to 60 characters."));
     if (access.list().some(a => access.live(a) && a.name.toLowerCase() === name.toLowerCase())) throw new LocalAddressError(409, t("A tool with this name has access already. Take it back first, or choose another name."), "NAME_USED");
     const models = [...new Set(Array.isArray(input.models) ? input.models.map(m => this.model(m, wrong)) : [])];
     if (!models.length || models.length > MAX_MODELS) throw wrong(t("Name 1 to {0} models, for example {1}.", MAX_MODELS, "ANTHROPIC/claude-sonnet-5-5"));
@@ -148,7 +152,7 @@ export class LocalAddress {
       const ask = { account, platformCompanyId: this.d.platformCompany?.(company.id), computerId: computerId ?? null };
       this.allow(await person.may(ask));
       const until = new Date(this.now().getTime() + (days as number) * DAY_MS).toISOString();
-      const said = await confirm(t("give “{0}” access to {1}, up to {2}, until {3}", name, models.join(", "), moneyText(limitUsd), dateText(until)), signal);
+      const said = await confirm(t("let “{0}” spend up to {1} until {2} on: {3}", name, moneyText(limitUsd), dateText(until), models.join(", ")), signal);
       if (said === "unavailable") throw new LocalAddressError(501, t("Access can only be given where the system can ask for the password of the computer or a fingerprint. That is macOS for now, with a person at the screen."), "NO_CONFIRMATION");
       if (said !== "yes" || signal?.aborted) throw new LocalAddressError(403, t("Not confirmed. Nothing was given."), "NOT_CONFIRMED");
       // The question can stand for two minutes: what was true before it is asked again.
@@ -187,7 +191,7 @@ export class LocalAddress {
   private model(value: unknown, wrong: (message: string) => Error): string {
     const id = typeof value === "string" ? value.trim() : ""; const at = id.indexOf("/");
     const provider = id.slice(0, Math.max(at, 0)).toUpperCase(); const model = id.slice(at + 1);
-    if (!isAIProvider(provider) || !/^[\x21-\x7e]{1,200}$/.test(model)) throw wrong(t("Name 1 to {0} models, for example {1}.", MAX_MODELS, "ANTHROPIC/claude-sonnet-5-5"));
+    if (!isAIProvider(provider) || !/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$/.test(model)) throw wrong(t("Name 1 to {0} models, for example {1}.", MAX_MODELS, "ANTHROPIC/claude-sonnet-5-5"));
     const prepared = prepareCall({ provider, model }, { keys: this.d.keys });
     if (!prepared.ok) throw wrong(prepared.message);
     if (this.price(provider, model, 0) === null) throw wrong(t("The price of {0} is not known, so no spending limit could hold for it. Add it to {1} first.", `${provider}/${model}`, "~/.braavo/prices.json"));
@@ -279,7 +283,10 @@ export class LocalAddress {
     if ([...this.running].filter(r => r.accessId === access.id).length >= CALLS_AT_ONCE) throw new Refused("busy", t("Too many calls of this tool run at the same time. Try again in a moment."));
     if (!store.getCompany(access.companyId)) throw this.refusal("ended");
 
-    const run = runs.register("local-address");
+    if (this.closing) throw this.refusal("stopped");
+    const ask = { account: { apiUrl: access.apiUrl, owner: access.owner }, platformCompanyId: this.d.platformCompany?.(access.companyId), computerId: access.computerId };
+
+    const run = runs.register("local-address"); // nothing between here and `try` may throw: `finally` gives the place back
     const ac = new AbortController();
     let cut: Refused | undefined; let stream: WireStream | undefined; let over = false;
     const finish = (error: Refused) => {
@@ -296,7 +303,6 @@ export class LocalAddress {
     if (run.signal.aborted) stopped(); else run.signal.addEventListener("abort", stopped, { once: true });
     const gone = () => { if (!res.writableFinished) { over = true; ac.abort(); } };
     res.on("close", gone);
-    const ask = { account: { apiUrl: access.apiUrl, owner: access.owner }, platformCompanyId: this.d.platformCompany?.(access.companyId), computerId: access.computerId };
     const check = async (first: boolean) => {
       if (!this.d.access.live(this.d.access.get(access.id))) return running.cut(this.refusal("ended"));
       const answer = await this.d.person.may(ask);
@@ -379,7 +385,7 @@ export class LocalAddress {
     };
     const isFree = free(provider, model);
     const deps: ProviderDeps = goalProvider({
-      keys: this.d.keys, usage: this.d.usageFor?.(access.companyId), gate: { ...(company.single ? { single: true as const } : {}), reserve }, singleRequest: true,
+      keys: this.d.keys, steady: true, usage: this.d.usageFor?.(access.companyId), gate: { ...(company.single ? { single: true as const } : {}), reserve }, singleRequest: true,
       maxTokens: call.maxTokens ?? DEFAULT_MAX_TOKENS, fields: providerFields(provider, call), requireFinish: typeof call.choice !== "object",
       ...(this.d.fetchImpl ? { fetchImpl: this.d.fetchImpl } : {}), ...(this.d.anthropicClient ? { anthropicClient: this.d.anthropicClient } : {}),
     });
@@ -399,13 +405,16 @@ export class LocalAddress {
       }
     } finally {
       if (freeId) settle(freeId, stop ? { kind: "usage", ...usage } : { kind: "unknown" });
+      // Also after a cut call: its worst case counts against the budget too.
+      setImmediate(() => { try { checkBudgets(store, access.companyId, undefined, this.now().toISOString(), this.d.notify); } catch { /* the store was closed meanwhile */ } });
     }
     // Right after the stream: a cost row of the real counts takes the place of the running call's worst case (call-holds.ts).
     // A cut call gets its worst case from `held`.
-    if (outcome?.kind === "usage") store.recordCost({ companyId: access.companyId, provider, model, ...usage });
-    setImmediate(() => { try { checkBudgets(store, access.companyId, undefined, this.now().toISOString(), this.d.notify); } catch { /* the store was closed meanwhile */ } });
+    if (outcome?.kind === "usage") store.recordCost({ companyId: access.companyId, provider, model, ...usage, ...(isFree ? { standIn: true as const } : {}) }); // a free call was never held: its row must not take the place of a paid one
     // Without a proof of its end a stream may be cut, although it looks finished: a cut answer is never given as a whole one.
     if (!stop || ((provider === "ANTHROPIC" || !deps.requireFinish) && outcome?.kind !== "usage")) throw new Error("incomplete");
+    // A free call has no such proof when one tool was demanded. The arguments are then the proof: a cut JSON object is none.
+    if (isFree && !deps.requireFinish && !(calls.length && calls.every(c => isObject(c.argumentsJson)))) throw new Error("incomplete");
     return { text: words, calls, stop, ...usage };
   }
 

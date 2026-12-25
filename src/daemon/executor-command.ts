@@ -123,7 +123,14 @@ export async function executorCommand(o: ExecutorCommandOptions): Promise<0 | 1 
   const actor = await sessionActor(o.cfg, o.fetchImpl);
   const keys = executorKeyStore({ apiUrl: o.cfg.apiUrl, actor, request, backend: o.backend });
   if (action === "enroll") { print(t("This computer is enrolled: {0}", (await keys.enroll({ code, ask: o.askCode })).computerId)); return 0; }
-  if (action === "revoke") { endAllAccess(join(o.configDir, "daemon"), "computer-removed"); print(await keys.revoke() ? t("This computer is revoked and its key removed.") : t("This computer is not enrolled.")); return 0; }
+  if (action === "revoke") {
+    // First, so that nothing is sent while the server is asked; a file that cannot be read must not keep the computer enrolled.
+    let ended = true;
+    try { endAllAccess(join(o.configDir, "daemon"), "computer-removed"); } catch { ended = false; }
+    print(await keys.revoke() ? t("This computer is revoked and its key removed.") : t("This computer is not enrolled."));
+    if (!ended) print(t("The access of other tools could not be ended in its file. Run braavo logout again."));
+    return ended ? 0 : 1;
+  }
 
   const identity = keys.open();
   if (!identity) { print(t("This computer is not enrolled. Run: {0}", "braavo executor enroll --yes")); return action === "status" ? 0 : 1; }

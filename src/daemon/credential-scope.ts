@@ -37,16 +37,19 @@ export function credentialScope() {
     return { ...request, system: request.system === undefined ? undefined : mask(request.system), messages };
   }
 
-  async function* filter(source: AsyncIterable<StreamEvent>): AsyncGenerator<StreamEvent> {
+  async function* filter(source: AsyncIterable<StreamEvent>, steady = false): AsyncGenerator<StreamEvent> {
     if (!secrets.size) { yield* source; return; }
     // Hold only a suffix that can still complete a credential in the next
     // delta. Text and reasoning are consumed separately by callers.
+    // `steady`: hold the same length whatever the text is, so that neither the size nor the time of a piece
+    // depends on the credential. Tool calls then wait for the end, behind the text that came before them.
     const pending = { text: "", reasoning: "" };
+    const longest = Math.max(...[...secrets].map(secret => secret.length)) - 1; const later: StreamEvent[] = [];
     for await (const event of source) {
       if (event.type === "text" || event.type === "reasoning") {
         const text = mask(pending[event.type] + event.text);
-        let keep = 0;
-        for (const secret of secrets) {
+        let keep = steady ? Math.min(longest, text.length) : 0;
+        if (!steady) for (const secret of secrets) {
           for (let i = Math.min(secret.length - 1, text.length); i > keep; i--) {
             if (text.endsWith(secret.slice(0, i))) { keep = i; break; }
           }
@@ -55,13 +58,14 @@ export function credentialScope() {
         if (text.length > keep) yield { type: event.type, text: text.slice(0, text.length - keep) };
         continue;
       }
-      if (event.type === "tool_call") checkTool(event.call);
+      if (event.type === "tool_call") { checkTool(event.call); if (steady) { later.push(event); continue; } }
       if (event.type === "usage" && ![event.inputTokens, event.outputTokens].every(n => Number.isSafeInteger(n) && n >= 0)) reject();
       if (event.type === "done") {
         for (const type of ["text", "reasoning"] as const) {
           if (pending[type]) yield { type, text: pending[type] };
           pending[type] = "";
         }
+        yield* later;
       }
       yield event;
     }

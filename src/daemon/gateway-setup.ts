@@ -2,7 +2,8 @@ import type { FetchLike } from "../forge/client";
 import { loadConfig, type Config } from "../forge/config";
 import { localAddressEnabled } from "../forge/local-access-syntax";
 import { t } from "../forge/locale";
-import { apiExecutorRequest, executorEnabled, executorKeyStore } from "./executor-key-store";
+import type { SecretBackend } from "../forge/secret-store";
+import { apiExecutorRequest, executorKeyStore } from "./executor-key-store";
 import { LOCAL_ADDRESS_PORT, LocalAddress } from "./gateway";
 import { systemConfirm, type Confirm } from "./gateway-confirm";
 import { PersonCheck } from "./gateway-person";
@@ -20,7 +21,7 @@ export interface SetupOptions {
   notify?(title: string, body: string): void;
   onChange?(companyId: string): void;
   log(line: string): void;
-  env?: NodeJS.ProcessEnv; load?: () => Config; fetchImpl?: FetchLike; providerFetch?: typeof fetch; confirm?: Confirm; port?: number;
+  env?: NodeJS.ProcessEnv; load?: () => Config; fetchImpl?: FetchLike; providerFetch?: typeof fetch; confirm?: Confirm; port?: number; backend?: SecretBackend;
 }
 
 /** Opens the address, or answers undefined: switched off (nothing is made or opened), or it cannot be opened (the daemon works on). */
@@ -44,9 +45,10 @@ export async function openLocalAddress(o: SetupOptions): Promise<LocalAddress | 
       ...(o.providerFetch ? { fetchImpl: o.providerFetch } : {}),
       computerId: async () => {
         const cfg = load(); const account = accountOf(cfg);
-        if (!executorEnabled(env) || !account) return undefined;
+        // Whether steps may run here is another switch: an installed service does not even know it, the enrolment stands all the same.
+        if (!account) return undefined;
         const [tenantId, userId] = account.owner.split(":");
-        const own = executorKeyStore({ apiUrl: cfg.apiUrl, actor: { tenantId, userId }, request: apiExecutorRequest(cfg, o.fetchImpl) }).open();
+        const own = executorKeyStore({ apiUrl: cfg.apiUrl, actor: { tenantId, userId }, request: apiExecutorRequest(cfg, o.fetchImpl), backend: o.backend }).open();
         if (!own) return undefined;
         // Bound to a computer the platform lists; removing it there then ends the access.
         const listed = await person.listsComputer(own.computerId);

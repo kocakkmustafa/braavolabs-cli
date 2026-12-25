@@ -499,6 +499,14 @@ async function reviewedRestore<T>(restore: (reply?: string) => T): Promise<T> {
   }
 }
 
+/** EK1-06: signing in as somebody else ends what the earlier account gave to other tools, also while no daemon runs. */
+async function endAccessOfOthers(cfg: Config, ui: ReturnType<typeof makeUi>): Promise<void> {
+  try {
+    const { endAllAccess } = await import("./daemon/gateway-store"); const { accountOf } = await import("./daemon/usage-outbox");
+    endAllAccess(daemonPaths().dir, "signed-out", accountOf(cfg));
+  } catch { console.error(ui.fail(t("The access of other tools could not be ended in its file. Run braavo logout again."))); }
+}
+
 async function main(): Promise<void> {
   const language = localeArgs(process.argv.slice(2));
   setLocale(language.locale);
@@ -950,6 +958,7 @@ async function main(): Promise<void> {
         cfg.token = token;
         cfg.refreshToken = undefined;
         saveConfig(cfg);
+        await endAccessOfOthers(cfg, ui);
         ui.ok(t("Token saved · {0}", cfg.apiUrl));
         return;
       }
@@ -965,6 +974,7 @@ async function main(): Promise<void> {
         throw new SessionChangedError();
       }
       invalidateSession(cfg);
+      await endAccessOfOthers(cfg, ui);
       ui.ok(t("Logged in as {0} · {1}", d.user?.email ?? email, d.tenant?.name ?? cfg.apiUrl));
       return;
     }

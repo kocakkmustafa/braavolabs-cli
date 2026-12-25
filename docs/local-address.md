@@ -19,7 +19,7 @@ braavo local-access take-back <id>|all
 
 - The token is shown once. Only its SHA-256 digest is kept, in
   `~/.braavo/daemon/local-address.db` (owner-only).
-- One token per tool: a name, 1 to 20 models, a spending limit for its whole life
+- One token per tool: a name, 1 to 10 models, a spending limit for its whole life
   (5 USD unless you say otherwise), 1 to 90 days (30), and the company that pays.
 - An access is never changed. Give a new one and take the old one back.
 - Taking back works at once, also in the middle of an answer.
@@ -56,7 +56,7 @@ The call goes through the same code as a chat or a task, so nothing here is a se
    can refuse a long text that would have cost less. A model whose price is not known cannot
    be given (`~/.braavo/prices.json` sets prices).
 5. **Masking** of personal data, when `BRAAVO_MODEL_TEXT_MASKING=1`
-   ([model-text-masking.md](model-text-masking.md)).
+   ([model-text-masking.md](model-text-masking.md), also for what it leaves as it is: definitions of tools).
 6. **Stop** (`braavo company stop`, the desktop, the phone) ends running answers at once and
    holds new ones until a person resumes. A Stop on the platform is seen within about 15 seconds.
 
@@ -87,6 +87,7 @@ in a sandbox without network and without `~/.braavo`; CLI employees ask for appr
 The shared provider client carries text, function tools, `temperature`, `top_p` and the choice
 of tool. Everything else is refused with its name, not dropped: images, sound and files, more
 than one answer (`n`), `stop`, JSON modes, thinking settings, tools of the provider. Reasoning
-text of a model is not passed on. Cache marks are accepted and have no effect. A failed tool
+text of a model is not passed on. A streamed answer runs a fixed number of characters behind, and tool calls come at its end:
+the pieces then say nothing about the provider key. Cache marks are accepted and have no effect. A failed tool
 result in the Anthropic format reaches the model as text that starts with `Error:`. Without
 `max_tokens` an answer has at most 4,096 tokens. At most 8 calls of one tool run at the same time.

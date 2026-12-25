@@ -55,6 +55,8 @@ export interface ProviderDeps {
   singleRequest?: true;
   /** Provider fields the caller of the local address chose (EK1-06): temperature, top_p, tool_choice. Never text. */
   fields?: Record<string, unknown>;
+  /** The reader is another program: the size and time of the pieces of an answer say nothing about the credential (EK1-06). */
+  steady?: true;
 }
 
 /** A local goal must not follow a model server redirect to a remote endpoint. */
@@ -196,7 +198,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         const watched = (async function* () { for await (const event of source) { started = true; yield event; } })();
         const sink = deps.usage && (apiKey || deps.usage.local) ? deps.usage : undefined;
         const size = { provider, model: target.model, inputBytes: Buffer.byteLength(JSON.stringify(full)), messageCount: full.messages.length + 1, maxOutputTokens: full.maxTokens };
-        yield* credentials.filter(personal.restoreStream(sink || gate ? metered(watched, sink, gate, size, signal, () => complete, () => started) : watched));
+        yield* credentials.filter(personal.restoreStream(sink || gate ? metered(watched, sink, gate, size, signal, () => complete, () => started) : watched), deps.steady);
       } catch (error) {
         if (error instanceof SpendHoldRefused) throw error;
         // Provider bodies can be truncated mid-secret before reaching us.
