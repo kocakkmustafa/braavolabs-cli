@@ -101,7 +101,18 @@ If `braavo approve` receives HTTP 409, refresh the approval list and check the
 run before taking further action. The CLI never retries the conflict. With
 `--json`, stdout stays empty and stderr reports `status: 409`, `retryable: false`,
 `next: "refresh"` and a reason (`expired`, `already_decided`, `closed` or
-`conflict`). No reason identifies a winning decision.
+`conflict`). No reason identifies a winning decision. The reason `only_deny`
+comes with `next: "deny"`: the approval still waits, but the server takes no yes.
+Before a yes the waiting list is read. An approval that is not in it gets no
+decision: the reason is the same as above, `not_waiting` when it is not certain,
+and an unknown id exits with 6.
+
+`braavo approve --list` shows the waiting approvals. `braavo approve <id>` reads
+the approval before a yes and refuses when it cannot be read. When an outside
+program asks, it names the program and shows its words, marked with `>`, on
+stderr; without `--yes` nothing is decided. With `--yes --json` the words are in
+the result instead. An approval that this version cannot read gets no yes: exit
+code 8, with `--json` the reason `not_readable` and `next: "deny"`.
 
 ### Language and bounded waiting
 

@@ -39,6 +39,11 @@ export function approvalConflict(body: unknown) {
       return { reason: "already_decided", message: t("Approval already decided.") };
     case "Approval was closed by the system (the run was stopped or the approval expired)":
       return { reason: "closed", message: t("The system closed this approval.") };
+    // OTO-02: the ask stays open; only a no is taken.
+    case "Outside asks are switched off; this one can only be refused":
+    case "The outside program is no longer connected; this can only be refused":
+    case "Work of this company is stopped; this can only be refused":
+      return { reason: "only_deny", message: t("This can only be denied now. The program is no longer connected, requests from outside are switched off, or work is stopped.") };
     default:
       return { reason: "conflict", message: t("Approval conflict. The outcome is unknown.") };
   }

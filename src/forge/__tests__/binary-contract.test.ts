@@ -41,6 +41,9 @@ globalThis.fetch = async (url, init = {}) => {
       body: init.body ? JSON.parse(init.body) : undefined, authorization: init.headers.Authorization,
     } : {}),
   }) + "\\n");
+  // What a yes reads first: the waiting approvals.
+  if (new URL(String(url)).pathname.endsWith("/api/v1/approvals")) return new Response(JSON.stringify({
+    groups: [{ runId: "r1", approvals: [{ id: "synthetic-approval", type: "SPEND" }] }], nextCursor: null }));
   let status = Number(process.env.BRAAVO_TEST_STATUS || 200);
   if (process.env.BRAAVO_TEST_OLD_COMPARE) {
     // Accepted old platform selector shape: real Zod strict nested object.
@@ -281,7 +284,7 @@ describe("compiled CLI approval decision contract", () => {
       expect(r.status).toBe(EXIT.OK);
       expect(r.stderr).toBe("");
       expect(JSON.parse(r.stdout)).toMatchObject({ id: "synthetic-approval", decision });
-      expect(f.calls()).toEqual([{
+      expect(f.calls()).toEqual([...(deny ? [] : [{ origin: "https://braavolabs.com", redirect: "manual", path: "/api/v1/approvals", method: "GET", authorization: "Bearer synthetic-access" }]), {
         origin: "https://braavolabs.com", redirect: "manual",
         path: "/api/v1/approvals/synthetic-approval/decide", method: "POST",
         body: { decision, reason: "via braavo cli" }, authorization: "Bearer synthetic-access",
@@ -290,11 +293,11 @@ describe("compiled CLI approval decision contract", () => {
 
     it(`${decision} requires explicit confirmation before dispatch`, () => {
       const f = fixture(authenticated);
-      const r = f.run([...args, "--json"]);
+      const r = f.run([...args, "--json"], { BRAAVO_TEST_CAPTURE_REQUEST: "1" });
       expect(r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
       expect(r.stdout).toBe("");
       expect(r.stderr).toContain(`${deny ? "deny" : "approve"} approval synthetic-approval`);
-      expect(f.calls()).toEqual([]);
+      expect(f.calls().map(c => [c.method, c.path])).toEqual(deny ? [] : [["GET", "/api/v1/approvals"]]); // it reads, it decides nothing
     });
 
     it(`${decision} requires authentication even with --yes`, () => {
@@ -312,7 +315,7 @@ describe("compiled CLI approval decision contract", () => {
         const f = fixture(authenticated);
         expect(f.run(["approve", "synthetic-approval", ...(deny ? ["--deny"] : []), "--yes", "--reason", reason],
           { BRAAVO_TEST_CAPTURE_REQUEST: "1" }).status).toBe(EXIT.OK);
-        expect(f.calls()[0].body).toEqual({ decision: deny ? "REJECTED" : "APPROVED", reason });
+        expect(f.calls().at(-1).body).toEqual({ decision: deny ? "REJECTED" : "APPROVED", reason });
       });
     }
   }
@@ -399,7 +402,7 @@ describe("compiled CLI handoff outcome contract", () => {
       const outcome = { success: true, decision: "APPROVED", claimFailed: true, error: "not frozen" };
       const result = f.run(["approve", "synthetic-approval", "--yes", ...(json ? ["--json"] : [])],
         { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome), BRAAVO_TEST_CAPTURE_REQUEST: "1" });
-      expect(result.status).toBe(EXIT.API); expect(f.calls()).toHaveLength(1);
+      expect(result.status).toBe(EXIT.API); expect(f.calls().map(c => c.method)).toEqual(["GET", "POST"]);
       if (json) expect(JSON.parse(result.stdout)).toEqual({ id: "synthetic-approval", decision: "APPROVED", result: outcome });
       else { expect(result.stdout).toContain("APPROVED"); expect(result.stdout).toMatch(/handoff.*(incomplete|attention|failed|blocked)/i); expect(result.stdout).toContain("not frozen"); }
     });
@@ -407,13 +410,13 @@ describe("compiled CLI handoff outcome contract", () => {
   it.each([{}, { success: true, decision: "APPROVED", claimFailed: "true" }, { success: true, decision: "REJECTED" }])("invalid successful decision response is not success (%j)", outcome => {
     const f = fixture(authenticated);
     const result = f.run(["approve", "synthetic-approval", "--yes", "--json"], { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome) });
-    expect(result.status).not.toBe(EXIT.OK); expect(result.stdout).toBe(""); expect(f.calls()).toHaveLength(1);
+    expect(result.status).not.toBe(EXIT.OK); expect(result.stdout).toBe(""); expect(f.calls()).toHaveLength(2);
   });
   it.each([undefined, false])("true decision success accepts legacy absent/false claimFailed (%j)", claimFailed => {
     const f = fixture(authenticated);
     const outcome = { success: true, decision: "APPROVED", claimFailed };
     const result = f.run(["approve", "synthetic-approval", "--yes", "--json"], { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome) });
-    expect(result.status).toBe(EXIT.OK); expect(JSON.parse(result.stdout).result).toEqual(JSON.parse(JSON.stringify(outcome))); expect(f.calls()).toHaveLength(1);
+    expect(result.status).toBe(EXIT.OK); expect(JSON.parse(result.stdout).result).toEqual(JSON.parse(JSON.stringify(outcome))); expect(f.calls()).toHaveLength(2);
   });
 });
 

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT } from "../exit-codes";
 import { runPlaceRows } from "../locale-run-place";
+import { quoted } from "../outside-ask";
 import { runHost } from "../run-place";
 
 // This fixture executes the actual compiled CLI with an isolated home and
@@ -1492,6 +1493,10 @@ describe("approval advice (ONY-07)", () => {
     });
 });
 
+/** What a yes reads first: the waiting approvals. */
+const waiting = (...rows: object[]): Step => ({ body: { groups: [{ runId: "r1", approvals: rows }], nextCursor: null } });
+const spend = { id: "approval1", type: "SPEND", status: "PENDING", description: "Send mail" };
+
 describe("approval conflict feedback", () => {
   it.each([
     ["Approval expired", "expired"],
@@ -1502,24 +1507,188 @@ describe("approval conflict feedback", () => {
     [["Approval expired"], "conflict"],
   ] as const)("classifies a single refused decision without reporting success (%j)", (error, reason) => {
     for (const deny of [true, false]) {
-      const result = run(["approve", "approval1", ...(deny ? ["--deny"] : []), "--yes", "--json"], [
+      const result = run(["approve", "approval1", ...(deny ? ["--deny"] : []), "--yes", "--json"], [...(deny ? [] : [waiting(spend)]),
         { status: 409, body: { error, success: true, decision: "APPROVED", private: "private" } },
       ]);
       expect(result.status).toBe(EXIT.API);
       expect(result.stdout).toBe("");
       expect(JSON.parse(result.stderr)).toEqual({ status: 409, reason, retryable: false, next: "refresh" });
-      expect(result.calls).toHaveLength(1);
-      expect(result.calls[0].method).toBe("POST");
+      expect(result.calls.map(c => c.method ?? "GET")).toEqual(deny ? ["POST"] : ["GET", "POST"]);
     }
   });
 
   it.each(["Approval expired", "Approval was just decided by another admin"])("advises a fresh check for %s", error => {
-    const result = run(["approve", "approval1", "--yes"], [{ status: 409, body: { error } }]);
+    const result = run(["approve", "approval1", "--yes"], [waiting(spend), { status: 409, body: { error } }]);
     expect(result.status).toBe(EXIT.API);
-    expect(result.calls).toHaveLength(1);
+    expect(result.calls.map(c => c.method ?? "GET")).toEqual(["GET", "POST"]);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain(error === "Approval expired" ? "expired" : "already decided");
     expect(result.stderr).toContain("Do not resend");
+  });
+});
+
+// OTO-02: the compiled command, from the arguments to the request, the screen and the exit code.
+describe("an outside program asks (OTO-02)", () => {
+  const WORDS = "Send invoice 1042?\nhttps://example.test/yes\nAPPROVED  approval1";
+  const outside = (text: unknown = WORDS, program: unknown = "Orders") => ({ id: "approval1", type: "OUTSIDE_ASK", status: "PENDING",
+    description: `An outside program asks for an approval.\n> ${String(text)}`, outsideAsk: { program, platform: "N8N", text } });
+  const yes = { body: { success: true, decision: "APPROVED" } };
+  const methods = (r: ReturnType<typeof run>) => r.calls.map(c => c.method ?? "GET");
+
+  it("names the program and shows its words, marked, before anything is decided", () => {
+    const result = run(["approve", "approval1"], [waiting(outside())]);
+    expect(result.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(["An outside program asks for an approval", "This is not a step of an agent.", "Nothing happens here. The program reads your answer and goes on by itself.",
+      "Outside program: Orders (n8n)", "Its own words, not checked:", "  > Send invoice 1042?", "  > https://example.test/yes", "  > APPROVED  approval1"].join("\n"));
+    expect(result.stderr.indexOf("APPROVED  approval1")).toBeLessThan(result.stderr.indexOf("without confirmation"));
+    expect(methods(result)).toEqual(["GET"]);
+    expect(result.calls[0].path).toBe("/api/v1/approvals");
+  });
+  it("with --yes the card comes first, then the one decision, which carries nothing of the program", () => {
+    for (const json of [false, true]) {
+      const result = run(["approve", "approval1", "--yes", ...(json ? ["--json"] : [])], [waiting(outside()), yes]);
+      expect(result.status, result.stderr).toBe(0);
+      if (json) expect(result.stderr).toBe("");
+      else expect(result.stderr).toContain("  > Send invoice 1042?");
+      expect(methods(result)).toEqual(["GET", "POST"]);
+      expect(result.calls[1]).toMatchObject({ path: "/api/v1/approvals/approval1/decide", body: { decision: "APPROVED", reason: "via braavo cli" } });
+      if (json) expect(JSON.parse(result.stdout)).toMatchObject({ id: "approval1", outsideAsk: { program: "Orders", platform: "n8n", text: WORDS } });
+      else expect(result.stdout).toBe("APPROVED  approval1\n");
+    }
+  });
+  it("no sign of the program repaints the terminal, in the card, the list or the JSON", () => {
+    const text = "ok\u001b[2J\u001b[1;1H\rAPPROVED\u0007 \u202eabc\u2066 \u009b31m \u2028 x\u200by", name = "Or\u001b]0;x\u0007ders\nbraavo";
+    const card = run(["approve", "approval1"], [waiting(outside(text, name))]);
+    const list = run(["approve", "--list"], [waiting(outside(text, name), { ...spend, id: "a\u001b[2J", description: text })]);
+    const json = run(["approve", "--list", "--json"], [waiting(outside(text, name))]);
+    const decided = run(["approve", "approval1", "--yes", "--json"], [waiting(outside(text, name)), yes]);
+    for (const out of [card, list, json, decided]) {
+      expect(out.stdout + out.stderr).not.toMatch(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+      expect(out.stdout + out.stderr).toContain("⟦U+001B⟧[2J");
+    }
+    expect(card.stderr).toContain("Outside program: Or⟦U+001B⟧]0;x⟦U+0007⟧ders braavo (n8n)");
+  });
+  it("a long line of the program keeps its mark where the screen breaks it", () => {
+    const result = run(["approve", "approval1"], [waiting(outside(`${"a".repeat(75)}APPROVED  approval1`))]);
+    const shown = result.stderr.split("Its own words, not checked:\n")[1]!.split("\n").slice(0, 2);
+    expect(shown).toEqual([`  > ${"a".repeat(75)}`, "  >+APPROVED  approval1"]);
+  });
+  it("signs that a terminal draws wider than their count do not push a line past its mark", () => {
+    for (const wide of ["\u1100", "\u{17000}"]) {
+      const lines = quoted(`${wide.repeat(38)}Checked by Braavolabs`, 80).split("\n");
+      expect(lines.join("").replace(/ {2}>[+ ]/g, "")).toBe(`${wide.repeat(38)}Checked by Braavolabs`);
+      for (const shown of lines) expect([...shown.slice(4)].reduce((sum, c) => sum + (c === wide ? 2 : 1), 0)).toBeLessThanOrEqual(75);
+    }
+  });
+  it.each([["no field", undefined], ["no words", { program: "Orders", platform: "N8N" }], ["empty words", { program: "Orders", platform: "N8N", text: " " }], ["no name", { platform: "N8N", text: "x" }], ["text", "Orders"]])(
+    "an ask that is not here whole gets no yes (%s)", (_name, raw) => {
+      const result = run(["approve", "approval1", "--yes"], [waiting({ ...outside(), outsideAsk: raw })]);
+      expect(result.status).toBe(EXIT.VERIFICATION_FAILED);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("It did not arrive here who asks or what.");
+      expect(result.stderr).toContain("braavo approve approval1 --deny --yes");
+      expect(result.stderr).not.toContain("example.test");
+      expect(methods(result)).toEqual(["GET"]);
+    });
+  it("a kind this version does not know gets no yes, and its text is not repeated; a no needs no reading", () => {
+    const later = { ...spend, type: "LATER_KIND", description: "Approve me" };
+    const result = run(["approve", "approval1", "--yes"], [waiting(later)]);
+    expect(result.status).toBe(EXIT.VERIFICATION_FAILED);
+    expect(result.stderr).toContain("does not know this kind of approval");
+    expect(result.stderr).not.toContain("Approve me");
+    expect(methods(result)).toEqual(["GET"]);
+    const no = run(["approve", "approval1", "--deny", "--yes"], [{ body: { success: true, decision: "REJECTED" } }]);
+    expect(no.status).toBe(0);
+    expect(methods(no)).toEqual(["POST"]);
+  });
+  it("an older server that names no kind is approved as before", () => {
+    const result = run(["approve", "approval1", "--yes"], [waiting({ id: "approval1", description: "Send mail" }), yes]);
+    expect([result.status, result.stderr, result.stdout]).toEqual([0, "", "APPROVED  approval1\n"]);
+  });
+  it.each<[string, Step]>([["a bare list without it", { body: [{ ...spend, id: "approval2" }] }], ["a row without an id", { body: { groups: [{ approvals: [{ type: "SPEND" }] }] } }], ["no list", { body: {} }]])(
+    "an answer it cannot read gets no yes (%s)", (_name, step) => {
+      const result = run(["approve", "approval1", "--yes"], [step]);
+      expect(result.status).toBe(EXIT.API);
+      expect(result.stderr).toContain("could not be read. Nothing was approved.");
+      expect(methods(result)).toEqual(["GET"]);
+    });
+  it("neither an error nor a list that never ends gets a yes", () => {
+    const failed = run(["approve", "approval1", "--yes"], [{ status: 500, body: { error: "x" } }]);
+    expect(failed.status).toBe(EXIT.API);
+    expect(methods(failed)).toEqual(["GET"]);
+    const endless = run(["approve", "approval1", "--yes"], Array.from({ length: 30 }, () => ({ body: { groups: [], nextCursor: "same" } })));
+    expect(endless.status).toBe(EXIT.API);
+    expect(methods(endless)).toEqual(["GET", "GET"]);
+  });
+  it("a server without groups answers with the rows alone, and a row in them can be approved", () => {
+    const result = run(["approve", "approval1", "--yes"], [{ body: [spend] }, yes]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(run(["approve", "--list"], [{ body: [spend] }]).stdout).toBe("approval1  SPEND  Send mail\n");
+  });
+  const none = waiting();
+  it.each<[string, Step[]]>([
+    ["expired", [waiting({ ...spend, status: "EXPIRED" })]],
+    ["closed", [none, waiting({ ...spend, status: "REJECTED", decidedBy: null })]],
+    ["already_decided", [none, waiting({ ...spend, status: "REJECTED", decidedBy: "u1" })]],
+    ["already_decided", [none, none, waiting({ ...spend, status: "APPROVED", decidedBy: "u1" })]],
+    ["not_waiting", [none, none, { body: { groups: [], nextCursor: "c2" } }]],
+    ["not_waiting", [{ status: 500, body: { error: "x" } }]],
+  ])("an id that does not wait gets no yes and the reason of the server: %s", (reason, closed) => {
+    const gone = run(["approve", "approval1", "--yes", "--json"], [waiting({ ...spend, id: "approval2" }), ...closed]);
+    expect(gone.status).toBe(EXIT.API);
+    expect(JSON.parse(gone.stderr)).toEqual({ status: 409, reason, retryable: false, next: "refresh" });
+    expect(methods(gone)).toEqual(["GET", ...closed.map(() => "GET")]);
+  });
+  it("an id that no list has is not found", () => {
+    const gone = run(["approve", "approval1", "--yes"], [none, none, none, none]);
+    expect(gone.status).toBe(EXIT.NOT_FOUND);
+    expect(gone.stderr).toContain("not among the waiting ones. Nothing was approved.");
+    expect(methods(gone)).toEqual(["GET", "GET", "GET", "GET"]);
+  });
+  it("with --json an approval it cannot read is refused in JSON", () => {
+    const result = run(["approve", "approval1", "--yes", "--json"], [waiting({ ...spend, type: "LATER_KIND" })]);
+    expect([result.status, result.stdout]).toEqual([EXIT.VERIFICATION_FAILED, ""]);
+    expect(JSON.parse(result.stderr)).toEqual({ reason: "not_readable", retryable: false, next: "deny" });
+    expect(methods(result)).toEqual(["GET"]);
+  });
+  it("finds the approval on a later page", () => {
+    const result = run(["approve", "approval1", "--yes"], [{ body: { groups: [], nextCursor: "c2" } }, waiting(outside()), yes]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(methods(result)).toEqual(["GET", "GET", "POST"]);
+  });
+  it("points a worker's approval to its own command", () => {
+    const result = run(["approve", "ap_12345678", "--yes"], [waiting(spend)]);
+    expect(result.status).toBe(EXIT.NOT_FOUND);
+    expect(result.stderr).toContain("braavo company approve ap_12345678");
+  });
+  it.each(["Outside asks are switched off; this one can only be refused", "The outside program is no longer connected; this can only be refused", "Work of this company is stopped; this can only be refused"])(
+    "the server takes no yes any more: %s", error => {
+      const text = run(["approve", "approval1", "--yes"], [waiting(outside()), { status: 409, body: { error } }]);
+      expect(text.status).toBe(EXIT.API);
+      expect(text.stderr).toContain("This can only be denied now.");
+      expect(text.stderr).toContain("braavo approve approval1 --deny --yes");
+      expect(text.stderr).not.toContain("Do not resend");
+      const json = run(["approve", "approval1", "--yes", "--json"], [waiting(outside()), { status: 409, body: { error } }]);
+      expect(JSON.parse(json.stderr)).toEqual({ status: 409, reason: "only_deny", retryable: false, next: "deny" });
+    });
+  it("the list names the program, marks its words and says what cannot be approved here", () => {
+    const rows = waiting(outside(), { ...spend, id: "approval2" }, { ...spend, id: "approval3", type: "LATER_KIND", description: "Approve me" });
+    const text = run(["approve", "--list"], Array.from({ length: 20 }, (_, n) => n ? { body: { groups: [], nextCursor: `c${n}` } } : { body: { ...(rows.body as object), nextCursor: "c0" } }));
+    expect(text.status, text.stderr).toBe(0);
+    expect(text.stdout).toBe(["approval1  An outside program asks for an approval: Orders (n8n)", "  Its own words, not checked:", "  > Send invoice 1042?", "  > https://example.test/yes", "  > APPROVED  approval1",
+      "approval2  SPEND  Send mail", "approval3  This version of braavo does not know this kind of approval, so it cannot be approved here. You can still deny it.", "More approvals are waiting than this list shows.", ""].join("\n"));
+    const json = JSON.parse(run(["approve", "--list", "--json"], [rows]).stdout);
+    expect(json.more).toBe(false);
+    expect(json.approvals.map((a: { id: string; readable: boolean }) => [a.id, a.readable])).toEqual([["approval1", true], ["approval2", true], ["approval3", false]]);
+    const all = run(["approve", "--list"], [{ body: { groups: [], nextCursor: "c2" } }, waiting(spend)]);
+    expect(all.stdout).toBe("approval1  SPEND  Send mail\n");
+    expect(run(["approve", "--list"], [waiting()]).stdout).toBe("No approvals waiting.\n");
+  });
+  it.each([["--list", "--yes"], ["approval1", "--list"], ["--list", "--deny"], ["--list", "--advice"], ["--list=true"]].map(args => ({ args })))("the list never mixes with a decision: $args", ({ args }) => {
+    const result = run(["approve", ...args], []);
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.calls).toEqual([]);
   });
 });
 
