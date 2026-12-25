@@ -404,6 +404,8 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   const decide = async (id: string | number, params: any, beside: Beside | undefined) => {
     if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.trim() && id.length <= 200))) return cancelled;
     if (requests.has(id)) {
+      // Neither of the two gets a yes any more, so nobody is left reading the first one either.
+      for (const [callId, question] of open) if (question.request === id) voidQuestion(callId, question);
       ambiguous.add(id);
       return cancelled;
     }
