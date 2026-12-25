@@ -219,14 +219,16 @@ function storeSecrets(values: Partial<Record<(typeof SECRET_FIELDS)[number], unk
 }
 
 /** Fill token fields the file does not hold from the keychain; unusable store reads as absent. */
-function overlaySecrets(config: Config, path: string): Config {
+function overlaySecrets(config: Config, path: string, strict = false): Config {
   adoptLegacyDefaultAccount(path);
   for (const field of SECRET_FIELDS) {
     if (typeof config[field] === "string") continue;
     try {
       const v = getSecretBackend().get(SESSION_KEYCHAIN_SERVICE, sessionAccount(path, field));
       if (v) config[field] = v;
-    } catch { /* keychain unusable: behave as logged out for that field */ }
+    } catch (error) { // keychain unusable: behave as logged out for that field
+      if (strict && !(error instanceof KeychainDisabledError)) throw error;
+    }
   }
   return config;
 }
@@ -400,6 +402,15 @@ export function loadConfig(path: string = CONFIG_PATH): Config {
     if (disk.valid) configOwners.set(disk.config, ownerSnapshot(path, nonce, disk));
     return disk.config;
   });
+}
+
+/** Throws when the stored sign-in cannot be read, where `loadConfig` answers as if nobody was signed in. For what a sign-out
+ * ends for good: a locked keychain for one moment is no sign-out. */
+export function loadConfigStrict(path: string = CONFIG_PATH): Config {
+  const config = loadConfig(path);
+  if (config.token) return config;
+  if (!readConfig(path).valid) throw new Error(t("Invalid config"));
+  return overlaySecrets(config, path, true);
 }
 
 /** Recheck a loaded config's disk generation before a relay command acts.
