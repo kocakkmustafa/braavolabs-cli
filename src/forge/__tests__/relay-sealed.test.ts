@@ -5,6 +5,7 @@
  * The same path against the real server: platform relay-sealed-cli.db.test.ts.
  */
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, join as join_ } from "node:path";
@@ -25,6 +26,8 @@ import { openSealedRelay, openSealedRelayWhenReachable, relayPhonesCommand } fro
 import { SealedHost } from "../relay-sealed-host.js";
 import { sealedRelayEnabled, sealTransport } from "../relay-sealed-transport";
 import { createRelayTransport } from "../relay-transport";
+import { makeSpawnBridgeHandlers } from "../spawn";
+import { RunTurns } from "../spawn-turns";
 import { SealedPhone, type ShownEvent } from "./relay-sealed-phone";
 
 const vectors = JSON.parse(readFileSync(join(__dirname, "fixtures/sealed-v1.json"), "utf8"));
@@ -208,7 +211,7 @@ describe("a sealed session of the CLI", () => {
 
     await phone.phone.steer({ message: "Private answer beta" });
     await wait(() => handlers.onSteer.mock.calls.length === 1);
-    expect(handlers.onSteer).toHaveBeenCalledWith("Private answer beta");
+    expect(handlers.onSteer).toHaveBeenCalledWith("Private answer beta", { stillAllowed: expect.any(Function) });
     await phone.phone.approve("act-1");
     await new Promise(r => setTimeout(r, 30));
     expect(handlers.onApprove).not.toHaveBeenCalled(); // the server has not recorded it yet
@@ -313,7 +316,7 @@ describe("a sealed session of the CLI", () => {
     await gone.phone.steer({ message: "still here?" }).catch(() => undefined);
     await stays.phone.steer({ message: "yes" });
     await wait(() => handlers.onSteer.mock.calls.length === 1);
-    expect(handlers.onSteer).toHaveBeenCalledWith("yes");
+    expect(handlers.onSteer).toHaveBeenCalledWith("yes", { stillAllowed: expect.any(Function) });
   });
 
   it("a restarted phone joins again in the same epoch; its old commands cannot be replayed", async () => {
@@ -512,6 +515,97 @@ describe("the session is bound to the lasting key of a phone", () => {
     await stays.phone.steer({ message: "from the other" });
     await wait(() => handlers.onSteer.mock.calls.length > 0);
     expect(handlers.onSteer.mock.calls.map(x => x[0])).toEqual(["from the other"]);
+  });
+
+  describe("a line that waits behind a write the program has not taken yet", () => {
+    /** `spawn --bridge` with a program whose input takes the first line only on `release`. */
+    const program = () => {
+      const turns = new RunTurns({ program: "claude", dir: null });
+      const writes: string[] = [];
+      let release = () => {};
+      const input = Object.assign(new EventEmitter(), {
+        writable: true,
+        write: (line: string, done: (error?: Error) => void) => { writes.push(line); if (writes.length === 1) release = () => done(); else done(); return true; },
+      });
+      turns.launch();
+      const real = makeSpawnBridgeHandlers({ current: { stdin: input, kill: () => true } } as never, undefined, undefined, { killImpl: () => undefined } as never, undefined, turns);
+      let arrived = 0;
+      handlers.onSteer.mockImplementation((...args: Parameters<typeof real.onSteer>) => { arrived++; return real.onSteer(...args); });
+      handlers.onKill.mockImplementation(() => real.onKill());
+      return { turns, writes, release: () => release(), arrived: () => arrived };
+    };
+    const outcomes = (turns: RunTurns) => turns.operations.filter(op => op.kind === "steer").map(op => op.outcome);
+    const twoLines = async () => {
+      const run = program();
+      await begin();
+      const [gone, stays] = [await join(a), await join(b)];
+      await stays.phone.steer({ message: "first" });
+      await wait(() => run.writes.length === 1);
+      await gone.phone.steer({ message: "waits" });
+      await stays.phone.steer({ message: "last" });
+      await wait(() => run.arrived() === 3);
+      return run;
+    };
+
+    it("is not written after its phone was removed on the server or on this computer; the other phone's line is", async () => {
+      for (const drop of [() => remove(a), () => { allow.delete(a.kid); }]) {
+        const run = await twoLines();
+        drop();
+        run.release();
+        await wait(() => outcomes(run.turns).length === 3);
+        expect(run.writes).toEqual(["first\n", "last\n"]);
+        expect(outcomes(run.turns)).toEqual(["written", "refused_phone", "written"]);
+        await bridge.stop();
+        relay.events.length = relay.commands.length = 0;
+        relay.phones = [a, b].map(({ kid, publicKey }) => ({ kid, publicKey }));
+        allow.set(a.kid, a.publicKey);
+      }
+    });
+
+    it("is written in order while its phone is still paired", async () => {
+      const run = await twoLines();
+      run.release();
+      await wait(() => run.writes.length === 3);
+      expect(run.writes).toEqual(["first\n", "waits\n", "last\n"]);
+    });
+
+    it("is not written while the phones cannot be read", async () => {
+      const run = await twoLines();
+      relay.peersStatus = 503;
+      run.release();
+      await wait(() => outcomes(run.turns).length === 3);
+      expect(run.writes).toEqual(["first\n"]);
+      expect(outcomes(run.turns)).toEqual(["written", "refused_phone", "refused_phone"]);
+    });
+
+    it("is not written when a Stop arrives during the question", async () => {
+      const run = await twoLines();
+      relay.onLook = async () => {
+        relay.onLook = undefined;
+        relay.command({ type: "kill" });
+        await wait(() => handlers.onKill.mock.calls.length === 1);
+      };
+      run.release();
+      await wait(() => outcomes(run.turns).length === 3);
+      expect(run.writes).toEqual(["first\n"]);
+      expect(outcomes(run.turns)).toEqual(["written", "refused_not_running", "refused_not_running"]);
+    });
+
+    it("an old answer to the question brings no removed phone back", async () => {
+      await begin();
+      const phone = await join(a);
+      await phone.phone.steer({ message: "one" });
+      await wait(() => handlers.onSteer.mock.calls.length === 1);
+      const { stillAllowed } = handlers.onSteer.mock.calls[0]![1] as { stillAllowed: () => Promise<boolean> };
+      const looks = relay.looks;
+      expect(await stillAllowed()).toBe(true);
+      expect(relay.looks).toBe(looks + 1);
+      remove(a);
+      expect(await stillAllowed()).toBe(false);
+      await phone.phone.steer({ message: "two" });
+      await pause();
+      expect(handlers.onSteer).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("the Yes of a phone removed on the server does not count, though both halves arrived", async () => {

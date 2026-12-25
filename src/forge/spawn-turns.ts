@@ -123,6 +123,8 @@ export type Outcome =
   | "refused_not_steerable"
   /** The program answered with an error; the instruction did not start. */
   | "refused_program"
+  /** The line waited, and then its phone was removed or could not be confirmed as still paired and allowed; not written. */
+  | "refused_phone"
   /** SOH-04: a queued instruction was accepted (durable receipt). Says nothing about delivery or effect. */
   | "queued"
   /** SOH-04: a queued instruction reached the head of the queue after its bound turn was no longer current; not written. */
@@ -267,8 +269,11 @@ export class RunTurns {
    * given, must be that turn). A durable `queue`/`queued` receipt is recorded first, separate from the later `written`,
    * `refused_expired` (its turn was no longer current when it reached the head of the queue: never retargeted to newer
    * work) or `refused_not_running`, all carrying the same `instructionId`. Message text is not stored.
+   *
+   * `stillAllowed` (a line from a phone of a sealed session) is asked only when the line had to wait behind another one, right
+   * before it is written: the phone may have been removed meanwhile. No answer in time counts as no.
    */
-  steer(message: string, t: { runId?: string; expectedTurnId?: string; bindAtReceipt?: boolean; onQueued?: (receipt: OpResult) => void } = {}): Promise<OpResult> {
+  steer(message: string, t: { runId?: string; expectedTurnId?: string; stillAllowed?: () => Promise<boolean>; bindAtReceipt?: boolean; onQueued?: (receipt: OpResult) => void } = {}): Promise<OpResult> {
     const target = t.runId ? "explicit" : "implicit-current";
     let expected = t.expectedTurnId;
     let instructionId: string | undefined;
@@ -286,13 +291,14 @@ export class RunTurns {
     } else if (this.queued >= MAX_QUEUED_STEERS) {
       return Promise.resolve(this.record("steer", "refused_busy", target, this.snap.currentTurnId, { messageLength: message.length, detail: "earlier steers are still unconfirmed" }));
     }
+    const ask = this.queued > 0 ? t.stillAllowed : undefined;
     this.queued++;
     return this.chain(async () => {
-      try { return await this.steerNow(message, { runId: t.runId, expectedTurnId: expected }, instructionId); } finally { this.queued--; }
+      try { return await this.steerNow(message, { runId: t.runId, expectedTurnId: expected }, instructionId, ask); } finally { this.queued--; }
     });
   }
 
-  private async steerNow(message: string, t: { runId?: string; expectedTurnId?: string }, instructionId?: string): Promise<OpResult> {
+  private async steerNow(message: string, t: { runId?: string; expectedTurnId?: string }, instructionId?: string, ask?: () => Promise<boolean>): Promise<OpResult> {
     {
       const target = t.runId ? "explicit" : "implicit-current";
       const rec = (outcome: Outcome, turnId: string | null, extra: Partial<OperationRecord> = {}): OpResult => {
@@ -302,16 +308,27 @@ export class RunTurns {
         }
         return this.record("steer", outcome, target, turnId, { messageLength: message.length, ...(instructionId ? { instructionId } : {}), ...extra });
       };
-      const refusal = this.guard(t.runId, t.expectedTurnId);
-      if (refusal) {
+      const refused = (): OpResult | null => {
+        const refusal = this.guard(t.runId, t.expectedTurnId);
+        if (!refusal) return this.driver ? null : rec("refused_not_running", this.snap.currentTurnId);
         const expired = !!instructionId && refusal === "refused_stale_turn";
         return rec(expired ? "refused_expired" : refusal, this.snap.currentTurnId, expired ? { detail: "the turn this instruction was bound to is no longer current; not written, not retargeted" } : {});
+      };
+      const inTime = async <T>(work: Promise<T>): Promise<T | "timeout"> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), this.writeTimeoutMs); timer.unref?.(); });
+        try { return await Promise.race([work, timedOut]); } finally { clearTimeout(timer); }
+      };
+      let refusal = refused();
+      if (refusal) return refusal;
+      if (ask) {
+        const allowed = await inTime(ask()).catch(() => false);
+        // A Stop, the end of the run or of the turn may have come during the question.
+        refusal = refused();
+        if (refusal) return refusal;
+        if (allowed !== true) return rec("refused_phone", this.snap.currentTurnId, { detail: "the phone of this waiting instruction could not be confirmed as still paired and allowed; not written" });
       }
-      if (!this.driver) return rec("refused_not_running", this.snap.currentTurnId);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), this.writeTimeoutMs); timer.unref?.(); });
-      const result = await Promise.race([this.driver.deliver(message), timedOut]);
-      clearTimeout(timer);
+      const result = await inTime(this.driver!.deliver(message));
       if (result === "timeout" || result === "unconfirmed") {
         // The pipe did not confirm in time. The line may still be written later and is not retried; no turn is opened.
         return rec("write_failed", this.snap.currentTurnId, { detail: "write unconfirmed in time; it may still be written later, not retried" });

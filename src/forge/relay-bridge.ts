@@ -65,8 +65,13 @@ export interface RelayTransport {
    * of whatever the transport already checked; a fake test transport can
    * push anything). Returns an unsubscribe function.
    */
-  subscribeCommands(sessionId: string, onCmd: (raw: unknown) => void, options?: SubscribeOptions): () => void;
+  subscribeCommands(sessionId: string, onCmd: OnCommand, options?: SubscribeOptions): () => void;
 }
+
+/** Whether the phone that sent a message still counts, asked right before a message that had to wait is used. No answer is a no. */
+export type StillAllowed = () => Promise<boolean>;
+/** `stillAllowed` is given by a transport that knows the sender (the sealed one). It is never read from the payload. */
+export type OnCommand = (raw: unknown, stillAllowed?: StillAllowed) => void;
 
 /**
  * Why the SERVER stopped serving a command stream for good: `404` (session unknown/expired — relay
@@ -130,8 +135,8 @@ const STOP_FLUSH_MS = 2_000;
  * async side effects.
  */
 export interface BridgeHandlers {
-  /** May resolve with what happened (used for the command receipt); `turnId` is set only with receipts ON. */
-  onSteer(message: string, opts?: { turnId?: string }): void | Promise<ReceiptOutcome | void>;
+  /** May resolve with what happened (used for the command receipt); `turnId` is set only with receipts ON, `stillAllowed` only by a sealed session. */
+  onSteer(message: string, opts?: { turnId?: string; stillAllowed?: StillAllowed }): void | Promise<ReceiptOutcome | void>;
   onApprove(actionId: string): Promise<void>;
   onReject(actionId: string): Promise<void>;
   onKill(): Promise<ReceiptOutcome | void>;
@@ -258,7 +263,7 @@ export class RelayBridge {
     this.attachedAt = Date.now();
     this.unsubscribe = this.transport.subscribeCommands(
       sessionId,
-      (raw) => { if (current()) this.dispatch(raw); },
+      (raw, stillAllowed) => { if (current()) this.dispatch(raw, stillAllowed); },
       {
         afterSeq: this.commandSeq,
         onSeq: (seq) => {
@@ -352,22 +357,22 @@ export class RelayBridge {
    * transport's point of view (it does not block the next inbound message
    * on this one's handler finishing).
    */
-  private dispatch(raw: unknown): void {
+  private dispatch(raw: unknown, stillAllowed?: StillAllowed): void {
     const cmd = parseControlCommand(raw, this.options.receipts === true);
     if (!cmd) return;
-    if (cmd.commandId === undefined) { void this.runHandler(cmd); return; }
-    this.track(this.receive(cmd, cmd.commandId));
+    if (cmd.commandId === undefined) { void this.runHandler(cmd, stillAllowed); return; }
+    this.track(this.receive(cmd, cmd.commandId, stillAllowed));
   }
 
   /**
    * v2: one execution per `commandId`; each delivery of it gets the (stored) receipt. A Stop must never be lost, so only
    * an earlier Stop with the same id counts as its repeat, never another command that happens to carry that id.
    */
-  private async receive(cmd: RelayCommand, commandId: string): Promise<void> {
+  private async receive(cmd: RelayCommand, commandId: string, stillAllowed?: StillAllowed): Promise<void> {
     const key = `${cmd.type} ${commandId}`;
     let handled = this.seen.get(key) ?? (cmd.type === "kill" ? undefined : this.seen.get(`kill ${commandId}`));
     if (!handled) {
-      handled = this.runHandler(cmd).then((outcome) => {
+      handled = this.runHandler(cmd, stillAllowed).then((outcome) => {
         if (!outcome) return null;
         const turnId = this.handlers.currentTurnId?.();
         return { outcome, ...(turnId ? { turnId } : {}) };
@@ -385,12 +390,13 @@ export class RelayBridge {
    * bridge / the command subscription. The command stream keeps delivering
    * regardless of any single handler's outcome.
    */
-  private async runHandler(cmd: RelayCommand): Promise<ReceiptOutcome | void> {
+  private async runHandler(cmd: RelayCommand, stillAllowed?: StillAllowed): Promise<ReceiptOutcome | void> {
     try {
       switch (cmd.type) {
         case "steer": {
-          // without a turnId (always so with receipts off) the handler is called exactly as before
-          const delivered = cmd.turnId ? this.handlers.onSteer(cmd.message, { turnId: cmd.turnId }) : this.handlers.onSteer(cmd.message);
+          // a readable session without a turnId (always so with receipts off) calls the handler exactly as before
+          const opts = { ...(cmd.turnId ? { turnId: cmd.turnId } : {}), ...(stillAllowed ? { stillAllowed } : {}) };
+          const delivered = Object.keys(opts).length ? this.handlers.onSteer(cmd.message, opts) : this.handlers.onSteer(cmd.message);
           // not awaited without a commandId: the next command never waits for this delivery
           if (cmd.commandId === undefined) break;
           return await delivered;
