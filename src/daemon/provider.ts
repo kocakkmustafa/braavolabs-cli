@@ -2,6 +2,8 @@ import { isAIProvider, LOCAL_PROVIDERS, type StreamEvent } from "../core/provide
 import { credentialScope } from "./credential-scope";
 import { ProviderHttpError, streamAnthropic, streamOpenAICompatible, type AnthropicStreamingClient, type StreamRequest } from "../core/stream";
 import { modelText } from "../core/model-text";
+import { isRetiredModel, refusesTheModel } from "../core/retired-models";
+import { t } from "../forge/locale";
 import { planAgentEffort, type AgentEffortPlan } from "../core/effort";
 /**
  * One provider call for the daemon (routines and chat share it), through the
@@ -203,7 +205,10 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         if (error instanceof SpendHoldRefused) throw error;
         // Provider bodies can be truncated mid-secret before reaching us.
         // Preserve status for diagnosis, never forward the body or SDK cause.
-        const redacted = error instanceof ProviderHttpError ? new ProviderHttpError(error.status, provider, "[redacted]") : new Error("Provider request failed [redacted]");
+        const status = (error as { status?: unknown } | null)?.status;
+        const gone = typeof status === "number" && isRetiredModel(provider, target.model) && refusesTheModel(status, error instanceof Error ? error.message : "");
+        const redacted = gone ? Object.assign(new ProviderHttpError(status, provider, ""), { message: t('The model "{0}" is no longer offered by {1}. Choose another model.', target.model, provider) })
+          : error instanceof ProviderHttpError ? new ProviderHttpError(error.status, provider, "[redacted]") : new Error("Provider request failed [redacted]");
         // The SDK retries on its own unless reports or reservations built it with maxRetries 0: then the last refusal can hide a billed first attempt.
         if (!started && notCharged(error) && (provider !== "ANTHROPIC" || single)) unbilled.add(redacted);
         throw redacted;

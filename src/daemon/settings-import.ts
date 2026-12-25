@@ -10,7 +10,7 @@ export interface Preset { model: string; effort?: string }
 const models = [
   "ANTHROPIC/claude-sonnet-5-5", "ANTHROPIC/claude-opus-5-5", "ANTHROPIC/claude-haiku-5-5",
   "ANTHROPIC/claude-opus-4-6", "ANTHROPIC/claude-sonnet-4-6",
-  "OPENAI/gpt-5.4", "OPENAI/gpt-5.3-codex", "OPENAI/gpt-5.2", "OPENAI/gpt-5",
+  "OPENAI/gpt-6-sol", "OPENAI/gpt-6-luna", "OPENAI/gpt-5.4", "OPENAI/gpt-5.2",
   "GROQ/openai/gpt-oss-120b", "GROQ/openai/gpt-oss-20b", "CEREBRAS/gpt-oss-120b",
 ];
 function normalize(model: string | undefined, effort: unknown): Preset | undefined {

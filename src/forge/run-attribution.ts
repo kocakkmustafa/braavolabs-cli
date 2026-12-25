@@ -3,7 +3,11 @@ import { t } from "./locale";
 
 // Display only exact public identifiers known locally or supplied by the
 // platform fixture. Never echo arbitrary strings from a run or infer a model.
-const known = new Set(["deepseek-chat", ...Object.values(DIRECT_DEFAULT_MODEL)]);
+// Names that were a default before stay readable: old runs carry them.
+const known = new Set([
+  "deepseek-chat", "deepseek-flash", "gpt-4o-mini", "llama-3.1-8b-instant",
+  ...Object.values(DIRECT_DEFAULT_MODEL),
+]);
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }

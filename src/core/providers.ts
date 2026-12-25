@@ -63,6 +63,8 @@ export interface ChatToolCall {
   name: string;
   /** Raw JSON text as produced by the model; parse with JSON.parse, never string-match. */
   argumentsJson: string;
+  /** Reasoning fields that the model `by` wants back with its calls. Opaque: never shown, sent only to that model. */
+  carry?: { by: string; message: Record<string, unknown> };
 }
 
 export interface ChatToolDef {

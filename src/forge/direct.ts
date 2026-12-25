@@ -1,6 +1,8 @@
 import { withRequestScope, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
 import { t } from "./locale";
 import { modelQuestion, type ModelQuestion } from "../core/model-text";
+import { modelFields } from "../core/model-wire";
+import { isRetiredModel, refusesTheModel } from "../core/retired-models";
 /**
  * braavo direct — single-shot BYOK completions straight to a provider's API,
  * bypassing the Braavolabs server entirely. Uses whatever key `braavo keys
@@ -32,7 +34,7 @@ export function isDirectProvider(p: string): p is DirectProvider {
  */
 export const DIRECT_DEFAULT_MODEL: Record<DirectProvider, string> = {
   anthropic: "claude-sonnet-5-5",
-  openai: "gpt-4o-mini",
+  openai: "gpt-6-luna",
   groq: "llama-3.1-8b-instant",
 };
 
@@ -87,7 +89,11 @@ const SPECS: Record<DirectProvider, ProviderSpec> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     }),
-    body: (model, { messages }) => ({ model, messages }),
+    // GPT-6 thinks when nothing is said; a single question goes without, as before.
+    body: (model, { messages }) => {
+      const { reasoning_effort } = modelFields({ provider: "OPENAI", model }, 0);
+      return { model, ...(reasoning_effort ? { reasoning_effort } : {}), messages };
+    },
     parse: (json) => String(json?.choices?.[0]?.message?.content ?? ""),
   },
   // Groq: OpenAI-compatible endpoint + auth shape.
@@ -139,6 +145,8 @@ export async function directChat(
     const message = json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`;
     // Some providers echo the rejected credential in their error text.
     const safeMessage = apiKey ? String(message).split(apiKey).join("[redacted]") : String(message);
+    if (isRetiredModel(provider, model) && refusesTheModel(res.status, String(message)))
+      throw new DirectApiError(provider, res.status, t('The model "{0}" is no longer offered by {1}. Choose another model.', model, provider));
     throw new DirectApiError(provider, res.status, safeMessage);
   }
   return { content: sent.restore(spec.parse(json)), model, provider };

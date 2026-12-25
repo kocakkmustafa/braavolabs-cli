@@ -1025,7 +1025,7 @@ async function main(): Promise<void> {
       if (flags.models !== undefined) {
         selections = (modelsFlag ?? "").split(",").map(value => {
           const separator = value.trim().indexOf("/");
-          if (separator <= 0 || separator === value.trim().length - 1) usage(t("--models requires PROVIDER/model pairs, e.g. OPENAI/gpt-4o"));
+          if (separator <= 0 || separator === value.trim().length - 1) usage(t("--models requires PROVIDER/model pairs, e.g. OPENAI/gpt-6-sol"));
           return { provider: value.trim().slice(0, separator).toUpperCase(), model: value.trim().slice(separator + 1) };
         });
         if (selections.length > 3 || new Set(selections.map(s => JSON.stringify(s))).size !== selections.length) usage(t("--models requires 1..3 distinct PROVIDER/model pairs"));

@@ -187,7 +187,7 @@ braavo login --api https://your-api.com --token "eyJ..."
 braavo use coy_123abc
 
 # Ask a question to multiple models
-braavo ask "Explain OAuth 2.0" --models OPENAI/gpt-4o,GROQ/llama-3.3-70b-versatile
+braavo ask "Explain OAuth 2.0" --models OPENAI/gpt-6-sol,GROQ/openai/gpt-oss-120b
 
 # Cascade: cheapest model that meets your confidence threshold
 braavo cascade "Summarize the Anthropic research paper" --threshold 0.9
@@ -302,7 +302,7 @@ Overridable per-command: `braavo ask "..." --company company_abc`
 Compare responses across multiple models (async poll).
 
 ```bash
-braavo ask "What's a good state machine library?" --models OPENAI/gpt-4o,GROQ/llama-3.3-70b-versatile
+braavo ask "What's a good state machine library?" --models OPENAI/gpt-6-sol,GROQ/openai/gpt-oss-120b
 ```
 
 Shows side-by-side answers from each model, plus a synthesis (if the server provides one), and token/cost savings vs. baseline.
@@ -671,7 +671,7 @@ Serverless BYOK: a single-shot completion straight to a provider's own API, usin
 
 ```bash
 braavo direct anthropic "Explain OAuth 2.0"
-braavo direct openai "Explain OAuth 2.0" --model gpt-4o
+braavo direct openai "Explain OAuth 2.0" --model gpt-6-sol
 braavo direct groq "Explain OAuth 2.0"
 ```
 
@@ -680,7 +680,7 @@ Supported providers (Lane-A v1): `anthropic`, `openai`, `groq`.
 | Provider | Endpoint | Auth | Default `--model` |
 |---|---|---|---|
 | `anthropic` | `POST https://api.anthropic.com/v1/messages` | `x-api-key` header | `claude-sonnet-5-5` |
-| `openai` | `POST https://api.openai.com/v1/chat/completions` | `Authorization: Bearer` | `gpt-4o-mini` |
+| `openai` | `POST https://api.openai.com/v1/chat/completions` | `Authorization: Bearer` | `gpt-6-luna` |
 | `groq` | `POST https://api.groq.com/openai/v1/chat/completions` (openai-compatible) | `Authorization: Bearer` | `llama-3.1-8b-instant` |
 
 Notes:
