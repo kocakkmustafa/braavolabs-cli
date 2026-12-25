@@ -192,6 +192,35 @@ describe("giving", () => {
     expect(await (await end("?why=signed-out")).json()).toEqual({ ended: 2 }); await daemon.close();
   });
 
+  it("a closed address is not a switched-off one: it says so, and everything can still be taken back", async () => {
+    const token = randomUUID(); const endAccess = vi.fn(async (_why: string) => 1); const daemon = new Daemon({ store, token, version: "t", endAccess, localAddressClosed: true }); const port = await daemon.listen();
+    const ask = async (method: string, path = "") => {
+      const r = await fetch(`http://127.0.0.1:${port}/v1/local-access${path}`, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(method === "POST" ? { body: "{}" } : {}) });
+      return { status: r.status, body: await r.json() };
+    };
+    for (const [method, path] of [["GET", ""], ["POST", ""], ["GET", "/la_1"], ["DELETE", "/la_1"]]) expect(await ask(method, path)).toMatchObject({ status: 503, body: { code: "CLOSED" } });
+    expect(endAccess).not.toHaveBeenCalled();
+    expect(await ask("DELETE")).toEqual({ status: 200, body: { ended: 1 } }); await ask("DELETE", "?why=signed-out");
+    expect(endAccess.mock.calls).toEqual([["taken-back"], ["signed-out"]]); await daemon.close();
+  });
+
+  it("closing takes the question away: the daemon does not wait for its answer, and a late yes gives nothing", async () => {
+    await start(); const token = randomUUID(); const daemon = new Daemon({ store, token, version: "t", localAddress: address }); const port = await daemon.listen();
+    let answer!: (v: Confirmation) => void; confirm.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const asked = fetch(`http://127.0.0.1:${port}/v1/local-access`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ name: "Editor", models: [MODEL] }) });
+    await soon(() => expect(confirm).toHaveBeenCalledTimes(1)); const stop = confirm.mock.calls[0][1]!;
+    await address!.close(); expect(stop.aborted).toBe(true); expect((await asked).status).toBe(403); await daemon.close();
+    await expect(give({ name: "Late" })).rejects.toMatchObject({ code: "NOT_CONFIRMED" });
+    answer("yes"); address = undefined; await new Promise(resolve => setImmediate(resolve));
+    const file = new AccessStore(accessFile(dir)); expect(file.list()).toEqual([]); file.close();
+  });
+
+  it("a Stop of the workspace is told apart from the Stop of this computer", async () => {
+    platform["/governance/scope-stop"] = () => ({ status: 200, body: { latches: [{ id: "l", scope: "tenant", targetId: "t1", engagedBy: "u", engagedAt: "2026-12-25T00:00:00Z" }] } });
+    await start(); await expect(give()).rejects.toMatchObject({ code: "WORK_STOPPED" });
+    store.setStopped("x"); await expect(give()).rejects.toMatchObject({ code: "STOPPED" });
+  });
+
   it("gives nothing when the asker left, the account changed or work was stopped during the question", async () => {
     await start(); const gone = new AbortController();
     confirm.mockImplementationOnce(async () => { gone.abort(); return "yes"; });
@@ -317,6 +346,21 @@ describe("the end of an access", () => {
     cfg.token = before; expect((await post(token)).status).toBe(401);
     const again = await give({ name: "Again" }); cfg.token = undefined; address!.sweep(); cfg.token = before;
     expect((await post(again.token)).status).toBe(401); expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("a token of an earlier account ends only what that account gave", async () => {
+    await start(); const old = await give(); cfg.token = claims("t1", "u2"); const own = await give({ name: "Own" });
+    expect((await post(old.token)).status).toBe(401);
+    expect(address!.list().map(a => [a.name, a.state]).sort()).toEqual([["Editor", "ended"], ["Own", "live"]]);
+    expect((await post(own.token)).status).toBe(200);
+  });
+
+  it("a sign-in that cannot be read for a moment is no sign-out", async () => {
+    let locked = false;
+    await start(undefined, { load: () => { if (locked) throw new Error("locked"); return { ...cfg }; } }); const { token } = await give();
+    locked = true; address!.sweep();
+    expect((await post(token)).status).toBe(503); expect(address!.list()[0].state).toBe("live"); expect(provider).not.toHaveBeenCalled();
+    locked = false; expect((await post(token)).status).toBe(200);
   });
 
   it("Stop on this computer cuts a running answer and holds the next one until resume", async () => {
@@ -448,6 +492,19 @@ describe("money", () => {
     const tool = (json: string) => provider.mockImplementation(async () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "look", arguments: json } }] } }] })}\n\n`, { status: 200 }));
     tool('{"a":'); expect((await post(token, asks)).status).toBe(502);
     tool('{"a":1}'); expect((await post(token, asks)).status).toBe(200);
+    // Empty arguments are whole for a tool that takes none, and cut for one that does.
+    tool(""); expect((await post(token, asks)).status).toBe(200);
+    const takes = [{ type: "function", function: { name: "look", parameters: { type: "object", properties: { a: { type: "string" } } } } }];
+    expect((await post(token, { ...asks, tools: takes })).status).toBe(502);
+  });
+
+  it("a price the person set for a local model counts before the call, like any other", async () => {
+    store.priceOverrides["OLLAMA/llama3"] = { inputPerM: 1000, outputPerM: 1000 };
+    await start(); const small = await give({ models: ["OLLAMA/llama3"], limitUsd: 1 });
+    expect((await post(small.token, { model: "OLLAMA/llama3" })).status).toBe(429); expect(provider).not.toHaveBeenCalled();
+    const { token, access } = await give({ name: "B", models: ["OLLAMA/llama3"], limitUsd: 2 });
+    expect((await post(token, { model: "OLLAMA/llama3" })).status).toBe(200);
+    expect(address!.list().find(a => a.id === access.id)).toMatchObject({ spentUsd: 0.024 });
   });
 
   it("a stream without an end is not given as a whole answer", async () => {

@@ -80,6 +80,7 @@ export class LocalAddress {
   private readonly now: () => Date;
   private asking = false;
   private closing = false;
+  private readonly over = new AbortController();
   private port = 0;
   private sweeper?: NodeJS.Timeout;
 
@@ -105,6 +106,7 @@ export class LocalAddress {
 
   async close(): Promise<void> {
     this.closing = true; // a request whose body is still arriving starts nothing any more
+    this.over.abort(); // a question of the system that still stands is taken away, else the daemon waits for its answer
     clearInterval(this.sweeper);
     for (const call of [...this.running]) call.cut(this.refusal("stopped"));
     const closed = new Promise<void>(resolve => { if (this.port) this.server.close(() => resolve()); else resolve(); });
@@ -124,8 +126,12 @@ export class LocalAddress {
   }
 
   /** The token is in this answer and nowhere else. */
-  async give(input: GiveInput, signal?: AbortSignal): Promise<{ access: AccessView; token: string; address: string | null }> {
+  async give(input: GiveInput, asker?: AbortSignal): Promise<{ access: AccessView; token: string; address: string | null }> {
     const { store, access, person, confirm } = this.d;
+    const signal = asker ? AbortSignal.any([asker, this.over.signal]) : this.over.signal;
+    const left = () => new LocalAddressError(403, t("Not confirmed. Nothing was given."), "NOT_CONFIRMED"); // nobody is there to take the token
+    if (signal.aborted) throw left();
+    let leave!: () => void; const gone = new Promise<never>((_, reject) => { leave = () => reject(left()); }); gone.catch(() => undefined);
     const wrong = (message: string) => new LocalAddressError(400, message, "INVALID");
     const name = typeof input.name === "string" ? input.name.trim() : "";
     // The name stands in the system's question: nothing in it may hide or turn around text.
@@ -144,26 +150,26 @@ export class LocalAddress {
     if (!account) throw new LocalAddressError(403, t("Sign in first: braavo login"), "SIGNED_OUT");
     if (store.stoppedAt()) throw new LocalAddressError(409, t("Everything is stopped on this computer. Resume first: braavo company resume"), "STOPPED");
     if (this.asking) throw new LocalAddressError(409, t("The computer is already asking for a confirmation. Answer it first."), "ASKING");
-    this.asking = true;
+    this.asking = true; signal.addEventListener("abort", leave, { once: true });
     try {
       let computerId: string | undefined;
-      try { computerId = await this.d.computerId?.(); }
-      catch { throw new LocalAddressError(503, this.words("unreachable"), "UNREACHABLE"); }
+      try { computerId = await Promise.race([this.d.computerId?.(), gone]); }
+      catch { if (signal.aborted) throw left(); throw new LocalAddressError(503, this.words("unreachable"), "UNREACHABLE"); }
       const ask = { account, platformCompanyId: this.d.platformCompany?.(company.id), computerId: computerId ?? null };
-      this.allow(await person.may(ask));
+      this.allow(await Promise.race([person.may(ask), gone]));
       const until = new Date(this.now().getTime() + (days as number) * DAY_MS).toISOString();
-      const said = await confirm(t("let “{0}” spend up to {1} until {2} on: {3}", name, moneyText(limitUsd), dateText(until), models.join(", ")), signal);
+      const said = await Promise.race([gone, confirm(t("let “{0}” spend up to {1} until {2} on: {3}", name, moneyText(limitUsd), dateText(until), models.join(", ")), signal)]);
       if (said === "unavailable") throw new LocalAddressError(501, t("Access can only be given where the system can ask for the password of the computer or a fingerprint. That is macOS for now, with a person at the screen."), "NO_CONFIRMATION");
-      if (said !== "yes" || signal?.aborted) throw new LocalAddressError(403, t("Not confirmed. Nothing was given."), "NOT_CONFIRMED");
+      if (said !== "yes" || signal.aborted) throw left();
       // The question can stand for two minutes: what was true before it is asked again.
       if (store.stoppedAt() || !store.getCompany(company.id)) throw new LocalAddressError(409, t("Not confirmed. Nothing was given."), "CHANGED");
-      this.allow(await person.may(ask));
-      if (signal?.aborted) throw new LocalAddressError(403, t("Not confirmed. Nothing was given."), "NOT_CONFIRMED"); // nobody is there to take the token
+      this.allow(await Promise.race([person.may(ask), gone]));
+      if (signal.aborted) throw left();
       const made = access.create({ name, companyId: company.id, models, limitMicros: Math.floor(limitUsd * 1e6 + 1e-6), expiresAt: until, account, computerId });
       store.activity({ companyId: company.id, actor: "user", verb: "local-access-given", objectType: "local-access", objectId: made.access.id, summary: `${name}: ${models.join(", ")}`.slice(0, 400) });
       this.d.onChange?.(company.id);
       return { access: this.view(made.access), token: made.token, address: this.address };
-    } finally { this.asking = false; }
+    } finally { this.asking = false; signal.removeEventListener("abort", leave); }
   }
 
   /** Works at once, also on an answer that is running. Without an id: every access. */
@@ -209,7 +215,7 @@ export class LocalAddress {
       calls: a.calls, createdAt: a.createdAt, expiresAt: a.expiresAt, lastUsedAt: a.lastUsedAt, state: a.endedAt ? "ended" : this.d.access.live(a) ? "live" : "expired", endedWhy: a.endedWhy };
   }
   private allow(answer: PersonAnswer): void {
-    if (!answer.ok) throw new LocalAddressError(answer.reason === "unreachable" ? 503 : 403, this.words(answer.reason), answer.reason.toUpperCase());
+    if (!answer.ok) throw new LocalAddressError(answer.reason === "unreachable" ? 503 : 403, this.words(answer.reason), answer.reason === "stopped" ? "WORK_STOPPED" : answer.reason.toUpperCase()); // STOPPED is the Stop of this computer, with another way out
   }
 
   // ─── What a tool gets ──────────────────────────────────────────────────
@@ -308,7 +314,10 @@ export class LocalAddress {
       if (!this.d.access.live(this.d.access.get(access.id))) return running.cut(this.refusal("ended"));
       const answer = await this.d.person.may(ask);
       if (answer.ok) return;
-      if (answer.reason === "ended") { this.end(answer.why); return running.cut(this.refusal("ended")); }
+      if (answer.reason === "ended") {
+        if (answer.why === "signed-out") this.sweep(); else this.end(answer.why); // who signed in since then keeps what they gave
+        return running.cut(this.refusal("ended"));
+      }
       // A server that does not answer for a moment ends no answer that was allowed to start.
       if (first || answer.reason !== "unreachable") running.cut(this.refusal(answer.reason));
     };
@@ -393,8 +402,11 @@ export class LocalAddress {
     const prepared = prepareCall({ provider, model }, deps);
     if (!prepared.ok) throw new Refused("unavailable", prepared.message);
 
-    const freeId = isFree ? book.book(access.id, provider, model, 0) : undefined;
-    if (isFree && !freeId) throw this.refusal("ended");
+    // Nothing, unless the person set a price for the local model themselves: then its worst case is booked like any other.
+    const own = isFree ? this.price(provider, model, 0) : null;
+    const most = own ? micros((worstCaseTokens(Buffer.byteLength(JSON.stringify([call.system, call.messages, call.tools])), call.messages.length + 1) / 1e6) * own.inputPerM + ((call.maxTokens ?? DEFAULT_MAX_TOKENS) / 1e6) * own.outputPerM) : 0;
+    const freeId = isFree ? book.book(access.id, provider, model, most) : undefined;
+    if (isFree && !freeId) throw most ? new SpendHoldRefused(t("What is left of the spending limit of this tool does not cover this call. It was not sent.")) : this.refusal("ended");
     const calls: ChatToolCall[] = []; let words = ""; let usage = { inputTokens: 0, outputTokens: 0 }; let stop: WireResult["stop"] | undefined;
     try {
       for await (const event of prepared.stream({ ...(call.system ? { system: call.system } : {}), messages: call.messages, ...(call.tools ? { tools: call.tools } : {}) }, signal)) {
@@ -405,7 +417,7 @@ export class LocalAddress {
         onEvent(event);
       }
     } finally {
-      if (freeId) settle(freeId, stop ? { kind: "usage", ...usage } : { kind: "unknown" });
+      if (freeId) settle(freeId, stop && (!most || usage.inputTokens) ? { kind: "usage", ...usage } : { kind: "unknown" });
       // Also after a cut call: its worst case counts against the budget too.
       setImmediate(() => { try { checkBudgets(store, access.companyId, undefined, this.now().toISOString(), this.d.notify); } catch { /* the store was closed meanwhile */ } });
     }
@@ -414,8 +426,10 @@ export class LocalAddress {
     if (outcome?.kind === "usage") store.recordCost({ companyId: access.companyId, provider, model, ...usage, ...(isFree ? { standIn: true as const } : {}) }); // a free call was never held: its row must not take the place of a paid one
     // Without a proof of its end a stream may be cut, although it looks finished: a cut answer is never given as a whole one.
     if (!stop || ((provider === "ANTHROPIC" || !deps.requireFinish) && outcome?.kind !== "usage")) throw new Error("incomplete");
+    // A tool without parameters loses nothing when its empty arguments never came.
+    const takesNothing = (name: string) => call.tools?.some(tool => tool.name === name && !Object.keys((tool.inputSchema as { properties?: object }).properties ?? {}).length);
     // A free call has no such proof when one tool was demanded. The arguments are then the proof: a cut JSON object is none.
-    if (isFree && !deps.requireFinish && !(calls.length && calls.every(c => isObject(c.argumentsJson)))) throw new Error("incomplete");
+    if (isFree && !deps.requireFinish && !(calls.length && calls.every(c => isObject(c.argumentsJson || (takesNothing(c.name) ? "{}" : ""))))) throw new Error("incomplete");
     return { text: words, calls, stop, ...usage };
   }
 

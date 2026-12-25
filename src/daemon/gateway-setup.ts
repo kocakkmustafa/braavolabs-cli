@@ -1,5 +1,5 @@
 import type { FetchLike } from "../forge/client";
-import { loadConfig, type Config } from "../forge/config";
+import { loadConfig, loadConfigStrict, type Config } from "../forge/config";
 import { localAddressEnabled } from "../forge/local-access-syntax";
 import { t } from "../forge/locale";
 import type { SecretBackend } from "../forge/secret-store";
@@ -36,7 +36,7 @@ export async function openLocalAddress(o: SetupOptions): Promise<LocalAddress | 
   let access: AccessStore | undefined;
   try {
     access = new AccessStore(accessFile(o.dir));
-    const person = new PersonCheck(load, { fetchImpl: o.fetchImpl });
+    const person = new PersonCheck(o.load ?? (() => loadConfigStrict()), { fetchImpl: o.fetchImpl });
     const address = new LocalAddress({
       store: o.store, access, runs: o.runs, person, confirm: o.confirm ?? systemConfirm(), keys: o.keys, account: () => accountOf(load()),
       // The reservation on the platform is part of this feature, not of its own switch: two ways out must not share one budget unseen.

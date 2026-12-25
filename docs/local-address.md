@@ -6,7 +6,7 @@ token can do only what you gave it, and the tool never sees the provider key.
 
 Off by default. `BRAAVO_LOCAL_ADDRESS=1` for the daemon and for the command switches it
 on. Off means: no port is opened, no file is made, the command and the daemon's routes
-do not exist. `braavo daemon install` keeps the switch in the LaunchAgent.
+do not exist; only a sign-out still ends what an earlier file holds. `braavo daemon install` keeps the switch in the LaunchAgent.
 
 ## Giving, seeing, taking back
 
@@ -25,7 +25,8 @@ braavo local-access take-back <id>|all
 - Taking back works at once, also in the middle of an answer.
 
 The address is `http://127.0.0.1:47318`. If another program uses the port, the daemon says so
-and the address stays closed; it never moves to another port.
+and the address stays closed; it never moves to another port. The list then says that it is not open;
+`take-back all` works all the same.
 
 | Path | Format |
 |---|---|

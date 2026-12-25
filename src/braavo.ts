@@ -3575,7 +3575,7 @@ async function main(): Promise<void> {
           onChange: companyId => daemon?.emit({ type: "company.changed", companyId }), log: line => console.error(line),
         });
         daemon = new Daemon({
-          ...(localAddress ? { localAddress } : {}), endAccess: async () => (await import("./daemon/gateway-store")).endAllAccess(paths.dir, "signed-out"),
+          ...(localAddress ? { localAddress } : {}), localAddressClosed: !localAddress && process.env.BRAAVO_LOCAL_ADDRESS === "1", endAccess: async why => (await import("./daemon/gateway-store")).endAllAccess(paths.dir, why),
           interactiveGithub: { keys, config: cfg },
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
           ...(outbox ? { usage: { outbox, account: () => accountOf(loadConfig()) } } : {}),
@@ -3737,7 +3737,7 @@ async function main(): Promise<void> {
         process.kill(live.pid, "SIGTERM");
         for (let i = 0; i < 150 && runningDaemon(paths); i++) await new Promise(r => setTimeout(r, 100)); // a paid call is settled first, up to 10 s
         const left = runningDaemon(paths);
-        if (left?.pid === live.pid) { emit(flags, left, () => t("Daemon running · pid {0} · port {1}", left.pid, left.port)); process.exitCode = 1; return; }
+        if (left?.pid === live.pid) { emit(flags, { running: true, ...left }, () => t("Daemon running · pid {0} · port {1}", left.pid, left.port)); process.exitCode = 1; return; }
         emit(flags, { running: false, pid: live.pid }, () => t("Daemon stopped."));
         return;
       }

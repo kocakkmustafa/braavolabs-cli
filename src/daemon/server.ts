@@ -30,6 +30,7 @@ import { CompanyError, hire, panel, updateAgent } from "./company";
 import { AGENT_TEMPLATES } from "../core/templates";
 import { codexEmployeeUnavailable } from "../core/subscription-policy";
 import { LocalAddressError, type LocalAddress } from "./gateway";
+import type { EndedWhy } from "./gateway-store";
 /**
  * Local daemon API (platform docs/ai-company/TASARIM.tr.md §9). Loopback only,
  * bearer token from ~/.braavo/daemon/token (0600), JSON in/out, one SSE event
@@ -98,7 +99,9 @@ export interface DaemonOptions {
   /** Models for other tools on this computer (EK1-06); routes answer 404 without it. The tools never come here. */
   localAddress?: LocalAddress;
   /** Ends what other tools were given while the address is switched off: a sign-out holds for the day it is switched on again. */
-  endAccess?: () => Promise<number>;
+  endAccess?: (why: EndedWhy) => Promise<number>;
+  /** Switched on, but the port or the file cannot be used. That is not "off": what was given works again when it opens. */
+  localAddressClosed?: boolean;
 }
 
 export type DaemonEvent =
@@ -816,9 +819,11 @@ export class Daemon {
           return this.json(res, 200, { calls: this.localAddress().calls(id) });
         case "DELETE /local-access/:id":
           return this.json(res, 200, { ended: this.localAddress().end("taken-back", id) });
-        case "DELETE /local-access":
-          if (!this.o.localAddress && this.o.endAccess && url.searchParams.get("why") === "signed-out") return this.json(res, 200, { ended: await this.o.endAccess() });
-          return this.json(res, 200, { ended: this.localAddress().end(url.searchParams.get("why") === "signed-out" ? "signed-out" : "taken-back") });
+        case "DELETE /local-access": {
+          const why = url.searchParams.get("why") === "signed-out" ? "signed-out" : "taken-back";
+          if (!this.o.localAddress && this.o.endAccess && (why === "signed-out" || this.o.localAddressClosed)) return this.json(res, 200, { ended: await this.o.endAccess(why) });
+          return this.json(res, 200, { ended: this.localAddress().end(why) });
+        }
         case "GET /search":
           return this.json(res, 200, { results: this.chat().search(url.searchParams.get("q"), Number(url.searchParams.get("limit") ?? 20) || 20) });
         default:
@@ -838,6 +843,7 @@ export class Daemon {
   }
 
   private localAddress(): LocalAddress {
+    if (this.o.localAddressClosed) throw new LocalAddressError(503, t("The local address for other tools is not open: its file or port cannot be used."), "CLOSED");
     if (!this.o.localAddress) throw new HttpError(404, "the local address for other tools is off on this daemon");
     return this.o.localAddress;
   }
