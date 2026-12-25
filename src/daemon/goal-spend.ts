@@ -7,7 +7,7 @@ import type { AgentRow, DaemonStore } from "./store";
 
 /**
  * Spend gate for multi-turn goals (KOD-11), the same policy as the PR repair
- * rounds and the second-model review (founder spending policy, 2026-12-20):
+ * rounds and the second-model review (spending policy):
  * - our (platform) keys are never a daemon route; unknown providers, CUSTOM and
  *   Ollama/LM Studio "cloud" models (metered upstream, unpriced here) are refused;
  * - local models are unlimited and need no budget;

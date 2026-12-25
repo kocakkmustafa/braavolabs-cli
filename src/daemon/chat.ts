@@ -13,7 +13,7 @@ import { held } from "./spend-holds";
  * Multi-turn, streamed chat on the daemon (plan 1.2; contract docs/DAEMON-CHAT.md).
  * CLI, desktop and the phone (over the relay) all talk to this one service, so a
  * conversation started on one surface continues on another. Models run on the
- * user's own keys or local models only (founder decision K3).
+ * user's own keys or local models only.
  */
 
 export const MAX_CHAT_CONTENT = 100_000;

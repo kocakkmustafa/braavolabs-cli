@@ -2720,7 +2720,7 @@ async function main(): Promise<void> {
     }
 
     case "company": {
-      // Local company on the daemon (Şirket / Company, founder decisions K1–K3): hire the starter
+      // Local company on the daemon (Şirket / Company): hire the starter
       // agents, show the org panel, tune agents, add watch routines. Cloud companies stay under `agent`/`use`.
       // MAL-10: said before the daemon is asked: in the person's language, and also when an older daemon is running.
       if (positionals[0] === "hire-cli" && positionals[1] === "codex") die(codexEmployeeUnavailable());

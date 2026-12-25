@@ -30,7 +30,7 @@ export const webhookSecretKey = (triggerId: string) => `github-webhook:${trigger
 
 /**
  * The GitHub App's client ID (public, not a secret). Empty until the app is registered
- * (founder step K3); `BRAAVO_GITHUB_CLIENT_ID` overrides it for testing another app.
+ * ; `BRAAVO_GITHUB_CLIENT_ID` overrides it for testing another app.
  */
 export const GITHUB_APP_CLIENT_ID = "";
 export const githubClientId = () => (process.env.BRAAVO_GITHUB_CLIENT_ID ?? "").trim() || GITHUB_APP_CLIENT_ID;
