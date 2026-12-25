@@ -33,7 +33,7 @@ function setup() {
   const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
   store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
   const agent = store.getAgent(created.id)!;
-  const center = new ApprovalCenter(store, { timeoutMs: 400 });
+  const center = new ApprovalCenter(store);
   const bridge = new FakeBridge();
   const relay = new RelayApprovals(center, bridge);
   const ask = (req: { id: string; title: string; tool: string; paths: string[] }) => center.ask(agent, null, req);
@@ -76,7 +76,7 @@ describe("BRA-339 T3/T4: the same inputs as a request a phone could approve (fet
     } else {
       expect(bridge.audits).toEqual([]);
       expect(bridge.requests).toHaveLength(1);
-      expect(bridge.requests[0].text).toBe(`Codex asks to use fetch: ${r.title}. It is rejected automatically in 1 min.`); // byte for byte the old text
+      expect(bridge.requests[0].text).toBe(`Codex asks to use fetch: ${r.title}. It waits until you decide.`); // byte for byte the old text
       expect(await relay.remote(id, "allow")).toBe("settled");
       expect(await answer).toMatchObject({ decision: "allow" });
     }
@@ -89,7 +89,7 @@ describe("BRA-339 (2): 31 characters are shown, 32 are hidden", () => {
     const { bridge, relay, ask, pendingId } = setup();
     const title = "x".repeat(31) + " ok";
     const answer = ask({ id: "t", title, tool: "fetch", paths: [] });
-    expect(bridge.requests[0].text).toBe(`Codex asks to use fetch: ${title}. It is rejected automatically in 1 min.`);
+    expect(bridge.requests[0].text).toBe(`Codex asks to use fetch: ${title}. It waits until you decide.`);
     expect(await relay.remote(pendingId(), "allow")).toBe("settled");
     expect(await answer).toMatchObject({ decision: "allow" });
   });
@@ -106,7 +106,7 @@ describe("BRA-339 (2): 31 characters are shown, 32 are hidden", () => {
   it("a read inside a short folder with a short path is still approvable from the phone, text as it was", async () => {
     const { bridge, relay, ask, pendingId } = setup();
     const answer = ask({ id: "t", title: "Read notes.md", tool: "read", paths: ["notes.md"] });
-    expect(bridge.requests[0].text).toBe("Codex asks to use read: Read notes.md · notes.md. It is rejected automatically in 1 min.");
+    expect(bridge.requests[0].text).toBe("Codex asks to use read: Read notes.md · notes.md. It waits until you decide.");
     expect(await relay.remote(pendingId(), "allow")).toBe("settled");
     expect(await answer).toMatchObject({ decision: "allow" });
   });
@@ -231,7 +231,7 @@ describe("BRA-339 safe-side notes", () => {
     const answer = ask({ id: "t", title: "Fetch short", tool: "fetch", paths: [] });
     const id = pendingId();
     const info = infoOf(id).info;
-    Object.defineProperty(info, "timeoutMs", { get() { throw new Error("unreadable"); } }); // only the phone text reads it
+    Object.defineProperty(info, "agentName", { get() { throw new Error("unreadable"); } }); // only the phone text reads it
     expect(hiddenOf(info)).toEqual({ hidden: true, n: null });
     expect(await relay.remote(id, "allow")).toBe("local-only");
     await relay.remote(id, "reject"); await answer;

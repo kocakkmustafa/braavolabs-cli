@@ -19,7 +19,8 @@ import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
  *   device-bound approval: the phone is told to approve it on the computer; a phone reject is allowed;
  * - DGR-04: a request is mirrored only after `ApprovalCenter.sourceVerified` (it equals the stored pending row of a live agent);
  * - every refusal is told to the phone as an audit line, never silently swallowed;
- * - a lost mirror or a throwing bridge changes nothing: the request waits, then times out to a reject.
+ * - a lost mirror or a throwing bridge changes nothing: the request waits on; a new relay session is shown it again (`registered`);
+ * - an approve for something that changed meanwhile acts on nothing: the request is asked again.
  */
 export interface ApprovalRelayBridge {
   getSessionId(): string | null;
@@ -28,7 +29,7 @@ export interface ApprovalRelayBridge {
   emitAudit(summary: string): Promise<void>;
 }
 
-export type RemoteDecisionResult = "settled" | "unknown" | "not-waiting" | "local-only";
+export type RemoteDecisionResult = "settled" | "unknown" | "not-waiting" | "local-only" | "changed";
 
 /** ACP tool kinds that only look at things (`read`, `search`) or fetch from the network (`fetch`). Never destructive. */
 const HARMLESS_KINDS = new Set(["read", "search", "fetch"]);
@@ -86,9 +87,15 @@ export class RelayApprovals {
 
   private audit(text: string): void { void this.bridge.emitAudit(text.slice(0, 4000)).catch(() => { /* best-effort mirror */ }); }
 
+  /** The relay (re-)registered. A question outlives a relay session, so a new session is shown what still waits. */
+  registered(): void {
+    const sessionId = this.bridge.getSessionId();
+    if (sessionId) for (const info of this.approvals.waiting()) if (this.mirrored.get(info.id)?.sessionId !== sessionId) this.onRequest(info);
+  }
+
   private onRequest(info: ApprovalInfo): void {
     const sessionId = this.bridge.getSessionId();
-    if (!sessionId) return; // not on the relay: nobody can answer from the phone, the request times out to a reject
+    if (!sessionId) return; // not on the relay: nobody can answer from the phone until `registered`; the request waits on the computer
     // DGR-04: only a request this daemon itself stored for a live agent of that company may reach a phone.
     // Anything else gets one fixed audit line, no card, and a phone approve stays refused (`local`).
     const refuseSource = (): void => {
@@ -152,7 +159,7 @@ export class RelayApprovals {
     // request. The observed title can also have changed since registration.
     const withheld = this.ownerRouted || entry.private || privateApprovalText(title);
     if (withheld) title = approvalRef(info.id);
-    const line = status === "expired" ? t("Expired and rejected automatically: {0}", title)
+    const line = status === "expired" ? (by === "changed" ? t("This has changed, so it is asked again: {0}", title) : t("The computer ended the question; nobody decided: {0}", title))
       : t(status === "allowed" ? "Approved ({0}): {1}" : "Rejected ({0}): {1}", from, title);
     this.audit(withMarker(line, withheld ? { hidden: true, n: null } : hiddenOfTitleLine(line, title)));
   }
@@ -173,6 +180,7 @@ export class RelayApprovals {
     const row = this.approvals.status(actionId);
     let decided = false;
     try { decided = this.approvals.decide(actionId, decision, `phone:${sessionId.slice(0, 8)}`); } catch { decided = this.approvals.status(actionId) === (decision === "allow" ? "allowed" : "rejected"); } // BRA-350: never a throw back to the phone command
+    if (!decided && this.approvals.renewedAs(actionId)) return "changed"; // told by `onSettled`; the new question is already on its way
     if (!decided) {
       this.mirrored.delete(actionId);
       this.audit(t("Approval refused: this request is not waiting ({0}).", row ?? "?"));

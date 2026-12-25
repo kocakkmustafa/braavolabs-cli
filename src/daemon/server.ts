@@ -13,7 +13,7 @@ import { MemoryError, type CompanyMemory } from "./memory";
 import { installVerdicts } from "./skill-market";
 import { isSkillName, SkillError, type SkillRegistry } from "./skills";
 import { BrowseError, type BrowserPolicy, type Page } from "./browse";
-import { APPROVAL_POLICIES, isWorkerEngine } from "./acp";
+import { APPROVAL_POLICIES, insideFolder, isWorkerEngine } from "./acp";
 import type { ApprovalCenter } from "./workers";
 import { approvalRef } from "./approval-hidden";
 import { t } from "../forge/locale";
@@ -150,6 +150,11 @@ export class Daemon {
   constructor(private readonly o: DaemonOptions) {
     this.now = o.now ?? (() => new Date());
     this.server = createServer((req, res) => { void this.handle(req, res); });
+    // A question has no time limit, so its task gives the one place back while a person reads.
+    o.approvals?.observe({ onRequest: info => {
+      const taskId = o.store.getApproval(info.id)?.task_id;
+      if (taskId && this.place?.taskId === taskId) { this.aside.set(taskId, { agent: info.agentId, folder: this.place.folder }); this.place = null; }
+    } });
   }
 
   private readonly lifetime = new AbortController();
@@ -185,7 +190,16 @@ export class Daemon {
     this.lifetime.abort();
     if (this.timer) clearInterval(this.timer);
     for (const res of this.subscribers) res.end();
+    // The end takes the open questions along, and with them the runs that wait for an answer: they would never end by themselves.
+    await Promise.allSettled(this.endQuestions().map(id => this.working.get(id)));
     await new Promise<void>(resolve => this.server.close(() => resolve()));
+  }
+
+  /** Closes the open questions (neither yes nor no) and stops the runs that waited for them. Returns their tasks. */
+  endQuestions(): string[] {
+    this.ending = true;
+    for (const id of this.o.approvals?.end() ?? []) { this.o.runs?.stopTask(id); this.ended.add(id); }
+    return [...this.ended];
   }
 
   emit(event: DaemonEvent): void {
@@ -220,24 +234,49 @@ export class Daemon {
     return actions;
   }
 
-  private taskBusy = false;
+  /** The one place: tasks run one after another. A task that waits for a person's answer gives it back and stands aside. */
+  private place: { taskId?: string; folder?: string } | null = null;
+  /** Task → employee and the folder it started in (the setting may change meanwhile), from its first question to its end. No other task starts there. */
+  private readonly aside = new Map<string, { agent: string; folder?: string }>();
+  private readonly working = new Map<string, Promise<unknown>>();
+  private readonly ended = new Set<string>();
+  private ending = false;
+
+  private async runInPlace(place: { taskId?: string; folder?: string }, taskId: string) {
+    place.taskId = taskId;
+    place.folder = this.o.store.getAgent(this.o.store.getTask(taskId)?.assignee_agent_id ?? "")?.workdir ?? undefined;
+    const run = this.o.runTask!(taskId);
+    this.working.set(taskId, run);
+    try { return await run; } finally { this.working.delete(taskId); this.aside.delete(taskId); }
+  }
+
+  /** Employees that must not start a task now: those whose task waits for an answer, and those that share its folder. */
+  private standingAside(): string[] {
+    if (!this.aside.size) return [];
+    const waiting = new Set([...this.aside.values()].map(a => a.agent));
+    const folders = [...this.aside.values()].map(a => a.folder).filter((f): f is string => !!f);
+    return this.o.store.listCompanies().flatMap(c => this.o.store.listAgents(c.id))
+      .filter(a => waiting.has(a.id) || (a.workdir && folders.some(f => insideFolder(f, a.workdir!) || insideFolder(a.workdir!, f)))).map(a => a.id);
+  }
+
   private goalBusy = false;
   /** Runs at most one task per pass; tasks whose agent cannot run yet are noted and passed over. */
   async runTasks(): Promise<{ taskId: string; outcome: string } | null> {
-    if (!this.o.runTask || this.taskBusy || this.o.store.stoppedAt()) return null; // after Stop (BRA-231) nothing starts until resume
-    this.taskBusy = true;
+    if (!this.o.runTask || this.place || this.ending || this.o.store.stoppedAt()) return null; // after Stop (BRA-231) nothing starts until resume
+    const mine: { taskId?: string } = this.place = {};
     try {
-      for (const task of this.o.store.runnableTasks(10)) {
-        const result = await this.o.runTask(task.id);
+      for (const task of this.o.store.runnableTasks(10, this.standingAside())) {
+        const result = await this.runInPlace(mine, task.id);
         this.emit({ type: "task.changed", taskId: task.id, companyId: task.company_id });
         if (result.outcome !== "waiting" && result.outcome !== "skipped") {
           this.emit({ type: "company.changed", companyId: task.company_id });
           return { taskId: task.id, outcome: result.outcome };
         }
+        if (this.place !== mine || this.ending) return null; // given back meanwhile: another pass may be using it
       }
       return null;
     } finally {
-      this.taskBusy = false;
+      if (this.place === mine) this.place = null;
     }
   }
 
@@ -554,12 +593,16 @@ export class Daemon {
           if (!approval) throw new HttpError(404, "approval not found");
           const body = await readJson(req);
           if (body.decision !== "allow" && body.decision !== "reject") throw new HttpError(400, "decision must be allow or reject");
+          const askedAgain = () => { // it changed, so this yes acted on nothing
+            const next = this.o.approvals!.renewedAs(approval.id);
+            return next && new HttpError(409, t("This has changed since it was asked. Nothing was approved. Read the new question, then decide: {0}", `braavo company approve ${approvalRef(next)}`), "changed");
+          };
           if (body.decision === "allow" && this.o.approvals.managed && approval.status === "pending") {
             // ENT-11: the panel and this command line say yes only with the organization's signature.
-            if (!this.o.approvals.decideSigned(approval.id, body)) throw body.signedDecision !== undefined
+            if (!this.o.approvals.decideSigned(approval.id, body)) throw askedAgain() || (body.signedDecision !== undefined
               ? new HttpError(403, t("The signed answer does not fit this question, this organization or the registry key of this version. Nothing was approved."), "managed_proof")
-              : new HttpError(403, t("Not approved: this computer is managed by an organization. An administrator approves with: braavo company approve {0}", approvalRef(approval.id)), "managed_approval");
-          } else if (!this.o.approvals.decide(approval.id, body.decision)) throw new HttpError(409, `approval is already ${store.getApproval(approval.id)?.status}`);
+              : new HttpError(403, t("Not approved: this computer is managed by an organization. An administrator approves with: braavo company approve {0}", approvalRef(approval.id)), "managed_approval"));
+          } else if (!this.o.approvals.decide(approval.id, body.decision)) throw askedAgain() || new HttpError(409, `approval is already ${store.getApproval(approval.id)?.status}`);
           const decided = store.getApproval(approval.id)!;
           this.emit({ type: "approval.decided", approvalId: approval.id, companyId: decided.company_id, status: decided.status });
           return this.json(res, 200, { approval: { ...decided, paths: JSON.parse(decided.paths) } });
@@ -654,14 +697,15 @@ export class Daemon {
           if (!task) throw new HttpError(404, "task not found");
           if (!this.o.runTask) throw new HttpError(404, "tasks are not enabled");
           if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
-          if (this.taskBusy) throw new HttpError(409, "another task is running; try again shortly");
-          this.taskBusy = true;
+          if (this.place) throw new HttpError(409, "another task is running; try again shortly");
+          if (task.assignee_agent_id && this.standingAside().includes(task.assignee_agent_id)) throw new HttpError(409, t("Another task in this folder waits for your answer. See: {0}", "braavo company approvals"));
+          const mine: { taskId?: string } = this.place = {};
           try {
-            const result = await this.o.runTask(id);
+            const result = await this.runInPlace(mine, id);
             this.emit({ type: "task.changed", taskId: id, companyId: task.company_id });
             return this.json(res, 200, { ...result, task: store.getTask(id) });
           } finally {
-            this.taskBusy = false;
+            if (this.place === mine) this.place = null;
           }
         }
         case "GET /browser/:id": {

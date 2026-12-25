@@ -30,6 +30,7 @@ import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginM
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
 import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, otherTenant, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
+import { blockedText, goneText, isGone, openCard, SHOWN, stillOpen, waits } from "./forge/approval-open";
 import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice";
 import { cardText, findWaiting, listText, listWaiting, noYes, outsideAsk, seen, shownRow, whyNotWaiting } from "./forge/outside-ask";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
@@ -631,7 +632,7 @@ async function main(): Promise<void> {
     requireAuth(cfg);
     const { readOwner } = await import("./forge/owner-prompt");
     const code = await draftReviewCommand(language.argv.slice(1), { cfg, config: CONFIG_DIR, read: readOwner,
-      say: line => console.error(line), print: value => console.log(JSON.stringify(value)) });
+      say: line => console.error(line), print: value => console.log(JSON.stringify(value)), gone: () => process.stdin.readableEnded || process.stdin.destroyed });
     if (code === undefined) usage(draftReviewUsage);
     process.exitCode = code;
     return;
@@ -3663,16 +3664,19 @@ async function main(): Promise<void> {
           // A stored readable session is never resumed as a sealed one, nor the other way round.
           const relayScope = sealed ? `${cfg.apiUrl}#sealed` : cfg.apiUrl;
           ownerGrant = transport.askGrant;
+          let showWaiting: (() => void) | undefined; // questions that still wait, for a new relay session
           const bridge = new RelayBridge(transport, relayChat.handlers(), {
             recover: true,
             onSessionId: id => { if (id) sessionStore.save(id, 0, relayScope); else sessionStore.clear(); },
             onCommandSeq: (id, seq) => sessionStore.save(id, seq, relayScope),
-            onRegistered: () => { relayChat.registered(); pushSnapshot(); },
+            onRegistered: () => { relayChat.registered(); showWaiting?.(); pushSnapshot(); },
           });
           relayChat.attach(bridge);
           // BRA-228: CLI employees' approvals go to the phone, and its approve/reject settles only those (session-bound, once).
           const { RelayApprovals } = await import("./daemon/relay-approval");
-          relayChat.attachApprovals(new RelayApprovals(approvals, bridge, !!pairOwner));
+          const relayApprovals = new RelayApprovals(approvals, bridge, !!pairOwner);
+          relayChat.attachApprovals(relayApprovals);
+          showWaiting = () => relayApprovals.registered();
           relayAudit = text => { void bridge.emitAudit(text.slice(0, 4000)); };
           // Opt-in panel snapshot for the phone: on start and after company changes, at most every 10 s.
           const { panel, panelSnapshot } = await import("./daemon/company");
@@ -3710,6 +3714,7 @@ async function main(): Promise<void> {
           const stop = () => resolve();
           process.once("SIGTERM", stop); process.once("SIGINT", stop);
         });
+        daemon.endQuestions(); // while the phone can still hear of it
         await relayStop?.();
         await localAddress?.close();
         await daemon.close(); outbox?.close(); store.close(); clearState(paths);
@@ -3782,7 +3787,7 @@ async function main(): Promise<void> {
     case "approve": {
       requireAuth(cfg);
       const id = positionals[0];
-      const approveUsage = "usage: braavo approve <approvalId> [--deny] [--yes] | <approvalId> --advice [--json] | --list [--json]";
+      const approveUsage = "usage: braavo approve <approvalId> [--deny] [--yes [--seen <value> | --answer <text>]] | <approvalId> --advice [--json] | --list [--json]";
       if (flags.list !== undefined) { // reads only, never together with a decision
         if (flags.list !== true || positionals.length || Object.keys(flags).some(k => !["list", "json", "api", "allow-custom-host"].includes(k))) usage(approveUsage);
         const { rows, more } = await listWaiting(path => apiFetch(path, { cfg }));
@@ -3791,8 +3796,11 @@ async function main(): Promise<void> {
       }
       if (!id) usage(approveUsage);
       // Read strictly: a word or flag this command does not know ("deny", "--reject", "--deny=true") must not end as an approval.
-      if (positionals.length !== 1 || Object.keys(flags).some(k => !["deny", "yes", "reason", "approval", "advice", "json", "api", "allow-custom-host"].includes(k)) ||
+      if (positionals.length !== 1 || Object.keys(flags).some(k => !["deny", "yes", "seen", "answer", "reason", "approval", "advice", "json", "api", "allow-custom-host"].includes(k)) ||
           ["deny", "json", "allow-custom-host"].some(k => flags[k] !== undefined && !has(flags, k))) usage(approveUsage);
+      // The value printed below a card that waits: a yes to exactly that card, never a word of its own.
+      if (flags.seen !== undefined && (typeof flags.seen !== "string" || !SHOWN.test(flags.seen) || flags.yes !== true || flags.deny !== undefined || flags.advice !== undefined)) usage(approveUsage);
+      if (flags.answer !== undefined && (typeof flags.answer !== "string" || !flags.answer.trim() || flags.answer.length > 4_000 || flags.yes !== true || flags.deny !== undefined || flags.seen !== undefined || flags.advice !== undefined)) usage(approveUsage);
       if (flags.advice !== undefined) { // ONY-07: reads only, never together with a decision.
         if (flags.advice !== true || flags.deny !== undefined || flags.yes !== undefined || flags.reason !== undefined) usage(approveUsage);
         const response = await apiFetch(`/approvals/${encodeURIComponent(id)}/advice`, { cfg, raw: true });
@@ -3806,8 +3814,69 @@ async function main(): Promise<void> {
       // reads. With --yes --json nobody watches: the words are in the result, and stderr stays one JSON document.
       const card = decision === "APPROVED" && flags.approval === undefined && (flags.yes === undefined || flags.yes === true)
         ? await findWaiting(id, path => apiFetch(path, { cfg })) : null;
-      const quiet = !!flags.json && flags.yes === true;
-      if (!quiet && card?.row && (outsideAsk(card.row) || noYes(card.row))) console.error(cardText(card.row));
+      const denyWith = t("To deny it: {0}", `braavo approve ${id} --deny --yes`);
+      const failConflict = (body: unknown): void => {
+        const conflict = approvalConflict(body), open = stillOpen((body as { code?: unknown } | null)?.code);
+        console.error(flags.json
+          ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: !!open || conflict.reason === "run_not_waiting", next: open ? "open" : conflict.reason === "only_deny" ? "deny" : "refresh" })
+          : open ? errorUi.fail(`${conflict.message}\n  braavo approve ${id}`)
+          : conflict.reason === "only_deny" ? errorUi.fail(`${conflict.message} ${denyWith}`)
+          : conflict.reason === "run_not_waiting" ? errorUi.fail(`API 409: ${conflict.message}`)
+          : errorUi.fail(`API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`));
+        process.exitCode = open ? EXIT.STILL_OPEN : EXIT.API;
+      };
+      // An approval waits until a person decides, so before a yes the server says how it stands now. An answer to a question needs no such step.
+      // Null: this server has no such step for it, and everything goes as it always did.
+      const opened = card?.row && card.row.type !== "INPUT" && !noYes(card.row) && (flags.yes === true || waits(card.row))
+        ? await openCard(id, flags.seen ?? card.row.shown, (path, body) => apiFetch(path, { method: "POST", body, cfg, raw: true })) : null;
+      if (opened && "status" in opened) {
+        if (opened.status === 409) return failConflict(opened.body);
+        const said = opened.body as { error?: string; message?: string } | null;
+        throw new ApiError(opened.status, said?.error ?? said?.message ?? t("Nothing was sent. Read it once more and approve it again."));
+      }
+      const row = opened?.card ?? card?.row;
+      const quiet = !!flags.json && (flags.yes === true || !!opened);
+      if (!quiet && row) console.error(cardText(row));
+      // A question is answered, never approved: without the text the run would go on with no answer.
+      if (row && !noYes(row) && (row.type === "INPUT") !== (flags.answer !== undefined)) {
+        const command = `braavo approve ${id} --yes${row.type === "INPUT" ? " --answer <text>" : ""}`;
+        console.error(flags.json ? JSON.stringify({ reason: row.type === "INPUT" ? "answer_needed" : "no_question", retryable: true, next: "approve", command, card: { ...shownRow(row), text: cardText(row, Infinity) } })
+          : t(row.type === "INPUT" ? "This is a question. To answer it: {0}" : "This is not a question, so it takes no answer. Nothing was sent. Without one: {0}", command));
+        process.exitCode = EXIT.CONFIRMATION_REQUIRED;
+        return;
+      }
+      if (opened?.blocked) {
+        const gone = isGone(opened.blocked);
+        console.error(flags.json ? JSON.stringify({ reason: gone ? "gone" : "only_deny", blocked: opened.blocked, retryable: false, next: gone ? "refresh" : "deny" })
+          : errorUi.fail(gone ? blockedText(opened.blocked) : `${blockedText(opened.blocked)} ${denyWith}`));
+        process.exitCode = EXIT.API;
+        return;
+      }
+      if (opened?.card.controlReview) { // a pinned control is approved with its own review, which only the other apps show
+        console.error(flags.json ? JSON.stringify({ reason: "not_here", retryable: false, next: "deny" })
+          : errorUi.fail(`${t("This one can only be approved on the web, the phone or the desktop. A no is possible here.")} ${denyWith}`));
+        process.exitCode = EXIT.VERIFICATION_FAILED;
+        return;
+      }
+      // A yes is for the card that stood on the screen: its value comes back with --seen. Any other card is shown first, and nothing is sent.
+      const value = opened ? opened.shown : row && waits(row) && row.type !== "INPUT" ? row.shown : undefined;
+      const sameCard = flags.seen === value && !opened?.changed && (!opened || !!opened.window);
+      if (row && flags.seen !== undefined && typeof value !== "string") { // nothing here to compare the card that was read with
+        if (!quiet) console.error(cardText(row));
+        console.error(flags.json ? JSON.stringify({ reason: "changed", retryable: true, next: "approve", command: `braavo approve ${id}` })
+          : errorUi.fail(`${t("This has changed. Read it again, then decide. Nothing was sent.")}\n  braavo approve ${id}`));
+        process.exitCode = EXIT.CONFIRMATION_REQUIRED;
+        return;
+      }
+      if (row && !noYes(row) && (opened || value !== undefined) && !sameCard && typeof value === "string" && SHOWN.test(value)) {
+        const command = `braavo approve ${id} --yes --seen ${value}`;
+        const changed = flags.seen !== undefined && (flags.seen !== value || !!opened?.changed);
+        const again = flags.seen === undefined ? [] : [t(changed ? "This has changed. Read it again, then decide. Nothing was sent." : "Nothing was sent. Read it once more and approve it again.")];
+        console.error(flags.json ? JSON.stringify({ reason: changed ? "changed" : "read_first", retryable: true, next: "approve", command, card: { ...shownRow(row), text: cardText(row, Infinity) } })
+          : [...again, t("Read this. To approve exactly this: {0}", command)].join("\n"));
+        process.exitCode = EXIT.CONFIRMATION_REQUIRED;
+        return;
+      }
       const unread = !card || card.row ? null : t(card.complete ? "This approval is not among the waiting ones. Nothing was approved." : "The waiting approvals could not be read. Nothing was approved.");
       if (unread && flags.yes === undefined) console.error(unread);
       requireConfirmation(flags, getLocale() === "en" ? `${decision === "REJECTED" ? "deny" : "approve"} approval ${id}` : t(decision === "REJECTED" ? "reject action {0}" : "approve action {0}", id));
@@ -3818,34 +3887,25 @@ async function main(): Promise<void> {
         // Told as the server tells it to a decision: not found, or a conflict with its reason.
         const why = await whyNotWaiting(id, path => apiFetch(path, { cfg }));
         if (why === "unknown") throw new ApiError(404, unread!);
-        const said = why === "expired" ? t("Approval expired.") : why === "closed" ? t("The system closed this approval.") : why === "taken_back" ? t("The program took this request back. Nobody decided it.") : why ? t("Approval already decided.") : "";
-        console.error(flags.json ? JSON.stringify({ status: 409, reason: why ?? "not_waiting", retryable: false, next: "refresh" }) : errorUi.fail(said ? `${said} ${unread}` : unread!));
+        const said = why === "expired" ? t("Approval expired.") : why === "closed" ? t("The system closed this approval.") : why === "taken_back" ? t("The program took this request back. Nobody decided it.") : why?.startsWith("gone:") ? goneText(why.slice(5)) : why ? t("Approval already decided.") : "";
+        console.error(flags.json ? JSON.stringify({ status: 409, reason: why?.startsWith("gone:") ? "gone" : why ?? "not_waiting", ...(why?.startsWith("gone:") ? { gone: why.slice(5) } : {}), retryable: false, next: "refresh" }) : errorUi.fail(said ? `${said} ${unread}` : unread!));
         process.exitCode = EXIT.API;
         return;
       }
-      if (card?.row && noYes(card.row) && quiet) {
+      if (row && noYes(row) && quiet) {
         console.error(JSON.stringify({ reason: "not_readable", retryable: false, next: "deny" }));
         process.exitCode = EXIT.VERIFICATION_FAILED;
         return;
       }
-      if (card?.row && noYes(card.row)) die(t("To deny it: {0}", `braavo approve ${id} --deny --yes`), EXIT.VERIFICATION_FAILED);
+      if (row && noYes(row)) die(denyWith, EXIT.VERIFICATION_FAILED);
       let d;
       try {
         const response = await apiFetch(`/approvals/${id}/decide`, {
           method: "POST",
-          body: { decision, reason: flag(flags, "reason") ?? "via braavo cli" },
+          body: { decision, reason: flag(flags, "reason") ?? "via braavo cli", ...(opened?.window ? { window: opened.window } : {}), ...(typeof flags.answer === "string" ? { note: flags.answer.trim() } : {}) },
           cfg, raw: true,
         });
-        if (response.status === 409) {
-          const conflict = approvalConflict(response.body);
-          console.error(flags.json
-            ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: conflict.reason === "run_not_waiting", next: conflict.reason === "only_deny" ? "deny" : "refresh" })
-            : conflict.reason === "only_deny" ? errorUi.fail(`${conflict.message} ${t("To deny it: {0}", `braavo approve ${id} --deny --yes`)}`)
-            : conflict.reason === "run_not_waiting" ? errorUi.fail(`API 409: ${conflict.message}`)
-            : errorUi.fail(`API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`));
-          process.exitCode = EXIT.API;
-          return;
-        }
+        if (response.status === 409) return failConflict(response.body);
         if (response.status < 200 || response.status >= 300) {
           throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText);
         }

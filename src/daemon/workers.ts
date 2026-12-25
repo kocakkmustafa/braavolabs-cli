@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import type { AgentRow, DaemonStore, TaskRow } from "./store";
 import { budgetBlock } from "./budget";
 import { verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "./managed-decision";
@@ -6,7 +8,7 @@ import { builtinPin } from "./skill-market";
 import { acpLaunchGate } from "../core/subscription-policy";
 import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
-import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
+import { isApprovalAuthority, isWorkerEngine, realLocation, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import type { RunnerDeps } from "./runner";
 
@@ -14,14 +16,14 @@ import type { RunnerDeps } from "./runner";
 export interface ApprovalInfo {
   id: string; companyId: string; agentId: string; agentName: string; tool: string; title: string; paths: string[];
   /** sha256 of the exact request (tool, title, paths, tool call id): what a decision is bound to. */
-  actionHash: string; timeoutMs: number; workdir: string | null;
+  actionHash: string; workdir: string | null;
   /** What the agent reported about the change and the tests (BRA-236): display data, never part of `actionHash`. */
   summary?: import("./approval-summary").ApprovalSummary;
 }
 export type ApprovalStatus = "allowed" | "rejected" | "expired";
 export interface ApprovalObserver {
   onRequest?(info: ApprovalInfo): void;
-  /** `by`: "local", "phone:<session>", "timeout". */
+  /** `by`: "local", "phone:<session>", "org:<person>", "stop"; nobody decided: "changed" (asked again under a new id), "end" (the daemon ends). */
   onSettled?(info: ApprovalInfo, status: ApprovalStatus, by: string): void;
 }
 
@@ -33,9 +35,12 @@ export function approvalActionHash(req: PermissionRequest): string {
 /**
  * Approvals for CLI employees (plan 3.1). A permission the policy cannot settle becomes a
  * pending approval: stored, announced (event + notification), and waited on until the user
- * decides in the panel, the phone or `braavo company approve`, or until it times out to a
- * reject. Pending approvals from before a daemon restart can no longer be answered, so
- * they are closed as expired at start.
+ * decides in the panel, the phone or `braavo company approve`. There is no time limit: the
+ * question lives as long as this process, and its end closes it with neither a yes nor a no
+ * (`end`; what a crash left behind is closed as expired at start).
+ *
+ * Because a yes may come hours later, what it was for is looked at again before it acts
+ * (`whatItIsFor`). If that is another thing now, the question is asked again under a new id.
  *
  * BRA-228: a decision is bound to ONE pending request (the waiter closure), settles once
  * (`status = 'pending'` guard) and leaves a receipt (who, what, when): the row's
@@ -43,19 +48,24 @@ export function approvalActionHash(req: PermissionRequest): string {
  */
 export class ApprovalCenter {
   private waiters = new Map<string, {
-    settle: (d: "allow" | "reject", by: "user" | "timeout" | "stop", source: string) => void;
+    settle: (d: "allow" | "reject", by: "user" | "stop", source: string) => void;
+    /** What the yes would be for, as it was when the question was asked, and how to ask once more. */
+    was: string | null; now: () => string | null; again: () => string | null;
     command?: PendingCommand;
     /** ENT-11: only on a managed computer: what the organization has to sign. */
     question?: ManagedQuestion;
   }>();
   private pending = new Map<string, ApprovalInfo>();
+  /** Questions that were asked again because something changed: old id → new id. */
+  private renewed = new Map<string, string>();
+  private ended = false;
   // The unclipped command never enters SQLite, the observer payload or the phone relay.
   pendingCommand(id: string): PendingCommand | undefined { return this.waiters.get(id)?.command; }
   private observers: ApprovalObserver[] = [];
 
   constructor(
     private readonly store: DaemonStore,
-    private readonly o: { timeoutMs?: number; onRequest?: (approvalId: string, companyId: string) => void; notify?: (title: string, body: string) => void;
+    private readonly o: { onRequest?: (approvalId: string, companyId: string) => void; notify?: (title: string, body: string) => void;
       /** ENT-11: a managed computer; `registryKey` is the key a signed yes has to verify with (default: the one built in). */
       managed?: ManagedMode | null; registryKey?: () => string } = {},
   ) {
@@ -101,6 +111,16 @@ export class ApprovalCenter {
   /** Still waiting for an answer in this daemon run. */
   isPending(id: string): boolean { return this.pending.has(id); }
 
+  /** Every question that waits now (the phone relay shows them again on a new session). */
+  waiting(): ApprovalInfo[] { return [...this.pending.values()]; }
+
+  /** The question that took this one's place because what it asked about had changed. */
+  renewedAs(id: string): string | undefined {
+    let next = this.renewed.get(id);
+    while (next && this.renewed.has(next)) next = this.renewed.get(next);
+    return next;
+  }
+
   private settle(id: string, status: ApprovalStatus, by: string): void {
     const info = this.pending.get(id);
     this.pending.delete(id);
@@ -111,14 +131,21 @@ export class ApprovalCenter {
   }
 
   ask(agent: AgentRow, taskId: string | null, req: PermissionRequest, localCommand?: PendingCommand, wholeRequest?: string): Promise<AskAnswer> {
+    let resolve!: (a: AskAnswer) => void;
+    const answer = new Promise<AskAnswer>(r => { resolve = r; });
+    this.open(agent, taskId, req, localCommand, wholeRequest, resolve);
+    return answer;
+  }
+
+  /** One question. The same `resolve` goes along when it has to be asked again. Returns its id, or null after a Stop. */
+  private open(agent: AgentRow, taskId: string | null, req: PermissionRequest, localCommand: PendingCommand | undefined, wholeRequest: string | undefined, resolve: (a: AskAnswer) => void): string | null {
     // BRA-231: after a Stop nothing may ask a person (or the phone) for anything: refuse at once, leave no pending row.
-    if (this.store.stoppedAt()) return Promise.resolve({ decision: "reject", by: "stop", source: "stop" });
+    if (this.ended || this.store.stoppedAt()) { resolve({ decision: "reject", by: "stop", source: "stop" }); return null; }
     const actionHash = approvalActionHash(req);
     let summaryJson: string | null = null;
     try { summaryJson = req.summary ? JSON.stringify(req.summary) : null; } catch { /* only information: asked without it */ }
     const id = this.store.createApproval({ companyId: agent.company_id, agentId: agent.id, taskId, title: req.title, tool: req.tool, paths: req.paths, actionHash, summary: summaryJson });
-    const timeoutMs = this.o.timeoutMs ?? 10 * 60_000;
-    const info: ApprovalInfo = { id, companyId: agent.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths, actionHash, timeoutMs, workdir: agent.workdir, ...(summaryJson ? { summary: req.summary } : {}) };
+    const info: ApprovalInfo = { id, companyId: agent.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths, actionHash, workdir: agent.workdir, ...(summaryJson ? { summary: req.summary } : {}) };
     try {
       this.store.activity({ companyId: agent.company_id, actor: agent.id, verb: "approval-requested", objectType: "approval", objectId: id, summary: `${agent.name}: ${req.tool} · ${req.title}`.slice(0, 200) });
     } catch (err) {
@@ -128,26 +155,41 @@ export class ApprovalCenter {
     }
     this.pending.set(id, info);
     // The waiter exists before anyone hears of the approval, so even an instant answer lands.
-    const answer = new Promise<AskAnswer>(resolve => {
-      const timer = setTimeout(() => {
-        this.waiters.delete(id);
-        if (this.store.decideApproval(id, "expired", "timeout")) { this.settle(id, "expired", "timeout"); resolve({ decision: "reject", by: "timeout", source: "timeout", approvalId: id }); }
-      }, timeoutMs);
-      timer.unref?.();
-      const command = req.tool === "execute" ? localCommand : undefined;
-      this.waiters.set(id, {
-        command: Array.isArray(command) ? Object.freeze([...command]) : command,
-        ...(this.o.managed ? { question: {
-          id, organization: this.o.managed.organization, challenge: randomBytes(32).toString("base64url"),
-          action: { companyId: agent.company_id, agentId: agent.id, agentName: agent.name, workdir: agent.workdir, callId: req.id, tool: req.tool, title: req.title, paths: [...req.paths], command: Array.isArray(command) ? [...command] : command ?? null, request: wholeRequest ?? null },
-        } } : {}),
-        settle: (d, by, source) => { clearTimeout(timer); resolve({ decision: d, by, source, approvalId: id }); },
-      });
+    const command = req.tool === "execute" ? localCommand : undefined;
+    const now = () => whatItIsFor(this.store.getAgent(agent.id), req, agent.workdir);
+    this.waiters.set(id, {
+      command: Array.isArray(command) ? Object.freeze([...command]) : command,
+      ...(this.o.managed ? { question: {
+        id, organization: this.o.managed.organization, challenge: randomBytes(32).toString("base64url"),
+        action: { companyId: agent.company_id, agentId: agent.id, agentName: agent.name, workdir: agent.workdir, callId: req.id, tool: req.tool, title: req.title, paths: [...req.paths], command: Array.isArray(command) ? [...command] : command ?? null, request: wholeRequest ?? null },
+      } } : {}),
+      was: now(), now,
+      // The running agent still works in the folder it was started in, whatever the employee's row says now.
+      again: () => this.open({ ...(this.store.getAgent(agent.id) ?? agent), workdir: agent.workdir }, taskId, req, localCommand, wholeRequest, resolve),
+      settle: (d, by, source) => resolve({ decision: d, by, source, approvalId: id }),
     });
     try { this.o.notify?.(`${agent.name} asks for approval`, `${req.tool}: ${req.title}`.slice(0, 200)); } catch { /* best effort */ }
     for (const ob of this.observers) { try { ob.onRequest?.(info); } catch { /* best effort */ } }
     try { this.o.onRequest?.(id, agent.company_id); } catch { /* notification only */ }
-    return answer;
+    return id;
+  }
+
+  /**
+   * Before a yes acts: is it still for what the person read? If not, this question closes undecided and the same
+   * request is asked again, with the same waiting agent. Without an employee there is nothing left to say yes to.
+   */
+  private askAgainIfChanged(id: string): boolean {
+    const w = this.waiters.get(id);
+    if (!w) return false;
+    const now = w.now();
+    if (now !== null && now === w.was) return false;
+    if (!this.store.decideApproval(id, "expired", "changed")) return false;
+    this.waiters.delete(id);
+    this.settle(id, "expired", "changed");
+    let next: string | null = null;
+    try { next = now === null ? null : w.again(); } catch { /* it could not be asked again: the agent hears no below */ }
+    if (next) this.renewed.set(id, next); else w.settle("reject", "stop", "stop");
+    return true;
   }
 
   /**
@@ -169,6 +211,7 @@ export class ApprovalCenter {
   }
 
   private close(id: string, decision: "allow" | "reject", by: string): boolean {
+    if (decision === "allow" && this.askAgainIfChanged(id)) return false; // nothing was approved; `renewedAs` names the new question
     const status = decision === "allow" ? "allowed" : "rejected";
     if (!this.store.decideApproval(id, status, by)) return false;
     const w = this.waiters.get(id);
@@ -196,6 +239,39 @@ export class ApprovalCenter {
     }
     return n;
   }
+
+  /** This process ends and takes its questions along: nobody said yes, nobody said no. Returns the tasks that waited. */
+  end(): string[] {
+    this.ended = true; // and nothing is asked any more
+    const tasks = new Set<string>();
+    for (const [id, w] of [...this.waiters]) {
+      if (!this.store.decideApproval(id, "expired", "end")) continue;
+      const task = this.store.getApproval(id)?.task_id;
+      if (task) tasks.add(task);
+      this.waiters.delete(id);
+      this.settle(id, "expired", "end");
+      w.settle("reject", "stop", "stop");
+    }
+    return [...tasks];
+  }
+}
+
+/** Kinds that change the files they name: there, a file that somebody else changed meanwhile is another thing. */
+const CHANGES_FILES = new Set(["edit", "delete", "move"]);
+
+/**
+ * What a yes would be for: the employee (company, program, folder, rule, paused or not) and where each named path
+ * really leads; for a change also the state of the file it names. null: the employee is gone.
+ */
+function whatItIsFor(agent: AgentRow | undefined, req: PermissionRequest, workdir: string | null): string | null {
+  if (!agent) return null;
+  const places = req.paths.map(p => {
+    if (typeof p !== "string") return ["unreadable"];
+    const real = realLocation(resolvePath(workdir ?? ".", p));
+    if (!CHANGES_FILES.has(req.tool)) return [real];
+    try { const s = statSync(real); return [real, s.isFile() ? `${s.ino}:${s.size}:${s.mtimeMs}` : "folder"]; } catch { return [real, "none"]; }
+  });
+  return JSON.stringify([agent.company_id, agent.engine, agent.workdir, agent.approval_policy, agent.status === "paused", places]);
 }
 
 /**

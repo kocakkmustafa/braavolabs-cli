@@ -90,6 +90,7 @@ Scripts can distinguish these exit statuses:
 | 6 | API resource not found or not visible to this tenant |
 | 7 | Other API error reported by the shared client |
 | 8 | Local evidence verification failed |
+| 9 | Nothing was decided or sent; the approval still waits |
 
 Commands that require authentication check it before their arguments. Existing
 provider-specific and legacy runtime errors may use the general code 1.
@@ -113,6 +114,23 @@ program asks, it names the program and shows its words, marked with `>`, on
 stderr; without `--yes` nothing is decided. With `--yes --json` the words are in
 the result instead. An approval that this version cannot read gets no yes: exit
 code 8, with `--json` the reason `not_readable` and `next: "deny"`.
+
+On a server where approvals wait until a person decides, `braavo approve <id>`
+prints the whole card and the exact command for a yes to it, with
+`--seen <value>`. The value stands for the card that was printed. Without it, or
+when the card reads differently by now, the card is printed (again) and nothing
+is sent: exit code 4, with `--json` the reason `read_first` or `changed`, the
+`command` and the `card` on stderr. The reasons `changed`, `window_over`,
+`open_again`, `budget_no_room` and `budget_unreadable` with `status: 409` and `next: "open"` mean that
+the approval is still open and nothing was sent: exit code 9, so that a script can
+tell it from an approval that is over (7). A question is answered with
+`braavo approve <id> --yes --answer <text>`; without the text it is only printed: exit
+code 4, reason `answer_needed`. `only_deny` can name why in
+`blocked`; `gone` says that nobody has to decide any more. A card
+that needs its own review (a pinned control of an automation) cannot be approved
+here: exit code 8, reason `not_here`. A card without a limit
+has `openEnded: true` and `expiresAt: null` in `--list --json`. A no needs no
+`--seen` and always works.
 
 ### Language and bounded waiting
 

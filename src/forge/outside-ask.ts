@@ -3,7 +3,8 @@
  * Its words are foreign text: every line of them on the screen carries a mark, no sign in them can repaint the terminal,
  * and nobody says yes to an ask that is not here whole. The same rule as on the web, the phone and the desktop.
  */
-import { t } from "./locale";
+import { dateText, moneyText, t } from "./locale";
+import { waits } from "./approval-open";
 
 type Row = Record<string, unknown> & { id: string };
 type Read = (path: string) => Promise<unknown>;
@@ -33,8 +34,54 @@ export function outsideAsk(row: Row): { program: string; platform: string; text:
   return { program: line(program), platform: line(PLATFORMS.get(platform) ?? platform), text: seen(text) };
 }
 
-/** Nothing is approved that this version cannot read. */
-export const noYes = (row: Row): boolean => unknownKind(row) || (isOutside(row) && !outsideAsk(row));
+const words = (v: unknown): string | null => typeof v === "string" && v.trim() ? v : null;
+const cutBehind = (v: unknown, length: number) => typeof v === "string" && v.length > length && v.endsWith("…");
+/** The content of the approval itself. A draft that the server only guesses to belong to it is not. */
+const ownContent = (row: Row) => isObj(row.artifact) && !row.artifact.guessed && row.artifact.source !== "draft" ? row.artifact : null;
+const escapeTarget = (row: Row): string | null => {
+  const s = isObj(row.details) ? row.details.dataTransferStructured : null;
+  return isObj(s) && s.kind === "sandbox_escape" ? words(s.target) : null;
+};
+/** Only the beginning of what would be approved is here. The same rule as on the web, the phone and the desktop. */
+function contentCut(row: Row): boolean {
+  const own = ownContent(row);
+  return !isOutside(row) && (!!row.descriptionCut || (row.type === "SANDBOX_ESCAPE" && !escapeTarget(row)) || cutBehind(row.additionalText, 2_000) ||
+    (!!own && (!!own.cut || (!own.shows && (cutBehind(own.body, 8_000) || cutBehind(own.title, 300))))));
+}
+/** Input fields whose values the server keeps to itself; `more`: how many it does not even name. */
+function hiddenFields(row: Row): { names: string[]; more: number } {
+  const s = isObj(row.details) ? row.details.dataTransferStructured : null;
+  const named = isObj(s) && s.kind === "input_fields" && Array.isArray(s.fields) ? s.fields.filter((f): f is string => typeof f === "string" && !!f) : [];
+  const own = ownContent(row), shows = own && Array.isArray(own.shows) ? own.shows.filter((f): f is string => typeof f === "string" && !!f) : [];
+  const unlisted = isObj(row.details) && typeof row.details.unlistedFields === "number" ? row.details.unlistedFields : 0;
+  return { names: named.filter(f => !shows.includes(f)), more: Math.max(0, unlisted - shows.filter(f => !named.includes(f)).length) };
+}
+
+/** Nothing is approved that this version cannot read. A card that waits is shown here, so it must also be here whole. */
+export const noYes = (row: Row): boolean => unknownKind(row) || (isOutside(row) && !outsideAsk(row)) || (waits(row) && contentCut(row));
+
+/** Since when a card without an end waits; only the end an outside program set itself is named. Empty for every other card. */
+export function waitingLines(row: Row): string[] {
+  if (!waits(row)) return [];
+  const at = (key: string, v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? [t(key, dateText(v))] : [];
+  return [...at("Waiting since {0}", row.createdAt), ...(isOutside(row) ? at("The program waits until {0}", row.expiresAt) : [])];
+}
+
+/** A card of our own agents: everything a person decides on. Every line that is not ours carries the mark. */
+function waitingText(row: Row, width?: number): string {
+  const own = ownContent(row), hidden = hiddenFields(row), tool = isObj(row.metadata) ? words(row.metadata.toolName) : null;
+  const amount = row.amountUsd === null || row.amountUsd === undefined ? null : Number(row.amountUsd);
+  const said = (v: unknown) => words(v) ? [quoted(seen(v as string), width)] : [];
+  const named = (label: string, v: unknown) => words(v) ? [`${label}:`, ...said(v)] : [];
+  return [...[[line(row.type), tool && line(tool)].filter(Boolean).join("  ")].filter(Boolean), ...waitingLines(row),
+    ...(amount === null ? [] : [t("Amount: {0}", Number.isFinite(amount) ? moneyText(amount) : line(row.amountUsd))]),
+    ...said(row.description), ...said(own?.title), ...said(own?.body),
+    ...named(t("Full target"), escapeTarget(row)), ...named(t("Text from the agent"), row.additionalText),
+    ...(hidden.names.length ? [`${t("Not shown here are the values of these fields:")} ${hidden.names.map(line).join(", ")}`] : []),
+    ...(hidden.more ? [t("Further input values that are not shown here: {0}", hidden.more)] : []),
+    ...(waits(row) && contentCut(row) ? [t("This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text.")] : []),
+  ].join("\n");
+}
 
 /** The room of the screen. A pipe has no width of its own, but the other stream may still be the same screen. */
 const columns = (first: NodeJS.WriteStream, second: NodeJS.WriteStream): number =>
@@ -63,29 +110,31 @@ export function quoted(text: string, width = columns(process.stderr, process.std
 
 /** What is shown before a yes. Our own lines first; the foreign text comes last and is marked. */
 export function cardText(row: Row, width?: number): string {
+  if (!isOutside(row) && !unknownKind(row)) return waitingText(row, width);
   if (!isOutside(row)) return t("This version of braavo does not know this kind of approval, so it cannot be approved here. You can still deny it.");
   const ask = outsideAsk(row);
   const head = [t("An outside program asks for an approval"), t("This is not a step of an agent.")];
   if (!ask) return [...head, t("It did not arrive here who asks or what. So it cannot be approved here. You can still deny it.")].join("\n");
-  return [...head, t("Nothing happens here. The program reads your answer and goes on by itself."),
+  return [...head, t("Nothing happens here. The program reads your answer and goes on by itself."), ...waitingLines(row),
     `${t("Outside program")}: ${ask.program} (${ask.platform})`, `${t("Its own words, not checked")}:`, quoted(ask.text, width)].join("\n");
 }
 
 /** One waiting approval in the list. */
 export function shownRow(row: Row): Record<string, unknown> {
   const ask = outsideAsk(row);
-  return { id: line(row.id), runId: line(row.runId), type: line(row.type), readable: !noYes(row),
+  const waiting = waits(row) ? { openEnded: true, createdAt: line(row.createdAt), expiresAt: isOutside(row) && typeof row.expiresAt === "string" ? line(row.expiresAt) : null } : {};
+  return { id: line(row.id), runId: line(row.runId), type: line(row.type), readable: !noYes(row), ...waiting,
     ...(isOutside(row) ? ask ? { outsideAsk: ask } : {} : { description: seen(typeof row.description === "string" ? row.description : "") }) };
 }
 const MAX_LINE = 100;
 export function listText(rows: Row[], more: boolean, width?: number): string {
   if (!rows.length) return more ? t("More approvals are waiting than this list shows.") : t("No approvals waiting.");
   return [...rows.map(row => {
-    const ask = outsideAsk(row), id = line(row.id);
-    if (ask) return `${id}  ${t("An outside program asks for an approval")}: ${ask.program} (${ask.platform})\n  ${t("Its own words, not checked")}:\n${quoted(ask.text, width ?? columns(process.stdout, process.stderr))}`;
+    const ask = outsideAsk(row), id = line(row.id), since = waitingLines(row).map(said => `\n  ${said}`).join("");
+    if (ask) return `${id}  ${t("An outside program asks for an approval")}: ${ask.program} (${ask.platform})${since}\n  ${t("Its own words, not checked")}:\n${quoted(ask.text, width ?? columns(process.stdout, process.stderr))}`;
     if (noYes(row)) return `${id}  ${cardText(row).split("\n").join("\n  ")}`;
     const words = [...line(row.description)];
-    return `${id}  ${line(row.type)}  ${words.length > MAX_LINE ? words.slice(0, MAX_LINE - 1).join("") + "…" : words.join("")}`;
+    return `${id}  ${line(row.type)}  ${words.length > MAX_LINE ? words.slice(0, MAX_LINE - 1).join("") + "…" : words.join("")}${since}`;
   }), ...(more ? [t("More approvals are waiting than this list shows.")] : [])].join("\n");
 }
 
@@ -130,13 +179,14 @@ export async function findWaiting(id: string, read: Read): Promise<{ row?: Row; 
 }
 
 /** Why an id that does not wait does not: the words of the server's own conflict, "unknown" when no list has it, null when that is not certain. */
-export async function whyNotWaiting(id: string, read: Read): Promise<"expired" | "closed" | "taken_back" | "already_decided" | "unknown" | null> {
+export async function whyNotWaiting(id: string, read: Read): Promise<"expired" | "closed" | "taken_back" | "already_decided" | "unknown" | `gone:${string}` | null> {
   try {
     let all = true;
     for (const status of ["EXPIRED", "REJECTED", "APPROVED"]) {
       const got = await page(read, status);
       const row = got?.rows.find(r => r.id === id);
       if (status === "REJECTED" && (row?.outsideAsk as { withdrawn?: unknown } | undefined)?.withdrawn === true) return "taken_back";
+      if (status === "REJECTED" && row && (row.decidedBy ?? null) === null && words(row.gone)) return `gone:${line(row.gone)}`;
       if (row) return status === "EXPIRED" ? "expired" : status === "REJECTED" && row.decidedBy === null ? "closed" : "already_decided";
       all &&= got?.whole ?? false;
     }

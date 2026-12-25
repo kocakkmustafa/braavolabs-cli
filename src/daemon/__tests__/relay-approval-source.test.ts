@@ -22,7 +22,7 @@ function setup() {
   const co = store.createCompany({ name: "Acme" });
   const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
   const agent = store.getAgent(created.id)!;
-  const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
+  const center = new ApprovalCenter(store);
   const bridge = new FakeBridge();
   const relay = new RelayApprovals(center, bridge);
   return { store, co, agent, center, bridge, relay };
@@ -40,7 +40,7 @@ describe("approval source verification (DGR-04)", () => {
     void center.ask(agent as never, null, REQ);
     const row = store.listApprovals(agent.company_id)[0];
     return { id: row.id, companyId: row.company_id, agentId: agent.id, agentName: agent.name, tool: row.tool, title: row.title, paths: [],
-      actionHash: approvalActionHash(REQ), timeoutMs: 1, workdir: null, ...patch };
+      actionHash: approvalActionHash(REQ), workdir: null, ...patch };
   };
 
   it("verifies the untouched request", () => {
@@ -67,7 +67,7 @@ describe("approval source verification (DGR-04)", () => {
     void center.ask(agent, null, req);
     const row = store.listApprovals(agent.company_id)[0];
     const info = { id: row.id, companyId: row.company_id, agentId: agent.id, agentName: agent.name, tool: req.tool, title: req.title, paths: req.paths,
-      actionHash: approvalActionHash(req), timeoutMs: 1, workdir: agent.workdir } as ApprovalInfo;
+      actionHash: approvalActionHash(req), workdir: agent.workdir } as ApprovalInfo;
     expect(center.sourceVerified(info)).toBe(true);
   });
 
@@ -77,7 +77,7 @@ describe("approval source verification (DGR-04)", () => {
     const co = store.createCompany({ name: "Acme" });
     const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
     const agent = store.getAgent(created.id)!;
-    const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
+    const center = new ApprovalCenter(store);
     const bridge = new FakeBridge();
     new RelayApprovals(center, bridge, true);
     void center.ask(agent, null, { id: "e1", title: "Edit ~/.ssh/config", tool: "edit", paths: ["/home/u/.ssh/config"] });
@@ -131,7 +131,7 @@ describe("end to end: approval source to the right phone only (DGR-04)", () => {
     closers.push(() => store.close());
     const co = store.createCompany({ name: "Acme" });
     const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
-    const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
+    const center = new ApprovalCenter(store);
     new RelayApprovals(center, bridge);
     void center.ask(store.getAgent(created.id)!, null, REQ);
     await new Promise(r => setTimeout(r, 30));

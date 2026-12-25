@@ -56,7 +56,7 @@ export const isComputerTool = (name: unknown): name is ToolName => typeof name =
 const APP = { type: "string", description: "Bundle id of an app the user allowed (computer_session lists them).", minLength: 1, maxLength: APP_MAX, pattern: "^[A-Za-z0-9._-]+$" };
 const REVISION = { type: "integer", description: "The revision of your own latest computer_screenshot of this app. One input spends it.", minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
 const coordinate = (axis: string) => ({ type: "integer", description: `${axis} in points of the window in the screenshot (pointsWidth × pointsHeight), not in pixels.`, minimum: -POINT, maximum: POINT });
-const ASKS = "The user is asked on their Mac every time and has 120 seconds; only they can allow it.";
+const ASKS = "The user is asked on their Mac every time and has 120 seconds, because the screen moves on and no other request is taken meanwhile; only they can allow it. If the time runs out, nothing was done: ask again when they are there.";
 const UNKNOWN = 'The code "unconfirmed" means that it may have been done: never call it done and never simply ask again.';
 const input = (properties: Record<string, unknown>, required: string[]) => ({ type: "object" as const, properties, ...(required.length ? { required } : {}), additionalProperties: false as const });
 const ACTS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };

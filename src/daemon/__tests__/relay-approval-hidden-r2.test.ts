@@ -29,7 +29,7 @@ function setup(agentName = "Codex") {
   const created = store.createAgent({ companyId: co.id, name: agentName, role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
   store.setWorker(created.id, { workdir, approvalPolicy: "ask" });
   const agent = store.getAgent(created.id)!;
-  const center = new ApprovalCenter(store, { timeoutMs: 400 });
+  const center = new ApprovalCenter(store);
   const bridge = new FakeBridge();
   const relay = new RelayApprovals(center, bridge);
   const ask = (req: { id: string; title: string; tool: string; paths: string[]; summary?: ApprovalSummary }) => center.ask(agent, null, req);

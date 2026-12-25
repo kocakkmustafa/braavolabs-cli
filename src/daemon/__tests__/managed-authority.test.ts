@@ -40,7 +40,7 @@ describe("managed decision authority (ENT-11)", () => {
 
   it("refuses a decision from an unrecognised source without storing it, then settles once from this computer", async () => {
     const { store, co, agent } = setup();
-    const center = new ApprovalCenter(store, { timeoutMs: 5_000 });
+    const center = new ApprovalCenter(store);
     const answer = center.ask(agent, null, READ);
     const id = store.listApprovals(co.id)[0].id;
     for (const by of ["mcp", "relay", "platform", "phone:", "phone:toolong99", "phone:a b", "user", "timeout", ""]) {
@@ -56,18 +56,19 @@ describe("managed decision authority (ENT-11)", () => {
     expect(center.decide(id, "reject", "phone:sess-1")).toBe(false);
   });
 
-  it("carries a phone session, a timeout and a Stop as the source of the answer", async () => {
+  it("carries a phone session, a Stop and the end of the process as the source of the answer", async () => {
     const { store, co, agent } = setup();
-    const center = new ApprovalCenter(store, { timeoutMs: 80 });
+    const center = new ApprovalCenter(store);
     const phone = center.ask(agent, "t1", READ);
     const phoneId = store.listApprovals(co.id)[0].id;
     expect(center.decide(phoneId, "reject", "phone:sess-123")).toBe(true);
     expect(await phone).toEqual({ decision: "reject", by: "user", source: "phone:sess-123", approvalId: phoneId });
-    const expired = await center.ask(agent, "t1", { ...READ, id: "tc2" });
-    expect(expired).toMatchObject({ decision: "reject", by: "timeout", source: "timeout" });
-    const stopped = center.ask(agent, "t2", { ...READ, id: "tc3" });
+        const stopped = center.ask(agent, "t2", { ...READ, id: "tc3" });
     expect(center.cancelAll("t2")).toBe(1);
     expect(await stopped).toMatchObject({ decision: "reject", by: "stop", source: "stop" });
+    const ended = center.ask(agent, "t1", { ...READ, id: "tc2" });
+    expect(center.end()).toEqual(["t1"]);
+    expect(await ended).toMatchObject({ decision: "reject", by: "stop", source: "stop" });
   });
 
   it.each<[string, AskAnswer, "allow" | "reject", string]>([
@@ -123,11 +124,11 @@ describe("managed decision authority (ENT-11)", () => {
   it("records the deciding source and approval id on the managed task's permission events", async () => {
     const { store, co, agent } = setup("ask");
     const task = store.createTask({ companyId: co.id, title: "Edit", assigneeAgentId: agent.id, createdBy: "user" });
-    const center: ApprovalCenter = new ApprovalCenter(store, { timeoutMs: 300, onRequest: id => {
+    const center: ApprovalCenter = new ApprovalCenter(store, { onRequest: id => {
       const tool = store.getApproval(id)!.tool;
       if (tool === "edit") center.decide(id, "allow");
       else if (tool === "execute") center.decide(id, "reject", "phone:sess-9");
-      else center.decide(id, "allow", "mcp"); // refused: the outside read times out
+      else { center.decide(id, "allow", "mcp"); setTimeout(() => center.decide(id, "reject"), 20); } // the first is refused: the outside read goes on waiting
     } });
     expect((await runTask(store, task.id, { keys: { get: () => undefined }, worker: deps(center) })).outcome).toBe("done");
     const perms = store.taskEvents(task.id).filter(e => e.kind === "permission").map(e => e.data as Permission);
@@ -136,9 +137,9 @@ describe("managed decision authority (ENT-11)", () => {
     expect(perms).toEqual([
       expect.objectContaining({ tool: "edit", decision: "allow", by: "user", source: "local", approvalId: byTool("edit").id }),
       expect.objectContaining({ tool: "execute", decision: "reject", by: "user", source: "phone:sess-9", approvalId: byTool("execute").id }),
-      expect.objectContaining({ tool: "read", decision: "reject", by: "timeout", source: "timeout", approvalId: byTool("read").id }),
+      expect.objectContaining({ tool: "read", decision: "reject", by: "user", source: "local", approvalId: byTool("read").id }),
     ]);
-    expect(byTool("read")).toMatchObject({ status: "expired", decided_by: "timeout" });
+    expect(byTool("read")).toMatchObject({ status: "rejected", decided_by: "local" });
     expect(byTool("execute")).toMatchObject({ status: "rejected", decided_by: "phone:sess-9" });
   });
 });

@@ -31,7 +31,7 @@ async function pids(file: string): Promise<[number, number]> {
   return [a, b];
 }
 
-function setup(over: { policy?: string; path?: string; timeoutMs?: number } = {}) {
+function setup(over: { policy?: string; path?: string } = {}) {
   const store = new DaemonStore(over.path ?? ":memory:");
   closers.push(() => store.close());
   const workdir = mkdtempSync(join(tmpdir(), "braavo-stop-"));
@@ -40,7 +40,7 @@ function setup(over: { policy?: string; path?: string; timeoutMs?: number } = {}
   const agent = store.createAgent({ companyId: co.id, name: "Gemini CLI", role: "engineer", provider: "ACP", model: "gemini", engine: "gemini" });
   store.setWorker(agent.id, { workdir, approvalPolicy: over.policy ?? "ask" });
   const runs = new RunRegistry(() => store.stoppedAt() !== null);
-  const approvals = new ApprovalCenter(store, { timeoutMs: over.timeoutMs ?? 20_000 });
+  const approvals = new ApprovalCenter(store);
   const worker: WorkerDeps = { keys: { get: () => undefined }, env: { GEMINI_API_KEY: "x", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x" }, adapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, verifiedAdapters: { ...DEFAULT_ADAPTERS, gemini: { command: process.execPath, args: [FAKE] } }, approvals, timeoutMs: 20_000, stopGraceMs: GRACE, runs };
   const deps = { keys: { get: () => undefined }, worker, runs };
   const newTask = (origin = "manual") => store.createTask({ companyId: co.id, title: "Update the notes", assigneeAgentId: agent.id, createdBy: "user", origin });

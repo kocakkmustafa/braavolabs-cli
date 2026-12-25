@@ -49,7 +49,7 @@ function setup(managed: ManagedMode | null = { organization }, policy = "ask") {
   const made = store.createAgent({ companyId: company.id, name: "Gemini CLI", role: "engineer", provider: "ACP", model: "gemini", engine: "gemini" });
   store.setWorker(made.id, { workdir, approvalPolicy: policy });
   const agent = store.getAgent(made.id)!;
-  const center = new ApprovalCenter(store, { timeoutMs: 5_000, managed, registryKey: () => spki(pair) });
+  const center = new ApprovalCenter(store, { managed, registryKey: () => spki(pair) });
   closers.push(() => center.cancelAll()); // before the store closes: no timer is left behind
   let id = "";
   center.observe({ onRequest: info => { id = info.id; } });
@@ -221,7 +221,25 @@ describe("the agent's side", () => {
     expect(permissions.filter(p => p.decision === "allow")).toEqual([expect.objectContaining({ tool: "edit", source: `org:${person}` })]);
   });
 
-  it("keeps the unmanaged address as it was", async () => {
+  it("a fitting signature on something that changed meanwhile is asked again, not called a wrong signature", async () => {
+    const { store, agent, center } = setup({ organization }, "edits");
+    const bearer = randomUUID();
+    const daemon = new Daemon({ store, token: bearer, version: "test", approvals: center });
+    const port = await daemon.listen(0);
+    closers.push(() => daemon.close());
+    const ids: string[] = [];
+    center.observe({ onRequest: info => { ids.push(info.id); } });
+    void center.ask(agent, null, { id: "c1", title: "Fetch https://example.invalid/page", tool: "fetch", paths: [] });
+    const question = readManagedQuestion(center.managedQuestion(ids[0]));
+    store.setWorker(agent.id, { approvalPolicy: "readonly" });
+    const res = await fetch(`http://127.0.0.1:${port}/v1/approvals/${ids[0]}`, { method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "allow", ...signed(statement(question)) }) });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "changed" });
+    expect(ids).toHaveLength(2);
+  });
+
+  it("keeps the unmanaged address as it was",async () => {
     const { center, ask, store } = setup(null);
     const { id, question } = ask();
     expect(question).toBeUndefined();

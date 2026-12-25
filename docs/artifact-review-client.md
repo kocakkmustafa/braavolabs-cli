@@ -10,15 +10,23 @@ braavo code --draft-outcome feature "$REVISION" "$APPROVAL" "$DIGEST"   # printe
 ```
 
 - **`--draft-review`** checks the file against the local ready draft (`--track-draft`), reads the workflow the review hangs on, asks for
-  the password, links the phone (PAIR or LINK, as in `daemon run --relay --pair-owner`), sends the complete text once and waits. The phone
-  shows the whole text and signs. Nobody decided until shortly before the session ends (at most five minutes), or Ctrl+C: the draft is
-  withdrawn here and on the platform, then the outcome is read once more, because a signature that arrived first stands. Ctrl+C before
-  the draft was sent sends nothing. `unsent` means refused or withdrawn; when neither is certain the state is `unknown`.
+  the password, links the phone (PAIR or LINK, as in `daemon run --relay --pair-owner`), sends the complete text and waits. The phone
+  shows the whole text and signs.
+- **Nobody answered.** The question has no time limit, but it is there only as long as the command runs: the text stays on this computer
+  and the platform keeps one publishing for at most five minutes. Shortly before that the publishing is withdrawn, the local draft stays,
+  and the command asks for a new sign-in (password and phone). Then the same draft is published again: same name, kind, text and digest,
+  a new revision for the sending. A person signs in each time, so nothing is published while nobody is there or the computer sleeps, and
+  one sign-in publishes once. After a refusal the pause grows (10 seconds, doubled, at most 10 minutes). The command waits at the password
+  prompt without a limit.
+- **One answer.** The next one is published only when the earlier one was withdrawn, closed, or can no longer be signed. Every publishing
+  that may still hold an answer is read, by revision, digest and name; the first answer counts and what still waits is withdrawn.
+- **Ctrl+C** withdraws the draft here and on the platform, then the outcome is read once more, because a signature that arrived first
+  stands. Ctrl+C before the draft was sent sends nothing. `unsent` means refused or withdrawn; when neither is certain the state is `unknown`.
 - **`--draft-outcome`** reads the answer after a new sign-in, without the phone. It names the draft by revision, digest and its name
-  and does not need the local draft   (the draft's name is the signed work session). The platform refuses it once the publishing session was revoked (sign-out, password change).
+  and does not need the local draft (the draft's name is the signed work session). The platform refuses it once the publishing session was revoked (sign-out, password change).
 - The answer is one JSON line on standard output (`state`: `decided`, `withdrawn`, `unsent`, `unknown`), text for the person on standard
   error. Exit code 0 only for APPROVED, 130 after Ctrl+C, else 1.
-- A revision is sent once. After a withdrawal create a new draft. At most 32768 characters. Before the password a text is refused that
+- The platform takes each revision once. `publishedRevision` in the answer names the sending when it is not the local one. After Ctrl+C create a new draft. At most 32768 characters. Before the password a text is refused that
   looks like it holds a password or key, or that has direction signs or broken characters the phone never shows; the file must be a regular file.
 - Any malformed answer, redirect, oversized body, ended session or HTTP 403 reads as `denied`, shown as `unknown`.
 - **An approval starts nothing.** Every result carries `authorizes: false` / `authorized: false`; nothing here resumes, dispatches or
