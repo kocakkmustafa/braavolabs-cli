@@ -44,7 +44,8 @@ export function credentialScope() {
     // `steady`: hold the same length whatever the text is, so that neither the size nor the time of a piece
     // depends on the credential. Tool calls then wait for the end, behind the text that came before them.
     const pending = { text: "", reasoning: "" };
-    const longest = Math.max(...[...secrets].map(secret => secret.length)) - 1; const later: StreamEvent[] = [];
+    const longest = Math.max(255, ...[...secrets].map(secret => secret.length - 1)); // not the length of the key either
+    const later: StreamEvent[] = [];
     for await (const event of source) {
       if (event.type === "text" || event.type === "reasoning") {
         const text = mask(pending[event.type] + event.text);

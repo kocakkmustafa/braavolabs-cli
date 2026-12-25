@@ -97,6 +97,8 @@ export interface DaemonOptions {
   askGrant?: (assignmentId: string, requestId: string) => Promise<GrantAsk>;
   /** Models for other tools on this computer (EK1-06); routes answer 404 without it. The tools never come here. */
   localAddress?: LocalAddress;
+  /** Ends what other tools were given while the address is switched off: a sign-out holds for the day it is switched on again. */
+  endAccess?: () => Promise<number>;
 }
 
 export type DaemonEvent =
@@ -815,6 +817,7 @@ export class Daemon {
         case "DELETE /local-access/:id":
           return this.json(res, 200, { ended: this.localAddress().end("taken-back", id) });
         case "DELETE /local-access":
+          if (!this.o.localAddress && this.o.endAccess && url.searchParams.get("why") === "signed-out") return this.json(res, 200, { ended: await this.o.endAccess() });
           return this.json(res, 200, { ended: this.localAddress().end(url.searchParams.get("why") === "signed-out" ? "signed-out" : "taken-back") });
         case "GET /search":
           return this.json(res, 200, { results: this.chat().search(url.searchParams.get("q"), Number(url.searchParams.get("limit") ?? 20) || 20) });

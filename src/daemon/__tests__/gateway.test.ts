@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalAddress } from "../gateway";
 import type { Confirmation } from "../gateway-confirm";
+import { PersonCheck } from "../gateway-person";
 import { openLocalAddress } from "../gateway-setup";
 import { accessFile, AccessStore, endAllAccess } from "../gateway-store";
 import { apiExecutorRequest, executorKeyStore } from "../executor-key-store";
@@ -21,7 +22,7 @@ const claims = (tenantId: string, userId = "u1") => `x.${Buffer.from(JSON.string
 const sse = (...chunks: unknown[]) => [...chunks.map(c => `data: ${JSON.stringify(c)}\n\n`), "data: [DONE]\n\n"].join("");
 const piece = (content: string, finish_reason: string | null = null) => ({ choices: [{ delta: { content }, finish_reason }] });
 /** Longer than what is held back so that the pieces say nothing about the key. */
-const LONG = "x".repeat(60);
+const LONG = "x".repeat(300);
 const USED = { choices: [], usage: { prompt_tokens: 20, completion_tokens: 4 } };
 const whole = () => new Response(sse(piece("hel"), piece("lo", "stop"), USED), { status: 200 });
 /** An answer that starts and then stays open until its request is ended. */
@@ -176,6 +177,19 @@ describe("giving", () => {
     answer("yes"); const { token, access } = await first;
     expect(confirm.mock.calls[2][0]).toContain("Editor"); expect(confirm.mock.calls[2][0]).toContain(MODEL); expect(confirm.mock.calls[2][0]).toContain("$5.00");
     expect(JSON.stringify(address!.list())).not.toContain(token); expect(access).toMatchObject({ limitUsd: 5, spentUsd: 0, state: "live" });
+  });
+
+  it("gives nothing when the asker left at the last look at the rights", async () => {
+    const gone = new AbortController(); let looks = 0; await start(undefined, { });
+    const may = PersonCheck.prototype.may; const spy = vi.spyOn(PersonCheck.prototype, "may").mockImplementation(async function (this: PersonCheck, ask) { const said = await may.call(this, ask); if (++looks === 2) gone.abort(); return said; });
+    try { await expect(address!.give({ name: "Editor", models: [MODEL] }, gone.signal)).rejects.toMatchObject({ code: "NOT_CONFIRMED" }); expect(address!.list()).toEqual([]); } finally { spy.mockRestore(); }
+  });
+
+  it("a sign-out counts while the address is switched off", async () => {
+    const token = randomUUID(); const endAccess = vi.fn(async () => 2); const daemon = new Daemon({ store, token, version: "t", endAccess }); const port = await daemon.listen();
+    const end = (query: string) => fetch(`http://127.0.0.1:${port}/v1/local-access${query}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+    expect((await end("")).status).toBe(404); expect(endAccess).not.toHaveBeenCalled();
+    expect(await (await end("?why=signed-out")).json()).toEqual({ ended: 2 }); await daemon.close();
   });
 
   it("gives nothing when the asker left, the account changed or work was stopped during the question", async () => {

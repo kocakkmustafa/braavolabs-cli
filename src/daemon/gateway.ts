@@ -158,6 +158,7 @@ export class LocalAddress {
       // The question can stand for two minutes: what was true before it is asked again.
       if (store.stoppedAt() || !store.getCompany(company.id)) throw new LocalAddressError(409, t("Not confirmed. Nothing was given."), "CHANGED");
       this.allow(await person.may(ask));
+      if (signal?.aborted) throw new LocalAddressError(403, t("Not confirmed. Nothing was given."), "NOT_CONFIRMED"); // nobody is there to take the token
       const made = access.create({ name, companyId: company.id, models, limitMicros: Math.floor(limitUsd * 1e6 + 1e-6), expiresAt: until, account, computerId });
       store.activity({ companyId: company.id, actor: "user", verb: "local-access-given", objectType: "local-access", objectId: made.access.id, summary: `${name}: ${models.join(", ")}`.slice(0, 400) });
       this.d.onChange?.(company.id);
