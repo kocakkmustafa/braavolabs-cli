@@ -32,6 +32,107 @@ describe("RunTurns robustness", () => {
     expect(results.filter((r) => r.outcome === "refused_busy")).toHaveLength(2);
   });
 
+  describe("a line from a phone that had to wait (ONY-15)", () => {
+    /** The first line hangs in the program's input until `release`. */
+    function waiting(writeTimeoutMs = 3000) {
+      const t = new RunTurns({ program: "claude", dir: null, writeTimeoutMs });
+      const writes: string[] = [];
+      let release!: () => void;
+      const first = new Promise<"written">((resolve) => { release = () => resolve("written"); });
+      t.bind({ deliver: (m) => { writes.push(m); return writes.length === 1 ? first : Promise.resolve("written"); }, stop: () => "signalled" });
+      t.launch();
+      return { t, writes, release, head: t.steer("first") };
+    }
+
+    it("is not written when its phone was removed, and the lines of others go on in order", async () => {
+      const { t, writes, release, head } = waiting();
+      const gone = t.steer("removed", { stillAllowed: async () => false });
+      const stays = t.steer("stays", { stillAllowed: async () => true });
+      const local = t.steer("from this computer");
+      release();
+      expect((await head).outcome).toBe("written");
+      expect((await gone).outcome).toBe("refused_phone");
+      expect([(await stays).outcome, (await local).outcome]).toEqual(["written", "written"]);
+      expect(writes).toEqual(["first", "stays", "from this computer"]);
+      const record = t.operations.find((op) => op.outcome === "refused_phone")!;
+      expect(record.detail).toContain("not written");
+      expect(JSON.stringify(record)).not.toContain("removed");
+    });
+
+    it("is not written when the question fails or gets no answer in time, and holds nobody up for longer", async () => {
+      const { t, writes, release, head } = waiting(40);
+      const failed = t.steer("failed", { stillAllowed: () => Promise.reject(new Error("offline")) });
+      const silent = t.steer("silent", { stillAllowed: () => new Promise(() => undefined) });
+      const after = t.steer("after");
+      release();
+      await head;
+      expect([(await failed).outcome, (await silent).outcome, (await after).outcome]).toEqual(["refused_phone", "refused_phone", "written"]);
+      expect(writes).toEqual(["first", "after"]);
+    });
+
+    it("a server that does not answer costs the waiting lines one wait together, and the next jam asks again", async () => {
+      const { t, release, head } = waiting(60);
+      let asked = 0;
+      const silent = () => { asked++; return new Promise<boolean>(() => undefined); };
+      const lines = [1, 2, 3].map((n) => t.steer(`line ${n}`, { stillAllowed: silent }));
+      release();
+      await head;
+      expect((await Promise.all(lines)).map((r) => r.outcome)).toEqual(["refused_phone", "refused_phone", "refused_phone"]);
+      expect(asked).toBe(1);
+      const next = t.steer("alone"), waits = t.steer("asked again", { stillAllowed: async () => { asked++; return true; } });
+      expect([(await next).outcome, (await waits).outcome, asked]).toEqual(["written", "written", 2]);
+    });
+
+    it("a Stop or the end of the run does not wait for the answer: every waiting line has its record at once", async () => {
+      for (const end of [(t: RunTurns) => t.stop(), (t: RunTurns) => t.exit(0)]) {
+        const { t, writes, release, head } = waiting(60_000);
+        let asked!: () => void;
+        const question = new Promise<void>((resolve) => { asked = resolve; });
+        const phone = t.steer("phone", { stillAllowed: () => { asked(); return new Promise(() => undefined); } });
+        const local = t.steer("local");
+        release();
+        await head;
+        await question;
+        end(t);
+        expect([(await phone).outcome, (await local).outcome]).toEqual(["refused_not_running", "refused_not_running"]);
+        expect(writes).toEqual(["first"]);
+      }
+    });
+
+    it("is not written when a Stop, the end of the run or of its turn comes during the question", async () => {
+      for (const [during, outcome] of [
+        [(t: RunTurns) => { t.stop(); }, "refused_not_running"],
+        [(t: RunTurns) => { t.exit(0); }, "refused_not_running"],
+        [(t: RunTurns) => { t.report({ kind: "turn", id: "turn-of-codex", source: "codex-app-server-turn-id" }); t.providerTurnEnded("turn-of-codex"); }, "refused_stale_turn"],
+      ] as const) {
+        const t = new RunTurns({ program: "codex", dir: null });
+        const writes: string[] = [];
+        let release!: () => void;
+        t.bind({ deliver: (m) => { writes.push(m); return new Promise((resolve) => { release = () => resolve("failed"); }); }, stop: () => "signalled" });
+        t.launch();
+        const head = t.steer("first"); // it fails, so the turn stays the one the second line names
+        const second = t.steer("second", { expectedTurnId: t.currentTurnId!, stillAllowed: async () => { during(t); return true; } });
+        await Promise.resolve();
+        release();
+        await head;
+        expect((await second).outcome).toBe(outcome);
+        expect(writes).toEqual(["first"]);
+      }
+    });
+
+    it("asks nothing when it did not wait, and not for a line that is refused anyway", async () => {
+      let asked = 0;
+      const stillAllowed = async () => { asked++; return false; };
+      const { t, release, head } = waiting();
+      const stale = t.steer("stale", { expectedTurnId: "turn_deadbeef0000", stillAllowed });
+      release();
+      await head;
+      expect((await stale).outcome).toBe("refused_stale_turn");
+      expect((await t.steer("alone", { stillAllowed })).outcome).toBe("written");
+      expect(asked).toBe(0);
+    });
+  });
+
   it("rejects a run id that is not run_<16 hex>", () => {
     expect(() => new RunTurns({ program: "claude", dir: null, runId: "../evil" })).toThrow();
   });
