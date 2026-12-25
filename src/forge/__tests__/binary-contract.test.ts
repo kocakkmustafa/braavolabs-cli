@@ -422,7 +422,7 @@ describe("compiled CLI handoff outcome contract", () => {
       const outcome = { success: true, decision: "APPROVED", claimFailed: true, error: "not frozen" };
       const result = f.run(["approve", "synthetic-approval", "--yes", ...(json ? ["--json"] : [])],
         { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome), BRAAVO_TEST_CAPTURE_REQUEST: "1" });
-      expect(result.status).toBe(EXIT.API); expect(f.calls().map(c => c.method)).toEqual(["GET", "POST"]);
+      expect(result.status).toBe(EXIT.API); expect(f.calls().map(c => c.method)).toEqual(["GET", "POST", "POST"]);
       if (json) expect(JSON.parse(result.stdout)).toEqual({ id: "synthetic-approval", decision: "APPROVED", result: outcome });
       else { expect(result.stdout).toContain("APPROVED"); expect(result.stdout).toMatch(/handoff.*(incomplete|attention|failed|blocked)/i); expect(result.stdout).toContain("not frozen"); }
     });
@@ -430,13 +430,13 @@ describe("compiled CLI handoff outcome contract", () => {
   it.each([{}, { success: true, decision: "APPROVED", claimFailed: "true" }, { success: true, decision: "REJECTED" }])("invalid successful decision response is not success (%j)", outcome => {
     const f = fixture(authenticated);
     const result = f.run(["approve", "synthetic-approval", "--yes", "--json"], { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome) });
-    expect(result.status).not.toBe(EXIT.OK); expect(result.stdout).toBe(""); expect(f.calls()).toHaveLength(2);
+    expect(result.status).not.toBe(EXIT.OK); expect(result.stdout).toBe(""); expect(f.calls()).toHaveLength(3);
   });
   it.each([undefined, false])("true decision success accepts legacy absent/false claimFailed (%j)", claimFailed => {
     const f = fixture(authenticated);
     const outcome = { success: true, decision: "APPROVED", claimFailed };
     const result = f.run(["approve", "synthetic-approval", "--yes", "--json"], { BRAAVO_TEST_RESPONSE: JSON.stringify(outcome) });
-    expect(result.status).toBe(EXIT.OK); expect(JSON.parse(result.stdout).result).toEqual(JSON.parse(JSON.stringify(outcome))); expect(f.calls()).toHaveLength(2);
+    expect(result.status).toBe(EXIT.OK); expect(JSON.parse(result.stdout).result).toEqual(JSON.parse(JSON.stringify(outcome))); expect(f.calls()).toHaveLength(3);
   });
 });
 
