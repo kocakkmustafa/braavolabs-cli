@@ -19,7 +19,7 @@ Verified 2026-12-20 from official provider pages only (read by Claude Opus 5.5, 
 
 ### Conditions on the Anthropic permission (`spawn:claude`)
 
-From the same Anthropic page: the binary must not be modified, its built-in sign-in methods must not be removed or restricted, sign-in must complete through Anthropic's own flow, credentials must not be collected, stored or intermediated, and usage is billed to the end user. Braavolabs does not modify the binary, passes stdio through unread and never touches `~/.claude*` (`src/forge/spawn.ts` rules a–d). Not verified: that the `claude` found on PATH is Anthropic's published binary (Braavolabs looks it up by name only). The page also says that running Claude Code in a product requires agreeing to Anthropic's Commercial Terms unless agreed otherwise. **Release precondition:** confirm that Yula Lab's Anthropic account has accepted the Commercial Terms before this route ships; if not, set `spawn:claude` to refused in `src/core/subscription-policy.ts`.
+From the same Anthropic page: the binary must not be modified, its built-in sign-in methods must not be removed or restricted, sign-in must complete through Anthropic's own flow, credentials must not be collected, stored or intermediated, and usage is billed to the end user. Braavolabs does not modify the binary, passes stdio through unread and never touches `~/.claude*` (`src/forge/spawn.ts` rules a–d). Not verified: that the `claude` found on PATH is Anthropic's published binary (Braavolabs looks it up by name only). The page also says that running Claude Code in a product requires agreeing to Anthropic's Commercial Terms unless agreed otherwise. The route is switched in `src/core/subscription-policy.ts` (`spawn:claude`).
 
 ## How the gate works
 
