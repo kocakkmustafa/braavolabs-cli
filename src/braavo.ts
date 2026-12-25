@@ -28,7 +28,7 @@ import { sessionUsage, sessionLines, hasSessionTotal, usageId, chatUsage } from 
 import { receiptJson, receiptLines, receiptState, sessionCoverageJson, sessionCoverageLines } from "./forge/receipt-coverage";
 import { codexEmployeeUnavailable, codexOwnKey, forcedLoginArgs, overridesLoginMethod, signInLine, signInOption, spawnSurface, subscriptionGate } from "./core/subscription-policy";
 import { CODEX_KEPT_KEY, CODEX_OWN_HOME, codexHomeEnv, codexHomeProblem, personCodexHomes, prepareCodexHome } from "./core/codex-home";
-import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
+import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, captureConfigOwner, commitLoginIfCurrent, otherTenant, classifyApiHost, CONFIG_DIR, CONFIG_PATH, UntrustedHostError } from "./forge/config";
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
@@ -56,7 +56,9 @@ import {
   mediaCatalog,
   mediaKeyPut,
   mediaKeyDelete,
+  SessionEndedError, onSessionEnded,
 } from "./forge/client";
+import { SignInStoppedError } from "./forge/second-step";
 import {
   IMAGE_MODELS,
   TTS_PROVIDERS,
@@ -456,6 +458,16 @@ function promptHidden(question: string): Promise<string> {
       process.stdout.write("\n");
       resolve(ans.trim());
     });
+  });
+}
+
+/** One line that may be asked again: Ctrl-C and a closed input both answer undefined. */
+function promptCode(question: string): Promise<string | undefined> {
+  return new Promise(resolve => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 });
+    rl.once("close", () => resolve(undefined));
+    rl.once("SIGINT", () => rl.close());
+    rl.question(question, answer => { resolve(answer); rl.close(); });
   });
 }
 
@@ -929,6 +941,7 @@ async function main(): Promise<void> {
       const token = flag(flags, "token");
       if (token) {
         invalidateSession(cfg);
+        if (otherTenant(cfg.token, token)) delete cfg.defaultCompany;
         cfg.token = token;
         cfg.refreshToken = undefined;
         saveConfig(cfg);
@@ -939,7 +952,10 @@ async function main(): Promise<void> {
       const email = flag(flags, "email") ?? (await prompt(t("Email: ")));
       const password = flag(flags, "password") ?? (await promptHidden(t("Password: ")));
       if (captureConfigOwner(cfg).nonce !== owner.nonce) throw new SessionChangedError();
-      const d = await login(cfg, { email, password });
+      const d = await login(cfg, { email, password }, {
+        // Without a terminal nobody can answer: the sign-in then ends with a sentence instead of waiting.
+        askCode: process.stdin.isTTY && process.stdout.isTTY ? async notice => { console.log(notice); return promptCode(t("Code: ")); } : undefined,
+      });
       if (!commitLoginIfCurrent(cfg, { token: d.token, refreshToken: d.refreshToken }, owner)) {
         throw new SessionChangedError();
       }
@@ -3586,6 +3602,7 @@ async function main(): Promise<void> {
         let relayStop: (() => Promise<void>) | undefined;
         if (has(flags, "relay")) {
           requireAuth(cfg);
+          onSessionEnded(ended => { if (ended === cfg) console.error(ui.fail(`${new SessionEndedError().message}. ${t("After signing in, start the daemon again.")}`)); });
           const { RelayChat } = await import("./daemon/relay-chat");
           const { hostname } = await import("node:os");
           const { phoneCompany } = await import("./daemon/company");
@@ -3994,11 +4011,12 @@ async function main(): Promise<void> {
 if (require.main === module) {
   main().catch((e) => {
     const ui = makeUi();
-    console.error(ui.fail(e instanceof ApiError ? `API ${e.status}: ${e.message}` : e instanceof Error ? e.message : String(e)));
+    console.error(ui.fail(e instanceof ApiError && !(e instanceof SessionEndedError) ? `API ${e.status}: ${e.message}` : e instanceof Error ? e.message : String(e)));
     // Documented exit codes (forge/exit-codes.ts) — a non-interactive caller
     // branches on these, so "1 for everything" is not a contract.
     if (e instanceof CommandInterruptedError) process.exit(EXIT.INTERRUPTED);
     if (e instanceof ConfirmationRequiredError) process.exit(e.exitCode);
+    if (e instanceof SignInStoppedError) process.exit(EXIT.AUTH);
     if (e instanceof UntrustedHostError) process.exit(EXIT.UNTRUSTED_HOST);
     if (e instanceof ApiError) process.exit(e.status === 401 ? EXIT.AUTH : e.status === 404 ? EXIT.NOT_FOUND : EXIT.API);
     process.exit(EXIT.GENERAL);

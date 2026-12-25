@@ -7,7 +7,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import * as client from "../client";
 import * as locale from "../locale";
-import type { Config } from "../config";
+import { otherTenant, type Config } from "../config";
 
 const source = ts.createSourceFile("braavo.ts", readFileSync(join(process.cwd(), "src", "braavo.ts"), "utf8"), ts.ScriptTarget.Latest, true);
 function commandCase(command: string, context: Record<string, unknown>) {
@@ -84,7 +84,7 @@ describe("actual CLI logout command owner", () => {
 it("manual CLI token replacement does not retain the previous account's refresh token", async () => {
   const cfg = cfgA(); const saveConfig = vi.fn();
   await commandCase("login", {
-    cfg, flags: {}, flag: () => "B-manual-token", saveConfig, ui: { ok: vi.fn() },
+    cfg, otherTenant, flags: {}, flag: () => "B-manual-token", saveConfig, ui: { ok: vi.fn() },
   })();
   expect(cfg.token).toBe("B-manual-token"); expect(cfg.refreshToken).toBeUndefined();
   expect(saveConfig).toHaveBeenCalledOnce();

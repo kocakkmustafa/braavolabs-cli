@@ -1,6 +1,6 @@
 /**
  * EK1-06: finds personal data in free text, for text that goes to a model without the server (model-text.ts).
- * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 51f73364), byte-identical in the command line
+ * MIRROR of the platform's detector (packages/api/src/lib/personal-data.ts at 381857ca), byte-identical in the command line
  * (src/core/personal-data.ts) and the desktop app (src/personal-data.ts). Change it on the platform first, then in both.
  * Other than there: this header, where the chance comes from, no hasPersonalData; the switch is in model-text.ts.
  *
@@ -41,7 +41,7 @@ const LETTER = "a";
 /** HTML names of letters and of characters nobody sees; any other name (&lt; &rdquo; &hellip;) ends a word. */
 const NAMED_LETTER = /(?:uml|acute|grave|circ|cedil|tilde|ring|slash|caron|breve|lig|nodot|ogon|strok|dot)$|^(?:eth|thorn|shy|zwn?j|lrm|rlm|imath|nobreak|zerowidthspace)$/i;
 const NAMED: Readonly<Record<string, string>> = { amp: "&", apos: "'", period: ".", commat: "@", rsquo: "’", lsquo: "‘", plus: "+", hyphen: "-", dash: "-",
-  ndash: "–", minus: "−", sol: "/", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
+  ndash: "–", mdash: "—", horbar: "―", minus: "−", sol: "/", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", lowbar: LETTER, excl: "!", num: "#", percnt: "%", ast: "*", dollar: "$" };
 const named = (name: string) => NAMED[name.toLowerCase()] ?? (NAMED_LETTER.test(name) ? LETTER : "");
 const point = (code: number) => (code <= 0x10ffff ? String.fromCodePoint(code) : "");
 const coded = (hex: string) => point(parseInt(hex, 16));
@@ -277,9 +277,24 @@ function pairsMore(text: string, value: string): number {
   return at > value.length ? at : 0;
 }
 
+/** What stands behind the one dash at `end`, whichever sign or code it is written with; "" when none stands there. */
+function behindDash(text: string, end: number): string {
+  let at = end;
+  for (let i = 0, dash = false; i < 8; i++) {
+    const { char, to, hidden } = readOn(text, at);
+    if (!hidden && (dash || !DASHES.test(char))) return dash ? text.slice(at, at + 40) : "";
+    dash ||= !hidden;
+    at = to;
+  }
+  return "";
+}
+
 /** An extension behind a dash: …4567-12, …4567-01. Five digits or a whole number of its own are the next number. */
-const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) && !/^.(?:[1-9]\d{4}|\()/.test(text.slice(end, end + 6)) &&
-  ![...PHONES, ...SHORT_PHONES].some((phone) => phone.test(text.slice(end + 1, end + 40)));
+function extended(text: string, end: number): boolean {
+  if (!moreDigits(text, end, DASHES, 1)) return false;
+  const next = behindDash(text, end) || text.slice(end + 1, end + 40); // a hidden character alone between two numbers
+  return !/^[1-9]\d{4}/.test(next) && ![...PHONES, ...SHORT_PHONES].some((phone) => phone.test(next));
+}
 
 /** The value at the start of `text`; without a kind it is unclear, and all of it is passed over. */
 function numberAt(text: string, afterDigits: () => boolean): { length: number; kind?: PersonalKind } | null {
@@ -297,8 +312,8 @@ function numberAt(text: string, afterDigits: () => boolean): { length: number; k
     if (SHORT_PHONES.includes(phone) && afterDigits()) return null;
     const all = pairsMore(text, m);
     if (all) return { length: all };
-    // 0212 123 45 67-68 are two Turkish lines, 0231 1234567-0 is a German one.
-    const line = /\d{3}[ .\-\u00a0]\d{2}[ .\-\u00a0]\d{2}$/.test(m) && /^-\d{2}(?!\d)/.test(text.slice(m.length));
+    // 0212 123 45 67-68 are two Turkish lines and 0212 123 45 67-9:00 has a time behind it, 0231 1234567-0 is a German one.
+    const line = /\d{3}[ .\-\u00a0]\d{2}[ .\-\u00a0]\d{2}$/.test(m) && /^(?:\d{2}(?!\d)|\d:[0-5]\d(?!\d))/.test(behindDash(text, m.length));
     if (!line && !/^\(?0?[ \-]?\(?5\d{2}/.test(m) && extended(text, m.length)) return { length: m.length };
     return { length: m.length, kind: "PHONE" };
   }

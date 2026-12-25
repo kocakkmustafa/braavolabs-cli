@@ -13,7 +13,8 @@ import { callerIdentityEnabled, callerProof, callerRefusal, callerSessionRenewed
  *   GET  /billing/savings     → savings report (tenant-scoped, no companyId)
  */
 import { requestScope, withRequestScope, waitWithAbort, positiveTimeout, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
-import { Config, isConfigOwnerCurrent, saveConfigIfCurrent, assertHostSafeForCredentials, UntrustedHostError } from "./config";
+import { passSecondStep, secondStepHandle, type AskCode } from "./second-step";
+import { Config, adoptRenewedPair, hasConfigOwner, isConfigOwnerCurrent, saveConfigIfCurrent, assertHostSafeForCredentials, UntrustedHostError } from "./config";
 
 export class ApiError extends Error {
   status: number;
@@ -21,6 +22,13 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
     this.status = status;
+  }
+}
+
+/** GUV-02: the server refuses this sign-in for good. The message is one sentence for the person. */
+export class SessionEndedError extends ApiError {
+  constructor() {
+    super(401, t("You are signed out: this sign-in has ended or was ended on another device. Sign in again: braavo login"));
   }
 }
 
@@ -80,6 +88,14 @@ export interface SessionSnapshot {
 const sessions = new WeakMap<Config, SessionSnapshot>();
 const refreshes = new WeakMap<Config, { owner: SessionSnapshot; promise: Promise<string | undefined> }>();
 
+/** The refresh token the server refused, per config: a running program does not send it a second time. */
+const refused = new WeakMap<Config, string>();
+/** A closed account stays closed: its answer is repeated here instead of asking the server at every request. */
+const closedAccounts = new WeakMap<Config, { refreshToken: string; status: number; message: string }>();
+let sessionEnded: ((cfg: Config) => void) | undefined;
+/** For a program that keeps running: told once when the server refuses to renew the sign-in. */
+export function onSessionEnded(listener: ((cfg: Config) => void) | undefined): void { sessionEnded = listener; }
+
 function currentSession(cfg: Config): SessionSnapshot {
   let state = sessions.get(cfg);
   if (!state) {
@@ -105,6 +121,16 @@ function assertSession(cfg: Config, owner: SessionSnapshot): void {
   if (!isCurrentSession(cfg, owner)) throw new SessionChangedError();
 }
 
+/** The pair another program saved for this same sign-in, if there is one. A config file that is busy counts as none yet. */
+function takeRenewedPair(cfg: Config, state: SessionSnapshot, apiUrl: string): string | undefined {
+  const before = cfg.token;
+  try { if (!adoptRenewedPair(cfg)) return undefined; }
+  catch { return undefined; }
+  state.token = cfg.token; state.refreshToken = cfg.refreshToken;
+  if (cfg.token) callerSessionRenewed(apiUrl, before, cfg.token);
+  return cfg.token;
+}
+
 /** One refresh per captured owner/pair. Rotation itself keeps that owner alive. */
 async function refreshSession(
   cfg: Config,
@@ -126,6 +152,10 @@ async function refreshSession(
     return current.token; // A late 401 can reuse the already rotated pair.
   }
   if (!owner.refreshToken) return undefined;
+  const closed = closedAccounts.get(cfg);
+  if (closed && closed.refreshToken === owner.refreshToken) throw new TransientRefreshError(closed.status, closed.message);
+  // A refused token is not sent again, but another program may have saved a newer pair in the meantime.
+  if (refused.get(cfg) === owner.refreshToken) return takeRenewedPair(cfg, current, owner.apiUrl);
   let flight = refreshes.get(cfg);
   if (!flight || flight.owner.revision !== owner.revision || flight.owner.apiUrl !== owner.apiUrl ||
       flight.owner.token !== owner.token || flight.owner.refreshToken !== owner.refreshToken) {
@@ -142,6 +172,24 @@ async function refreshSession(
         if (r.status === 408 || r.status === 429 || (r.status >= 500 && r.status < 600)) {
           throw new TransientRefreshError(r.status, t("Authentication refresh temporarily unavailable"));
         }
+        // Something between here and the server may refuse too: only these two are the server's word about the sign-in.
+        if (r.status !== 400 && r.status !== 401) {
+          const body = await scope.wait(r.json()).catch(() => undefined) as { code?: unknown; error?: unknown } | undefined;
+          if (body?.code === "ACCOUNT_CLOSED" && typeof body.error === "string") {
+            closedAccounts.set(cfg, { refreshToken: owner.refreshToken!, status: r.status, message: body.error });
+            throw new TransientRefreshError(r.status, body.error);
+          }
+          return undefined;
+        }
+        // Another program on this computer may be renewing the same sign-in right now; its new pair is on disk in a moment.
+        for (let tries = 0; tries < 8 && hasConfigOwner(cfg) && isConfigOwnerCurrent(cfg); tries++) {
+          await scope.wait(new Promise(resolve => setTimeout(resolve, 250)));
+        }
+        assertSession(cfg, owner);
+        const renewed = takeRenewedPair(cfg, current, owner.apiUrl);
+        if (renewed) return renewed;
+        refused.set(cfg, owner.refreshToken!);
+        if (isConfigOwnerCurrent(cfg)) sessionEnded?.(cfg);
         return undefined;
       }
       let d: { token?: string; refreshToken?: string };
@@ -273,6 +321,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
     });
   };
 
+  let ended = false;
   let res = await req(authed ? owner.token : undefined);
   assertSession(cfg, owner);
     assertNotAborted(opts.signal);
@@ -291,6 +340,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
       throw error;
     }
     if (token) res = await req(token);
+    else ended = refused.get(cfg) === owner.refreshToken && isConfigOwnerCurrent(cfg);
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
   }
@@ -299,7 +349,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
     const body = res.status === 204 ? null : await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; });
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
-    const refusal = callerRefusal(res.status, body);
+    const refusal = callerRefusal(res.status, body) ?? (ended ? new SessionEndedError().message : undefined);
     return { status: res.status, statusText: res.statusText, body: refusal ? { ...(body as object), error: refusal, message: refusal } : body } satisfies RawResult;
   }
 
@@ -307,6 +357,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
     const b = (await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; })) as { error?: string; message?: string };
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
+    if (ended && !callerRefusal(res.status, b)) throw new SessionEndedError();
     throw new ApiError(res.status, callerRefusal(res.status, b) ?? b.error ?? b.message ?? res.statusText);
   }
   if (opts.stream) return res;
@@ -332,17 +383,21 @@ export interface LoginResult {
 export async function login(
   cfg: Config,
   creds: { email: string; password: string },
-  o: { fetchImpl?: FetchLike; save?: (c: Config) => void } = {},
+  o: { fetchImpl?: FetchLike; save?: (c: Config) => void; askCode?: AskCode } = {},
 ): Promise<LoginResult> {
-  return apiFetch("/auth/login", {
-    method: "POST",
-    body: creds,
-    cfg,
-    auth: false,
-    fetchImpl: o.fetchImpl,
-    save: o.save,
+  const post = (path: string, body: unknown): Promise<RawResult> => apiFetch(path, {
+    method: "POST", body, cfg, auth: false, raw: true, fetchImpl: o.fetchImpl, save: o.save,
   });
+  let answer: { status: number; body: any; statusText?: string } = await post("/auth/login", creds);
+  const handle = secondStepHandle(answer);
+  if (handle) answer = await passSecondStep(handle, body => post("/auth/second-step", body), o.askCode, noAnswer);
+  if (answer.status >= 200 && answer.status < 300) return answer.body;
+  throw new ApiError(answer.status, answer.body?.error ?? answer.body?.message ?? answer.statusText ?? "");
 }
+
+/** The request may not have arrived. A changed session and a refused address are something else. */
+const noAnswer = (error: unknown): boolean =>
+  !(error instanceof SessionChangedError || error instanceof UntrustedHostError);
 
 export interface CompareParams {
   selections?: { provider: string; model: string; reasoningEffort?: "low" | "medium" | "high" }[];

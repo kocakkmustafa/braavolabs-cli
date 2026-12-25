@@ -39,8 +39,11 @@ export interface SealedHostOptions {
   allowed(kid: string): string | undefined;
   /** A paired phone the owner has not allowed here yet. Called once per phone and key; again when it throws, after an allowed phone was removed, and when a phone that had left is paired again. */
   onUnknownPhone?(peer: SealedPeer, live: ReadonlySet<string>): void;
-  /** A command the phone sealed, or a readable one that may be used. */
-  onCommand(command: Record<string, unknown>): void;
+  /**
+   * A command the phone sealed, or a readable one that may be used. `stillAllowed` comes with a message: whoever lets it wait asks
+   * right before it is used whether its phone still counts and no Stop came since. No answer is a no. It never rejects.
+   */
+  onCommand(command: Record<string, unknown>, stillAllowed?: () => Promise<boolean>): void;
   onEnd?(why: SealedEnd): void;
   /** Kept by the caller, so that a new host of the same session still knows the open questions. */
   approvals?: SealedApprovals;
@@ -166,8 +169,26 @@ export class SealedHost {
     }
   }
 
+  private listed(peers: SealedPeer[]): Map<string, string> {
+    return new Map(peers.filter(p => isPhoneKid(p.kid) && isPublicKey(p.publicKey)).map(p => [p.kid, p.publicKey]));
+  }
+
+  /**
+   * Whether the phone of a waiting message still counts. It is asked outside the queue, where a slow post would hold it up, so it
+   * changes nothing here, and what this computer learned meanwhile counts as well: a slow old answer brings no phone back.
+   */
+  private async stillCounts(kid: string, publicKey: string): Promise<boolean> {
+    for (let attempt = 0; attempt < 2 && !this.ended; attempt++) {
+      try {
+        const live = this.listed(await this.o.peers());
+        return !this.ended && live.get(kid) === publicKey && this.trusted(kid) === publicKey;
+      } catch { /* once more */ }
+    }
+    return false;
+  }
+
   private setLive(peers: SealedPeer[]): void {
-    this.live = new Map(peers.filter(p => isPhoneKid(p.kid) && isPublicKey(p.publicKey)).map(p => [p.kid, p.publicKey]));
+    this.live = this.listed(peers);
     // A phone that left is told again when it comes back: the owner's list may have dropped its question meanwhile.
     const here = new Set([...this.live].map(([kid, publicKey]) => `${kid} ${publicKey}`));
     for (const name of this.reported) if (!here.has(name)) this.reported.delete(name);
@@ -368,7 +389,9 @@ export class SealedHost {
       if (stops !== this.stops) return;
       const command = inner as Record<string, unknown> | null;
       if (command?.type === "steer") {
-        if (await this.look() && stops === this.stops && this.trusted(frame.kid) === phone.publicKey) this.o.onCommand(command);
+        if (await this.look() && stops === this.stops && this.trusted(frame.kid) === phone.publicKey) {
+          this.o.onCommand(command, async () => stops === this.stops && await this.stillCounts(frame.kid, phone.publicKey) && stops === this.stops);
+        }
       } else if (command?.type === "approve" && typeof command.actionId === "string") {
         const open = this.approvals.get(command.actionId);
         if (!open || open.dialog !== command.dialog) return;

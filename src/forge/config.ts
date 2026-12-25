@@ -419,6 +419,25 @@ export function isConfigOwnerCurrent(cfg: Config): boolean {
 }
 
 /** Capture before prompts/network; a previously loaded owner cannot be rebound to B. */
+/** False for a config that did not come from a file. */
+export const hasConfigOwner = (cfg: Config): boolean => configOwners.has(cfg);
+
+/** Takes the pair that another program on this computer saved when it renewed the SAME sign-in. A sign-in, a sign-out or
+ * another address starts a new generation (nonce), and nothing is taken from that one. */
+export function adoptRenewedPair(cfg: Config): boolean {
+  const owner = configOwners.get(cfg);
+  if (!owner) return false;
+  return withConfigLock(owner.path, () => {
+    const disk = readConfig(owner.path);
+    const nonce = readNonce(owner.path);
+    if (!disk.valid || !disk.present || !nonce || nonce !== owner.nonce || disk.config.apiUrl !== cfg.apiUrl ||
+        !disk.config.token || samePair(disk.config, cfg)) return false;
+    cfg.token = disk.config.token; cfg.refreshToken = disk.config.refreshToken;
+    configOwners.set(cfg, ownerSnapshot(owner.path, nonce, disk));
+    return true;
+  });
+}
+
 export function captureConfigOwner(cfg: Config, path: string = CONFIG_PATH): ConfigOwner {
   return withConfigLock(path, () => {
     const disk = readConfig(path);
@@ -466,6 +485,18 @@ export function saveConfigIfCurrent(
   });
 }
 
+const tenantOf = (token?: string): string | undefined => {
+  try {
+    const { tenantId } = JSON.parse(Buffer.from(token?.split(".")[1] ?? "", "base64url").toString("utf8")) as { tenantId?: unknown };
+    return typeof tenantId === "string" && tenantId ? tenantId : undefined;
+  } catch { return undefined; }
+};
+/** True when both tokens name a workspace and it is not the same one. Read only to choose defaults, never as a proof. */
+export function otherTenant(before: string | undefined, after: string | undefined): boolean {
+  const [old, now] = [tenantOf(before), tenantOf(after)];
+  return old !== undefined && now !== undefined && old !== now;
+}
+
 /** Email-login may replace an unchanged present OR initially absent owner. */
 export function commitLoginIfCurrent(
   cfg: Config,
@@ -481,6 +512,8 @@ export function commitLoginIfCurrent(
       throw new Error(t("Invalid authentication response"));
     }
     const committed = { ...disk.config, token: pair.token, refreshToken: pair.refreshToken };
+    // The company of the account before belongs to another workspace.
+    if (otherTenant(disk.config.token, pair.token)) delete committed.defaultCompany;
     const nonce = writeNonce(path);
     persistConfig(committed, path);
     applyCommittedConfig(cfg, committed);

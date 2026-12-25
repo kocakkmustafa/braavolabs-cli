@@ -65,6 +65,23 @@ export function fakeHandlers(overrides: Partial<BridgeHandlers> = {}): BridgeHan
   } as any;
 }
 
+it("hands the sender's check to the handler with receipts on as well, never one from the payload (ONY-15)", async () => {
+  let push!: (raw: unknown, stillAllowed?: () => Promise<boolean>) => void;
+  const seen: unknown[] = [];
+  const transport = { register: async () => ({ sessionId: "s1" }), postEvent: async () => undefined, subscribeCommands: (_id: string, on: typeof push) => { push = on; return () => undefined; } };
+  const bridge = new RelayBridge(transport, { onSteer: (_m, opts) => { seen.push(opts); }, onApprove: async () => undefined, onReject: async () => undefined, onKill: async () => undefined }, { receipts: true });
+  await bridge.start({ surface: "cli" } as never);
+  const check = async () => true;
+  const steer = { type: "steer", message: "x", stillAllowed: "forged" };
+  push({ ...steer, commandId: "cmd_00000001", turnId: "turn-1" }, check);
+  push({ ...steer, commandId: "cmd_00000002" }, check);
+  push(steer, check);
+  push({ ...steer, commandId: "cmd_00000003" });
+  push(steer);
+  expect(seen).toEqual([{ turnId: "turn-1", stillAllowed: check }, { stillAllowed: check }, { stillAllowed: check }, undefined, undefined]);
+  await bridge.stop();
+});
+
 describe("RelayBridge — register + subscribe", () => {
   it("start() registers with the transport and returns the minted sessionId", async () => {
     const { transport, registerCalls } = fakeTransport("sess_42");
