@@ -38,8 +38,8 @@ export const AGENT_EFFORTS: readonly AgentEffort[] = Object.freeze(["none", "low
 /**
  * What to do when the model does not accept the requested level. "down" (default)
  * never spends more than asked, in line with "approve before spending"; "up" never
- * thinks less than asked. Per-agent setting (`effortRounding`); the default is a
- * founder decision and can change here.
+ * thinks less than asked. Per-agent setting (`effortRounding`); the default
+ * can change here.
  */
 export type EffortRounding = "down" | "up";
 export const DEFAULT_EFFORT_ROUNDING: EffortRounding = "down";

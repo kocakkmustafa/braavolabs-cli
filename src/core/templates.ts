@@ -9,8 +9,8 @@ import type { AgentEffort } from "./effort";
 import type { AIProviderType } from "./providers";
 
 /**
- * Starter agent templates for the company section (docs/ai-company/TASARIM.tr.md §14,
- * founder decisions K1/K2 of 2026-11-01: section "Şirket / Company", seven agents).
+ * Starter agent templates for the company section (docs/ai-company/TASARIM.tr.md §14:
+ * section "Şirket / Company", seven agents).
  * A template is an agent with a defined domain and duties (K7); hiring one yields an
  * AgentSpec plus its RoutineSpecs, all validated by the schemas in ./company.
  *
