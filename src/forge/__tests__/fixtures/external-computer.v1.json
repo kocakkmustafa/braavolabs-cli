@@ -1,0 +1,84 @@
+{
+  "about": "BIL-11: one path in two halves. The Rust tests of computer_external.rs play the program and the native side, computer-external-bridge.test.ts runs the real page. Both must meet every line here.",
+  "source": { "kind": "sdk", "label": "Agent SDK" },
+  "controlId": "cs_1",
+  "app": "com.apple.Notes",
+  "nowMs": 1800000000000,
+  "cases": [
+    {
+      "name": "session",
+      "action": { "op": "session" },
+      "answer": { "ok": true, "session": { "id": "cs_1", "apps": ["com.apple.Notes"] } }
+    },
+    {
+      "name": "screenshot",
+      "action": { "op": "screenshot" },
+      "kind": "computer.read",
+      "detail": { "app": "com.apple.Notes", "selector": "cs_1", "summary": "[external sdk:Agent SDK] read the screen (session cs_1)", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "input": { "supervised": true, "op": "screenshot", "app": "com.apple.Notes", "sessionId": "cs_1", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nThis approval covers one screenshot only.\nAction: computer.read\nApp: com.apple.Notes",
+      "result": { "ok": true, "png": "iVBOR", "width": 2, "height": 2, "pointsWidth": 1, "pointsHeight": 1, "revision": 7 },
+      "answer": { "ok": true, "result": { "ok": true, "png": "iVBOR", "width": 2, "height": 2, "pointsWidth": 1, "pointsHeight": 1, "revision": 7 } }
+    },
+    {
+      "name": "click",
+      "action": { "op": "click", "x": 12, "y": 34, "revision": 7 },
+      "kind": "computer.interact",
+      "detail": { "app": "com.apple.Notes", "selector": "cs_1", "interactKind": "click", "x": 12, "y": 34, "value": "7", "summary": "[external sdk:Agent SDK] click at 12,34 in com.apple.Notes", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "input": { "op": "click", "app": "com.apple.Notes", "sessionId": "cs_1", "x": 12, "y": 34, "value": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nPoint: 12, 34\nDo: click",
+      "result": { "ok": true },
+      "answer": { "ok": true, "result": { "ok": true } }
+    },
+    {
+      "name": "type",
+      "action": { "op": "type", "text": "Milk and eggs", "revision": 7 },
+      "kind": "computer.interact",
+      "detail": { "app": "com.apple.Notes", "selector": "cs_1", "interactKind": "type", "value": "Milk and eggs", "revision": "7", "summary": "[external sdk:Agent SDK] type 13 chars in com.apple.Notes", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "input": { "op": "type", "app": "com.apple.Notes", "sessionId": "cs_1", "value": "Milk and eggs", "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nType: Milk and eggs",
+      "result": { "ok": true },
+      "answer": { "ok": true, "result": { "ok": true } }
+    },
+    {
+      "name": "key",
+      "action": { "op": "key", "keys": "cmd+shift+s", "revision": 7 },
+      "kind": "computer.interact",
+      "detail": { "app": "com.apple.Notes", "selector": "cs_1", "interactKind": "key", "value": "cmd+shift+s", "revision": "7", "summary": "[external sdk:Agent SDK] press cmd+shift+s in com.apple.Notes", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "input": { "op": "key", "app": "com.apple.Notes", "sessionId": "cs_1", "value": "cmd+shift+s", "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nKeys: cmd+shift+s",
+      "result": { "ok": true },
+      "answer": { "ok": true, "result": { "ok": true } }
+    },
+    {
+      "name": "scroll",
+      "action": { "op": "scroll", "x": 5, "y": 6, "dx": 0, "dy": -120, "revision": 7 },
+      "kind": "computer.interact",
+      "detail": { "app": "com.apple.Notes", "selector": "cs_1", "interactKind": "scroll", "x": 5, "y": 6, "value": "0,-120", "revision": "7", "summary": "[external sdk:Agent SDK] scroll 0,-120 in com.apple.Notes", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "input": { "op": "scroll", "app": "com.apple.Notes", "sessionId": "cs_1", "x": 5, "y": 6, "value": "0,-120", "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nScroll at: 5, 6\nScroll by: 0,-120",
+      "result": { "ok": true },
+      "answer": { "ok": true, "result": { "ok": true } }
+    },
+    {
+      "name": "double click",
+      "action": { "op": "double_click", "x": 12, "y": 34, "revision": 7 },
+      "kind": "computer.interact",
+      "detail": { "app": "com.apple.Notes", "selector": "cs_1", "interactKind": "double_click", "x": 12, "y": 34, "revision": "7", "summary": "[external sdk:Agent SDK] double click at 12,34 in com.apple.Notes", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "input": { "op": "double_click", "app": "com.apple.Notes", "sessionId": "cs_1", "x": 12, "y": 34, "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nPoint: 12, 34\nDo: double_click",
+      "result": { "ok": true },
+      "answer": { "ok": true, "result": { "ok": true } }
+    },
+    {
+      "name": "right click",
+      "action": { "op": "right_click", "x": 12, "y": 34, "revision": 7 },
+      "kind": "computer.interact",
+      "detail": { "app": "com.apple.Notes", "selector": "cs_1", "interactKind": "right_click", "x": 12, "y": 34, "revision": "7", "summary": "[external sdk:Agent SDK] right click at 12,34 in com.apple.Notes", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "input": { "op": "right_click", "app": "com.apple.Notes", "sessionId": "cs_1", "x": 12, "y": 34, "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
+      "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nPoint: 12, 34\nDo: right_click",
+      "result": { "ok": true },
+      "answer": { "ok": true, "result": { "ok": true } }
+    }
+  ]
+}
