@@ -16,6 +16,8 @@ import {
   type StreamEvent,
 } from "./providers";
 
+import { modelFields, openAIText, reasoningCarry, replayed } from "./model-wire";
+
 /**
  * Streaming chat for both runtimes. Transport is injected: the cloud server
  * passes its SSRF-guarded fetch (lib/ssrf.ts safeExternalFetch), the local
@@ -127,7 +129,11 @@ export interface StreamRequest {
   extraBody?: Record<string, unknown>;
 }
 
-function toOpenAIMessages(system: string | undefined, messages: ChatMessage[]): unknown[] {
+function toOpenAIMessages(
+  system: string | undefined,
+  messages: ChatMessage[],
+  to: OpenAICompatibleConfig,
+): unknown[] {
   const out: unknown[] = system ? [{ role: "system", content: system }] : [];
   for (const m of messages) {
     if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content });
@@ -135,6 +141,7 @@ function toOpenAIMessages(system: string | undefined, messages: ChatMessage[]): 
       out.push({
         role: "assistant",
         content: m.content || null,
+        ...replayed(m.toolCalls, to.provider, to.model),
         tool_calls: m.toolCalls.map((c) => ({
           id: c.id,
           type: "function",
@@ -165,11 +172,11 @@ export async function* streamOpenAICompatible(
   const local = LOCAL_PROVIDERS.has(config.provider);
   const body = {
     model: config.model,
-    max_tokens: request.maxTokens,
+    ...modelFields(config, request.maxTokens),
     stream: true,
     // Usage in the final chunk; some local servers reject unknown fields, so only for hosted providers.
     ...(local ? {} : { stream_options: { include_usage: true } }),
-    messages: toOpenAIMessages(request.system, request.messages),
+    messages: toOpenAIMessages(request.system, request.messages, config),
     ...(request.tools?.length
       ? {
           tools: request.tools.map((t) => ({
@@ -194,6 +201,7 @@ export async function* streamOpenAICompatible(
   }
 
   const calls = new Map<number, ChatToolCall>();
+  const carry = reasoningCarry(config.provider, config.model);
   let stop: ChatStopReason | undefined;
   // Some providers send running counts: final are those with or after the finish marker, or the last ones before [DONE].
   let finalUsage = false;
@@ -237,14 +245,18 @@ export async function* streamOpenAICompatible(
         (choice.index != null && choice.index !== 0) ||
         (choice.delta != null && (typeof choice.delta !== "object" || Array.isArray(choice.delta))) ||
         (choice.finish_reason != null && typeof choice.finish_reason !== "string") ||
-        (choice.delta?.content != null && typeof choice.delta.content !== "string") ||
+        (choice.delta?.content != null &&
+          typeof choice.delta.content !== "string" &&
+          !Array.isArray(choice.delta.content)) ||
         (choice.delta?.tool_calls != null && !Array.isArray(choice.delta.tool_calls)))
     )
       throw new Error("Invalid model choice");
     const delta = choice.delta ?? {};
+    carry.add(delta);
     const reasoning = delta.reasoning_content ?? delta.reasoning;
     if (typeof reasoning === "string" && reasoning) yield { type: "reasoning", text: reasoning };
-    if (typeof delta.content === "string" && delta.content) yield { type: "text", text: delta.content };
+    const text = openAIText(delta.content);
+    if (text) yield { type: "text", text };
     for (const part of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
       if (
         o.requireFinish &&
@@ -267,7 +279,8 @@ export async function* streamOpenAICompatible(
     if (choice.finish_reason) stop = OPENAI_STOP[choice.finish_reason] ?? "other";
   }
   if (o.requireFinish && (!stop || (calls.size && stop !== "tool_use"))) throw new Error("Incomplete model turn");
-  for (const [, call] of [...calls].sort((a, b) => a[0] - b[0])) yield { type: "tool_call", call };
+  for (const [i, [, call]] of [...calls].sort((a, b) => a[0] - b[0]).entries())
+    yield { type: "tool_call", call: i === 0 ? carry.onto(call) : call };
   if (finalUsage && !failed) o.onFinalUsage?.();
   yield { type: "done", stopReason: stop ?? (calls.size ? "tool_use" : "end_turn") };
 }

@@ -205,7 +205,7 @@ braavo login --api https://your-api.com --token "eyJ..."
 braavo use coy_123abc
 
 # Ask a question to multiple models
-braavo ask "Explain OAuth 2.0" --models OPENAI/gpt-4o,GROQ/llama-3.3-70b-versatile
+braavo ask "Explain OAuth 2.0" --models OPENAI/gpt-6-sol,GROQ/openai/gpt-oss-120b
 
 # Cascade: cheapest model that meets your confidence threshold
 braavo cascade "Summarize the Anthropic research paper" --threshold 0.9
@@ -320,7 +320,7 @@ Overridable per-command: `braavo ask "..." --company company_abc`
 Compare responses across multiple models (async poll).
 
 ```bash
-braavo ask "What's a good state machine library?" --models OPENAI/gpt-4o,GROQ/llama-3.3-70b-versatile
+braavo ask "What's a good state machine library?" --models OPENAI/gpt-6-sol,GROQ/openai/gpt-oss-120b
 ```
 
 Shows side-by-side answers from each model, plus a synthesis (if the server provides one), and token/cost savings vs. baseline.
@@ -689,7 +689,7 @@ Serverless BYOK: a single-shot completion straight to a provider's own API, usin
 
 ```bash
 braavo direct anthropic "Explain OAuth 2.0"
-braavo direct openai "Explain OAuth 2.0" --model gpt-4o
+braavo direct openai "Explain OAuth 2.0" --model gpt-6-sol
 braavo direct groq "Explain OAuth 2.0"
 ```
 
@@ -698,7 +698,7 @@ Supported providers (Lane-A v1): `anthropic`, `openai`, `groq`.
 | Provider | Endpoint | Auth | Default `--model` |
 |---|---|---|---|
 | `anthropic` | `POST https://api.anthropic.com/v1/messages` | `x-api-key` header | `claude-sonnet-5-5` |
-| `openai` | `POST https://api.openai.com/v1/chat/completions` | `Authorization: Bearer` | `gpt-4o-mini` |
+| `openai` | `POST https://api.openai.com/v1/chat/completions` | `Authorization: Bearer` | `gpt-6-luna` |
 | `groq` | `POST https://api.groq.com/openai/v1/chat/completions` (openai-compatible) | `Authorization: Bearer` | `llama-3.1-8b-instant` |
 
 Notes:
@@ -1100,7 +1100,7 @@ passwords. The flow involves redirecting users to an authorization server,
 where they approve the scope of access requested. The server then issues tokens
 that the application can use to access resources on behalf of the user.
 
-── gpt-4 ──
+── gpt-6-sol ──
 OAuth 2.0 is an authorization protocol used for secure delegated access. Key
 components include an authorization server (provider), resource server, client
 application, and resource owner. The authorization code grant type is the most
@@ -1122,7 +1122,7 @@ single owner; when it goes out of scope, memory is automatically freed. You can
 borrow values immutably (multiple readers) or mutably (single writer), enforced
 by the borrow checker.
 
-claude-opus/claude-3-opus-20250514 · tier=4 · confidence=97% · no escalation · $0.0156
+claude-opus/claude-opus-5-5 · tier=4 · confidence=97% · no escalation · $0.0156
 ```
 
 ### braavo savings
