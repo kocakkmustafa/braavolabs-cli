@@ -57,6 +57,7 @@ const STILL_OPEN = new Map([
   ["APPROVAL_WINDOW_OVER", ["window_over", "Nothing was sent. Read it once more and approve it again."]],
   ["APPROVAL_OPEN_AGAIN", ["open_again", "Nothing was sent. Read it once more and approve it again."]],
   ["RUN_BUDGET_NO_ROOM", ["budget_no_room", "There is no room in the budget for this now. It keeps waiting; raise the limit or try later."]],
+  ["RUN_BUDGET_UNREADABLE", ["budget_unreadable", "Nothing was sent. Read it once more and approve it again."]],
 ]);
 export function stillOpen(code: unknown): { reason: string; message: string } | null {
   const found = typeof code === "string" ? STILL_OPEN.get(code) : undefined;

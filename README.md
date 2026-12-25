@@ -120,7 +120,7 @@ prints the whole card and the exact command for a yes to it, with
 when the card reads differently by now, the card is printed (again) and nothing
 is sent: exit code 4, with `--json` the reason `read_first` or `changed`, the
 `command` and the `card` on stderr. The reasons `changed`, `window_over`,
-`open_again` and `budget_no_room` with `status: 409` and `next: "open"` mean that
+`open_again`, `budget_no_room` and `budget_unreadable` with `status: 409` and `next: "open"` mean that
 the approval is still open and nothing was sent. `only_deny` can name why in
 `blocked`; `gone` says that nobody has to decide any more. A card without a limit
 has `openEnded: true` and `expiresAt: null` in `--list --json`. A no needs no

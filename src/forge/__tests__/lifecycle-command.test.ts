@@ -1792,7 +1792,7 @@ describe("an approval waits until a person decides (OTO-02)", () => {
     expect(JSON.parse(run(say(A, "--json"), [waiting(card), open({ blocked, window: null })]).stderr)).toEqual({ reason: gone ? "gone" : "only_deny", blocked, retryable: false, next: gone ? "refresh" : "deny" });
   });
   it.each([
-    ["APPROVAL_CHANGED", "changed", "This has changed."], ["APPROVAL_WINDOW_OVER", "window_over", "Read it once more"], ["APPROVAL_OPEN_AGAIN", "open_again", "Read it once more"], ["RUN_BUDGET_NO_ROOM", "budget_no_room", "no room in the budget"],
+    ["APPROVAL_CHANGED", "changed", "This has changed."], ["APPROVAL_WINDOW_OVER", "window_over", "Read it once more"], ["APPROVAL_OPEN_AGAIN", "open_again", "Read it once more"], ["RUN_BUDGET_NO_ROOM", "budget_no_room", "no room in the budget"], ["RUN_BUDGET_UNREADABLE", "budget_unreadable", "Nothing was sent."],
   ])("%s: still open, and nothing is sent again by itself", (code, reason, sentence) => {
     const refused = { status: 409, body: { error: "x", code } };
     const text = run(say(A), [waiting(card), open(), refused]);
