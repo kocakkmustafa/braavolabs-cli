@@ -159,7 +159,7 @@ export class RelayApprovals {
     // request. The observed title can also have changed since registration.
     const withheld = this.ownerRouted || entry.private || privateApprovalText(title);
     if (withheld) title = approvalRef(info.id);
-    const line = status === "expired" ? (by === "changed" ? t("This has changed, so it is asked again: {0}", title) : t("The computer ended the question; nobody decided: {0}", title))
+    const line = status === "expired" ? (by === "changed" ? t("This has changed, so it is asked again: {0}", title) : by === "agent" ? t("The employee no longer asks this; nobody decided: {0}", title) : t("The computer ended the question; nobody decided: {0}", title))
       : t(status === "allowed" ? "Approved ({0}): {1}" : "Rejected ({0}): {1}", from, title);
     this.audit(withMarker(line, withheld ? { hidden: true, n: null } : hiddenOfTitleLine(line, title)));
   }

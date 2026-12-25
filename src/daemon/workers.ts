@@ -10,6 +10,8 @@ import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
 import { isApprovalAuthority, isWorkerEngine, realLocation, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
+import { PROGRAM_ENDED } from "./runs";
+import { USER_STOP_NOTE } from "./goal-spend";
 import type { RunnerDeps } from "./runner";
 
 /** One approval request as the observers (phone relay, receipts) see it. */
@@ -23,7 +25,7 @@ export interface ApprovalInfo {
 export type ApprovalStatus = "allowed" | "rejected" | "expired";
 export interface ApprovalObserver {
   onRequest?(info: ApprovalInfo): void;
-  /** `by`: "local", "phone:<session>", "org:<person>", "stop"; nobody decided: "changed" (asked again under a new id), "end" (the daemon ends). */
+  /** `by`: "local", "phone:<session>", "org:<person>", "stop"; nobody decided: "changed" (asked again under a new id), "agent" (the agent ended or changed the call itself), "end" (the daemon ends). */
   onSettled?(info: ApprovalInfo, status: ApprovalStatus, by: string): void;
 }
 
@@ -51,6 +53,7 @@ export class ApprovalCenter {
     settle: (d: "allow" | "reject", by: "user" | "stop", source: string) => void;
     /** What the yes would be for, as it was when the question was asked, and how to ask once more. */
     was: string | null; now: () => string | null; again: () => string | null;
+    callId: string;
     command?: PendingCommand;
     /** ENT-11: only on a managed computer: what the organization has to sign. */
     question?: ManagedQuestion;
@@ -158,6 +161,7 @@ export class ApprovalCenter {
     const command = req.tool === "execute" ? localCommand : undefined;
     const now = () => whatItIsFor(this.store.getAgent(agent.id), req, agent.workdir);
     this.waiters.set(id, {
+      callId: req.id,
       command: Array.isArray(command) ? Object.freeze([...command]) : command,
       ...(this.o.managed ? { question: {
         id, organization: this.o.managed.organization, challenge: randomBytes(32).toString("base64url"),
@@ -223,17 +227,19 @@ export class ApprovalCenter {
 
   /**
    * Hard Stop (BRA-231): every waiting approval (of one task, or all) is rejected, decided_by `stop`, and its waiter
-   * hears "reject" at once; a later Allow finds nothing pending. `callId` (managed only): just the question for that tool call. Returns how many were cancelled; a second call returns 0.
+   * hears "reject" at once; a later Allow finds nothing pending. `callId`: just the question for that tool call. `by` "agent": the
+   * agent ended or changed the call itself, so nobody decided and it closes as expired. Returns how many were cancelled; a second call returns 0.
    */
   cancelAll(taskId?: string, by = "stop", callId?: string): number {
     let n = 0;
+    const status = by === "agent" ? "expired" : "rejected";
     for (const id of [...this.waiters.keys()]) {
-      if (callId !== undefined && this.waiters.get(id)?.question?.action.callId !== callId) continue;
+      if (callId !== undefined && this.waiters.get(id)?.callId !== callId) continue;
       if (taskId !== undefined && this.store.getApproval(id)?.task_id !== taskId) continue;
-      if (!this.store.decideApproval(id, "rejected", by)) continue;
+      if (!this.store.decideApproval(id, status, by)) continue;
       const w = this.waiters.get(id);
       this.waiters.delete(id);
-      this.settle(id, "rejected", by); // the receipt line and the phone's "rejected" audit line, as for any decision
+      this.settle(id, status, by); // the receipt line and the phone's audit line, as for any decision
       w?.settle("reject", "stop", "stop");
       n += 1;
     }
@@ -330,7 +336,10 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   if (!store.claimTask(task.id, runId)) return { outcome: "skipped", note: "already claimed" };
   store.setAgentStatus(agent.id, "running");
   const run = deps.runs?.register("worker", task.id); // Hard Stop: aborted by Stop, already aborted if the gate closed meanwhile
-  const stoppedResult = (note = "stopped by user"): TaskRunResult => {
+  // Who closes a question that is still open: a Stop, or the agent that no longer waits for it.
+  const closedBy = () => (run?.signal.aborted ? "stop" : "agent");
+  const stoppedResult = (): TaskRunResult => {
+    const note = run?.signal.reason === PROGRAM_ENDED ? t("Braavo was closed while this waited for an answer. Nobody decided.") : USER_STOP_NOTE;
     deps.approvals.cancelAll(task.id); // nothing of this run stays waiting for a person
     store.updateTask(task.id, { status: "CANCELLED", note, endedAt: now(), lockedByRunId: null });
     store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
@@ -364,8 +373,8 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     const result = await (deps.turn ?? runWorkerTurn)({
       command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
       policy, managed: deps.approvals.managed,
-      onPromptClosed: () => { deps.approvals.cancelAll(task.id); },
-      onQuestionVoid: callId => { deps.approvals.cancelAll(task.id, undefined, callId); },
+      onPromptClosed: () => { deps.approvals.cancelAll(task.id, closedBy()); },
+      onQuestionVoid: callId => { deps.approvals.cancelAll(task.id, "agent", callId); },
       ask: (req, command, wholeRequest) => deps.approvals.ask(agent, task.id, req, command, wholeRequest),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,
@@ -393,7 +402,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   } finally {
     run?.end();
     // A disconnected agent may leave a question unanswered. Never carry it into a retry.
-    deps.approvals.cancelAll(task.id);
+    deps.approvals.cancelAll(task.id, closedBy());
     if (store.getAgent(agent.id)?.status === "running") store.setAgentStatus(agent.id, "idle");
   }
 }

@@ -351,7 +351,21 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
       expect(await play({ ask, during: [{ update }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
     }
     expect(await play({ ask, during: [{ update: deploy }, { update: progress("in_progress") }, { update: { ...deploy, toolCallId: "t2", title: "Other" } }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
-    expect(await play({ ask, during: [{ update: { ...deploy, rawInput: { command: "make else" } } }] }, false)).toEqual({ asked: 1, voided: [], outcome: "yes" });
+  });
+
+  it("closes the question outside a managed computer too, when the call ended or is another one now", async () => {
+    const ask = { ...deploy, sessionUpdate: undefined };
+    const closed = { asked: 1, voided: ["t1"], outcome: "cancelled" }, open = { asked: 1, voided: [], outcome: "yes" };
+    for (const update of [{ ...deploy, rawInput: { command: "make else" } }, { ...deploy, title: "Other" }, { ...deploy, kind: "delete" }, progress("completed"), progress("failed")])
+      expect(await play({ ask, during: [{ update }] }, false)).toEqual(closed);
+    const edit = { toolCallId: "t1", kind: "edit", title: "Edit", locations: [{ path: "a" }], content: [{ type: "diff", path: "a", oldText: "1", newText: "2" }] };
+    expect(await play({ ask: edit, during: [{ update: { ...progress("in_progress"), locations: [{ path: "b" }] } }] }, false)).toEqual(closed);
+    expect(await play({ ask: edit, during: [{ update: { ...progress("in_progress"), content: [{ type: "diff", path: "a", oldText: "1", newText: "3" }] } }] }, false)).toEqual(closed);
+    expect(await play({ ask, second: { ...ask, rawInput: { command: "make else" } } }, false)).toEqual(closed);
+    // What an honest program repeats or adds while it waits, another call, and another session.
+    expect(await play({ ask: edit, during: [{ update: { ...edit, sessionUpdate: "tool_call", status: "pending", locations: [{ path: "a", line: 3 }], content: [...edit.content, { type: "content", content: { type: "text", text: "waiting" } }], rawInput: { file: "a" } } },
+      { update: { ...progress("in_progress"), title: "", rawInput: {} } }, { update: { ...deploy, toolCallId: "t2" } }, { update: progress("completed"), other: true }] }, false)).toEqual(open);
+    expect(await play({ ask, second: ask, during: [{ update: { ...deploy, toolCallId: "t2" }, fill: 5_000_000 }] }, false)).toEqual(open);
   });
 
   it("closes the open question when it lost track of what the agent said", async () => {
