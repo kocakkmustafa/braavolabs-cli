@@ -50,7 +50,7 @@ Nobody may promise more than the list above.
   an `@` before it; right behind a quote, plus, short dash or Markdown sign that touches a word (`name+'ada@…'`, `**Mail.**ada@…`, `Mail–ada@…`). The signs `|`, `=`, `/`, `?`, `{` and the backtick count as the end of
   what stands before: of `ops/eu@x.com` only `eu@x.com` becomes a mark;
 - a number of another country with more digits behind a space, tab, bracket or dash (`+49 30 1234567–12`); a national number with an extension
-  of up to four digits behind a dash (`0231 1234567-0`; but `0212 123 45 67-68` counts as a Turkish number and a second line); a national number in groups, other
+  of up to four digits behind a dash (`0231 1234567-0`; but behind a number in pairs two digits count as a second line, `0212 123 45 67-68`, and `-9:00` as a time, with any dash, also a coded one); a national number in groups, other
   than a Turkish mobile one, with one more pair of digits behind the same sign (`0211 123 45 67 89`, also `0212 123 45 67 10 adet`),
   because longer German numbers look like that; British numbers with a digit less (`+44 800 123456`);
 - service numbers abroad (`+90 444 …`, `+31 800 …`, `+61 13…`); IBANs with dashes or hard spaces, cards with points; numbers with
@@ -89,7 +89,8 @@ Nobody may promise more than the list above.
 - A national number with a dash and a second one that is written in none of the shapes above (`0231 1234567-030 123456`) gets no mark at all.
 - A short hash of digits only, outside the `index` line of a diff, can read as a foreign number together with what follows (`00657724 2026 roadmap`).
 - A longer German number that begins like a Turkish mobile number or like a number in one piece becomes a mark for that part only
-  (`0531 123 45 67 89`, `0301234567 89`), and so does one with a single digit more (`0211 123 4567 8`), with an extension behind a stroke or a dash
+  (`0531 123 45 67 89`, `0301234567 89`), so does one in pairs with an extension of two digits behind a dash (`0231 123 45 67-12`, which looks
+  like two Turkish lines), and so does one with a single digit more (`0211 123 4567 8`), with an extension behind a stroke or a dash
   with spaces (`0231 1234567 - 12`), or with a tag, a coded dash, or a coded space and an own 0
   behind the country code (`+39 <b>347 123 4567</b>`, `+33&nbsp;01 23 45 67 89`). `00` behind a price or a time is no prefix (`3,00 90 532 123 45 67`).
 - Of a web address with a password (`https://user:pw@host.com`) the part `pw@host.com` becomes an e-mail mark.
