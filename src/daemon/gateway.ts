@@ -69,7 +69,7 @@ export interface LocalAddressDeps {
 /** One call that runs now. */
 interface Running { accessId: string; cut(refused: Refused): void }
 
-const micros = (usd: number) => Math.ceil(usd * 1e6 - 1e-6); // the rounding of a product of prices never adds a unit
+const micros = (usd: number) => Math.max(0, Math.ceil(usd * 1e6 - 1e-6)); // the rounding of a product of prices never adds a unit
 const free = (provider: string, model: string) => LOCAL_PROVIDERS.has(provider as never) && !/cloud/i.test(model);
 const split = (id: string) => { const at = id.indexOf("/"); return { provider: id.slice(0, at), model: id.slice(at + 1) }; };
 

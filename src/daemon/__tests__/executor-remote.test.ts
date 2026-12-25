@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -157,6 +157,15 @@ describe("executor command, end to end against the stub", () => {
     expect(await cmd(["revoke"], { yes: false })).toBe(4);
     for (const args of [[], ["enroll", "x"], ["run"], ["run", "run_1"], ["run", "run_1", "build.example"], ["run", "run_1", "podman-exec:web"], ["run", "../x", target]]) expect(await cmd(args)).toBe(2);
     expect(stub.calls).toEqual([]);
+  });
+
+  it("revoking this computer ends what other tools were given on it (EK1-06), and makes no file where there is none", async () => {
+    const { AccessStore, accessFile } = await import("../gateway-store"); const own = join(dir, "daemon");
+    expect(await cmd(["enroll"])).toBe(0); expect(await cmd(["revoke"])).toBe(0); expect(existsSync(own)).toBe(false);
+    mkdirSync(own); const access = new AccessStore(accessFile(own));
+    access.create({ name: "x", companyId: "c", models: ["GROQ/m"], limitMicros: 1, expiresAt: "2999-01-01T00:00:00.000Z", account: { apiUrl: "a", owner: "t:u" } });
+    expect(await cmd(["revoke"])).toBe(0);
+    expect(access.list()[0]).toMatchObject({ endedWhy: "computer-removed" }); access.close();
   });
 
   it("enrolls, runs one step of the named run and prints clean output", async () => {

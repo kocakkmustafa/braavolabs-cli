@@ -74,6 +74,7 @@ function fixture(config?: Record<string, unknown>) {
     writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
   }
   return {
+    home,
     config: () => existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : undefined,
     calls: () => existsSync(callsPath)
       ? readFileSync(callsPath, "utf8").trim().split("\n").map((line) => JSON.parse(line))
@@ -96,6 +97,23 @@ function fixture(config?: Record<string, unknown>) {
 
 const authenticated = { apiUrl: "https://braavolabs.com/api/v1", token: "synthetic-access" };
 const loginArgs = ["login", "--email", "fixture@example.invalid", "--password", "synthetic-password"];
+
+describe("models for other tools (EK1-06)", () => {
+  it("signing out ends every access in the file, with the switch off and no daemon running", async () => {
+    const { AccessStore, accessFile } = await import("../../daemon/gateway-store");
+    const f = fixture(authenticated); const dir = join(f.home, ".braavo", "daemon"); mkdirSync(dir, { mode: 0o700 });
+    const open = () => new AccessStore(accessFile(dir));
+    const before = open(); before.create({ name: "x", companyId: "c", models: ["GROQ/m"], limitMicros: 1, expiresAt: "2999-01-01T00:00:00.000Z", account: { apiUrl: "a", owner: "t:u" } }); before.close();
+    expect(f.run(["logout"]).status).toBe(EXIT.OK);
+    const after = open(); expect(after.list()[0]).toMatchObject({ endedWhy: "signed-out" }); after.close();
+  });
+  it("signing out makes no file where there was none, and the command exists only with the switch", () => {
+    const f = fixture(authenticated); expect(f.run(["logout"]).status).toBe(EXIT.OK);
+    expect(existsSync(join(f.home, ".braavo", "daemon"))).toBe(false);
+    expect(f.run(["local-access"]).status).toBe(EXIT.USAGE);
+    const on = f.run(["local-access"], { BRAAVO_LOCAL_ADDRESS: "1" }); expect(on.status).toBe(EXIT.GENERAL); expect(on.stderr).toContain("daemon is not running");
+  });
+});
 
 describe("compiled CLI version and exit contract", () => {
   for (const alias of ["--version", "-v"]) {
