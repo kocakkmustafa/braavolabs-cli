@@ -60,4 +60,6 @@ call into `braavo mcp serve` and closes the input at once takes it back too.
 - macOS only, because the desktop side is.
 - An answer over 32 MB is refused. The app has no limit of its own for a picture.
 - Another program of the same user that can read the client's settings can use the key too. Every action still asks.
-- Tested against a local stand-in for the gate that follows the contract, not against the desktop app.
+- Tested against a local stand-in for the gate, with the requests and answers of the desktop app's own contract file
+  (`src/forge/__tests__/fixtures/external-computer.v1.json`, the same file as in the desktop repository). Not tested
+  against a running desktop app.

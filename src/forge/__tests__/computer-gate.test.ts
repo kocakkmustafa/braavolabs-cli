@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -118,6 +118,33 @@ describe("computer tools of braavo mcp serve (BIL-11)", () => {
       expect(Math.abs(Date.now() - request.issuedAtMs)).toBeLessThan(60_000);
     }
     expect(new Set(gate.asked.map(r => r.requestId)).size).toBe(gate.asked.length);
+  });
+
+  // fixtures/external-computer.v1.json is a copy of the desktop app's own file (src/__tests__/fixtures there),
+  // which its Rust and page tests meet line by line. A change there is copied here.
+  it("send the actions of the desktop's contract file and take its answers", async () => {
+    const contract = JSON.parse(readFileSync(join(__dirname, "fixtures/external-computer.v1.json"), "utf8")) as {
+      controlId: string; app: string;
+      cases: Array<{ action: { op: string } & Record<string, unknown>; answer: { ok: true; session?: object; result?: Record<string, unknown> } }>;
+    };
+    const offered = contract.cases.filter(c => COMPUTER_TOOLS.some(tool => tool.name === `computer_${c.action.op}`));
+    expect(offered.map(c => c.action.op)).toEqual(["session", "screenshot", "click", "type", "key"]);
+    for (const { action: { op, ...rest }, answer } of offered) {
+      // The file shortens the picture; the tool wants a whole one.
+      const result = op === "screenshot" ? { ...answer.result, png: PNG } : answer.result;
+      const gate = await fakeGate(() => result);
+      const out = await call(gate, `computer_${op}`, op === "session" ? {} : { app: contract.app, ...rest });
+      expect(out.isError, op).toBeUndefined();
+      expect(gate.asked.at(-1)!.action).toEqual({ op, ...rest });
+      if (op === "session") {
+        expect(out.structuredContent).toEqual({ requestId: gate.asked[0]!.requestId, ...answer });
+        continue;
+      }
+      expect(gate.acts()).toHaveLength(1);
+      expect(gate.acts()[0]).toMatchObject({ sessionId: contract.controlId, app: { bundleId: contract.app } });
+      const { png: _png, ...told } = result!;
+      expect(out.structuredContent).toEqual({ ok: true, requestId: gate.acts()[0]!.requestId, result: told });
+    }
   });
 
   it("refuse arguments outside the schema before anything is sent", async () => {
