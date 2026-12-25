@@ -1,5 +1,5 @@
-// Spending rules for automatic PR repair rounds (founder spending policy,
-// 2026-12-20). Pure decisions only: no provider, no price table, no network.
+// Spending rules for automatic PR repair rounds (spending policy).
+// Pure decisions only: no provider, no price table, no network.
 //
 // - platform: paid calls on our own keys are OFF (0 means off, never unlimited).
 // - local: local models are unlimited.

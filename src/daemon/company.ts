@@ -12,7 +12,7 @@ import { firstFireAt } from "./scheduler";
 import { t } from "../forge/locale";
 /**
  * Company panel on the daemon (platform docs/ai-company/SIRKET-PANELI.tr.md, slice D1/D2):
- * hire the starter templates (founder decisions K1–K3), read one panel snapshot that
+ * hire the starter templates, read one panel snapshot that
  * CLI, desktop and mobile all render, and change an agent's model, effort or state.
  */
 

@@ -7,7 +7,7 @@ import { resolveOllamaHost } from "../forge/local";
  * Vector search for company memory (plan 4.3, optional): local embeddings from Ollama,
  * stored next to the FTS index, fused with the keyword results (reciprocal rank).
  *
- * Off by default (the founder's dogfooding runs model-free). Turned on by naming an
+ * Off by default (everything else runs without a model). Turned on by naming an
  * embedding model (`braavo company memory embed nomic-embed-text`). Whenever the model is
  * not set, Ollama does not answer, or the model is missing, search is the FTS search alone
  * and the result says so — memory never depends on a model being up.

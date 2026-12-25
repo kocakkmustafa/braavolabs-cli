@@ -1,7 +1,7 @@
 import { t } from "../forge/locale";
 
 /**
- * Subscription sign-in policy (MAL-10, BRA-404; founder decision 2026-12-20).
+ * Subscription sign-in policy (MAL-10).
  *
  * Braavolabs sells no model usage. A customer brings their own API key, a local model, or —
  * only where the provider's official terms permit third-party use — their own subscription.
@@ -91,7 +91,7 @@ export interface SurfaceRule {
  *   paid third-party tool to start the codex binary on a ChatGPT login.
  * - acp:gemini — refused. Google: directly accessing the services behind Gemini CLI with third-party tools using
  *   Gemini CLI OAuth violates its terms; no page permits a third-party tool to use a Google sign-in
- *   (geminicli.com/docs/resources/tos-privacy). Refused because no permission is written, per the founder rule.
+ *   (geminicli.com/docs/resources/tos-privacy). Refused because no permission is written.
  */
 export const SURFACE_RULES: Readonly<Record<LaunchSurface, SurfaceRule>> = Object.freeze({
   "spawn:claude": {
