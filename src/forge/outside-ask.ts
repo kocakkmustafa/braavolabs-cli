@@ -40,7 +40,7 @@ export const noYes = (row: Row): boolean => unknownKind(row) || (isOutside(row) 
 const columns = (first: NodeJS.WriteStream, second: NodeJS.WriteStream): number =>
   first.columns || second.columns || Number(process.env.COLUMNS) || 80;
 /** Cells of one sign, never too few: terminals draw parts of a joined sign apart, and the screen must not break a line itself. */
-const cellsOf = (sign: string): number => /\p{Mn}/u.test(sign) ? 0 : sign.codePointAt(0)! >= 0x1100 ? 2 : 1;
+const cellsOf = (sign: string): number => sign === "\uFE0F" ? 1 /* © and ® with it are drawn two cells wide */ : /\p{Mn}/u.test(sign) ? 0 : sign.codePointAt(0)! >= 0x1100 ? 2 : 1;
 const cells = (text: string): number => [...text].reduce((sum, sign) => sum + cellsOf(sign), 0);
 
 /** The foreign text with a mark before every line on the screen, also where the terminal would break a long one. */
@@ -130,12 +130,13 @@ export async function findWaiting(id: string, read: Read): Promise<{ row?: Row; 
 }
 
 /** Why an id that does not wait does not: the words of the server's own conflict, "unknown" when no list has it, null when that is not certain. */
-export async function whyNotWaiting(id: string, read: Read): Promise<"expired" | "closed" | "already_decided" | "unknown" | null> {
+export async function whyNotWaiting(id: string, read: Read): Promise<"expired" | "closed" | "taken_back" | "already_decided" | "unknown" | null> {
   try {
     let all = true;
     for (const status of ["EXPIRED", "REJECTED", "APPROVED"]) {
       const got = await page(read, status);
       const row = got?.rows.find(r => r.id === id);
+      if (status === "REJECTED" && (row?.outsideAsk as { withdrawn?: unknown } | undefined)?.withdrawn === true) return "taken_back";
       if (row) return status === "EXPIRED" ? "expired" : status === "REJECTED" && row.decidedBy === null ? "closed" : "already_decided";
       all &&= got?.whole ?? false;
     }
