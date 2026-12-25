@@ -23,7 +23,7 @@ export function modelFields(
   const limit = (provider === "OPENAI" && /^(o\d|gpt-([5-9]|\d\d))/.test(m)) || (provider === "KIMI" && m.startsWith("kimi-k3"))
     ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens };
   // From GPT-5.4 on Chat Completions takes tools only with "none".
-  if (provider === "OPENAI" && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?$/.test(m)) return { ...limit, reasoning_effort: "none" };
+  if (provider === "OPENAI" && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?(-\d{4}-\d{2}-\d{2})?$/.test(m)) return { ...limit, reasoning_effort: "none" };
   if (provider === "DEEPSEEK" && /^deepseek-(flash|v4)/.test(m)) return { ...limit, thinking: { type: "disabled" } };
   if (provider === "QWEN" && /^qwen(3\.[5-9]|4)-/.test(m)) return { ...limit, enable_thinking: false };
   // Always reasons, and at "high" when nothing is said.

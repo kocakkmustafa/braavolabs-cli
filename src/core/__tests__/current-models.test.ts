@@ -83,7 +83,7 @@ describe("a model that its provider has ended", () => {
 
   it("ends an agent's call with the sentence, and only for the refusal of the model", async () => {
     const old = "llama-3.3-70b-versatile";
-    expect(await failure(old, refusal(404, "x"))).toBe(sentence("GROQ", old));
+    expect(await failure(old, refusal(404, "model not found"))).toBe(sentence("GROQ", old));
     expect(await failure(old, refusal(400, `The model ${old} has been decommissioned`))).toBe(sentence("GROQ", old));
     expect(await failure(old, refusal(400, "prompt is too long"))).toContain("[redacted]");
     expect(await failure(old, refusal(429, "x"))).toContain("[redacted]");
@@ -92,7 +92,7 @@ describe("a model that its provider has ended", () => {
 
   it("ends a direct question with the sentence", async () => {
     await expect(
-      directChat("openai", randomUUID(), "gpt-4o-mini", "q", { fetchImpl: refusal(404, "does not exist") }),
+      directChat("openai", randomUUID(), "gpt-4o-mini", "q", { fetchImpl: refusal(404, "The model does not exist") }),
     ).rejects.toMatchObject({ status: 404, message: sentence("openai", "gpt-4o-mini") });
   });
 

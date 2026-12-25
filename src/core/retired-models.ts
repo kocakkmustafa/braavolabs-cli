@@ -30,7 +30,11 @@ export function isRetiredModel(provider: string, model: string): boolean {
   return names?.includes(model.trim().toLowerCase()) ?? false;
 }
 
-/** Does this refusal speak about the model itself? A 400 for another reason (a too long prompt) must stay what it is. */
+/**
+ * Does this refusal say that the model itself is gone? A wrong address, a rule of the account or something the model
+ * cannot do (tools) is another fault and must stay what it is.
+ */
 export const refusesTheModel = (status: number, body: string): boolean =>
-  status === 404 || status === 410 ||
-  (status === 400 && /model/i.test(body) && /not[ _]?(?:exist|found|supported|available)|no longer|decommission|deprecat|retired|invalid model|unknown model/i.test(body));
+  status === 410 || ((status === 404 || status === 400) && /model/i.test(body) && (
+    /not[ _]?(?:exist|found|available)|no longer|decommission|deprecat|retired|invalid model|unknown model/i.test(body) ||
+    (/model[^\n]{0,80}not supported/i.test(body) && !/tool|function/i.test(body))));
