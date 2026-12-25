@@ -50,7 +50,7 @@ Nobody may promise more than the list above.
   an `@` before it; right behind a quote, plus, short dash or Markdown sign that touches a word (`name+'ada@…'`, `**Mail.**ada@…`, `Mail–ada@…`). The signs `|`, `=`, `/`, `?`, `{` and the backtick count as the end of
   what stands before: of `ops/eu@x.com` only `eu@x.com` becomes a mark;
 - a number of another country with more digits behind a space, tab, bracket or dash (`+49 30 1234567–12`); a national number with an extension
-  of up to four digits behind a dash (`0231 1234567-0`; but `0212 123 45 67-68` counts as a Turkish number and a second line); a national number in groups, other
+  of up to four digits behind a dash (`0231 1234567-0`; but behind a number in pairs two digits count as a second line, `0212 123 45 67-68`, and `-9:00` as a time, with any dash, also a coded one); a national number in groups, other
   than a Turkish mobile one, with one more pair of digits behind the same sign (`0211 123 45 67 89`, also `0212 123 45 67 10 adet`),
   because longer German numbers look like that; British numbers with a digit less (`+44 800 123456`);
 - service numbers abroad (`+90 444 …`, `+31 800 …`, `+61 13…`); IBANs with dashes or hard spaces, cards with points; numbers with

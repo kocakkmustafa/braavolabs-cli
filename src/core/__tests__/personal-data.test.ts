@@ -113,6 +113,22 @@ describe("what is found", () => {
       "0231 1234567-01 2024-12-25 10:00", "0231 1234567-01 01.02.2024", "0231 1234567-01 0172 1234567", "0231 1234567-123 0172 1234567"]) expect(one(text)).toBe(text);
   });
 
+  it("a second line or a time behind any dash ends a Turkish number in pairs", () => {
+    const dashes = ["-", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212", "&ndash;", "&#8211;", String.raw`\u2013`, "\u2060\u2013\u2060"];
+    for (const dash of dashes) {
+      for (const number of ["0212 123 45 67", "(0212) 123 45 67", "0212.123.45.67", "90 212 123 45 67", "0532 123 45 67"])
+        for (const rest of ["68", "68 / 69", "18:00", "9:00", "9:00 10 kişi"]) expect(valuesOf(`Tel ${number}${dash}${rest}`), `${number}${dash}${rest}`).toEqual([number]);
+      expect(valuesOf(`0212 123 45 67${dash}0533 123 45 68`)).toEqual(["0212 123 45 67", "0533 123 45 68"]);
+      expect(valuesOf(`0212 123 45 67${dash}05331234568 0212 123 45 67\u20604111111111111111`)).toEqual(["0212 123 45 67", "05331234568", "0212 123 45 67", "4111111111111111"]);
+      // One more pair behind the very same sign may be a longer German number.
+      expect(valuesOf(`0212-123-45-67${dash}68`)).toEqual(dash === "-" ? [] : ["0212-123-45-67"]);
+      expect(valuesOf(`0212 123 45 67${dash}12345`)).toEqual(["0212 123 45 67"]);
+      // An extension: the number does not end there.
+      for (const text of ["0212 123 45 67", "0231 1234567"].flatMap((number) => ["0", "9", "123", "0123"].map((rest) => `${number}${dash}${rest}`))) expect(one(text)).toBe(text);
+      expect(one(`0231 1234567${dash}12`)).toBe(`0231 1234567${dash}12`);
+    }
+  });
+
   it("no hash gives a mark, also one of nearly only digits", () => {
     let state = 7; // the same hashes in every run
     const hash = () => Array.from({ length: 40 }, () => {
