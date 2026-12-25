@@ -175,6 +175,7 @@ describe("the daemon goes on while a question waits", () => {
     task("ask first", s.agent.id);
     const first = daemon.runTasks();
     await vi.waitFor(() => expect(s.waiting()).toHaveLength(1));
+    s.store.setWorker(s.agent.id, { workdir: folder() }); // the running agent stays where it started
     const blocked = task("same folder", same.id);
     task("other folder", other.id);
     expect(await daemon.runTasks()).toMatchObject({ outcome: "done" });
@@ -183,6 +184,7 @@ describe("the daemon goes on while a question waits", () => {
     const refused = await run(blocked.id);
     expect(refused.status).toBe(409);
     expect(await refused.text()).toContain("waits for your answer");
+    expect(s.center.decide(s.waiting()[0], "allow")).toBe(false); // its folder is another one now: asked again
     expect(s.center.decide(s.waiting()[0], "allow")).toBe(true);
     expect(await first).toMatchObject({ outcome: "done" });
     expect(await daemon.runTasks()).toMatchObject({ taskId: blocked.id, outcome: "done" });
