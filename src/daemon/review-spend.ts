@@ -12,7 +12,7 @@ import { worstCaseTokens } from "./call-holds";
  * The coding model and the second-model reviewer draw on ONE budget, so a
  * reviewer cannot spend past what the user set for the session.
  *
- * Policy (founder, 2026-12-20): a customer budget is optional and enforced when
+ * Policy: a customer budget is optional and enforced when
  * set; local models are unlimited and never need a budget; our (platform) keys
  * are never a client route and are refused; an unpriced cloud model is refused
  * while a budget is set (never guessed as zero) and allowed, recorded unpriced,

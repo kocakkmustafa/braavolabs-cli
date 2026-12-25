@@ -11,7 +11,7 @@
  *   machine slept or the daemon was stopped: missed firings are handled by the
  *   routine's catch-up policy — `once` runs only the most recent missed firing
  *   (within 7 days) and records the rest as skipped-sleep; `skip` records all
- *   of them as skipped-sleep. Agents never run in the cloud (founder decision K4).
+ *   of them as skipped-sleep. Agents never run in the cloud.
  */
 
 export const TICK_MS = 60_000;
