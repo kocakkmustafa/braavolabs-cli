@@ -11,7 +11,7 @@ import type { PersonAnswer, PersonCheck } from "./gateway-person";
 import type { Access, AccessCall, AccessStore, EndedWhy } from "./gateway-store";
 import { anthropic, openai, providerFields, WireError, type Problem, type Wire, type WireCall, type WireResult, type WireStream } from "./gateway-wire";
 import { priceFor, usdFor } from "./pricing";
-import { DEFAULT_MAX_TOKENS, goalProvider, prepareCall, SpendHoldRefused, type CallGate, type CallOutcome, type CallSize, type ProviderDeps, type UsageSink } from "./provider";
+import { DEFAULT_MAX_TOKENS, goalProvider, prepareCall, refusedUnbilled, SpendHoldRefused, type CallGate, type CallOutcome, type CallSize, type ProviderDeps, type UsageSink } from "./provider";
 import type { RunRegistry } from "./runs";
 import { held } from "./spend-holds";
 import type { DaemonStore } from "./store";
@@ -404,7 +404,9 @@ export class LocalAddress {
 
     // Nothing, unless the person set a price for the local model themselves: then its worst case is booked like any other.
     const own = isFree ? this.price(provider, model, 0) : null;
-    const most = own ? micros((worstCaseTokens(Buffer.byteLength(JSON.stringify([call.system, call.messages, call.tools])), call.messages.length + 1) / 1e6) * own.inputPerM + ((call.maxTokens ?? DEFAULT_MAX_TOKENS) / 1e6) * own.outputPerM) : 0;
+    const worstInput = worstCaseTokens(Buffer.byteLength(JSON.stringify([call.system, call.messages, call.tools])), call.messages.length + 1);
+    const worstOutput = call.maxTokens ?? DEFAULT_MAX_TOKENS; let neverLeft = false;
+    const most = own ? micros((worstInput / 1e6) * own.inputPerM + (worstOutput / 1e6) * own.outputPerM) : 0;
     const freeId = isFree ? book.book(access.id, provider, model, most) : undefined;
     if (isFree && !freeId) throw most ? new SpendHoldRefused(t("What is left of the spending limit of this tool does not cover this call. It was not sent.")) : this.refusal("ended");
     const calls: ChatToolCall[] = []; let words = ""; let usage = { inputTokens: 0, outputTokens: 0 }; let stop: WireResult["stop"] | undefined;
@@ -416,8 +418,11 @@ export class LocalAddress {
         else if (event.type === "done") stop = event.stopReason;
         onEvent(event);
       }
+    } catch (error) { neverLeft = refusedUnbilled(error); throw error;
     } finally {
-      if (freeId) settle(freeId, stop && (!most || usage.inputTokens) ? { kind: "usage", ...usage } : { kind: "unknown" });
+      // Local servers need not count. With a price of the person the worst case then stands, for the tool and for the company.
+      if (most && stop && !usage.inputTokens) usage = { inputTokens: worstInput, outputTokens: worstOutput };
+      if (freeId) settle(freeId, stop ? { kind: "usage", ...usage } : { kind: neverLeft ? "no-charge" : "unknown" });
       // Also after a cut call: its worst case counts against the budget too.
       setImmediate(() => { try { checkBudgets(store, access.companyId, undefined, this.now().toISOString(), this.d.notify); } catch { /* the store was closed meanwhile */ } });
     }
@@ -427,7 +432,8 @@ export class LocalAddress {
     // Without a proof of its end a stream may be cut, although it looks finished: a cut answer is never given as a whole one.
     if (!stop || ((provider === "ANTHROPIC" || !deps.requireFinish) && outcome?.kind !== "usage")) throw new Error("incomplete");
     // A tool without parameters loses nothing when its empty arguments never came.
-    const takesNothing = (name: string) => call.tools?.some(tool => tool.name === name && !Object.keys((tool.inputSchema as { properties?: object }).properties ?? {}).length);
+    const takesNothing = (name: string) => call.tools?.some(tool => tool.name === name && Object.entries(tool.inputSchema).every(([key, v]) =>
+      ["type", "title", "description", "$schema"].includes(key) || (key === "additionalProperties" && v === false) || (["properties", "required"].includes(key) && !Object.keys(v ?? {}).length)));
     // A free call has no such proof when one tool was demanded. The arguments are then the proof: a cut JSON object is none.
     if (isFree && !deps.requireFinish && !(calls.length && calls.every(c => isObject(c.argumentsJson || (takesNothing(c.name) ? "{}" : ""))))) throw new Error("incomplete");
     return { text: words, calls, stop, ...usage };

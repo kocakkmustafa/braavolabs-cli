@@ -460,20 +460,37 @@ describe("stop-all", () => {
       ["POST", "/api/v1/governance/scope-stop/release", { scope: "agent", id: "agt_1" }],
     ]);
   });
-  it("exits with an error when a run could not be cancelled, the server refuses or the state is unknown", () => {
-    const f = fixture(authenticated);
-    const partial = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_RESPONSE: JSON.stringify({ success: false, scope: "tenant", latchId: "l1", stopped: [], ended: [], failed: ["r1"] }) });
-    expect(partial.status).toBe(EXIT.GENERAL); expect(partial.stdout).toContain("could not be cancelled: 1");
-    const refused = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_STATUS: "403", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Insufficient permissions" }) });
-    expect(refused.status).toBe(EXIT.API); expect(refused.stderr).toContain("Insufficient permissions");
-    const unknown = f.run(["stop-all"], { BRAAVO_TEST_RESPONSE: "{}" });
-    expect(unknown.status).toBe(EXIT.API); expect(unknown.stdout).toBe(""); expect(unknown.stderr).toContain("unknown");
-    const elsewhere = fixture(authenticated).run(["stop-all", "team", "--yes", "--api", "https://elsewhere.example/api/v1"]);
-    expect(elsewhere.status).toBe(EXIT.UNTRUSTED_HOST); expect(elsewhere.stderr).not.toContain("may or may not");
-    const off = f.run(["stop-all"], { BRAAVO_TEST_STATUS: "404" });
-    expect(off.status).toBe(EXIT.NOT_FOUND); expect(off.stderr).toContain("does not offer");
-    const either = f.run(["stop-all", "company", "cmp_1", "--yes"], { BRAAVO_TEST_STATUS: "404", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Not found" }) });
-    expect(either.status).toBe(EXIT.NOT_FOUND); expect(either.stderr).toContain("does not offer the global Stop, or it does not know this company");
+  // One process a test: six in a row needed more than the time of one test on a loaded machine.
+  describe("exits with an error when", () => {
+    it("a run could not be cancelled", () => {
+      const f = fixture(authenticated);
+      const partial = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_RESPONSE: JSON.stringify({ success: false, scope: "tenant", latchId: "l1", stopped: [], ended: [], failed: ["r1"] }) });
+      expect(partial.status).toBe(EXIT.GENERAL); expect(partial.stdout).toContain("could not be cancelled: 1");
+    });
+    it("the server refuses", () => {
+      const f = fixture(authenticated);
+      const refused = f.run(["stop-all", "team", "--yes"], { BRAAVO_TEST_STATUS: "403", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Insufficient permissions" }) });
+      expect(refused.status).toBe(EXIT.API); expect(refused.stderr).toContain("Insufficient permissions");
+    });
+    it("the state is unknown", () => {
+      const f = fixture(authenticated);
+      const unknown = f.run(["stop-all"], { BRAAVO_TEST_RESPONSE: "{}" });
+      expect(unknown.status).toBe(EXIT.API); expect(unknown.stdout).toBe(""); expect(unknown.stderr).toContain("unknown");
+    });
+    it("the host is not trusted", () => {
+      const elsewhere = fixture(authenticated).run(["stop-all", "team", "--yes", "--api", "https://elsewhere.example/api/v1"]);
+      expect(elsewhere.status).toBe(EXIT.UNTRUSTED_HOST); expect(elsewhere.stderr).not.toContain("may or may not");
+    });
+    it("the server does not have it", () => {
+      const f = fixture(authenticated);
+      const off = f.run(["stop-all"], { BRAAVO_TEST_STATUS: "404" });
+      expect(off.status).toBe(EXIT.NOT_FOUND); expect(off.stderr).toContain("does not offer");
+    });
+    it("the server does not have it or does not know the company", () => {
+      const f = fixture(authenticated);
+      const either = f.run(["stop-all", "company", "cmp_1", "--yes"], { BRAAVO_TEST_STATUS: "404", BRAAVO_TEST_RESPONSE: JSON.stringify({ error: "Not found" }) });
+      expect(either.status).toBe(EXIT.NOT_FOUND); expect(either.stderr).toContain("does not offer the global Stop, or it does not know this company");
+    });
   });
 });
 

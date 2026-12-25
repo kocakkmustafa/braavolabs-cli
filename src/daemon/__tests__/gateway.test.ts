@@ -496,6 +496,8 @@ describe("money", () => {
     tool(""); expect((await post(token, asks)).status).toBe(200);
     const takes = [{ type: "function", function: { name: "look", parameters: { type: "object", properties: { a: { type: "string" } } } } }];
     expect((await post(token, { ...asks, tools: takes })).status).toBe(502);
+    const refers = [{ type: "function", function: { name: "look", parameters: { type: "object", $ref: "#/x" } } }];
+    expect((await post(token, { ...asks, tools: refers })).status).toBe(502);
   });
 
   it("a price the person set for a local model counts before the call, like any other", async () => {
@@ -504,7 +506,12 @@ describe("money", () => {
     expect((await post(small.token, { model: "OLLAMA/llama3" })).status).toBe(429); expect(provider).not.toHaveBeenCalled();
     const { token, access } = await give({ name: "B", models: ["OLLAMA/llama3"], limitUsd: 2 });
     expect((await post(token, { model: "OLLAMA/llama3" })).status).toBe(200);
-    expect(address!.list().find(a => a.id === access.id)).toMatchObject({ spentUsd: 0.024 });
+    const spent = () => address!.list().find(a => a.id === access.id)!.spentUsd; expect(spent()).toBe(0.024);
+    provider.mockImplementation(async () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } }); });
+    expect((await post(token, { model: "OLLAMA/llama3" })).status).toBe(502); expect(spent()).toBe(0.024); // it never left
+    provider.mockImplementation(async () => new Response(sse(piece("hello", "stop")), { status: 200 })); // a server that does not count
+    expect((await post(token, { model: "OLLAMA/llama3" })).status).toBe(200); expect(spent()).toBeGreaterThan(1);
+    expect(store.costEvents(companyId)[0].usd! + store.costEvents(companyId)[1].usd!).toBeCloseTo(spent(), 5);
   });
 
   it("a stream without an end is not given as a whole answer", async () => {

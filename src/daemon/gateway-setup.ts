@@ -27,16 +27,17 @@ export interface SetupOptions {
 /** Opens the address, or answers undefined: switched off (nothing is made or opened), or it cannot be opened (the daemon works on). */
 export async function openLocalAddress(o: SetupOptions): Promise<LocalAddress | undefined> {
   const env = o.env ?? process.env; const load = o.load ?? (() => loadConfig());
+  const strict = o.load ?? (() => loadConfigStrict()); // where "nobody is signed in" would end or loosen something
   if (!localAddressEnabled(env)) return undefined;
   const port = o.port ?? LOCAL_ADDRESS_PORT;
   const linked = (companyId: string) => {
-    const account = accountOf(load()); const to = o.link(companyId);
+    const account = accountOf(strict()); const to = o.link(companyId);
     return to && account && to.apiUrl === account.apiUrl && to.owner === account.owner ? to.platformCompanyId : undefined;
   };
   let access: AccessStore | undefined;
   try {
     access = new AccessStore(accessFile(o.dir));
-    const person = new PersonCheck(o.load ?? (() => loadConfigStrict()), { fetchImpl: o.fetchImpl });
+    const person = new PersonCheck(strict, { fetchImpl: o.fetchImpl });
     const address = new LocalAddress({
       store: o.store, access, runs: o.runs, person, confirm: o.confirm ?? systemConfirm(), keys: o.keys, account: () => accountOf(load()),
       // The reservation on the platform is part of this feature, not of its own switch: two ways out must not share one budget unseen.
