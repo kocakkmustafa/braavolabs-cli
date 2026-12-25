@@ -3791,7 +3791,7 @@ async function main(): Promise<void> {
         // Told as the server tells it to a decision: not found, or a conflict with its reason.
         const why = await whyNotWaiting(id, path => apiFetch(path, { cfg }));
         if (why === "unknown") throw new ApiError(404, unread!);
-        const said = why === "expired" ? t("Approval expired.") : why === "closed" ? t("The system closed this approval.") : why ? t("Approval already decided.") : "";
+        const said = why === "expired" ? t("Approval expired.") : why === "closed" ? t("The system closed this approval.") : why === "taken_back" ? t("The program took this request back. Nobody decided it.") : why ? t("Approval already decided.") : "";
         console.error(flags.json ? JSON.stringify({ status: 409, reason: why ?? "not_waiting", retryable: false, next: "refresh" }) : errorUi.fail(said ? `${said} ${unread}` : unread!));
         process.exitCode = EXIT.API;
         return;
@@ -3814,6 +3814,7 @@ async function main(): Promise<void> {
           console.error(flags.json
             ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: false, next: conflict.reason === "only_deny" ? "deny" : "refresh" })
             : conflict.reason === "only_deny" ? errorUi.fail(`${conflict.message} ${t("To deny it: {0}", `braavo approve ${id} --deny --yes`)}`)
+            : conflict.reason === "run_not_waiting" ? errorUi.fail(`API 409: ${conflict.message}`)
             : errorUi.fail(`API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`));
           process.exitCode = EXIT.API;
           return;

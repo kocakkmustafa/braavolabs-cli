@@ -1503,6 +1503,10 @@ describe("approval conflict feedback", () => {
     ["Approval already decided", "already_decided"],
     ["Approval was just decided by another admin", "already_decided"],
     ["Approval was closed by the system (the run was stopped or the approval expired)", "closed"],
+    ["Run is not waiting for this approval", "run_not_waiting"],
+    ["The run is not waiting for this yet; try again", "run_not_waiting"],
+    ["Run cannot be resumed from its current state", "run_not_waiting"],
+    ["Wait for tool checkpoints and resume explicitly", "run_not_waiting"],
     ["unknown private text", "conflict"],
     [["Approval expired"], "conflict"],
   ] as const)("classifies a single refused decision without reporting success (%j)", (error, reason) => {
@@ -1517,6 +1521,20 @@ describe("approval conflict feedback", () => {
     }
   });
 
+  it("a paused run: nothing was decided and the approval still waits, so nobody is told to stay away from it", () => {
+    const result = run(["approve", "approval1", "--yes"], [waiting(spend), { status: 409, body: { error: "Run cannot be resumed from its current state" } }]);
+    expect(result.status).toBe(EXIT.API);
+    expect(result.stderr).toContain("Nothing was decided; the request still waits.");
+    expect(result.stderr).not.toContain("Do not resend");
+  });
+  it.each(["Approval already decided", "Approval was closed by the system (the run was stopped or the approval expired)"])("an ask its program took back is told as that, not as decided (%s)", error => {
+    const body = { error, code: "APPROVAL_TAKEN_BACK" };
+    const result = run(["approve", "approval1", "--deny", "--yes"], [{ status: 409, body }]);
+    expect(result.status).toBe(EXIT.API);
+    expect(result.stderr).toContain("The program took this request back. Nobody decided it.");
+    expect(result.stderr).not.toMatch(/already decided|The system closed/);
+    expect(JSON.parse(run(["approve", "approval1", "--deny", "--yes", "--json"], [{ status: 409, body }]).stderr).reason).toBe("taken_back");
+  });
   it.each(["Approval expired", "Approval was just decided by another admin"])("advises a fresh check for %s", error => {
     const result = run(["approve", "approval1", "--yes"], [waiting(spend), { status: 409, body: { error } }]);
     expect(result.status).toBe(EXIT.API);
@@ -1630,6 +1648,7 @@ describe("an outside program asks (OTO-02)", () => {
   it.each<[string, Step[]]>([
     ["expired", [waiting({ ...spend, status: "EXPIRED" })]],
     ["closed", [none, waiting({ ...spend, status: "REJECTED", decidedBy: null })]],
+    ["taken_back", [none, waiting({ ...spend, type: "OUTSIDE_ASK", status: "REJECTED", decidedBy: null, outsideAsk: { program: "Orders", platform: "N8N", text: "Send?", withdrawn: true } })]],
     ["already_decided", [none, waiting({ ...spend, status: "REJECTED", decidedBy: "u1" })]],
     ["already_decided", [none, none, waiting({ ...spend, status: "APPROVED", decidedBy: "u1" })]],
     ["not_waiting", [none, none, { body: { groups: [], nextCursor: "c2" } }]],

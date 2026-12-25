@@ -31,6 +31,7 @@ export function parseApprovalDecision(value: unknown, expected: ApprovalDecision
  * establishes the winning decision, even when a response also says success. */
 export function approvalConflict(body: unknown) {
   const data = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
+  if (data.code === "APPROVAL_TAKEN_BACK") return { reason: "taken_back", message: t("The program took this request back. Nobody decided it.") };
   switch (data.error ?? data.message) {
     case "Approval expired":
       return { reason: "expired", message: t("Approval expired.") };
@@ -44,6 +45,12 @@ export function approvalConflict(body: unknown) {
     case "The outside program is no longer connected; this can only be refused":
     case "Work of this company is stopped; this can only be refused":
       return { reason: "only_deny", message: t("This can only be denied now. The program is no longer connected, requests from outside are switched off, or work is stopped.") };
+    // Rolled back: the approval is still open, its run does not wait, for example because it is paused.
+    case "Run is not waiting for this approval":
+    case "The run is not waiting for this yet; try again":
+    case "Run cannot be resumed from its current state":
+    case "Wait for tool checkpoints and resume explicitly":
+      return { reason: "run_not_waiting", message: t("The run is not waiting for an answer right now, for example because it is paused. Nothing was decided; the request still waits.") };
     default:
       return { reason: "conflict", message: t("Approval conflict. The outcome is unknown.") };
   }
