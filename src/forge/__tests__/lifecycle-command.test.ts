@@ -1516,13 +1516,13 @@ describe("approval conflict feedback", () => {
       ]);
       expect(result.status).toBe(EXIT.API);
       expect(result.stdout).toBe("");
-      expect(JSON.parse(result.stderr)).toEqual({ status: 409, reason, retryable: false, next: "refresh" });
+      expect(JSON.parse(result.stderr)).toEqual({ status: 409, reason, retryable: reason === "run_not_waiting", next: "refresh" });
       expect(result.calls.map(c => c.method ?? "GET")).toEqual(deny ? ["POST"] : ["GET", "POST"]);
     }
   });
 
-  it("a paused run: nothing was decided and the approval still waits, so nobody is told to stay away from it", () => {
-    const result = run(["approve", "approval1", "--yes"], [waiting(spend), { status: 409, body: { error: "Run cannot be resumed from its current state" } }]);
+  it.each([{ error: "Run cannot be resumed from its current state" }, { error: "Run state changed concurrently; retry", code: "RUN_NOT_READY" }])("a run that does not wait: nothing was decided and the approval still waits, so nobody is told to stay away from it (%j)", body => {
+    const result = run(["approve", "approval1", "--yes"], [waiting(spend), { status: 409, body }]);
     expect(result.status).toBe(EXIT.API);
     expect(result.stderr).toContain("Nothing was decided; the request still waits.");
     expect(result.stderr).not.toContain("Do not resend");

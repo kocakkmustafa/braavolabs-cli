@@ -3812,7 +3812,7 @@ async function main(): Promise<void> {
         if (response.status === 409) {
           const conflict = approvalConflict(response.body);
           console.error(flags.json
-            ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: false, next: conflict.reason === "only_deny" ? "deny" : "refresh" })
+            ? JSON.stringify({ status: 409, reason: conflict.reason, retryable: conflict.reason === "run_not_waiting", next: conflict.reason === "only_deny" ? "deny" : "refresh" })
             : conflict.reason === "only_deny" ? errorUi.fail(`${conflict.message} ${t("To deny it: {0}", `braavo approve ${id} --deny --yes`)}`)
             : conflict.reason === "run_not_waiting" ? errorUi.fail(`API 409: ${conflict.message}`)
             : errorUi.fail(`API 409: ${conflict.message} ${t("Do not resend. Refresh the approval list and check the run.")}`));

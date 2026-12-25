@@ -32,7 +32,8 @@ export function parseApprovalDecision(value: unknown, expected: ApprovalDecision
 export function approvalConflict(body: unknown) {
   const data = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
   if (data.code === "APPROVAL_TAKEN_BACK") return { reason: "taken_back", message: t("The program took this request back. Nobody decided it.") };
-  switch (data.error ?? data.message) {
+  // RUN_NOT_READY: the same for every sentence, also for a run that changed while the decision was written.
+  switch (data.code === "RUN_NOT_READY" ? "Run is not waiting for this approval" : data.error ?? data.message) {
     case "Approval expired":
       return { reason: "expired", message: t("Approval expired.") };
     case "Approval already decided":
