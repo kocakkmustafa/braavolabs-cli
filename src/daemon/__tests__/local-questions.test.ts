@@ -3,13 +3,13 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { runWorkerTurn } from "../acp";
+import { DEFAULT_ADAPTERS, runWorkerTurn, type WorkerTurn } from "../acp";
 import { RelayApprovals } from "../relay-approval";
 import { RunRegistry } from "../runs";
 import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import type { TaskRunResult } from "../tasks";
-import { ApprovalCenter } from "../workers";
+import { ApprovalCenter, runWorkerTask } from "../workers";
 
 /** Questions of CLI employees on this computer have no time limit: what must not go wrong because of it. */
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
@@ -143,7 +143,7 @@ describe("on the phone", () => {
 });
 
 describe("the daemon goes on while a question waits", () => {
-  async function daemonWith(s: ReturnType<typeof setup>) {
+  async function daemonWith(s: ReturnType<typeof setup>, more: { runTask?: (runs: RunRegistry) => (taskId: string) => Promise<TaskRunResult>; runGoal?: (goalId: string) => Promise<unknown> } = {}) {
     const runs = new RunRegistry(() => s.store.stoppedAt() !== null);
     const started: string[] = [];
     const runTask = async (taskId: string): Promise<TaskRunResult> => {
@@ -161,11 +161,12 @@ describe("the daemon goes on while a question waits", () => {
       return { outcome: "done" };
     };
     const token = randomUUID();
-    const daemon = new Daemon({ store: s.store, token, version: "test", approvals: s.center, runs, runTask } as never);
+    const daemon = new Daemon({ store: s.store, token, version: "test", approvals: s.center, runs, runTask: more.runTask?.(runs) ?? runTask, ...(more.runGoal ? { runGoal: more.runGoal } : {}) } as never);
     const port = await daemon.listen(0);
-    const run = (id: string) => fetch("http://127.0.0.1:" + port + "/v1/tasks/" + id + "/run", { method: "POST", headers: { Authorization: "Bearer " + token } });
+    const start = (kind: string) => (id: string) => fetch("http://127.0.0.1:" + port + "/v1/" + kind + "/" + id + "/run", { method: "POST", headers: { Authorization: "Bearer " + token } });
+    const run = start("tasks"), runGoal = start("goals");
     const task = (title: string, agentId: string) => s.store.createTask({ companyId: s.co.id, title, assigneeAgentId: agentId, createdBy: "user" });
-    return { daemon, started, run, task };
+    return { daemon, runs, started, run, runGoal, task };
   }
 
   it("another employee's task runs; one in the same folder waits until the asking task has ended", async () => {
@@ -201,5 +202,65 @@ describe("the daemon goes on while a question waits", () => {
     expect(s.store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "end" });
     expect(await call).toBe("stopped");
     expect(await daemon.runTasks()).toBeNull();
+  }, 10_000);
+
+  /** The real worker around an agent that asks and then does what `then` says. */
+  const worker = (s: ReturnType<typeof setup>, then: (t: WorkerTurn, answer: Promise<unknown>) => Promise<unknown>) => (runs: RunRegistry) => (taskId: string) => {
+    const task = s.store.getTask(taskId)!;
+    return runWorkerTask(s.store, task, s.store.getAgent(task.assignee_agent_id!)!, {
+      keys: { get: () => undefined }, approvals: s.center, runs, env: { GEMINI_API_KEY: randomUUID(), GOOGLE_GENAI_USE_VERTEXAI: "0" },
+      adapters: DEFAULT_ADAPTERS, turn: async (t: WorkerTurn) => { await then(t, t.ask(EDIT)); return { stopReason: t.signal?.aborted ? "stopped" : "end_turn", text: "ok" }; },
+    } as never);
+  };
+
+  it("a task that waited when the program closed says so; one a person stopped says that", async () => {
+    const s = setup();
+    const { daemon, runs, run, task } = await daemonWith(s, { runTask: worker(s, (_t, answer) => answer) });
+    const stopped = task("stopped", s.agent.id);
+    let call = run(stopped.id).then(r => r.json());
+    await vi.waitFor(() => expect(s.waiting()).toHaveLength(1));
+    runs.stopTask(stopped.id); s.center.cancelAll(stopped.id);
+    expect(await call).toMatchObject({ outcome: "stopped", note: "stopped by user" });
+    const closed = task("closed", s.agent.id);
+    call = run(closed.id).then(r => r.json());
+    await vi.waitFor(() => expect(s.waiting()).toHaveLength(1));
+    await daemon.close();
+    await call;
+    expect(s.store.getTask(closed.id)).toMatchObject({ status: "CANCELLED", note: "Braavo was closed while this waited for an answer. Nobody decided." });
+  }, 10_000);
+
+  it("a question ends with its agent, or with its call, and a late yes is refused", async () => {
+    const s = setup();
+    let end: (t: WorkerTurn) => void = t => t.onPromptClosed!();
+    const { daemon, run, task } = await daemonWith(s, { runTask: worker(s, async (t, answer) => { end(t); await answer; }) });
+    for (const by of ["the agent ended", "the call ended"]) {
+      await run(task(by, s.agent.id).id);
+      const [row] = s.store.listApprovals(s.co.id).filter(a => s.store.getTask(a.task_id!)!.title === by);
+      expect(row).toMatchObject({ status: "expired", decided_by: "agent" });
+      expect(s.center.decide(row.id, "allow")).toBe(false);
+      expect(s.store.getApproval(row.id)!.status).toBe("expired");
+      end = t => { t.onQuestionVoid!("another call"); expect(s.waiting()).toHaveLength(1); t.onQuestionVoid!(EDIT.id); };
+    }
+    await daemon.close();
+  }, 10_000);
+
+  it("a second goal hears which goal waits for an answer, and where to give it", async () => {
+    const s = setup();
+    let finish = () => {};
+    const { daemon, runGoal } = await daemonWith(s, { runGoal: () => new Promise<void>(resolve => { finish = resolve; }) });
+    const goal = (title: string) => s.store.createGoal({ id: "g_" + randomUUID(), companyId: s.co.id, managerAgentId: s.agent.id, title, body: "" } as never) as unknown as { id: string };
+    const first = goal("Tidy\nthe notes"), second = goal("Other");
+    expect((await runGoal(first.id)).status).toBe(202);
+    const refused = async () => { const r = await runGoal(second.id); expect(r.status).toBe(409); return r.text(); };
+    expect(await refused()).toContain("another goal is running");
+    const step = s.store.createTask({ companyId: s.co.id, title: "step", assigneeAgentId: s.agent.id, createdBy: s.agent.id });
+    void s.center.ask(s.agent, step.id, EDIT);
+    expect(await refused()).toContain("another goal is running"); // a question of another task
+    s.store.setTaskGoal(step.id, first.id);
+    expect(await refused()).toContain("A goal waits for your answer: Tidy the notes. Decide first: braavo company approve " + s.waiting()[0].slice(0, 11));
+    finish();
+    await vi.waitFor(async () => expect((await runGoal(second.id)).status).toBe(202));
+    finish();
+    await daemon.close();
   }, 10_000);
 });

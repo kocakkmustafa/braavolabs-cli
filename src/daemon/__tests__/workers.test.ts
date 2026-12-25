@@ -249,14 +249,14 @@ describe("CLI employee tasks over ACP", () => {
     expect(result.text).toBe("cancelled,cancelled");
   });
 
-  it("rejects an unanswered question when its agent disconnects", async () => {
+  it("closes an unanswered question, as nobody's decision, when its agent disconnects", async () => {
     process.env.FAKE_ACP_SCENARIO = "disconnect";
     const { store, co, worker } = setup();
     const task = store.createTask({ companyId: co.id, title: "Disconnect", assigneeAgentId: worker.id, createdBy: "user" });
     const d = deps(store);
     expect((await runTask(store, task.id, { keys: d.keys, worker: d })).outcome).toBe("failed");
     const rows = store.listApprovals(co.id);
-    expect(rows).toMatchObject([{ status: "rejected" }]);
+    expect(rows).toMatchObject([{ status: "expired", decided_by: "agent" }]);
     expect(d.approvals.decide(rows[0].id, "allow")).toBe(false);
   });
 

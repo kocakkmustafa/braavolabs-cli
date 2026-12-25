@@ -17,7 +17,7 @@ import { APPROVAL_POLICIES, insideFolder, isWorkerEngine } from "./acp";
 import type { ApprovalCenter } from "./workers";
 import { approvalRef } from "./approval-hidden";
 import { t } from "../forge/locale";
-import { RunRegistry, stopEverything } from "./runs";
+import { PROGRAM_ENDED, RunRegistry, stopEverything } from "./runs";
 import { ensureConsolidationRoutine } from "./compaction";
 import { newGoalId } from "./ledger";
 import { MAX_WEBHOOK_BYTES, parseEvents, parseRepo } from "./github";
@@ -198,7 +198,7 @@ export class Daemon {
   /** Closes the open questions (neither yes nor no) and stops the runs that waited for them. Returns their tasks. */
   endQuestions(): string[] {
     this.ending = true;
-    for (const id of this.o.approvals?.end() ?? []) { this.o.runs?.stopTask(id); this.ended.add(id); }
+    for (const id of this.o.approvals?.end() ?? []) { this.o.runs?.stopTask(id, PROGRAM_ENDED); this.ended.add(id); }
     return [...this.ended];
   }
 
@@ -259,7 +259,15 @@ export class Daemon {
       .filter(a => waiting.has(a.id) || (a.workdir && folders.some(f => insideFolder(f, a.workdir!) || insideFolder(a.workdir!, f)))).map(a => a.id);
   }
 
-  private goalBusy = false;
+  /** One goal at a time: the budget and the turn cap are counted for one running goal. */
+  private goalBusy: string | null = null;
+  private goalBusyText(goalId: string): string {
+    const goal = this.o.store.getGoal(goalId);
+    const tasks = new Set(this.o.store.goalTasks(goalId).map(task => task.id));
+    const open = goal && this.o.store.listApprovals(goal.company_id, "pending").find(a => a.task_id && tasks.has(a.task_id));
+    if (!goal || !open) return "another goal is running; try again when it finishes";
+    return t("A goal waits for your answer: {0}. Decide first: {1}", goal.title.replace(/\s+/g, " ").slice(0, 120), `braavo company approve ${approvalRef(open.id)}`);
+  }
   /** Runs at most one task per pass; tasks whose agent cannot run yet are noted and passed over. */
   async runTasks(): Promise<{ taskId: string; outcome: string } | null> {
     if (!this.o.runTask || this.place || this.ending || this.o.store.stoppedAt()) return null; // after Stop (BRA-231) nothing starts until resume
@@ -554,11 +562,11 @@ export class Daemon {
           if (!goal) throw new HttpError(404, "goal not found");
           if (!this.o.runGoal) throw new HttpError(404, "goals are not enabled on this daemon");
           if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
-          if (this.goalBusy) throw new HttpError(409, "another goal is running; try again when it finishes");
+          if (this.goalBusy) throw new HttpError(409, this.goalBusyText(this.goalBusy));
           if (goal.status === "DONE" || goal.status === "RUNNING") throw new HttpError(409, `goal is ${goal.status}`);
           // A goal takes many steps: it runs in the background and reports through goal.changed events.
-          this.goalBusy = true;
-          void this.o.runGoal(id).catch(() => undefined).finally(() => { this.goalBusy = false; this.emit({ type: "goal.changed", goalId: id, companyId: goal.company_id }); });
+          this.goalBusy = id;
+          void this.o.runGoal(id).catch(() => undefined).finally(() => { this.goalBusy = null; this.emit({ type: "goal.changed", goalId: id, companyId: goal.company_id }); });
           const current = store.getGoal(id)!;
           if (current.status === "WAITING") throw new HttpError(409, current.note || "goal waiting");
           return this.json(res, 202, { goal: { ...current, ledger: undefined }, running: true });

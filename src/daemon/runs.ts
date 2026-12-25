@@ -11,6 +11,9 @@ import { t } from "../forge/locale";
  */
 export interface RegisteredRun { signal: AbortSignal; end(): void }
 
+/** Why a run was aborted, when it was no Stop of a person: this program ended. */
+export const PROGRAM_ENDED = Symbol("program ended");
+
 export class RunRegistry {
   private runs = new Map<symbol, { kind: string; taskId?: string; ac: AbortController }>();
 
@@ -34,10 +37,11 @@ export class RunRegistry {
   /**
    * Aborts the run(s) of one task (cancelling a RUNNING task). Returns how many runs of that task are stopping,
    * including ones already aborting: pressing Stop twice is not an error (a run still winds down for a few seconds).
+   * `why` is the abort reason of a run that is not stopping yet: without one it is a person's Stop.
    */
-  stopTask(taskId: string): number {
+  stopTask(taskId: string, why?: typeof PROGRAM_ENDED): number {
     let n = 0;
-    for (const run of this.runs.values()) if (run.taskId === taskId) { if (!run.ac.signal.aborted) run.ac.abort(); n += 1; }
+    for (const run of this.runs.values()) if (run.taskId === taskId) { if (!run.ac.signal.aborted) run.ac.abort(why); n += 1; }
     return n;
   }
 
