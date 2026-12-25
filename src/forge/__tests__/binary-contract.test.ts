@@ -44,6 +44,7 @@ globalThis.fetch = async (url, init = {}) => {
   // What a yes reads first: the waiting approvals.
   if (new URL(String(url)).pathname.endsWith("/api/v1/approvals")) return new Response(JSON.stringify({
     groups: [{ runId: "r1", approvals: [{ id: "synthetic-approval", type: "SPEND" }] }], nextCursor: null }));
+  if (new URL(String(url)).pathname.endsWith("/open")) return new Response("{}", { status: 404 }); // a server without this step
   let status = Number(process.env.BRAAVO_TEST_STATUS || 200);
   if (process.env.BRAAVO_TEST_OLD_COMPARE) {
     // Accepted old platform selector shape: real Zod strict nested object.
@@ -302,7 +303,8 @@ describe("compiled CLI approval decision contract", () => {
       expect(r.status).toBe(EXIT.OK);
       expect(r.stderr).toBe("");
       expect(JSON.parse(r.stdout)).toMatchObject({ id: "synthetic-approval", decision });
-      expect(f.calls()).toEqual([...(deny ? [] : [{ origin: "https://braavolabs.com", redirect: "manual", path: "/api/v1/approvals", method: "GET", authorization: "Bearer synthetic-access" }]), {
+      expect(f.calls()).toEqual([...(deny ? [] : [{ origin: "https://braavolabs.com", redirect: "manual", path: "/api/v1/approvals", method: "GET", authorization: "Bearer synthetic-access" },
+        { origin: "https://braavolabs.com", redirect: "manual", path: "/api/v1/approvals/synthetic-approval/open", method: "POST", body: {}, authorization: "Bearer synthetic-access" }]), {
         origin: "https://braavolabs.com", redirect: "manual",
         path: "/api/v1/approvals/synthetic-approval/decide", method: "POST",
         body: { decision, reason: "via braavo cli" }, authorization: "Bearer synthetic-access",

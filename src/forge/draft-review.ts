@@ -39,15 +39,19 @@ export async function reviewDraft(lease: OwnerLease, pipelineId: string, draft: 
   stop: AbortSignal; waiting(sent: Sent): void; again?(seconds: number): void; wait(ms: number, signal: AbortSignal): Promise<void>; fetchImpl?: typeof fetch; env?: NodeJS.ProcessEnv;
 }, ask: Question = question(draft.text)): Promise<ReviewEnd | undefined> {
   const client = createArtifactReviewClient({ lease, fetchImpl: options.fetchImpl, env: options.env });
-  const over = () => options.stop.aborted || lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs - RESERVE_MS;
+  let signedOut = false, unheard = false;
+  const over = () => signedOut || options.stop.aborted || lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs - RESERVE_MS;
   const rest = (ms: number) => options.wait(ms, AbortSignal.any([options.stop, lease.signal]));
   const close = (one: Sent) => { ask.sent = ask.sent.filter(s => s !== one); ask.closed = one; };
   const withdraw = async (one: Sent) => { if (await client.withdraw(one.revision, one.approvalId)) close(one); };
   // Every publishing that may still hold an answer is read, matched by the digest of the text. The first answer counts, once.
   const read = async () => {
     let first: (ReviewEnd & { outcome: { decidedAtMs: number } }) | undefined;
+    unheard = false;
     for (const one of ask.sent) {
       const outcome = await client.outcome(one.approvalId, { revision: one.revision, digest: ask.digest, sessionId: draft.sessionId });
+      signedOut ||= client.signedOut();
+      if (outcome.state === "denied" && client.unheard()) unheard = true;
       if (outcome.state === "invalidated") close(one);
       else if (outcome.state === "committed" && !(first && first.outcome.decidedAtMs <= outcome.decidedAtMs))
         first = { state: "decided", approvalId: one.approvalId, revision: one.revision, outcome };
@@ -56,6 +60,8 @@ export async function reviewDraft(lease: OwnerLease, pipelineId: string, draft: 
   };
   const answer = async (): Promise<ReviewEnd | undefined> => {
     const found = await read();
+    // Another publishing may hold an earlier answer that could not be read just now: it is asked again before this one counts.
+    if (found && unheard && !over()) return undefined;
     const others = found ? ask.sent.filter(s => s.approvalId !== found.approvalId) : [];
     if (!found || !others.length) return found;
     for (const one of others) await withdraw(one);
@@ -69,7 +75,7 @@ export async function reviewDraft(lease: OwnerLease, pipelineId: string, draft: 
     // The platform closed it because its time is over: the next sign-in publishes it again.
     if (mine && !ask.sent.includes(mine)) break;
     // Never two at a time: while an earlier publishing could not be taken back, it is read until nobody can sign it any more.
-    if (mine || ask.sent.some(s => s.until > Date.now())) { await rest(POLL_MS); continue; }
+    if (mine || unheard || ask.sent.some(s => s.until > Date.now())) { await rest(POLL_MS); continue; }
     if (over()) break;
     const first = !ask.asked;
     ask.asked = true;
@@ -83,14 +89,14 @@ export async function reviewDraft(lease: OwnerLease, pipelineId: string, draft: 
       await rest(POLL_MS);
       continue;
     }
+    if (sent.reason === "lease") { if (first) ask.asked = false; break; }
     if (sent.reason === "local" || sent.reason === "disabled") return unanswered(ask);
     if (sent.reason === "unknown") {
       // It may have arrived, or may still arrive. Only an answered withdrawal says that nobody signed it.
       let gone = await client.withdraw(revision);
       for (let n = 0; !first && !gone && n < 2 && !over(); n++) { await rest(POLL_MS); gone = await client.withdraw(revision); }
-      if (first || !gone) { cancel(draft, local); return { state: gone ? "unsent" : "unknown" }; }
+      if (first || !gone) { cancel(draft, local); return ask.sent.length ? unanswered(ask) : { state: gone ? "unsent" : "unknown" }; }
     } else if (first) return { state: "unsent" };
-    if (sent.reason === "lease") break;
     const delay = Math.min(10_000 * 2 ** ask.refusals++, 600_000);
     options.again?.(delay / 1_000);
     await rest(delay);
@@ -133,7 +139,9 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
   let detach = () => {};
   let sending = false;
   const interrupt = () => { stop.abort(); if (!sending) detach(); };
-  process.on("SIGINT", interrupt);
+  // A closed window takes the draft back too: nobody could read the answer there.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, interrupt);
   try {
     let text = "";
     let digest = "";
@@ -157,7 +165,7 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
       return EXIT.GENERAL;
     }
     // Shows which workflow the review hangs on, and renews an old sign-in before the pairing session starts.
-    const workflow = await apiFetch("/pipelines/" + target, { cfg, raw: true, fetchImpl: io.fetchImpl, signal: stop.signal }).catch(() => undefined);
+    const workflow = await apiFetch("/pipelines/" + target, { cfg, raw: true, fetchImpl: io.fetchImpl, signal: stop.signal, validForMs: 2 * LEASE_MS }).catch(() => undefined);
     if (stop.signal.aborted) return EXIT.INTERRUPTED;
     if (workflow?.status !== 200) {
       say(t("The workflow could not be read. Nothing was sent."));
@@ -176,7 +184,7 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
         // Asked before the session starts: it may take hours, and the stored sign-in is renewed after it.
         typed = await io.read(stop.signal, stillOpen + "\n" + new URL(cfg.apiUrl).origin + " · " + t("Password: ")).catch(() => "");
         if (stop.signal.aborted) break;
-        if (typed) await apiFetch("/pipelines/" + target, { cfg, raw: true, fetchImpl: io.fetchImpl, signal: stop.signal }).catch(() => undefined);
+        if (typed) await apiFetch("/pipelines/" + target, { cfg, raw: true, fetchImpl: io.fetchImpl, signal: stop.signal, validForMs: 2 * LEASE_MS }).catch(() => undefined);
       }
       if (!turn || typed) {
         const owner = createOwnerSession(cfg, io.fetchImpl ?? fetch, undefined, io.read, async lease => {
@@ -207,7 +215,7 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
     }
     return report(end, { kind, revision, digest }, io, stop.signal);
   } finally {
-    process.off("SIGINT", interrupt);
+    for (const signal of signals) process.off(signal, interrupt);
     store.close();
   }
 }

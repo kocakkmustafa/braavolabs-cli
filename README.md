@@ -122,7 +122,9 @@ is sent: exit code 4, with `--json` the reason `read_first` or `changed`, the
 `command` and the `card` on stderr. The reasons `changed`, `window_over`,
 `open_again`, `budget_no_room` and `budget_unreadable` with `status: 409` and `next: "open"` mean that
 the approval is still open and nothing was sent. `only_deny` can name why in
-`blocked`; `gone` says that nobody has to decide any more. A card without a limit
+`blocked`; `gone` says that nobody has to decide any more. A card
+that needs its own review (a pinned control of an automation) cannot be approved
+here: exit code 8, reason `not_here`. A card without a limit
 has `openEnded: true` and `expiresAt: null` in `--list --json`. A no needs no
 `--seen` and always works.
 

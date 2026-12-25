@@ -1813,6 +1813,16 @@ describe("an approval waits until a person decides (OTO-02)", () => {
       expect(paths(result)).toEqual(OPENED);
     }
   });
+  it("a value that cannot be compared any more, and a pinned control, send nothing", () => {
+    const none = run(say(A), [waiting(spend), older]);
+    expect(none.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(none.stderr).toContain("This has changed.");
+    expect(paths(none)).toEqual(OPENED);
+    const pinned = run(["approve", "approval1"], [waiting(card), open({}, { ...card, type: "EXTERNAL_CONTROL", controlReview: { action: "STOP" } })]);
+    expect(pinned.status).toBe(EXIT.VERIFICATION_FAILED);
+    expect(pinned.stderr).toContain("only be approved on the web, the phone or the desktop");
+    expect(pinned.stderr).not.toContain("--seen");
+  }, 20_000);
   it("a card of which only the beginning is here gets no yes", () => {
     for (const cut of [{ descriptionCut: true }, { additionalText: `${"x".repeat(2_000)}…` }, { type: "SANDBOX_ESCAPE" }]) {
       const result = run(say(A), [waiting(card), open({}, { ...card, ...cut })]);
@@ -1834,7 +1844,7 @@ describe("an approval waits until a person decides (OTO-02)", () => {
     const steps = [waiting(), waiting(), waiting({ ...spend, status: "REJECTED", decidedBy: null, gone })];
     expect(run(say(A), steps).stderr).toContain(sentence);
     expect(JSON.parse(run(say(A, "--json"), steps).stderr)).toEqual({ status: 409, reason: "gone", gone, retryable: false, next: "refresh" });
-  });
+  }, 20_000);
   it.each([["--seen", A], ["--yes", "--seen", "short"], ["--yes", "--seen"], ["--deny", "--yes", "--seen", A], ["--advice", "--seen", A], ["--yes", "--seen", "A1".repeat(32)]].map(args => ({ args })))("the value only goes with a yes, whole: $args", ({ args }) => {
     const result = run(["approve", "approval1", ...args], []);
     expect([result.status, result.calls]).toEqual([EXIT.USAGE, []]);

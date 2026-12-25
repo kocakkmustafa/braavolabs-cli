@@ -3839,9 +3839,22 @@ async function main(): Promise<void> {
         process.exitCode = EXIT.API;
         return;
       }
+      if (opened?.card.controlReview) { // a pinned control is approved with its own review, which only the other apps show
+        console.error(flags.json ? JSON.stringify({ reason: "not_here", retryable: false, next: "deny" })
+          : errorUi.fail(`${t("This one can only be approved on the web, the phone or the desktop. A no is possible here.")} ${denyWith}`));
+        process.exitCode = EXIT.VERIFICATION_FAILED;
+        return;
+      }
       // A yes is for the card that stood on the screen: its value comes back with --seen. Any other card is shown first, and nothing is sent.
       const value = opened ? opened.shown : row && waits(row) && row.type !== "INPUT" ? row.shown : undefined;
       const sameCard = flags.seen === value && !opened?.changed && (!opened || !!opened.window);
+      if (row && flags.seen !== undefined && typeof value !== "string") { // nothing here to compare the card that was read with
+        if (!quiet) console.error(cardText(row));
+        console.error(flags.json ? JSON.stringify({ reason: "changed", retryable: true, next: "approve", command: `braavo approve ${id}` })
+          : errorUi.fail(`${t("This has changed. Read it again, then decide. Nothing was sent.")}\n  braavo approve ${id}`));
+        process.exitCode = EXIT.CONFIRMATION_REQUIRED;
+        return;
+      }
       if (row && !noYes(row) && (opened || value !== undefined) && !sameCard && typeof value === "string" && SHOWN.test(value)) {
         const command = `braavo approve ${id} --yes --seen ${value}`;
         const changed = flags.seen !== undefined && (flags.seen !== value || !!opened?.changed);

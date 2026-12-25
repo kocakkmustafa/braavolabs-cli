@@ -59,6 +59,8 @@ export interface RequestOpts {
   stream?: boolean;
   /** Cancel the request, including a replay after authentication refresh. */
   signal?: AbortSignal;
+  /** Renew the sign-in first when its access token ends sooner than this. For work that then runs on that one token. */
+  validForMs?: number;
   cfg: Config;
   /** Persist cfg after a refresh; defaults to the conditional on-disk save. */
   save?: (c: Config) => void | Promise<void>;
@@ -129,6 +131,14 @@ function takeRenewedPair(cfg: Config, state: SessionSnapshot, apiUrl: string): s
   state.token = cfg.token; state.refreshToken = cfg.refreshToken;
   if (cfg.token) callerSessionRenewed(apiUrl, before, cfg.token);
   return cfg.token;
+}
+
+/** True only when the token itself says that it ends within `ms`. */
+function endsWithin(token: string | undefined, ms: number): boolean {
+  try {
+    const { exp } = JSON.parse(Buffer.from(token!.split(".")[1], "base64url").toString("utf8"));
+    return typeof exp === "number" && exp * 1_000 - Date.now() < ms;
+  } catch { return false; }
 }
 
 /** One refresh per captured owner/pair. Rotation itself keeps that owner alive. */
@@ -322,7 +332,12 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
   };
 
   let ended = false;
-  let res = await req(authed ? owner.token : undefined);
+  let early: string | undefined;
+  if (opts.validForMs && authed && owner.refreshToken && endsWithin(owner.token, opts.validForMs)) {
+    try { early = await waitWithAbort(refreshSession(cfg, owner, checkedFetch, save), opts.signal); }
+    catch (error) { if (!(error instanceof TransientRefreshError)) throw error; } // the old token is still good for a while
+  }
+  let res = await req(authed ? early ?? owner.token : undefined);
   assertSession(cfg, owner);
     assertNotAborted(opts.signal);
 

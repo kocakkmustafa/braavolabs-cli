@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { draftState } from "../../daemon/draft-state";
+import { apiFetch } from "../client";
 import { draftReviewCommand } from "../draft-review";
 import { draftHoldsSecret } from "../run-chat";
 import { draftReviewRows } from "../locale-draft-review";
@@ -198,6 +199,52 @@ it("never two at a time: a draft that could not be withdrawn is published again 
   expect(again).toBeGreaterThan(first + 300_000);
   expect(f.printed).toEqual([expect.objectContaining({ state: "decided", decision: "REJECTED", approvalId: f.approvalId })]);
   expect(f.reviews[1].decision).toBe("INVALIDATED");
+});
+
+it("a failed reading of an earlier publishing is repeated, and nothing is published in between", async () => {
+  let faults = 0, back = false;
+  const f = fixture(["first", ...pairing, () => { f.server.down = false; back = true; faults = 2; return "second"; }, ...pairing]);
+  clock(f, () => { if (!back) { f.server.down = true; f.reviews[0].decision = "APPROVED"; } });
+  f.server.onCall = op => { if (op === "outcome" && faults) { faults--; throw new Error("fault"); } };
+  expect(await f.run()).toBe(0);
+  expect(faults).toBe(0);
+  expect(f.published()).toHaveLength(1);
+});
+
+it("a sign-in the platform does not take any more stores nothing: the same draft goes with the next one", async () => {
+  const f = fixture(["first", ...pairing, "second", ...pairing]);
+  f.server.publish = () => { f.server.publish = undefined; return Response.json({ error: "Unauthorized" }, { status: 401 }); };
+  clock(f, () => { f.server.decision = "APPROVED"; });
+  expect(await f.run()).toBe(0);
+  expect(f.published().map(d => d.revision)).toEqual([f.revision, f.revision]);
+  expect(f.reviews).toHaveLength(1);
+});
+
+it("renews a sign-in that would end during the session, and only then", async () => {
+  const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const signed = (ms: number) => [part({}), part({ exp: Math.floor((Date.now() + ms) / 1_000) }), "x"].join(".");
+  for (const [ms, renewed] of [[60_000, true], [3_600_000, false]] as const) {
+    const fresh = signed(3_600_000 + 60_000), old = signed(ms), seen: string[] = [];
+    await apiFetch("/pipelines/pipe-1", { cfg: { apiUrl: api, token: old, refreshToken: randomUUID() } as never, raw: true, validForMs: 600_000, save: () => {},
+      fetchImpl: (async (url: string, init: any) => {
+        seen.push(String(url).split("/").pop()!);
+        if (seen.at(-1) === "refresh") return Response.json({ token: fresh });
+        expect(init.headers.Authorization).toBe("Bearer " + (renewed ? fresh : old));
+        return Response.json({ id: "pipe-1" });
+      }) as never });
+    expect(seen).toEqual(renewed ? ["refresh", "pipe-1"] : ["pipe-1"]);
+  }
+});
+
+it("a closed window withdraws the draft", async () => {
+  const f = fixture(), keep = () => {};
+  process.on("SIGHUP", keep);
+  try {
+    f.wait.mockImplementation(async () => { process.emit("SIGHUP", "SIGHUP"); });
+    expect(await f.run()).toBe(130);
+  } finally { process.off("SIGHUP", keep); }
+  expect(f.reviews[0].decision).toBe("INVALIDATED");
+  expect(f.printed[0]).toMatchObject({ state: "withdrawn" });
 });
 
 it("a refused publishing is tried again with a growing pause and never without end", async () => {

@@ -111,8 +111,10 @@ export function createArtifactReviewClient(options: ClientOptions) {
   let ended = false;
   // The platform's own refusal: nothing was stored.
   let refused = false;
+  // The sign-in of this session is not taken any more: nothing was stored either.
+  let signedOut = false;
   async function post(path: string, body: unknown) {
-    ended = refused = false;
+    ended = refused = signedOut = false;
     const live = ready();
     if (!live) return undefined;
     const url = live.base + path;
@@ -125,6 +127,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
       });
       if (response.url && response.url !== url) { void response.body?.cancel().catch(() => {}); return undefined; }
       refused = response.status === 403 && !response.redirected;
+      signedOut = response.status === 401 && !response.redirected;
       // The lease may have ended while the request was in flight.
       const json = await readJson(response);
       if (lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs) { ended = true; return undefined; }
@@ -134,6 +137,10 @@ export function createArtifactReviewClient(options: ClientOptions) {
 
   const aborted = new Set<string>();
   return {
+    /** The last request got no word of the platform about the draft: a lost connection, a fault, or a sign-in that is over. */
+    unheard: () => !refused,
+    signedOut: () => signedOut,
+
     /** Owner-side committed readback. Anything unexpected, an ended lease and
      * an expired but unclosed review (the platform answers 403) all read as denied. */
     async outcome(approvalId: string, draft?: DraftProof): Promise<Outcome> {
@@ -168,7 +175,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
       const { kind, sessionId, revision, text, sentAs = revision } = draft;
       const r = await post(REVIEW_BASE + "/publish", { pipelineId, replaces, draft: { kind, sessionId, revision: sentAs, digest, text } });
       if (!r || !exactKeys(r, ["approvalId"]) || typeof r.approvalId !== "string" || !UUID.test(r.approvalId))
-        return no(refused && !ended ? "rejected" : "unknown");
+        return no(signedOut ? "lease" : refused && !ended ? "rejected" : "unknown");
       // An abort or a replacement of the local draft during the request wins:
       // never report a published review for a draft that is no longer current.
       let current = !aborted.has(revision);
