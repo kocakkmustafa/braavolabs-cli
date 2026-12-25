@@ -87,6 +87,7 @@ export function isRetiredModel(provider: string, model: string): boolean {
  * cannot do (tools) is another fault and must stay what it is.
  */
 export const refusesTheModel = (status: number, body: string): boolean =>
-  status === 410 || ((status === 404 || status === 400) && /model/i.test(body) && (
-    /not[ _]?(?:exist|found|available)|no longer|decommission|deprecat|retired|invalid model|unknown model/i.test(body) ||
-    (/model[^\n]{0,80}not supported/i.test(body) && !/tool|function/i.test(body))));
+  status === 410 || ((status === 404 || status === 400) && ((/model/i.test(body) && (
+    /not[ _]?(?:exist|found|available)|no longer|decommission|deprecat|retired|invalid model|not a valid model|unknown model/i.test(body) ||
+    (/model[^\n]{0,80}not supported/i.test(body) && !/tool|function/i.test(body)))) ||
+    /no endpoints found for [^\s"]+(?:"|\s*$)/i.test(body)));

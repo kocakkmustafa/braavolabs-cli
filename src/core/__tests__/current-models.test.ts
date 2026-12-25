@@ -96,6 +96,15 @@ describe("a model that its provider has ended", () => {
     ).rejects.toMatchObject({ status: 404, message: sentence("openai", "gpt-4o-mini") });
   });
 
+  it("knows Anthropic's refusal, which names the reason only in its type", async () => {
+    const model = "claude-sonnet-4-20250514";
+    const body = { type: "error", error: { type: "not_found_error", message: `model: ${model}` } };
+    const fetchImpl = async () => new Response(JSON.stringify(body), { status: 404 });
+    await expect(directChat("anthropic", randomUUID(), model, "q", { fetchImpl })).rejects.toMatchObject({
+      message: sentence("anthropic", model),
+    });
+  });
+
   it("says it in every language", () => {
     for (const row of retiredModelRows) expect(new Set(row).size).toBe(LOCALES.length);
     const seen = LOCALES.map((locale) => {

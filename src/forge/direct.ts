@@ -145,7 +145,7 @@ export async function directChat(
     const message = json?.error?.message ?? json?.error ?? res.statusText ?? `request failed (${res.status})`;
     // Some providers echo the rejected credential in their error text.
     const safeMessage = apiKey ? String(message).split(apiKey).join("[redacted]") : String(message);
-    if (isRetiredModel(provider, model) && refusesTheModel(res.status, String(message)))
+    if (isRetiredModel(provider, model) && refusesTheModel(res.status, `${json?.error?.type ?? ""} ${json?.error?.code ?? ""} ${message}`))
       throw new DirectApiError(provider, res.status, t('The model "{0}" is no longer offered by {1}. Choose another model.', model, provider));
     throw new DirectApiError(provider, res.status, safeMessage);
   }
