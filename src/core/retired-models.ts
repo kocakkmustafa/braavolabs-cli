@@ -65,7 +65,7 @@ export const ENDED_MODELS: Partial<Record<AIProviderType, readonly string[]>> = 
     "qwen3-coder-plus", "qwen3-coder-flash", "qwen3.5-plus", "qwen3.5-flash", "qwq-plus",
   ],
   CEREBRAS: [
-    "zai-glm-4.7", "zai-glm-4.6", "gemma-4-31b", "llama3.1-8b", "llama-3.3-70b", "qwen-3-32b",
+    "zai-glm-4.7", "zai-glm-4.6", "gemma-4-31b", "llama3.1-8b", "qwen-3-32b",
     "qwen-3-235b-a22b-instruct-2507",
   ],
 };
