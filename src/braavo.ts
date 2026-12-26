@@ -4154,7 +4154,7 @@ if (require.main === module) {
     // A program that asked for JSON may also read a refusal, so there it stays as the server wrote it.
     const json = process.argv.includes("--json");
     console.error(ui.fail(lost ? ours(lost) : e instanceof CostOfferError ? ours(`API ${e.status}: ${e.message}`)
-      : e instanceof ApiError && !(e instanceof SessionEndedError) ? `API ${e.status}: ${json ? e.message : refusalWords(e)}`
+      : e instanceof ApiError && !(e instanceof SessionEndedError) ? json || refusalWords(e) === e.message ? `API ${e.status}: ${e.message}` : ours(`API ${e.status}: ${refusalWords(e)}`)
       : e instanceof ConfirmationRequiredError ? ours(e.message) : e instanceof Error ? e.message : String(e)));
     if (outcome) console.error(ours(outcome.said).replace(/^/gm, "  "));
     // Documented exit codes (forge/exit-codes.ts) — a non-interactive caller

@@ -40,7 +40,7 @@ const lost = (e: unknown): e is TypeError => e instanceof TypeError && (e.messag
 export function lostReason(error: unknown): string | null {
   if (!lost(error)) return null;
   const cause = error.cause as { code?: unknown; name?: unknown } | undefined;
-  const detail = [fates.get(error)?.host, cause?.code ?? cause?.name].filter(v => typeof v === "string" && v).join(", ") || "?";
+  const detail = [fates.get(error)?.host, cause?.code ?? cause?.name].filter(v => typeof v === "string" && v && v !== "Error").join(", ") || "?";
   return neverArrived(error) ? t("The server could not be reached ({0}). Check the connection.", detail)
     : t("The connection to the server broke before an answer came ({0}).", detail);
 }
