@@ -13,8 +13,11 @@ const models = [
   "OPENAI/gpt-6-sol", "OPENAI/gpt-6-luna", "OPENAI/gpt-5.4", "OPENAI/gpt-5.2",
   "GROQ/openai/gpt-oss-120b", "GROQ/openai/gpt-oss-20b", "CEREBRAS/gpt-oss-120b",
 ];
-function normalize(model: string | undefined, effort: unknown): Preset | undefined {
-  if (!model || !models.includes(model)) return;
+// Not imported any more, but a preset saved before keeps the model the person chose:
+// the provider alone knows its last day (core/retired-models.ts).
+const savedBefore = ["OPENAI/gpt-5.3-codex", "OPENAI/gpt-5"];
+function normalize(model: string | undefined, effort: unknown, accepted: readonly string[] = models): Preset | undefined {
+  if (!model || !accepted.includes(model)) return;
   if (effort === undefined) return { model };
   if (effort === "low" || effort === "medium" || effort === "high") return { model, effort };
 }
@@ -69,7 +72,7 @@ export function loadPreset(root: string, id: string): Preset | undefined {
     const text = projectText(realpathSync(root), ["presets"], id + ".json");
     if (!text) return;
     const raw = JSON.parse(text);
-    const preset = normalize(raw.model, raw.effort);
+    const preset = normalize(raw.model, raw.effort, [...models, ...savedBefore]);
     if (preset && identity(preset) === id && text === JSON.stringify(preset)) return preset;
   } catch { return; }
 }
