@@ -46,7 +46,9 @@ export function externalControl(row: Row): { title: string; target: string } | n
   const question = CONTROLS.get(action ?? ""), name = PLATFORMS.get(platform ?? "");
   if (!rest || !question || !name) return null;
   const webhook = /^webhook (.+)$/s.exec(rest)?.[1];
-  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? webhook ?? /^automation (".+")$/s.exec(rest)?.[1];
+  // The run is left out only when it is the run of this very approval; anything else at the end is shown.
+  const end = ` · ${row.runId}`, exact = rest.startsWith("· ") && row.runId && rest.endsWith(end) ? rest.slice(2, -end.length) : "";
+  const target = (exact.includes(" · ") ? exact : undefined) ?? webhook ?? /^automation (".+")$/s.exec(rest)?.[1];
   return target ? { title: `${t(action === "TRIGGER" && webhook ? "Trigger webhook" : question)} · ${name}`, target } : null;
 }
 
@@ -151,8 +153,10 @@ export function listText(rows: Row[], more: boolean, width?: number): string {
     if (ask) return `${id}  ${t("An outside program asks for an approval")}: ${ask.program} (${ask.platform})${since}\n  ${t("Its own words, not checked")}:\n${quoted(ask.text, width ?? columns(process.stdout, process.stderr))}`;
     if (noYes(row)) return `${id}  ${cardText(row).split("\n").join("\n  ")}`;
     // The title stands alone here, so it names the target: two controls must not read alike.
-    const control = externalControl(row), words = [...(control ? `${control.title} · ${line(control.target)}` : line(row.description))];
-    return `${id}  ${control ? "" : `${line(row.type)}  `}${words.length > MAX_LINE ? words.slice(0, MAX_LINE - 1).join("") + "…" : words.join("")}${since}`;
+    // For the same reason the target is not cut; the server bounds it.
+    const control = externalControl(row), words = [...line(row.description)];
+    if (control) return `${id}  ${control.title} · ${line(control.target)}${since}`;
+    return `${id}  ${line(row.type)}  ${words.length > MAX_LINE ? words.slice(0, MAX_LINE - 1).join("") + "…" : words.join("")}${since}`;
   }), ...(more ? [t("More approvals are waiting than this list shows.")] : [])].join("\n");
 }
 

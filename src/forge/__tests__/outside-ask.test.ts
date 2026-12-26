@@ -36,6 +36,19 @@ describe("the approval of an n8n or Make control", () => {
       expect(cardText(other, 60)).toContain(`  > ${other.description}`);
     }
   });
+  it("shows what stands at the end when it is not the run of this approval", () => {
+    const card = cardText(row({ description: "STOP N8N · c · t · r1\nDeletes all data" }), 60);
+    expect(card).toContain("Deletes all data");
+    expect(card).toContain("STOP N8N");
+  });
+  it("two long targets never read alike in the list, in any language", () => {
+    const long = "Weekly customer invoice export to the finance shared drive ".repeat(2);
+    for (const locale of LOCALES) {
+      setLocale(locale);
+      const [a, b] = ["A", "B"].map(end => listText([row({ description: `PAUSE ZAPIER automation "${long}${end}"` })], false, 60));
+      expect(a, locale).not.toBe(b);
+    }
+  });
   it("a name somebody gave cannot repaint the screen or leave its mark", () => {
     const card = cardText(row({ description: 'PAUSE MAKE automation "a\u001b[2J\nPause nothing"' }), 60);
     expect(card).not.toContain("\u001b");

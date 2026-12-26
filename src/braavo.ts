@@ -35,7 +35,7 @@ import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice"
 import { cardText, findWaiting, listText, listWaiting, noYes, outsideAsk, seen, shownRow, whyNotWaiting } from "./forge/outside-ask";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
-import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
+import { CostOfferError, runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
 import { makeUi, Ui } from "./forge/ui";
@@ -2151,6 +2151,7 @@ async function main(): Promise<void> {
           approveFlag: flags["approve-cost"],
           fetchQuote: () => apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: limits, cfg }),
           width: screenWidth(flags.json ? process.stderr : process.stdout),
+          askWidth: screenWidth(process.stderr),
           print: line => (flags.json ? console.error(line) : console.log(line)),
           ask: process.stdin.isTTY && process.stderr.isTTY ? q => new Promise<string>(resolve => {
             const rl = createInterface({ input: process.stdin, output: process.stderr });
@@ -4137,7 +4138,7 @@ async function main(): Promise<void> {
 if (require.main === module) {
   main().catch((e) => {
     const ui = makeUi();
-    console.error(ui.fail(e instanceof ApiError && !(e instanceof SessionEndedError) ? `API ${e.status}: ${e.message}` : e instanceof ConfirmationRequiredError ? wrapWords(e.message, screenWidth(process.stderr, 2)) : e instanceof Error ? e.message : String(e)));
+    console.error(ui.fail(e instanceof CostOfferError ? wrapWords(`API ${e.status}: ${e.message}`, screenWidth(process.stderr, 2)) : e instanceof ApiError && !(e instanceof SessionEndedError) ? `API ${e.status}: ${e.message}` : e instanceof ConfirmationRequiredError ? wrapWords(e.message, screenWidth(process.stderr, 2)) : e instanceof Error ? e.message : String(e)));
     // Documented exit codes (forge/exit-codes.ts) — a non-interactive caller
     // branches on these, so "1 for everything" is not a contract.
     if (e instanceof CommandInterruptedError) process.exit(EXIT.INTERRUPTED);

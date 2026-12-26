@@ -26,7 +26,7 @@ async function ask(q: unknown, answer: string | undefined, approveFlag?: string 
   let end: unknown;
   try {
     end = await obtainCostConsent({
-      pipelineId: PIPELINE, fetchQuote: async () => ({ quote: q }), print: line => seen.push(line), approveFlag, width,
+      pipelineId: PIPELINE, fetchQuote: async () => ({ quote: q }), print: line => seen.push(line), approveFlag, width, askWidth: width,
       ...(answer === undefined ? {} : { ask: async (question: string) => { seen.push(question); return answer; } }),
     });
   } catch (error) { end = error; }
@@ -39,7 +39,7 @@ const WORDS = {
     reason: "Das Ausgabenlimit ist aus", noBudget: "kein Aufgabenbudget", other: "Jede andere Eingabe bricht ab", differs: "stimmt nicht mit dem Angebot", nothing: "Es wurde nichts gestartet" },
   tr: { offer: "maliyet sınırı teklifi", most: "En fazla", unknown: "bilinmiyor (DOĞRULANMADI)", without: "bilinen bir üst sınır olmadan",
     reason: "Harcama sınırı kapalı", noBudget: "görev bütçesi belirlenmemiş", other: "Başka her yanıt iptal eder", differs: "eşleşmiyor", nothing: "Hiçbir şey başlatılmadı" },
-  ar: { offer: "عرض حد التكلفة للمسار", most: "كحد أقصى", unknown: "غير معروف (غير موثّق)", without: "دون حد أقصى معروف",
+  ar: { offer: "عرض حد التكلفة للمسار", most: "كحد أقصى", unknown: "غير معروف (لم يُتحقق منه)", without: "دون حد أقصى معروف",
     reason: "سقف الإنفاق متوقف", noBudget: "لم تُحدَّد ميزانية للمهمة", other: "أي إجابة أخرى تلغي العملية", differs: "لا تطابق العرض", nothing: "لم يبدأ أي شيء" },
 } as const;
 const ENGLISH = /\b(Cost|limit|offer|Upper|verified|Task|budget|Reasons?|Type|approve|cancels|Nothing|started|match|needs|value)\b/;
@@ -100,12 +100,38 @@ describe("in every language", () => {
     }
   });
   it("a reason this version does not know is shown as it is, all of them, without its control signs", () => {
-    const codes = Array.from({ length: 14 }, (_, i) => `new-reason-${i}`);
+    const codes = Array.from({ length: 18 }, (_, i) => `new-reason-${i}`);
     for (const locale of LOCALES) {
       setLocale(locale);
       const text = renderOffer(parseCostQuote({ quote: { ...unverified, unverifiedReasons: [...codes, "constructor", "a\u001b[2Jb"] } }), PIPELINE).join("\n");
       for (const code of [...codes, "constructor", "a?[2Jb"]) expect(text).toContain(code);
     }
+  });
+  it("signs nobody can see do not pass, and very many reasons do not push the limit away: the rest is counted", () => {
+    const lines = renderOffer(parseCostQuote({ quote: { ...unverified, unverifiedReasons: ["a\u061cb\u00adc\u2060d", ...Array.from({ length: 5_000 }, (_, i) => `r-${i}`)] } }), PIPELINE);
+    expect(lines).toContain("  - a?b?c?d");
+    expect(lines.length).toBeLessThan(30);
+    expect(lines.at(-1)).toContain("4981");
+  });
+  it("an option is never parted from its value, and nothing is lost, at any width", async () => {
+    for (const locale of LOCALES as readonly Locale[]) {
+      setLocale(locale);
+      for (const [q, value] of [[quote(), "1.500000"], [unverified, "unknown"], [unbounded, "unknown-unbounded"]] as const) {
+        const said = ((await ask(q, undefined)).end as Error).message;
+        for (let width = 34; width <= 200; width++) {
+          const shown = wrapWords(said, width);
+          expect(plain(shown).split("\n").some(line => line.includes(`--approve-cost ${value}`)), `${locale} ${width} ${value}`).toBe(true);
+          expect(shown.replace(/\s/g, "")).toBe(said.replace(/\s/g, ""));
+        }
+      }
+    }
+    expect(wrapWords("a  b --yes  c", 60)).toBe("a  b --yes  c");
+  });
+  it("the question follows the width of its own stream, not that of the offer", async () => {
+    const seen: string[] = [];
+    await obtainCostConsent({ pipelineId: PIPELINE, fetchQuote: async () => ({ quote: unbounded }), print: () => {}, approveFlag: undefined, askWidth: 60,
+      ask: async question => { seen.push(question); return "unknown-unbounded"; } });
+    for (const line of seen[0]!.split("\n")) expect(line.length).toBeLessThanOrEqual(60);
   });
   it("at 60 columns no line is wider, and values and ids stand whole on one line", async () => {
     for (const locale of LOCALES as readonly Locale[]) {

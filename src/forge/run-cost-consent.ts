@@ -54,11 +54,14 @@ function instantMs(value: unknown): number {
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19) ? ms : Number.NaN;
 }
 
+/** The server's offer cannot be read. Its text is ours, so it may be wrapped. */
+export class CostOfferError extends ApiError {}
+
 /** Strict parse of the server answer. Anything unexpected throws: never guess an amount. */
 export function parseCostQuote(body: unknown, arrivedAt = Date.now()): CostQuote {
   const q = (body as { quote?: unknown } | null)?.quote as Record<string, unknown> | undefined;
   /** `field`: the part of the answer that is wrong, by its name in the protocol. */
-  const bad = (field: string) => new ApiError(502, t("The server's cost offer could not be read ({0}). Nothing was started.", field));
+  const bad = (field: string) => new CostOfferError(502, t("The server's cost offer could not be read ({0}). Nothing was started.", field));
   if (!q || typeof q !== "object") throw bad("quote");
   const { status, upperBoundUsd, taskBudgetUsd, unverifiedReasons, quoteId } = q;
   if (status !== "verified" && status !== "unverified" && status !== "unbounded") throw bad("status");
@@ -107,17 +110,7 @@ export function offerValue(q: CostQuote): string {
 
 /** A word of the server on one line, without signs that could repaint the terminal; what is cut says so. */
 const strip = (s: string) => {
-  const clean = Array.from(s, (ch) => {
-    const c = ch.charCodeAt(0);
-    const bad =
-      c < 0x20 ||
-      (c >= 0x7f && c <= 0x9f) ||
-      (c >= 0x200b && c <= 0x200f) ||
-      (c >= 0x2028 && c <= 0x202e) ||
-      (c >= 0x2066 && c <= 0x2069) ||
-      c === 0xfeff;
-    return bad ? "?" : ch;
-  });
+  const clean = [...s.replace(/(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}]/gu, "?")];
   return clean.length > 80 ? `${clean.slice(0, 80).join("")}…` : clean.join("");
 };
 
@@ -131,6 +124,9 @@ const REASONS = new Map([
   ["provider-unknown", "A connected provider is not recognized."],
   ["provider-proxy-base-url", "A provider uses its own proxy address that we cannot price."],
 ]);
+
+/** So many reasons at most, so that the limit above them stays on the screen; the rest is counted. */
+const MAX_REASONS = 20;
 
 /** Human offer lines in the person's language. Unknown is never rendered as an amount, zero included. */
 export function renderOffer(q: CostQuote, pipelineId: string): string[] {
@@ -146,10 +142,12 @@ export function renderOffer(q: CostQuote, pipelineId: string): string[] {
   }
   if (q.taskBudgetUsd) lines.push(`  ${t("Task budget set: {0}, but it is not guaranteed.", `$${q.taskBudgetUsd}`)}`);
   lines.push(`  ${t("Reasons:")}`);
-  for (const code of new Set(q.unverifiedReasons)) {
+  const codes = [...new Set(q.unverifiedReasons)];
+  for (const code of codes.slice(0, MAX_REASONS)) {
     const words = REASONS.get(code);
     lines.push(`  - ${words ? t(words) : strip(code)}`);
   }
+  if (codes.length > MAX_REASONS) lines.push(`  - ${t("and {0} more", codes.length - MAX_REASONS)}`);
   return lines;
 }
 
@@ -167,8 +165,10 @@ export interface ConsentIo {
   /** Value of --approve-cost: string, true (bare) or undefined. */
   approveFlag: string | boolean | undefined;
   pipelineId: string;
-  /** Columns of the screen; undefined when nobody watches: then no line is broken. */
+  /** Columns of the screen the offer is printed on; undefined when nobody watches: then no line is broken. */
   width?: number;
+  /** The same for the question, which goes to another stream. */
+  askWidth?: number;
 }
 
 /** Show the offer and return the consent to send, or throw before anything starts. */
@@ -187,7 +187,7 @@ export async function obtainCostConsent(io: ConsentIo): Promise<CostConsent> {
       ? t("Type {0} to start the run without a known upper limit. Anything else cancels.", want)
       : t("Type {0} to approve at most this amount and start the run. Anything else cancels.", want);
     // The answer has a line of its own, so that it also stands whole and in its own direction.
-    typed = await io.ask(`${wrapWords(question, io.width)}\n> `);
+    typed = await io.ask(`${wrapWords(question, io.askWidth)}\n> `);
   } else {
     throw new ConfirmationRequiredError(t("The cost needs your approval. To approve this offer, run the command again with {0}. Nothing was started.", `--approve-cost ${want}`));
   }

@@ -50,6 +50,7 @@ function parts(word: string): string[] {
   }
   return out;
 }
+const WORD = /(\s*)((?<![\w-])[\u2066-\u2069]*--[a-z-]+ (?! )\S+|(?:(?!(?<![\w-])[\u2066-\u2069]*--[a-z-]+ (?! )\S)\S)+)/gu;
 /**
  * Our own sentences at the width of the screen. A value, an id or a command option with its value is never parted: when it
  * is wider than the screen it stands on a line of its own. Without a width the text stays as it is.
@@ -60,10 +61,10 @@ export function wrapWords(text: string, width?: number): string {
     const lead = /^ *(?:- )?/.exec(whole)![0], hang = " ".repeat(lead.length);
     const lines: string[] = [];
     let line = lead, empty = true;
-    // An option and its value are copied together.
-    for (const word of whole.slice(lead.length).match(/[\u2066-\u2069]*--[a-z-]+ (?! )\S+|\S+/gu) ?? []) {
-      for (const [i, part] of parts(word).entries()) {
-        const gap = i || empty ? "" : " ";
+    // An option and its value are copied together, also where the sentence has no space before the option.
+    for (const [, space, word] of whole.slice(lead.length).matchAll(WORD)) {
+      for (const [i, part] of parts(word!).entries()) {
+        const gap = i || empty ? "" : space;
         if (!empty && signCells(line + gap + part) > width) { lines.push(line); line = hang + part; } else line += gap + part;
         empty = false;
       }
