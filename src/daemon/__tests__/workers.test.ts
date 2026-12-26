@@ -242,21 +242,23 @@ describe("CLI employee tasks over ACP", () => {
 
   it("withholds a deferred allow after a foreign RPC id collision", async () => {
     process.env.FAKE_ACP_SCENARIO = "collision";
+    const closed: string[] = [];
     const { workdir } = setup();
     const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir,
-      prompt: "hi", policy: "ask", onEvent: () => {}, timeoutMs: 5000,
+      prompt: "hi", policy: "ask", onEvent: () => {}, timeoutMs: 5000, onQuestionVoid: id => { closed.push(id); },
       ask: () => new Promise(resolve => setTimeout(() => resolve({ decision: "allow", by: "user", source: "local" }), 60)) });
     expect(result.text).toBe("cancelled,cancelled");
+    expect(closed).toEqual(["same"]); // nobody goes on reading a question whose yes reaches nothing
   });
 
-  it("rejects an unanswered question when its agent disconnects", async () => {
+  it("closes an unanswered question, as nobody's decision, when its agent disconnects", async () => {
     process.env.FAKE_ACP_SCENARIO = "disconnect";
     const { store, co, worker } = setup();
     const task = store.createTask({ companyId: co.id, title: "Disconnect", assigneeAgentId: worker.id, createdBy: "user" });
     const d = deps(store);
     expect((await runTask(store, task.id, { keys: d.keys, worker: d })).outcome).toBe("failed");
     const rows = store.listApprovals(co.id);
-    expect(rows).toMatchObject([{ status: "rejected" }]);
+    expect(rows).toMatchObject([{ status: "expired", decided_by: "agent" }]);
     expect(d.approvals.decide(rows[0].id, "allow")).toBe(false);
   });
 

@@ -248,6 +248,19 @@ function saysMore(update: any, shown: any[]): boolean {
   });
 }
 
+/** Where a call leads and what it changes, without what may be added while it waits (a line number, other content). */
+const placesOf = (call: any) => (Array.isArray(call?.locations) ? call.locations.map((l: any) => l?.path) : []);
+const diffsOf = (call: any) => (Array.isArray(call?.content) ? call.content.filter((c: any) => c?.type === "diff").map((c: any) => [c.path, c.oldText ?? null, c.newText]) : []);
+/**
+ * Outside a managed computer: is the call over, or another one than the person was asked about? Only what the question
+ * itself said and the agent now says differently counts; what an honest program adds or repeats while it waits does not.
+ */
+function endedOrChanged(update: any, asked: any): boolean {
+  if (update.status === "completed" || update.status === "failed") return true;
+  return ([[update.kind, asked?.kind], [update.title, asked?.title], [update.rawInput, asked?.rawInput], [placesOf(update), placesOf(asked)], [diffsOf(update), diffsOf(asked)]])
+    .some(([now, was]) => now !== "" && was !== "" && !isEmpty(now) && !isEmpty(was) && !isDeepStrictEqual(now, was));
+}
+
 export interface WorkerTurn {
   command: string;
   args: string[];
@@ -257,7 +270,7 @@ export interface WorkerTurn {
   /** The policy already said "ask": resolves with the person's decision, whenever it comes. The time limit of the turn stands still meanwhile. */
   ask(req: PermissionRequest, localCommand?: PendingCommand, wholeRequest?: string): Promise<AskAnswer>;
   onPromptClosed?(): void;
-  /** ENT-11, managed only: the agent said something else about a call whose question is open: nobody may answer it any more. */
+  /** The agent ended or changed a call whose question is open: nobody may answer it any more. */
   onQuestionVoid?(callId: string): void;
   policy: ApprovalPolicy;
   /** ENT-11: a managed computer: a person's allow counts only as the organization's signed one. */
@@ -349,6 +362,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   };
   /** Something the agent said is lost: no later question is asked, and no open one may be answered with yes. */
   const lostTrack = () => {
+    if (!t.managed) return;
     saidTooMuch = true;
     said.clear();
     for (const [callId, question] of open) voidQuestion(callId, question);
@@ -378,9 +392,20 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     } catch { lostTrack(); } // It could not be read, so something could be missing.
   };
 
+  /** The same outside a managed computer, where only the open question matters and only this session speaks for it. */
+  const followQuestion = (call: any) => {
+    const question = typeof call?.toolCallId === "string" ? open.get(call.toolCallId) : undefined;
+    if (!question) return;
+    let over = true; // what cannot be compared is not what was asked
+    try { over = endedOrChanged(call, question.shown[0]); } catch { /* too deep to read */ }
+    if (over) voidQuestion(call.toolCallId, question);
+  };
+
   const decide = async (id: string | number, params: any, beside: Beside | undefined) => {
     if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.trim() && id.length <= 200))) return cancelled;
     if (requests.has(id)) {
+      // Neither of the two gets a yes any more, so nobody is left reading the first one either.
+      for (const [callId, question] of open) if (question.request === id) voidQuestion(callId, question);
       ambiguous.add(id);
       return cancelled;
     }
@@ -417,7 +442,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     // An option that calls itself lasting is no one-time grant, whatever its kind says: a person reads it.
     if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd)) || searchLeavesFolder([...before, tc], t.cwd))) verdict = t.policy === "readonly" ? "reject" : "ask";
     if (t.managed && verdict === "ask" && !once) verdict = "reject"; // A yes could pick nothing: nobody is asked for one.
-    if (t.managed) open.set(tc.toolCallId, { request: id, shown: [...before, tc] });
+    if (t.managed || verdict === "ask") open.set(tc.toolCallId, { request: id, shown: t.managed ? [...before, tc] : [tc] });
     const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
       verdict === "ask" ? await clock.standStill(() => t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined, wholeRequest)) : { decision: verdict, by: "policy" as const };
     let { decision, by } = answer;
@@ -457,6 +482,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (msg.method === "session/update") {
       remember(msg.params?.update, t.managed ? besideCall(msg, ["sessionId", "update"], false) : undefined); // Also what comes before the prompt or under another session.
       if (!promptOpen || msg.params?.sessionId !== sessionId) return;
+      if (!t.managed) followQuestion(msg.params?.update);
       turnLog.observe(msg.params?.update); // never throws; reads the RAW update (an event keeps only 8000 characters)
       for (const e of toEvents(msg.params?.update)) {
         if (e.kind === "message") text += e.text;
@@ -471,6 +497,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
           const deciding = decide(msg.id, msg.params, beside);
           // A request that opened no question of its own still said something about its call, also to a question that waits.
           if (t.managed && open.get(msg.params?.toolCall?.toolCallId)?.request !== msg.id) remember(msg.params?.toolCall, beside);
+          if (!t.managed && msg.params?.sessionId === sessionId && open.get(msg.params?.toolCall?.toolCallId)?.request !== msg.id) followQuestion(msg.params?.toolCall);
           const result = await deciding;
           send({ jsonrpc: "2.0", id: msg.id, result: promptOpen && !ambiguous.has(msg.id) ? result : cancelled });
         }
