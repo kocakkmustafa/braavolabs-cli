@@ -140,3 +140,12 @@ describe("the lists of this repository", () => {
     }
   });
 });
+
+it("names the models that the platform offers on a run's cost line, and nothing it does not know", () => {
+  const line = (model: string) => observationText({ id: "r", costAttribution: { version: "run-cost-source.v1", status: "observed",
+    sources: [{ model, keySource: "byok-default", payer: "tenant" }] } }, "r");
+  for (const m of ["claude-opus-5-5", "gpt-6-sol", "openai/gpt-oss-120b", "gemini-helium", "mistral-large-4-0", "qwen-max"]) {
+    expect(line(m)).toContain(`Model: ${m} `);
+  }
+  expect(line("private-name")).toContain("Model: unknown ");
+});

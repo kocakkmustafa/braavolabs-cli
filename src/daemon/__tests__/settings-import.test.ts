@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,4 +53,15 @@ it("rejects linked storage and invalid identifiers", () => {
   symlinkSync(join(root, "elsewhere"), join(root, "presets"), "junction");
   expect(() => savePreset(root, importSettings(root, "claude")!)).toThrow();
   expect(loadPreset(root, "../settings")).toBeUndefined();
+});
+
+it.each(["OPENAI/gpt-5.3-codex", "OPENAI/gpt-5"])("still opens a preset saved with %s, which is not offered any more", (model) => {
+  const root = fixture("config.toml", `model = "${model.slice(7)}"`);
+  const text = JSON.stringify({ model, effort: "high" });
+  const id = createHash("sha256").update(text).digest("hex").slice(0, 32);
+  mkdirSync(join(root, "presets"));
+  writeFileSync(join(root, "presets", id + ".json"), text);
+  expect(loadPreset(root, id)).toEqual({ model, effort: "high" });
+  expect(importSettings(root, "codex")).toBeUndefined();
+  expect(() => savePreset(root, { model })).toThrow();
 });
