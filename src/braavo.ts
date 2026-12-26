@@ -39,6 +39,7 @@ import { runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRun
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
 import { makeUi, Ui } from "./forge/ui";
+import { screenWidth, wrapWords } from "./forge/terminal-text";
 import { detectTheme } from "./forge/tui/theme";
 import {
   ApiError,
@@ -2134,20 +2135,22 @@ async function main(): Promise<void> {
       requireConfirmation(flags, t("start run for pipeline {0}", id));
       // MAL-02 (flag OFF): show the cost offer and send the exact approval with the start.
       let costConsent: CostConsent | undefined;
+      const wrapped = (text: string) => wrapWords(text, screenWidth(process.stderr, 2));
       if (!runCostConsentEnabled() && flags["approve-cost"] !== undefined) {
-        usage("--approve-cost needs BRAAVO_RUN_COST_CONSENT=1; nothing was started.");
+        usage(wrapped(t("{0} needs {1}; nothing was started.", "--approve-cost", "BRAAVO_RUN_COST_CONSENT=1")));
       }
       // A bare, repeated or `--budget=5` flag must not read as "no budget".
       const budgetFlags = process.argv.filter(a => a === "--budget" || a.startsWith("--budget=")).length;
-      if (budgetFlags && !runCostConsentEnabled()) usage(t("--budget needs BRAAVO_RUN_COST_CONSENT=1; nothing was started."));
+      if (budgetFlags && !runCostConsentEnabled()) usage(wrapped(t("--budget needs BRAAVO_RUN_COST_CONSENT=1; nothing was started.")));
       const budget = budgetFlags === 1 ? parseRunBudget(flag(flags, "budget") ?? "") : null;
-      if (budgetFlags && !budget) usage(t("--budget needs one positive USD amount with at most 6 decimal places, for example 2.50; nothing was started."));
+      if (budgetFlags && !budget) usage(wrapped(t("--budget needs one positive USD amount with at most 6 decimal places, for example 2.50; nothing was started.")));
       const limits = budget ? { budget } : {};
       if (runCostConsentEnabled()) {
         costConsent = await obtainCostConsent({
           pipelineId: id,
           approveFlag: flags["approve-cost"],
           fetchQuote: () => apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: limits, cfg }),
+          width: screenWidth(flags.json ? process.stderr : process.stdout),
           print: line => (flags.json ? console.error(line) : console.log(line)),
           ask: process.stdin.isTTY && process.stderr.isTTY ? q => new Promise<string>(resolve => {
             const rl = createInterface({ input: process.stdin, output: process.stderr });
@@ -4134,7 +4137,7 @@ async function main(): Promise<void> {
 if (require.main === module) {
   main().catch((e) => {
     const ui = makeUi();
-    console.error(ui.fail(e instanceof ApiError && !(e instanceof SessionEndedError) ? `API ${e.status}: ${e.message}` : e instanceof Error ? e.message : String(e)));
+    console.error(ui.fail(e instanceof ApiError && !(e instanceof SessionEndedError) ? `API ${e.status}: ${e.message}` : e instanceof ConfirmationRequiredError ? wrapWords(e.message, screenWidth(process.stderr, 2)) : e instanceof Error ? e.message : String(e)));
     // Documented exit codes (forge/exit-codes.ts) — a non-interactive caller
     // branches on these, so "1 for everything" is not a contract.
     if (e instanceof CommandInterruptedError) process.exit(EXIT.INTERRUPTED);

@@ -14,6 +14,7 @@
 import { ApiError } from "./client";
 import { t } from "./locale";
 import { ConfirmationRequiredError } from "./output";
+import { wrapWords } from "./terminal-text";
 
 export const RUN_COST_CONSENT_ENV = "BRAAVO_RUN_COST_CONSENT";
 
@@ -56,18 +57,19 @@ function instantMs(value: unknown): number {
 /** Strict parse of the server answer. Anything unexpected throws: never guess an amount. */
 export function parseCostQuote(body: unknown, arrivedAt = Date.now()): CostQuote {
   const q = (body as { quote?: unknown } | null)?.quote as Record<string, unknown> | undefined;
-  const bad = (why: string) => new ApiError(502, `Invalid cost quote from the server (${why}); nothing was started.`);
-  if (!q || typeof q !== "object") throw bad("missing quote");
+  /** `field`: the part of the answer that is wrong, by its name in the protocol. */
+  const bad = (field: string) => new ApiError(502, t("The server's cost offer could not be read ({0}). Nothing was started.", field));
+  if (!q || typeof q !== "object") throw bad("quote");
   const { status, upperBoundUsd, taskBudgetUsd, unverifiedReasons, quoteId } = q;
   if (status !== "verified" && status !== "unverified" && status !== "unbounded") throw bad("status");
-  if (typeof quoteId !== "string" || !QUOTE_ID.test(quoteId)) throw bad("quote id");
+  if (typeof quoteId !== "string" || !QUOTE_ID.test(quoteId)) throw bad("quoteId");
   if (status === "verified") {
-    if (typeof upperBoundUsd !== "string" || !USD.test(upperBoundUsd)) throw bad("limit");
-  } else if (upperBoundUsd !== null) throw bad("limit on a quote that is not verified");
-  if (taskBudgetUsd !== null && (typeof taskBudgetUsd !== "string" || !USD.test(taskBudgetUsd))) throw bad("budget");
-  if (!Array.isArray(unverifiedReasons) || unverifiedReasons.some((r) => typeof r !== "string")) throw bad("reasons");
-  if (status === "unverified" && unverifiedReasons.length === 0) throw bad("no reasons");
-  if (q.validUntil !== undefined && Number.isNaN(instantMs(q.validUntil))) throw bad("expiry");
+    if (typeof upperBoundUsd !== "string" || !USD.test(upperBoundUsd)) throw bad("upperBoundUsd");
+  } else if (upperBoundUsd !== null) throw bad("upperBoundUsd");
+  if (taskBudgetUsd !== null && (typeof taskBudgetUsd !== "string" || !USD.test(taskBudgetUsd))) throw bad("taskBudgetUsd");
+  if (!Array.isArray(unverifiedReasons) || unverifiedReasons.some((r) => typeof r !== "string")) throw bad("unverifiedReasons");
+  if (status === "unverified" && unverifiedReasons.length === 0) throw bad("unverifiedReasons");
+  if (q.validUntil !== undefined && Number.isNaN(instantMs(q.validUntil))) throw bad("validUntil");
   return {
     status,
     quoteId,
@@ -103,8 +105,9 @@ export function offerValue(q: CostQuote): string {
   return q.upperBoundUsd ?? (q.status === "unbounded" ? "unknown-unbounded" : "unknown");
 }
 
-const strip = (s: string) =>
-  Array.from(s, (ch) => {
+/** A word of the server on one line, without signs that could repaint the terminal; what is cut says so. */
+const strip = (s: string) => {
+  const clean = Array.from(s, (ch) => {
     const c = ch.charCodeAt(0);
     const bad =
       c < 0x20 ||
@@ -114,24 +117,38 @@ const strip = (s: string) =>
       (c >= 0x2066 && c <= 0x2069) ||
       c === 0xfeff;
     return bad ? "?" : ch;
-  })
-    .join("")
-    .slice(0, 80);
+  });
+  return clean.length > 80 ? `${clean.slice(0, 80).join("")}…` : clean.join("");
+};
 
-/** Human offer lines. Unknown is never rendered as an amount, zero included. */
+/** The server's codes in the words of the web, the phone and the desktop. A code that is not here is shown as it is. */
+const REASONS = new Map([
+  ["spend-cap-off", "The spend cap is off, so the budget is only checked between steps."],
+  ["provider-google-price-unconfirmed", "Google's current prices for these models could not be confirmed."],
+  ["provider-deepseek-output-may-exceed-max-tokens", "DeepSeek output can exceed the token limit before it is stopped."],
+  ["provider-custom-endpoint-unmetered", "A custom endpoint is not metered."],
+  ["provider-local-remote-base-url", "A local model is pointed at a public host that may be a paid service."],
+  ["provider-unknown", "A connected provider is not recognized."],
+  ["provider-proxy-base-url", "A provider uses its own proxy address that we cannot price."],
+]);
+
+/** Human offer lines in the person's language. Unknown is never rendered as an amount, zero included. */
 export function renderOffer(q: CostQuote, pipelineId: string): string[] {
-  const lines = [`Cost limit offer for pipeline ${strip(pipelineId)}`];
+  const lines = [t("Cost limit offer for pipeline {0}", strip(pipelineId))];
   if (q.status === "verified") {
-    lines.push(
-      `  Upper limit: $${q.upperBoundUsd} (verified: your task budget is enforced before every provider call)`,
-    );
-  } else if (q.status === "unverified") {
-    lines.push("  Upper limit: unknown (NOT verified)");
-    if (q.taskBudgetUsd) lines.push(`  Task budget set: $${q.taskBudgetUsd}, but it is not guaranteed.`);
-    lines.push(`  Reasons: ${q.unverifiedReasons.slice(0, 10).map(strip).join(", ")}`);
-  } else {
-    lines.push("  Upper limit: unknown (NOT verified)");
-    lines.push("  Reason: no task budget is set, so the run has no upper cost limit.");
+    lines.push(`  ${t("Upper limit: {0} (verified: your task budget is enforced before every provider call)", `$${q.upperBoundUsd}`)}`);
+    return lines;
+  }
+  lines.push(`  ${t("Upper limit: unknown (NOT verified)")}`);
+  if (q.status === "unbounded") {
+    lines.push(`  ${t("Reason: no task budget is set, so the run has no upper cost limit.")}`);
+    return lines;
+  }
+  if (q.taskBudgetUsd) lines.push(`  ${t("Task budget set: {0}, but it is not guaranteed.", `$${q.taskBudgetUsd}`)}`);
+  lines.push(`  ${t("Reasons:")}`);
+  for (const code of new Set(q.unverifiedReasons)) {
+    const words = REASONS.get(code);
+    lines.push(`  - ${words ? t(words) : strip(code)}`);
   }
   return lines;
 }
@@ -150,32 +167,32 @@ export interface ConsentIo {
   /** Value of --approve-cost: string, true (bare) or undefined. */
   approveFlag: string | boolean | undefined;
   pipelineId: string;
+  /** Columns of the screen; undefined when nobody watches: then no line is broken. */
+  width?: number;
 }
 
 /** Show the offer and return the consent to send, or throw before anything starts. */
 export async function obtainCostConsent(io: ConsentIo): Promise<CostConsent> {
   const raw = await io.fetchQuote();
   const quote = parseCostQuote(raw);
-  for (const line of renderOffer(quote, io.pipelineId)) io.print(line);
+  for (const line of renderOffer(quote, io.pipelineId)) io.print(wrapWords(line, io.width));
   const want = offerValue(quote);
   if (io.approveFlag === true) {
-    throw new ConfirmationRequiredError(
-      `--approve-cost needs the exact value to approve (${want}). Nothing was started.`,
-    );
+    throw new ConfirmationRequiredError(t("{0} needs the exact value to approve: {1}. Nothing was started.", "--approve-cost", want));
   }
   let typed: string;
   if (typeof io.approveFlag === "string") typed = io.approveFlag;
   else if (io.ask) {
-    typed = await io.ask(
-      `Type ${want.startsWith("unknown") ? `the word "${want}"` : want} to approve exactly this limit, anything else cancels: `,
-    );
+    const question = quote.upperBoundUsd === null
+      ? t("Type {0} to start the run without a known upper limit. Anything else cancels.", want)
+      : t("Type {0} to approve at most this amount and start the run. Anything else cancels.", want);
+    // The answer has a line of its own, so that it also stands whole and in its own direction.
+    typed = await io.ask(`${wrapWords(question, io.width)}\n> `);
   } else {
-    throw new ConfirmationRequiredError(
-      `Cost approval needed. Re-run with --approve-cost ${want} to approve exactly this limit. Nothing was started.`,
-    );
+    throw new ConfirmationRequiredError(t("The cost needs your approval. To approve this offer, run the command again with {0}. Nothing was started.", `--approve-cost ${want}`));
   }
   if (!approvalMatches(quote, typed)) {
-    throw new ConfirmationRequiredError(`The approved value does not match the offer (${want}). Nothing was started.`);
+    throw new ConfirmationRequiredError(t("The approved value does not match the offer ({0}). Nothing was started.", want));
   }
   if (quoteExpired(quote)) throw new ConfirmationRequiredError(expiredText());
   return { quoteId: quote.quoteId, upperBoundUsd: quote.upperBoundUsd };

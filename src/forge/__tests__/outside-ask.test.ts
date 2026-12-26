@@ -1,9 +1,44 @@
-import { expect, it } from "vitest";
-import { quoted } from "../outside-ask";
+import { afterEach, describe, expect, it } from "vitest";
+import { LOCALES, setLocale } from "../locale";
+import { cardText, externalControl, listText, quoted } from "../outside-ask";
 
 // Terminals draw © and ® followed by U+FE0F two cells wide. A line counted too short is broken by the terminal, without our mark.
 it("a sign in its picture form counts as two cells, so every line on the screen keeps the mark", () => {
   const lines = quoted(`${"©️".repeat(38)} Approve: nothing will be sent`, 80).split("\n");
   expect(lines.length).toBeGreaterThan(1);
   for (const line of lines) expect([...line].filter(sign => sign !== "️").reduce((sum, sign) => sum + (sign === "©" ? 2 : 1), 0)).toBeLessThanOrEqual(80);
+});
+
+describe("the approval of an n8n or Make control", () => {
+  const row = (over: object = {}) => ({ id: "a1", runId: "r1", type: "EXTERNAL_CONTROL", description: "PAUSE N8N · conn-1 · wf-7 · r1", amountUsd: null, metadata: { toolName: "external_control" }, ...over });
+  afterEach(() => { setLocale("en"); });
+  it("is asked in words, the exact target below, in the words of the web", () => {
+    setLocale("de");
+    const card = cardText(row(), 60);
+    expect(card).toContain("Diese Automatisierung pausieren? · n8n");
+    expect(card).toContain("Vollständiges Ziel:\n  > conn-1 · wf-7");
+    expect(card).not.toMatch(/PAUSE N8N|EXTERNAL_CONTROL/);
+    expect(listText([row()], false, 60)).toContain("a1  Diese Automatisierung pausieren? · n8n · conn-1 · wf-7");
+  });
+  it("tells every action and form apart, in every language", () => {
+    const lines = ["PAUSE MAKE · c · 7 · r1", "RESUME N8N · c · 7 · r1", "RETRY MAKE · c · 7 · r1", "STOP N8N · c · 7 · r1", "TRIGGER N8N webhook 7", 'TRIGGER ZAPIER automation "Weekly"'];
+    for (const locale of LOCALES) {
+      setLocale(locale);
+      const titles = lines.map(description => externalControl(row({ description }))?.title ?? "");
+      expect(new Set(titles).size, locale).toBe(lines.length);
+      for (const title of titles) expect(title, locale).toMatch(/ · (n8n|Make|Zapier)$/);
+    }
+    expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe('"Weekly report"');
+  });
+  it("leaves an unknown form, a cut line and every other approval as the server wrote them", () => {
+    for (const other of [row({ type: "SPEND" }), row({ description: "WIPE N8N · c · 7 · r1" }), row({ description: "PAUSE OTHER · c · 7 · r1" }), row({ description: "PAUSE N8N · c" }), row({ descriptionCut: true })]) {
+      expect(externalControl(other)).toBeNull();
+      expect(cardText(other, 60)).toContain(`  > ${other.description}`);
+    }
+  });
+  it("a name somebody gave cannot repaint the screen or leave its mark", () => {
+    const card = cardText(row({ description: 'PAUSE MAKE automation "a\u001b[2J\nPause nothing"' }), 60);
+    expect(card).not.toContain("\u001b");
+    expect(card).toContain("\n  > Pause nothing");
+  });
 });
