@@ -5,6 +5,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isProtectedIn } from "./protected-paths";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
+import { readBudget, spellsParent } from "./search-parent";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
 
 /**
@@ -186,21 +187,17 @@ const DOT_SEGMENT = /(^|\/)\.[.*{]/;
 /** `..` or a drive spelled without a slash: `[.][.]`, `.{.,x}`, `\.\.`, `.?`, `C:*`. No part of it is read twice: the text is the agent's. */
 const SPELLED_PARENT = /^(?:\.|\\\.|\[[^\].]*\.[^\]]*\]|\{[^}.]*\.[^}]*\})(?:[.?]|\\\.|\[[^\].]*\.[^\]]*\]|\{[^}.]*\.[^}]*\})$|^[A-Za-z]:(?!\s)/; // `??`, `?.` and `x: number` are ordinary searches
 /**
- * With several braces or an empty part (`{.{.,x},y}`, `.{,a}.`) the ways to spell `..` are too many to read. Such a text is asked when it
- * begins like one and has a dot and a comma but no space: `{{ .Values.x }}` is an ordinary search.
+ * Could this search text name a place outside the folder? The same field holds names of files for one tool and a regular
+ * expression for the next, and which tool it is only the agent says: so it is judged by where it leads if it is taken for names.
  */
-const MANY_WAYS = /\{(?:[^]*\{|,|[^{}]*,[,}])/;
-const spelledByBraces = (v: string) => /^[.\\[{]/.test(v) && v.includes(".") && v.includes(",") && !/\s/.test(v) && MANY_WAYS.test(v);
-/** The same with a class or a group that does not name the dot itself: `.[!x]`, `.+(.)`, `@(.)@(.)`. */
-const SPELLED_BY_CLASS = /^\.\[[^]*\]$|^\.?[@+*?!]\([^()]*\)(?:\.|[@+*?!]\([^()]*\))?$/;
-const namesOutside = (v: string) => SPELLED_PARENT.test(v) || spelledByBraces(v) || SPELLED_BY_CLASS.test(v) || /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && (!PLAIN_GLOB.test(v) || DOT_SEGMENT.test(v)));
+export const namesOutside = (v: string, budget = readBudget()) => SPELLED_PARENT.test(v) || spellsParent(v, budget) || /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && (!PLAIN_GLOB.test(v) || DOT_SEGMENT.test(v)));
 /** Words of an option that sounds like more than this one time. */
 const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
 const onlyKeys = (v: any, keys: string[]) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
 /** A name an agent may expand, trim or unquote itself (`~`, `$HOME`, `file:`, `" /x"`, `l*k/x`) says nothing about where it points. */
 const plainPlace = (workdir: string, p: unknown) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p) &&
   (!/[*?{[]/.test(p) || isThere(workdir, p)); // `app/[id]/page.tsx` is an ordinary name
-function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string): boolean {
+function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, budget: ReturnType<typeof readBudget>): boolean {
   if (!onlyKeys(call, [...PLAIN_CALL])) return true;
   const { kind, rawInput: input, content, locations, title, status, sessionUpdate } = call;
   if ([title, status, sessionUpdate].some(v => v !== undefined && v !== null && typeof v !== "string")) return true;
@@ -214,7 +211,7 @@ function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string): b
   return Object.entries(input).some(([key, value]) => {
     if (PATH_INPUT.has(key)) return req.tool === "think" || !plainPlace(workdir, value);
     if (!PLAIN_INPUT.has(key) || (value !== null && !["string", "number", "boolean"].includes(typeof value))) return true;
-    return PLACE_INPUT.has(key) && typeof value === "string" && namesOutside(value);
+    return PLACE_INPUT.has(key) && typeof value === "string" && namesOutside(value, budget);
   });
 }
 
@@ -449,9 +446,10 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision: "reject", by: "policy", source: "policy" });
       return cancelled;
     }
+    const budget = readBudget();
     const once = pick(["allow_once"]) as { optionId: string; name?: unknown } | undefined;
     // An option that calls itself lasting is no one-time grant, whatever its kind says: a person reads it.
-    if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd)) || searchLeavesFolder([...before, tc], t.cwd))) verdict = t.policy === "readonly" ? "reject" : "ask";
+    if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd, budget)) || searchLeavesFolder([...before, tc], t.cwd))) verdict = t.policy === "readonly" ? "reject" : "ask";
     if (t.managed && verdict === "ask" && !once) verdict = "reject"; // A yes could pick nothing: nobody is asked for one.
     if (t.managed || verdict === "ask") open.set(tc.toolCallId, { request: id, shown: t.managed ? [...before, tc] : [tc] });
     const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
