@@ -5,6 +5,7 @@ import { executorKeyStore } from "../../daemon/executor-key-store";
 import { memorySecrets } from "../../test-support/memory-secrets";
 import { createRelayTransport } from "../relay-transport";
 import { invalidateSession } from "../client";
+import { setLocale } from "../locale";
 import { setSecretBackend } from "../secret-store";
 
 const base = "https://braavolabs.com/api/v1";
@@ -30,6 +31,7 @@ function fixture(input = answers) {
   };
   const calls: Array<{ url: string; op: string; body: any; init: RequestInit }> = [];
   const screens: string[] = [];
+  const told: string[] = [];
   const prompts = vi.fn(async () => prompts.mock.calls.length === 1 ? "initial" : "fresh");
   const responses = [...input];
   let ready!: () => void;
@@ -62,7 +64,7 @@ function fixture(input = answers) {
   });
   const detach = transport.subscribeCommands("relay", () => {});
   return {
-    open: () => transport.openOwner(prompts), send: (actionId = "local") => transport.postEvent("relay", { ...event, actionId }),
+    open: () => transport.openOwner(prompts, text => told.push(text)), told, send: (actionId = "local") => transport.postEvent("relay", { ...event, actionId }),
     ask: (assignment: string, request: string) => transport.askGrant(assignment, request),
     detach, cfg, screens, replies, calls, prompts, active, answer: (value: string) => answer(value),
     hook: (fn: typeof hook) => { hook = fn; }, ops: () => calls.map(c => c.op),
@@ -381,7 +383,7 @@ it("without the switch the prompt and the requests stay as they were", async () 
   const f = fixture([...answers, "REVIEW p1", "SEND", "STOP"]);
   f.replies["paired-review"] = Response.json(receipt, { status: 201 });
   expect(await f.open()).toBe(true);
-  expect(f.screens[6]).toBe(JSON.stringify(device) + "\nPipeline p1\nReview a snapshot only. Uses one run quota unit. No execution. SEND / CANCEL");
+  expect(f.screens[6]).toBe(JSON.stringify(device) + "\nPipeline p1\nReview a snapshot only. Uses one run quota unit. No execution.\nSEND asks for the review, CANCEL does not.\nSEND / CANCEL");
   expect(f.ops()).not.toContain("cost-quote");
   expect(Object.keys(f.calls.find(c => c.op === "paired-review")!.body)).toEqual(["pairedStep"]);
   f.detach();
@@ -432,4 +434,50 @@ it.each(["logout", "revoked", "other phone", "detached"])("asks nobody after %s"
   expect(f.ops()).not.toContain("grant");
   f.detach();
   await done;
+});
+
+// MAL-02: after a yes no screen is left, so what became of the review is told beside them.
+const notRequested = "The review was not requested.", notKnown = "It is not known whether the review was requested. Look at the list of runs before you ask again: braavo runs";
+const broken = (code: string) => Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) }));
+it.each([
+  ["409, which also comes after the review was written", () => Response.json({}, { status: 409 }), notKnown],
+  ["403", () => Response.json({}, { status: 403 }), notRequested],
+  ["a closed port", () => broken("ECONNREFUSED"), notRequested],
+  ["503", () => Response.json({}, { status: 503 }), notKnown],
+  ["408", () => Response.json({}, { status: 408 }), notKnown],
+  ["a broken line", () => broken("ECONNRESET"), notKnown],
+  ["an answer nobody can read", () => new Response("<html>", { status: 201 }), notKnown],
+] as const)("after SEND, %s: says what became of the review, once and without a second request", async (_name, reply, said) => {
+  const f = fixture([...answers, "REVIEW p1", "SEND"]);
+  f.hook(op => { if (op === "paired-review") f.replies["paired-review"] = reply(); });
+  expect(await f.open()).toBe(false);
+  expect(f.told).toEqual([said]);
+  expect(f.ops().filter(op => op === "paired-review")).toHaveLength(1);
+  f.detach();
+});
+it.each(["SEND", "CANCEL"])("nothing is told beside the screens when %s went well", async word => {
+  const f = fixture([...answers, "REVIEW p1", word, "STOP"]);
+  f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+  expect(await f.open()).toBe(true);
+  expect(f.told).toEqual([]);
+  f.detach();
+});
+it.each(["tr", "de", "ar"] as const)("the screens in %s hold no English beside the words to type", async lang => {
+  setLocale(lang);
+  try {
+    const f = fixture([...answers, "REVIEW p1", "SEND", "REVOKE", "REVOKE"]);
+    f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+    expect(await f.open()).toBe(true);
+    expect(f.screens).toHaveLength(9);
+    expect(f.screens.join(" ")).not.toMatch(/\b(the|this|and|only|requested|cancelled|phone|snapshot|quota|ends|shows|asks|unlinks)\b/);
+    f.detach();
+  } finally { setLocale("en"); }
+});
+it("the pair ends right after the review was requested: that it was requested is still told", async () => {
+  const f = fixture([...answers, "REVIEW p1", "SEND"]);
+  f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+  f.hook(op => { if (op === "paired-review") f.replies.status = {}; });
+  expect(await f.open()).toBe(false);
+  expect(f.told).toEqual(["Review requested only. " + receipt.runId + " " + receipt.approvalId]);
+  f.detach();
 });

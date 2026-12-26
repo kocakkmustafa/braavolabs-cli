@@ -1631,7 +1631,7 @@ describe("an outside program asks (OTO-02)", () => {
   it("an older server: the card is printed before the yes of --yes", () => {
     const result = run(["approve", "approval1", "--yes"], [waiting({ ...spend, amountUsd: 12.5, metadata: { toolName: "send_email" } }), older, yes]);
     expect([result.status, result.stdout]).toEqual([0, "APPROVED  approval1\n"]);
-    for (const part of ["SPEND  send_email", "12.5", "  > Send mail"]) expect(result.stderr).toContain(part);
+    for (const part of ["Spend  send_email", "12.5", "  > Send mail"]) expect(result.stderr).toContain(part);
   });
   it.each<[string, Step]>([["a bare list without it", { body: [{ ...spend, id: "approval2" }] }], ["a row without an id", { body: { groups: [{ approvals: [{ type: "SPEND" }] }] } }], ["no list", { body: {} }]])(
     "an answer it cannot read gets no yes (%s)", (_name, step) => {
@@ -1651,7 +1651,7 @@ describe("an outside program asks (OTO-02)", () => {
   it("a server without groups answers with the rows alone, and a row in them can be approved", () => {
     const result = run(["approve", "approval1", "--yes"], [{ body: [spend] }, older, yes]);
     expect(result.status, result.stderr).toBe(0);
-    expect(run(["approve", "--list"], [{ body: [spend] }]).stdout).toBe("approval1  SPEND  Send mail\n");
+    expect(run(["approve", "--list"], [{ body: [spend] }]).stdout).toBe("approval1  Spend  Send mail\n");
   });
   const none = waiting();
   it.each<[string, Step[]]>([
@@ -1707,12 +1707,12 @@ describe("an outside program asks (OTO-02)", () => {
     const text = run(["approve", "--list"], Array.from({ length: 20 }, (_, n) => n ? { body: { groups: [], nextCursor: `c${n}` } } : { body: { ...(rows.body as object), nextCursor: "c0" } }));
     expect(text.status, text.stderr).toBe(0);
     expect(text.stdout).toBe(["approval1  An outside program asks for an approval: Orders (n8n)", "  Its own words, not checked:", "  > Send invoice 1042?", "  > https://example.test/yes", "  > APPROVED  approval1",
-      "approval2  SPEND  Send mail", "approval3  This version of braavo does not know this kind of approval, so it cannot be approved here. You can still deny it.", "More approvals are waiting than this list shows.", ""].join("\n"));
+      "approval2  Spend  Send mail", "approval3  This version of braavo does not know this kind of approval, so it cannot be approved here. You can still deny it.", "More approvals are waiting than this list shows.", ""].join("\n"));
     const json = JSON.parse(run(["approve", "--list", "--json"], [rows]).stdout);
     expect(json.more).toBe(false);
     expect(json.approvals.map((a: { id: string; readable: boolean }) => [a.id, a.readable])).toEqual([["approval1", true], ["approval2", true], ["approval3", false]]);
     const all = run(["approve", "--list"], [{ body: { groups: [], nextCursor: "c2" } }, waiting(spend)]);
-    expect(all.stdout).toBe("approval1  SPEND  Send mail\n");
+    expect(all.stdout).toBe("approval1  Spend  Send mail\n");
     expect(run(["approve", "--list"], [waiting()]).stdout).toBe("No approvals waiting.\n");
   });
   it.each([["--list", "--yes"], ["approval1", "--list"], ["--list", "--deny"], ["--list", "--advice"], ["--list=true"]].map(args => ({ args })))("the list never mixes with a decision: $args", ({ args }) => {
@@ -1736,7 +1736,7 @@ describe("an approval waits until a person decides (OTO-02)", () => {
   it("reads the whole card first and sends nothing: since when it waits, no end, and the exact way to say yes", () => {
     const result = run(["approve", "approval1"], [waiting(card), open()]);
     expect([result.status, result.stdout]).toEqual([EXIT.CONFIRMATION_REQUIRED, ""]);
-    for (const part of ["Waiting since", "2026", "12.5", "SPEND  send_email", "  > Send mail", "  > Hello Ada", "  > First line\n  > Second line", `braavo approve approval1 --yes --seen ${A}`]) expect(result.stderr).toContain(part);
+    for (const part of ["Waiting since", "2026", "12.5", "Spend  send_email", "  > Send mail", "  > Hello Ada", "  > First line\n  > Second line", `braavo approve approval1 --yes --seen ${A}`]) expect(result.stderr).toContain(part);
     expect(result.stderr).not.toMatch(/expire|w-1/i);
     expect(paths(result)).toEqual(OPENED);
     expect(result.calls[1].body).toEqual({ shown: A });

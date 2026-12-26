@@ -11,7 +11,8 @@ type Read = (path: string) => Promise<unknown>;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** What this version has words for. A kind it does not know gets no yes; an older server names no kind at all. */
-const KNOWN = new Set(["SPEND", "INPUT", "EXTERNAL_CONTROL", "HANDOFF", "SANDBOX_ESCAPE", "OUTSIDE_ASK"]);
+const KNOWN = new Map([["SPEND", "Spend"], ["INPUT", "Question"], ["EXTERNAL_CONTROL", "External control"], ["HANDOFF", "Handoff"],
+  ["SANDBOX_ESCAPE", "Outside the sandbox"], ["OUTSIDE_ASK", "An outside program asks for an approval"]]);
 /** Platform names are not translated. */
 const PLATFORMS = new Map([["N8N", "n8n"], ["MAKE", "Make"], ["ZAPIER", "Zapier"], ["GENERIC", "REST"]]);
 
@@ -24,6 +25,9 @@ const line = (value: unknown): string => seen(String(value ?? "").replace(/\s+/g
 
 const isOutside = (row: Row): boolean => row.type === "OUTSIDE_ASK";
 const unknownKind = (row: Row): boolean => row.type !== undefined && row.type !== null && !(typeof row.type === "string" && KNOWN.has(row.type));
+
+/** The kind in the person's language; what has no word here is shown as it came. */
+const kindText = (row: Row): string => { const key = KNOWN.get(String(row.type)); return key ? t(key) : line(row.type); };
 
 /** Who asks and what. Null for every other approval, and for an ask that did not arrive whole. */
 export function outsideAsk(row: Row): { program: string; platform: string; text: string } | null {
@@ -86,13 +90,13 @@ export function waitingLines(row: Row): string[] {
 }
 
 /** A card of our own agents: everything a person decides on. Every line that is not ours carries the mark. */
-function waitingText(row: Row, width?: number): string {
+function waitingText(row: Row, width?: number, kind = kindText(row)): string {
   const control = externalControl(row);
   const own = ownContent(row), hidden = hiddenFields(row), tool = isObj(row.metadata) ? words(row.metadata.toolName) : null;
   const amount = row.amountUsd === null || row.amountUsd === undefined ? null : Number(row.amountUsd);
   const said = (v: unknown) => words(v) ? [quoted(seen(v as string), width)] : [];
   const named = (label: string, v: unknown) => words(v) ? [`${label}:`, ...said(v)] : [];
-  return [...[control?.title ?? [line(row.type), tool && line(tool)].filter(Boolean).join("  ")].filter(Boolean), ...waitingLines(row),
+  return [...[control?.title ?? [kind, tool && line(tool)].filter(Boolean).join("  ")].filter(Boolean), ...waitingLines(row),
     ...(amount === null ? [] : [t("Amount: {0}", Number.isFinite(amount) ? moneyText(amount) : line(row.amountUsd))]),
     ...(control ? [] : said(row.description)), ...said(own?.title), ...said(own?.body),
     ...named(t("Full target"), control?.target ?? escapeTarget(row)), ...named(t("Text from the agent"), row.additionalText),
@@ -128,8 +132,8 @@ export function quoted(text: string, width = columns(process.stderr, process.std
 }
 
 /** What is shown before a yes. Our own lines first; the foreign text comes last and is marked. */
-export function cardText(row: Row, width?: number): string {
-  if (!isOutside(row) && !unknownKind(row)) return waitingText(row, width);
+export function cardText(row: Row, width?: number, kind?: string): string {
+  if (!isOutside(row) && !unknownKind(row)) return waitingText(row, width, kind);
   if (!isOutside(row)) return t("This version of braavo does not know this kind of approval, so it cannot be approved here. You can still deny it.");
   const ask = outsideAsk(row);
   const head = [t("An outside program asks for an approval"), t("This is not a step of an agent.")];
@@ -137,6 +141,9 @@ export function cardText(row: Row, width?: number): string {
   return [...head, t("Nothing happens here. The program reads your answer and goes on by itself."), ...waitingLines(row),
     `${t("Outside program")}: ${ask.program} (${ask.platform})`, `${t("Its own words, not checked")}:`, quoted(ask.text, width)].join("\n");
 }
+
+/** The text of the card inside a JSON document: unbroken lines, and the kind as the server names it. */
+export const jsonCardText = (row: Row): string => cardText(row, Infinity, line(row.type));
 
 /** One waiting approval in the list. */
 export function shownRow(row: Row): Record<string, unknown> {
@@ -156,7 +163,7 @@ export function listText(rows: Row[], more: boolean, width?: number): string {
     // For the same reason the target is not cut; the server bounds it.
     const control = externalControl(row), words = [...line(row.description)];
     if (control) return `${id}  ${control.title} · ${line(control.target)}${since}`;
-    return `${id}  ${line(row.type)}  ${words.length > MAX_LINE ? words.slice(0, MAX_LINE - 1).join("") + "…" : words.join("")}${since}`;
+    return `${id}  ${kindText(row)}  ${words.length > MAX_LINE ? words.slice(0, MAX_LINE - 1).join("") + "…" : words.join("")}${since}`;
   }), ...(more ? [t("More approvals are waiting than this list shows.")] : [])].join("\n");
 }
 

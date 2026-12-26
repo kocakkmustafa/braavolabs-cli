@@ -13,15 +13,19 @@ import { callerIdentityEnabled, callerProof, callerRefusal, callerSessionRenewed
  *   GET  /billing/savings     → savings report (tenant-scoped, no companyId)
  */
 import { requestScope, withRequestScope, waitWithAbort, positiveTimeout, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
+import { neverArrived, noteFate, refuses, type DeliveryState } from "./request-words";
 import { passSecondStep, secondStepHandle, type AskCode } from "./second-step";
 import { Config, adoptRenewedPair, hasConfigOwner, isConfigOwnerCurrent, saveConfigIfCurrent, assertHostSafeForCredentials, UntrustedHostError } from "./config";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** The server's name for this refusal, when it gives one. */
+  readonly code?: string;
+  constructor(status: number, message: string, code?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    if (typeof code === "string") this.code = code;
   }
 }
 
@@ -242,16 +246,22 @@ async function refreshSession(
  */
 export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
   const scope = requestScope(opts);
+  const delivery: { state: DeliveryState } = { state: "not_sent" };
   try {
     assertNotAborted(scope.signal);
-    const result = await scope.wait(apiFetchWithinScope(path, { ...opts, signal: scope.signal }));
+    const result = await scope.wait(apiFetchWithinScope(path, { ...opts, signal: scope.signal }, delivery));
     if (opts.stream && !opts.raw && result?.body) return scope.streamResponse(result);
     scope.dispose();
     return result;
-  } catch (error) { scope.dispose(); throw error; }
+  } catch (error) {
+    scope.dispose();
+    noteFate(error, { state: delivery.state, host: hostOf(opts.cfg.apiUrl), reads: (opts.method ?? "GET") === "GET" });
+    throw error;
+  }
 }
+const hostOf = (url: string): string => { try { return new URL(url).host; } catch { return ""; } };
 
-async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any> {
+async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: { state: DeliveryState }): Promise<any> {
   const { cfg } = opts;
   const owner = captureSession(cfg);
   // BR-P0-004 — custom-host credential safety. Every credential the CLI holds
@@ -318,7 +328,8 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
       assertSession(cfg, owner);
       assertNotAborted(opts.signal);
     }
-    return checkedFetch(url, {
+    delivery.state = "unknown";
+    const answer = await checkedFetch(url, {
       method,
       headers: {
         "Content-Type": "application/json",
@@ -328,7 +339,9 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
       },
       ...(opts.body !== undefined ? { body: text } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
-    });
+    }).catch(error => { if (neverArrived(error)) delivery.state = "not_sent"; throw error; });
+    if (refuses(Number(answer?.status))) delivery.state = "refused";
+    return answer;
   };
 
   let ended = false;
@@ -369,11 +382,11 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts): Promise<any
   }
 
   if (!res.ok) {
-    const b = (await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; })) as { error?: string; message?: string };
+    const b = (await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; })) as { error?: string; message?: string; code?: unknown };
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
     if (ended && !callerRefusal(res.status, b)) throw new SessionEndedError();
-    throw new ApiError(res.status, callerRefusal(res.status, b) ?? b.error ?? b.message ?? res.statusText);
+    throw new ApiError(res.status, callerRefusal(res.status, b) ?? b.error ?? b.message ?? res.statusText, b.code);
   }
   if (opts.stream) return res;
   if (res.status === 204) return null;

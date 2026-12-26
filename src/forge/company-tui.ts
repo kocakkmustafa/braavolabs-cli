@@ -9,6 +9,7 @@
  * the terminal.
  */
 import { statusText, t } from "./locale";
+import { lostWords } from "./request-words";
 import { fitTerminalLine } from "./terminal-text";
 
 export interface TuiAgent {
@@ -207,7 +208,7 @@ export async function runCompanyTui(io: TuiIo): Promise<void> {
   };
   const reload = async () => {
     try { const { panel, tasks } = await io.load(); state = withData(state, panel, tasks); }
-    catch (error) { state = { ...state, message: plain(error instanceof Error ? error.message : error).slice(0, 300) }; }
+    catch (error) { state = { ...state, message: plain(lostWords(error) ?? (error instanceof Error ? error.message : error)).slice(0, 300) }; }
     draw();
   };
 
@@ -238,7 +239,7 @@ export async function runCompanyTui(io: TuiIo): Promise<void> {
     void (async () => {
       if (action.type !== "refresh") {
         try { state = { ...state, message: plain(await io.act(action)) }; }
-        catch (error) { state = { ...state, message: plain(error instanceof Error ? error.message : error).slice(0, 300) }; }
+        catch (error) { state = { ...state, message: plain(lostWords(error) ?? (error instanceof Error ? error.message : error)).slice(0, 300) }; }
       }
       await reload();
     })();
