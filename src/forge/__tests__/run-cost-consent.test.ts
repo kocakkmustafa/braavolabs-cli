@@ -256,6 +256,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (c.quoteId !== current || c.upperBoundUsd !== quote.upperBoundUsd) return send(409, { error: "Confirm the run's cost limit before starting." });
     return send(201, { id: "run-1" });
   }
+  if (process.env.COMPARE && path.endsWith("/compare")) return send(202, { id: "s1", status: "PENDING" });
   return send(404, { error: "nope" });
 };`,
   );
@@ -448,6 +449,13 @@ describe("braavo run against the stub", () => {
     const r = fx().run(["runs"], verified, { FATE: "ECONNRESET", AT: "runs" });
     expect(r.status).toBe(EXIT.GENERAL);
     expect(flat(r.stderr)).toContain("The connection to the server broke before an answer came (braavolabs.com, ECONNRESET). Try again.");
+  });
+  it("a comparison that is already running is never advised to be started again", () => {
+    const f = fx();
+    const r = f.run(["ask", "why", "--company", "c1"], verified, { FATE: "ECONNRESET", AT: "s1", COMPARE: "1" });
+    expect(f.calls().map(last)).toEqual(["compare", "s1"]);
+    expect(flat(r.stderr)).toContain("Research may still be running; cancel explicitly: braavo cancel s1 --yes");
+    expect(r.stderr).not.toMatch(/try again/i);
   });
   it("a budget-less offer is not approved by the plain word unknown", () => {
     const f = fx();

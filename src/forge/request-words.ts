@@ -41,7 +41,7 @@ export function lostReason(error: unknown): string | null {
   if (!lost(error)) return null;
   const cause = error.cause as { code?: unknown; name?: unknown } | undefined;
   const detail = [fates.get(error)?.host, cause?.code ?? cause?.name].filter(v => typeof v === "string" && v).join(", ") || "?";
-  return neverArrived(error) ? t("The server could not be reached ({0}). Check the connection and try again.", detail)
+  return neverArrived(error) ? t("The server could not be reached ({0}). Check the connection.", detail)
     : t("The connection to the server broke before an answer came ({0}).", detail);
 }
 
@@ -51,7 +51,7 @@ export function lostWords(error: unknown): string | null {
   if (!why) return null;
   const fate = fates.get(error as object);
   if (!fate) return why;
-  if (fate.reads) return neverArrived(error) ? why : `${why} ${t("Try again.")}`;
+  if (fate.reads) return `${why} ${t("Try again.")}`;
   return `${why} ${fate.state === "unknown" ? t("It is not known whether the request arrived. Check what happened before you send it again.") : t("The request was not carried out.")}`;
 }
 

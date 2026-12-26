@@ -29,7 +29,7 @@ it("a closed port: certainly not sent, in words with the host", async () => {
   const error = await failure(url);
   expect(neverArrived(error)).toBe(true);
   expect(fateOf(error)).toBe("not_sent");
-  expect(lostWords(error)).toBe(`The server could not be reached (${new URL(url).host}, ECONNREFUSED). Check the connection and try again. The request was not carried out.`);
+  expect(lostWords(error)).toBe(`The server could not be reached (${new URL(url).host}, ECONNREFUSED). Check the connection. The request was not carried out.`);
 });
 it("a connection that breaks after the request arrived: not known", async () => {
   let got = 0;

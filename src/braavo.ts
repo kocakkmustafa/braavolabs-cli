@@ -1038,8 +1038,8 @@ async function main(): Promise<void> {
       }
       const n = selections?.length ?? 3;
       const spin = ui.spinner(t("asking models ({0})…", numberText(n)));
+      let sessionId: string | undefined;
       try {
-        let sessionId: string | undefined;
         const session = await interruptible(() => sessionId
           ? t("Stopped waiting. Research may still be running; cancel explicitly: {0}", `braavo cancel ${sessionId} --yes`)
           : t("Stopped waiting. The compare request may have started; inspect research sessions before retrying."), async signal => {
@@ -1058,7 +1058,9 @@ async function main(): Promise<void> {
         for (const line of renderCompareLines(ui, session)) console.log(line);
       } catch (e) {
         spin.stop();
-        throw e;
+        // The research goes on without this line, so "try again" would pay for a second one.
+        const lost = sessionId ? lostReason(e) : null;
+        throw lost ? withOutcome(e, t("Stopped waiting. Research may still be running; cancel explicitly: {0}", "braavo cancel " + sessionId + " --yes"), lost) : e;
       }
       return;
     }

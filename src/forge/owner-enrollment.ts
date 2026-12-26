@@ -153,6 +153,7 @@ export async function enrollOwner(options: {
     } else if (await ask(confirmation + "\n" + t("{0} asks for the review, {1} does not.", "SEND", "CANCEL") + "\nSEND / CANCEL", deadline) !== "SEND") return;
     // From this yes on the person hears what became of it. Only a certain no is called one.
     let requested: boolean | undefined = false;
+    let done = "";
     try {
       await verify(deadline);
       check(deadline);
@@ -167,16 +168,19 @@ export async function enrollOwner(options: {
       requested = undefined;
       const response = await post(path, JSON.stringify({ pairedStep, ...(costConsent ? { costConsent } : {}) }))
         .catch(error => { if (neverArrived(error)) requested = false; throw error; });
-      if (refuses(response.status)) requested = false;
+      // The server also answers 409 when something failed after the review was written, so that one stays unknown.
+      if (response.status !== 409 && refuses(response.status)) requested = false;
       const receipt = z.strictObject({
         reviewOnly: z.literal(true),
         approvalId: z.string().regex(/^p16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
         runId: z.string().regex(/^pr16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
       }).parse(await read(response, base + path, 201));
+      requested = true;
+      done = t("Review requested only.") + " " + receipt.runId + " " + receipt.approvalId;
       await verify(deadline);
-      return t("Review requested only.") + " " + receipt.runId + " " + receipt.approvalId;
+      return done;
     } catch (error) {
-      options.tell?.(requested === false ? t("The review was not requested.")
+      options.tell?.(requested ? done : requested === false ? t("The review was not requested.")
         : t("It is not known whether the review was requested. Look at the list of runs before you ask again: {0}", "braavo runs"));
       throw error;
     }

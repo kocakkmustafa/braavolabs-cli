@@ -440,7 +440,7 @@ it.each(["logout", "revoked", "other phone", "detached"])("asks nobody after %s"
 const notRequested = "The review was not requested.", notKnown = "It is not known whether the review was requested. Look at the list of runs before you ask again: braavo runs";
 const broken = (code: string) => Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) }));
 it.each([
-  ["409", () => Response.json({}, { status: 409 }), notRequested],
+  ["409, which also comes after the review was written", () => Response.json({}, { status: 409 }), notKnown],
   ["403", () => Response.json({}, { status: 403 }), notRequested],
   ["a closed port", () => broken("ECONNREFUSED"), notRequested],
   ["503", () => Response.json({}, { status: 503 }), notKnown],
@@ -472,4 +472,12 @@ it.each(["tr", "de", "ar"] as const)("the screens in %s hold no English beside t
     expect(f.screens.join(" ")).not.toMatch(/\b(the|this|and|only|requested|cancelled|phone|snapshot|quota|ends|shows|asks|unlinks)\b/);
     f.detach();
   } finally { setLocale("en"); }
+});
+it("the pair ends right after the review was requested: that it was requested is still told", async () => {
+  const f = fixture([...answers, "REVIEW p1", "SEND"]);
+  f.replies["paired-review"] = Response.json(receipt, { status: 201 });
+  f.hook(op => { if (op === "paired-review") f.replies.status = {}; });
+  expect(await f.open()).toBe(false);
+  expect(f.told).toEqual(["Review requested only. " + receipt.runId + " " + receipt.approvalId]);
+  f.detach();
 });
