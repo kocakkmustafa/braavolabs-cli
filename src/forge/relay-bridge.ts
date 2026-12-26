@@ -111,8 +111,18 @@ export interface RelayBridgeOptions {
    * and post a receipt for each handling. Off: commands are handled exactly as before and no new event is posted.
    */
   receipts?: boolean;
+  /** Receipts ON: what became of a command id, kept over a restart of this computer. Its owner clears it with the session. */
+  memory?: CommandMemory;
   /** After every (re-)registration or resume, e.g. to push a fresh panel snapshot to the phone. */
   onRegistered?: () => void;
+}
+
+export interface CommandReceipt { outcome: ReceiptOutcome; turnId?: string }
+/** `null`: the command was taken, and nothing is known about its end yet. The key is `<type> <commandId>`. */
+export interface CommandMemory {
+  load(): Array<[string, CommandReceipt | null]>;
+  /** False: it could not be kept, so after a restart nobody would know that the command was taken. */
+  put(key: string, receipt: CommandReceipt | null): boolean;
 }
 
 /** Minimum time between two registrations in `recover` mode: a relay that keeps ending fresh sessions cannot cause a storm. */
@@ -171,7 +181,7 @@ export class RelayBridge {
   private attachedAt = 0;
   /** Backoff for sessions the server keeps ending right after they were registered (a `done` storm). */
   private rapidGoneS = 0;
-  private readonly seen = new Map<string, Promise<{ outcome: ReceiptOutcome; turnId?: string } | null>>();
+  private readonly seen = new Map<string, Promise<CommandReceipt | null>>();
   private readonly pending = new Set<Promise<unknown>>();
   private turnNext: { turnId: string | null } | null = null;
   private turnLast: string | null | undefined;
@@ -222,9 +232,35 @@ export class RelayBridge {
       return { sessionId, resumed };
     }
     this.sessionId = sessionId;
+    const unanswered = resumed && this.options.receipts ? this.remember() : [];
     this.attach(sessionId, generation);
+    // Taken by the run before this one, which ended before it could say what came of it.
+    for (const commandId of unanswered) this.track(() => this.post({ type: "command-receipt", commandId, outcome: "write_failed" }));
     this.notifyRegistered();
     return { sessionId, resumed };
+  }
+
+  /**
+   * A command id handled before the restart is not carried out again. A message whose end is not known counts as "could not be
+   * confirmed" (returned, to be told); a Stop of that kind is simply taken again when it is repeated.
+   */
+  private remember(): string[] {
+    const unanswered: string[] = [];
+    try {
+      for (const [key, receipt] of this.options.memory?.load() ?? []) {
+        if (this.seen.has(key)) continue;
+        if (receipt) { this.seen.set(key, Promise.resolve(receipt)); continue; }
+        if (!key.startsWith("steer ")) continue;
+        this.seen.set(key, Promise.resolve({ outcome: "write_failed" }));
+        this.note(key, { outcome: "write_failed" });
+        unanswered.push(key.slice("steer ".length));
+      }
+    } catch { /* without the memory the phone reads "no answer" */ }
+    return unanswered;
+  }
+
+  private note(key: string, receipt: CommandReceipt | null): boolean {
+    try { return this.options.memory?.put(key, receipt) ?? true; } catch { return false; }
   }
 
   /** Stop command delivery immediately, then mirror the captured session's end. */
@@ -232,13 +268,15 @@ export class RelayBridge {
     ++this.generation; // Also cancels a registration that has not returned yet.
     this.recovering = false;
     this.clearTimer();
-    this.unsubscribe?.();
-    this.unsubscribe = null;
+    // The new generation already keeps every further command out. The subscription goes after the last
+    // receipts: a sealed session can only seal them while it is open.
     if (this.pending.size) {
       const generation = this.generation;
       await this.flush(); // receipts and turn posts still on their way, bounded
       if (generation !== this.generation) return;
     }
+    this.unsubscribe?.();
+    this.unsubscribe = null;
     const sessionId = this.sessionId;
     this.sessionId = null;
     this.options.onSessionId?.(null); // a cleanly ended session must never be resumed
@@ -246,9 +284,12 @@ export class RelayBridge {
     try { await this.transport.postEvent(sessionId, { type: "status", state: "ended" }); } catch { /* best effort mirror */ }
   }
 
-  private track(p: Promise<unknown>): void {
-    const tracked = p.catch(() => undefined).finally(() => { this.pending.delete(tracked); });
-    this.pending.add(tracked);
+  /** Counted before the work starts: a Stop's handler may end the bridge right away, and its receipt still has to go out. */
+  private track(work: () => Promise<unknown>): void {
+    let done!: () => void;
+    const open = new Promise<void>((resolve) => { done = resolve; });
+    this.pending.add(open);
+    void work().catch(() => undefined).finally(() => { this.pending.delete(open); done(); });
   }
 
   private async flush(): Promise<void> {
@@ -360,8 +401,9 @@ export class RelayBridge {
   private dispatch(raw: unknown, stillAllowed?: StillAllowed): void {
     const cmd = parseControlCommand(raw, this.options.receipts === true);
     if (!cmd) return;
-    if (cmd.commandId === undefined) { void this.runHandler(cmd, stillAllowed); return; }
-    this.track(this.receive(cmd, cmd.commandId, stillAllowed));
+    const { commandId } = cmd;
+    if (commandId === undefined) { void this.runHandler(cmd, stillAllowed); return; }
+    this.track(() => this.receive(cmd, commandId, stillAllowed));
   }
 
   /**
@@ -372,10 +414,14 @@ export class RelayBridge {
     const key = `${cmd.type} ${commandId}`;
     let handled = this.seen.get(key) ?? (cmd.type === "kill" ? undefined : this.seen.get(`kill ${commandId}`));
     if (!handled) {
-      handled = this.runHandler(cmd, stillAllowed).then((outcome) => {
+      // A message that cannot be noted (disk full) could be carried out a second time after a restart: it is not taken. A Stop always is.
+      const kept = this.note(key, null);
+      handled = !kept && cmd.type === "steer" ? Promise.resolve<CommandReceipt>({ outcome: "write_failed" }) : this.runHandler(cmd, stillAllowed).then((outcome) => {
         if (!outcome) return null;
         const turnId = this.handlers.currentTurnId?.();
-        return { outcome, ...(turnId ? { turnId } : {}) };
+        const receipt = { outcome, ...(turnId ? { turnId } : {}) };
+        this.note(key, receipt);
+        return receipt;
       });
       this.seen.set(key, handled);
       if (this.seen.size > MAX_SEEN_COMMANDS) this.seen.delete(this.seen.keys().next().value as string);
@@ -496,7 +542,7 @@ export class RelayBridge {
     this.turnNext = { turnId };
     if (this.turnSending) return;
     this.turnSending = true;
-    this.track((async () => {
+    this.track(async () => {
       try {
         while (this.turnNext) {
           const next = this.turnNext; this.turnNext = null;
@@ -505,7 +551,7 @@ export class RelayBridge {
           await this.post({ type: "turn", turnId: next.turnId });
         }
       } finally { this.turnSending = false; }
-    })());
+    });
   }
 
   /** Mirror the session's lifecycle state. */

@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { CommandMemory, CommandReceipt } from "../forge/relay-bridge";
 
 /**
  * The daemon's relay session, persisted next to its state so a restart after a crash (or kill -9)
@@ -11,6 +12,14 @@ import { dirname } from "node:path";
  * An id is not a credential — the relay still requires the user's own login — but the file is
  * owner-only anyway. Anything unreadable or malformed counts as "nothing stored".
  */
+function writePrivate(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+}
+
 export interface StoredRelaySession { sessionId: string; commandSeq: number }
 
 export class RelaySessionStore {
@@ -32,15 +41,46 @@ export class RelaySessionStore {
 
   save(sessionId: string, commandSeq = 0, scope?: string): void {
     try {
-      mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-      const tmp = `${this.path}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify({ sessionId, commandSeq, scope })}\n`, { mode: 0o600 });
-      chmodSync(tmp, 0o600);
-      renameSync(tmp, this.path);
+      writePrivate(this.path, { sessionId, commandSeq, scope });
     } catch { /* persistence is an optimisation: without it the next start registers a new session */ }
   }
 
   clear(): void {
+    try { rmSync(this.path, { force: true }); } catch { /* nothing to clear */ }
+  }
+}
+
+/** As many as the relay keeps commands of one session. */
+const MAX_COMMANDS = 250;
+const COMMAND_KEY = /^(steer|kill) [A-Za-z0-9_-]{8,64}$/;
+
+/**
+ * Relay commands v2: what became of the phone's command ids in the stored session, so that a restart neither carries one out twice
+ * nor keeps quiet about one it was working on. Ids and outcomes only, never a text. Unreadable counts as empty.
+ */
+export class RelayCommandStore implements CommandMemory {
+  private readonly known = new Map<string, CommandReceipt | null>();
+  constructor(private readonly path: string) {
+    try {
+      const stored = JSON.parse(readFileSync(path, "utf8")) as unknown;
+      for (const entry of Array.isArray(stored) ? stored.slice(-MAX_COMMANDS) : []) {
+        const [key, receipt] = Array.isArray(entry) ? entry as [unknown, CommandReceipt | null] : [undefined, null];
+        if (typeof key !== "string" || !COMMAND_KEY.test(key)) continue;
+        if (receipt === null || typeof receipt?.outcome === "string") this.known.set(key, receipt);
+      }
+    } catch { /* nothing stored */ }
+  }
+
+  load(): Array<[string, CommandReceipt | null]> { return [...this.known]; }
+
+  put(key: string, receipt: CommandReceipt | null): boolean {
+    this.known.set(key, receipt);
+    if (this.known.size > MAX_COMMANDS) this.known.delete(this.known.keys().next().value as string);
+    try { writePrivate(this.path, [...this.known]); return true; } catch { return false; }
+  }
+
+  clear(): void {
+    this.known.clear();
     try { rmSync(this.path, { force: true }); } catch { /* nothing to clear */ }
   }
 }

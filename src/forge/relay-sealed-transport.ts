@@ -19,9 +19,13 @@ export interface SealedTransportOptions {
   onUnknownPhone?(peer: SealedPeer, live: ReadonlySet<string>): void;
   /** The server does not know the lasting keys of phones yet, so no phone can join. Told once. */
   onOldServer?(): void;
+  /** Relay commands v2: the host answers for messages it drops, and the receipt of the Stop that ends a session is still sealed. Default off. */
+  receipts?: boolean;
   fetchImpl?: NonNullable<Parameters<typeof apiFetch>[1]>["fetchImpl"];
 }
 
+/** With receipts on, how long an ended session can still seal what is on its way (the receipt of the Stop). It takes no command. */
+export const LAST_WORDS_MS = 10_000;
 const START_RETRY_MS = 1_000;
 const START_RETRY_MAX_MS = 60_000;
 
@@ -51,17 +55,26 @@ export function sealTransport<T extends RelayTransport>(plain: T, o: SealedTrans
     let over = false;
     let detach = () => {};
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const close = () => {
+    let lastWords: ReturnType<typeof setTimeout> | undefined;
+    const deaf = () => {
       over = true;
       clearTimeout(retry);
-      host.stop();
       detach();
+    };
+    const close = () => {
+      deaf();
+      clearTimeout(lastWords);
+      host.stop();
       if (listeners.get(sessionId) === close) listeners.delete(sessionId);
       if (hosts.get(sessionId) === host) hosts.delete(sessionId);
     };
     const finish = (why: SessionGone) => {
       if (over) return;
-      close();
+      if (o.receipts && why === "done") {
+        deaf();
+        lastWords = setTimeout(close, LAST_WORDS_MS);
+        (lastWords as { unref?: () => void }).unref?.();
+      } else close();
       options.onGone?.(why);
     };
     const host = new SealedHost({
@@ -76,6 +89,7 @@ export function sealTransport<T extends RelayTransport>(plain: T, o: SealedTrans
         return [];
       },
       onCommand: onCmd,
+      receipts: o.receipts,
       approvals,
       // The computer's key no longer counts: nothing more is sealed, but a Stop or a No must still arrive.
       onEnd: () => { if (!over) options.onGone?.("auth"); },

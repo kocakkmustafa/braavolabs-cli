@@ -74,7 +74,7 @@ export type PreparedCall =
   | { ok: true; mask?: Mask; effort?: AgentEffortPlan; stream(request: Omit<StreamRequest, "maxTokens" | "extraBody">, signal: AbortSignal): AsyncIterable<StreamEvent> }
   | { ok: false; code: "unsupported" | "missing-key"; message: string };
 
-type ProtectedCall = PreparedCall & ({ ok: false } | { ok: true; mask: Mask });
+export type ProtectedCall = PreparedCall & ({ ok: false } | { ok: true; mask: Mask });
 
 export const DEFAULT_MAX_TOKENS = 4096;
 

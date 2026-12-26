@@ -5,8 +5,10 @@ import { consolidateMemory } from "./compaction";
 import { budgetBlock, checkBudgets } from "./budget";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
-import { effortNote, prepareCall, redact, SpendHoldRefused, type ProviderDeps } from "./provider";
+import { effortNote, prepareCall, redact, refusedUnbilled, SpendHoldRefused, type ProtectedCall, type ProviderDeps } from "./provider";
 import { held } from "./spend-holds";
+import { unknownUsage } from "./goal-spend";
+import { modelTextBytes } from "../core/model-text";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -90,7 +92,7 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
   if (!deps.memory) return { outcome: "skipped-preflight-unsupported", note: "company memory is not enabled" };
   const call = noModel ? null : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, held(store, { companyId: routine.company_id, agentId: agent.id }, deps));
   const summarize = call?.ok ? async (_owner: AgentRow, text: string) => {
-    const r = await collectStream(call.stream({ system: CONSOLIDATE_SYSTEM, messages: [{ role: "user", content: call.mask(text).slice(-60_000) }] }, inferenceSignal(deps)));
+    const r = await ask(store, routine.company_id, agent, deps, call, call.mask(text).slice(-60_000), CONSOLIDATE_SYSTEM);
     store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
     return r.text;
   } : undefined;
@@ -100,6 +102,25 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
 }
 
 const CONSOLIDATE_SYSTEM = "You keep an agent's work journal short. Summarise the journal entries you are given into at most 12 bullets: what was done, decisions, facts worth keeping, open threads. Same language as the entries.";
+
+/**
+ * One model call of a routine. A Stop ends the call itself, not only the wait for it. The provider then sends no usage, though it
+ * may bill what it had already worked on: that is counted at the worst case, like a goal's cut call, never as nothing.
+ */
+async function ask(store: DaemonStore, companyId: string, agent: AgentRow, deps: RunnerDeps, call: Extract<ProtectedCall, { ok: true }>, question: string, system?: string) {
+  const early = deps.signal?.aborted === true; // the call was never sent
+  const cut = () => !early && deps.signal?.aborted === true;
+  const usage = () => unknownUsage(agent, modelTextBytes(system ?? "", question));
+  try {
+    const r = await collectStream(call.stream({ system, messages: [{ role: "user", content: question }] }, inferenceSignal(deps)));
+    return cut() && !r.inputTokens && !r.outputTokens ? { ...r, ...usage() } : r;
+  } catch (error) {
+    if (cut() && !refusedUnbilled(error)) {
+      try { store.recordCost({ companyId, agentId: agent.id, provider: agent.provider, model: agent.model, ...usage() }); } catch { /* the store was closed meanwhile */ }
+    }
+    throw error;
+  }
+}
 
 /** The model-call time limit, joined with Stop's signal when this run is registered. */
 const inferenceSignal = (deps: RunnerDeps): AbortSignal => {
@@ -151,10 +172,9 @@ async function runRoutineBody(store: DaemonStore, routineId: string, deps: Runne
   if (!call.ok) return { outcome: "failed", note: call.message };
   const provider = agent.provider;
 
-  const signal = inferenceSignal(deps);
   let result: Awaited<ReturnType<typeof collectStream>>;
   try {
-    result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: routine.prompt }] }, signal));
+    result = await ask(store, routine.company_id, agent, deps, call, routine.prompt, agent.system_prompt || undefined);
   } catch (error) {
     if (error instanceof SpendHoldRefused) return { outcome: "skipped-budget", note: error.message };
     return { outcome: "failed", note: redact(error instanceof Error ? error.message : String(error), call.mask) };
@@ -225,7 +245,7 @@ async function runRssRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   let summary: string | undefined; let note: string | undefined;
   if (call.ok) {
     try {
-      const r = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, inferenceSignal(deps)));
+      const r = await ask(store, routine.company_id, agent, deps, call, prompt, agent.system_prompt || undefined);
       summary = r.text.trim() || undefined;
       store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
       checkBudgets(store, routine.company_id, agent.id, new Date().toISOString(), deps.notify);
@@ -310,8 +330,7 @@ async function runWebRoutine(store: DaemonStore, routine: Routine, agent: Agent,
   const prompt = [routine.prompt, "", ...changed.map(o => summaryPrompt(defs.get(o.url)!, o))].join("\n");
   if (call.ok) {
     try {
-      const signal = inferenceSignal(deps);
-      const result = await collectStream(call.stream({ system: agent.system_prompt || undefined, messages: [{ role: "user", content: prompt }] }, signal));
+      const result = await ask(store, routine.company_id, agent, deps, call, prompt, agent.system_prompt || undefined);
       summary = result.text.trim() || undefined;
       conversationId = store.createConversation({ companyId: routine.company_id, agentId: agent.id, title: call.mask(routine.name), provider: agent.provider, model: agent.model });
       store.addMessage(conversationId, "user", call.mask(prompt));
