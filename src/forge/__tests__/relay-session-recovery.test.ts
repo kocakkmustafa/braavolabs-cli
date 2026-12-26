@@ -59,6 +59,17 @@ describe("classifyRelayError", () => {
 });
 
 describe("RelayBridge: session reuse (BRA-095)", () => {
+  it("a clock set back does not hold up the new registration", async () => {
+    const r = fakeRelay();
+    const bridge = daemon(r);
+    await bridge.start(REG);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    r.gone("404");
+    await tick(61_000);
+    expect(r.registers).toHaveLength(2);
+    await bridge.stop();
+  });
+
   it("resumes the stored session after the stored cursor: no registration", async () => {
     const r = fakeRelay();
     const registered = vi.fn();

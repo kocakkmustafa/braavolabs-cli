@@ -1,4 +1,4 @@
-import { mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -43,6 +43,18 @@ describe("RelaySessionStore", () => {
       writeFileSync(path, `{"sessionId":"sess_a","commandSeq":${seq}}`);
       expect(store.load(), seq).toEqual({ sessionId: "sess_a", commandSeq: 0 });
     }
+  });
+
+  it("a cursor that cannot be kept forgets the session: resumed from the older one, its commands would run again", () => {
+    const path = file();
+    const store = new RelaySessionStore(path);
+    store.save("sess_abc", 3);
+    mkdirSync(`${path}.tmp`); // the next write fails, as on a full disk
+    store.save("sess_abc", 4);
+    expect(new RelaySessionStore(path).load()).toBeNull();
+    rmdirSync(`${path}.tmp`);
+    store.save("sess_abc", 5);
+    expect(new RelaySessionStore(path).load()).toEqual({ sessionId: "sess_abc", commandSeq: 5 });
   });
 
   it("an unwritable location never throws (persistence is best effort)", () => {

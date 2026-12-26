@@ -52,6 +52,8 @@ export interface SealedHostOptions {
   serverTime?(): number | undefined;
   /** Relay commands v2: a message this host drops is told to the phone, sealed, as long as its phone still counts. Default off. */
   receipts?: boolean;
+  /** Whether whoever takes the commands has had the message with this id, also from an earlier host of this session. It then knows what became of it and never carries it out again. */
+  taken?(commandId: string): boolean;
 }
 
 interface Phone {
@@ -443,6 +445,12 @@ export class SealedHost {
 
   /** Tells the phone, sealed, that its message was not handed on. Not awaited: the queue this runs in also carries the answer. */
   private dropped(command: Record<string, unknown> | null, outcome: string): boolean {
+    const id = command?.type === "steer" ? command.commandId : undefined;
+    if (this.o.receipts && typeof id === "string" && this.o.taken?.(id)) { // it may have run: the true answer is there, not here
+      this.answered(command, null);
+      this.o.onCommand(command!, async () => false);
+      return true;
+    }
     if (!this.answered(command, outcome)) return false;
     void this.event({ type: "command-receipt", commandId: command!.commandId, outcome }).catch(() => undefined);
     return true;

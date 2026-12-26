@@ -186,6 +186,20 @@ describe("receipts of the daemon chat (MOB-07, BRAAVO_RELAY_RECEIPTS=1)", () => 
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("a store that fails right after the message is kept: it is in the conversation, so it counts as written", async () => {
+    const l = await live(vi.fn(async () => sse("x")));
+    const title = vi.spyOn(l.store, "updateConversation").mockImplementation(() => { throw new Error("database is locked"); });
+    l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "written"]]));
+    title.mockRestore();
+    // Half kept is not kept: without its conversation row the message is not there either.
+    const { id } = l.chat.list()[0]!;
+    l.store.db.exec("CREATE TRIGGER no_touch BEFORE UPDATE ON conversation BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+    l.deliver({ type: "steer", message: "lost", commandId: "cmd_00000002" });
+    await l.until(() => expect(l.told()[1]).toEqual(["cmd_00000002", "refused_not_taken"]));
+    expect(l.store.messages(id).map(m => m.content)).not.toContain("lost");
+  });
+
   it("no model: the message was not taken, and the receipt says so", async () => {
     const l = await live(async () => sse("x"), { model: null });
     l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });

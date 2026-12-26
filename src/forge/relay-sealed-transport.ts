@@ -94,6 +94,7 @@ export function sealTransport<T extends RelayTransport>(plain: T, o: SealedTrans
       serverTime: () => serverTime,
       onCommand: onCmd,
       receipts: o.receipts,
+      taken: options.taken,
       approvals,
       // The computer's key no longer counts: nothing more is sealed, but a Stop or a No must still arrive.
       onEnd: () => { if (!over) options.onGone?.("auth"); },

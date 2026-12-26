@@ -1074,6 +1074,27 @@ describe("receipts inside a sealed session (MOB-07)", () => {
     expect(told()).toEqual([[id(1), "written"], [id(1), "written"]]);
   });
 
+  it("a message that ran before the computer listened anew is never told as not run", async () => {
+    await open();
+    await phone.phone.steer({ message: "go", commandId: id(1) });
+    await wait(() => told().length === 1);
+    const epoch = relay.events.at(-1).epoch;
+    const real = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + 5_000); // an epoch is numbered by the second
+    (bridge as any).attach((bridge as any).sessionId, (bridge as any).generation); // as after a lost command stream: a new host, a new epoch
+    await wait(() => relay.events.at(-1).epoch > epoch);
+    bridge.emitTurn("turn-after-that");
+    await wait(() => phone.shown.some(s => s.event.type === "turn"));
+    clock.mockRestore();
+    relay.peersStatus = 503;
+    await phone.phone.steer({ message: "go", commandId: id(1) });
+    await wait(() => told().length === 2);
+    await phone.phone.steer({ message: "other", commandId: id(2) });
+    await wait(() => told().length === 3);
+    expect(told()).toEqual([[id(1), "written"], [id(1), "written"], [id(2), "refused_not_taken"]]);
+    expect(handlers.onSteer).toHaveBeenCalledTimes(1);
+  });
+
   it("a message that is dropped is not silent: too old, or the phones cannot be read", async () => {
     await open();
     await phone.phone.steer({ message: "now", commandId: id(1) });

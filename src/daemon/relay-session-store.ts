@@ -42,7 +42,7 @@ export class RelaySessionStore {
   save(sessionId: string, commandSeq = 0, scope?: string): void {
     try {
       writePrivate(this.path, { sessionId, commandSeq, scope });
-    } catch { /* persistence is an optimisation: without it the next start registers a new session */ }
+    } catch { this.clear(); } // the next start registers a new session: resumed from an older cursor it would run the commands since then again
   }
 
   clear(): void {

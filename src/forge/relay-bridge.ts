@@ -91,6 +91,8 @@ export interface SubscribeOptions {
   afterSeq?: number;
   /** The highest delivered command `seq`, recorded BEFORE the command handler runs (at-most-once). */
   onSeq?: (seq: number) => void;
+  /** Relay commands v2: whether a message with this id was taken before in this session; sent again it only gets its receipt. */
+  taken?: (commandId: string) => boolean;
 }
 
 export interface RelayBridgeOptions {
@@ -314,6 +316,7 @@ export class RelayBridge {
           try { this.options.onCommandSeq?.(sessionId, seq); } catch { /* persistence must never break delivery */ }
         },
         onGone: (why) => this.handleGone(sessionId, generation, why),
+        taken: (commandId) => this.seen.has(`steer ${commandId}`),
       },
     );
   }
@@ -360,6 +363,7 @@ export class RelayBridge {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionId = null; // events posted meanwhile are dropped (best-effort mirror), not sent to a dead session
+    this.lastRegisteredAt = Math.min(this.lastRegisteredAt, Date.now()); // a clock set back must not add to the wait
     const gapMs = Math.max(MIN_REGISTER_GAP_MS, this.rapidGoneS * 1000) - (Date.now() - this.lastRegisteredAt);
     if (gapMs > 0) { this.scheduleRecover(generation, gapMs, previousDelayS); return; }
     try {
