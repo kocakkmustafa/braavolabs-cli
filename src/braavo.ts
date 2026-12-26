@@ -3652,7 +3652,7 @@ async function main(): Promise<void> {
           const { RelayBridge } = await import("./forge/relay-bridge");
           // BRA-095: one relay session per daemon, kept across restarts; a new one only when the server forgets it.
           const { RelaySessionStore, RelayCommandStore } = await import("./daemon/relay-session-store");
-          const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
+          const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`, receipts);
           const commandStore = receipts ? new RelayCommandStore(`${paths.dir}/relay-commands.json`) : undefined;
           const { readOwner } = await import("./forge/owner-prompt");
           const { sealedRelayEnabled, sealTransport } = await import("./forge/relay-sealed-transport");

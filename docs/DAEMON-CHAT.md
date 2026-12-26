@@ -133,12 +133,14 @@ existing cloud relay. The relay protocol is unchanged, so no platform deploy is 
   same contract as `spawn --bridge` (docs/spawn-turns.md). `turn` names the message being answered (`chat-<uuid>`) and is `null`
   after it. `command-receipt` for a message: `written` once it is stored in the conversation, `refused_busy`,
   `refused_stale_turn`, `refused_program` (no usable model, or the chat refused it), `refused_not_running` (stopped before it was
-  taken) or `write_failed` (not known). For a Stop: `signalled` at once, or `refused_not_running`; what became of a routine
+  taken), `refused_not_taken` (this computer could not keep it, so it certainly did not run) or `write_failed` (not known: it
+  may have run). For a Stop: `signalled` at once, or `refused_not_running`; what became of a routine
   follows as an answer, as above. `relay-commands.json` next to the state keeps ids and outcomes of the last 250 commands,
-  never a text: after a crash a message whose end is not known is told as `write_failed` and is not run again. A message whose id cannot be kept (disk full) is not taken and gets `write_failed` at once; a Stop is always taken.
+  never a text: after a crash a message whose end is not known is told as `write_failed` and is not run again. A message whose id cannot be kept (disk full) is not taken and gets `refused_not_taken` at once; a Stop is always taken.
 - **A Stop during a model call** aborts the call to the provider. It then sends no usage, although it may bill what it had
-  worked on, so the call is counted at its worst case (docs/spend-holds.md), a local model at nothing. This does not depend on
-  a switch.
+  worked on, so the call is counted at its worst case (docs/spend-holds.md), a local model at nothing. A Stop
+  that arrives before the request was handed over sends nothing and books nothing; in doubt the call is booked. This does not
+  depend on a switch.
 - Both the daemon and the relay server redact secrets in event text. What the phone shows
   can therefore differ from the stored answer where a secret-looking string was masked.
 - **Panel snapshot (opt-in):** after company changes (at most every 10 s) and at start, the daemon

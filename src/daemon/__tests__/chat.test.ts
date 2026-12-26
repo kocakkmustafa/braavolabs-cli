@@ -103,12 +103,57 @@ describe("chat service", () => {
     expect(cost.input_tokens).toBeGreaterThan(0);
     expect(cost.output_tokens).toBeGreaterThan(0);
 
+    // Stopped the moment the request was handed over: it may have left, so it is booked as well.
+    const handed = setup((_url: string, init: any) => new Promise((_resolve, reject) => { init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))); handed.chat.abort(sent.id); }));
+    const sent = handed.chat.create({ provider: "GROQ", model: "openai/gpt-oss-20b" });
+    expect((await turn(handed.chat, sent.id, "go")).at(-1)).toMatchObject({ stopReason: "aborted" });
+    expect((handed.store.db.prepare("SELECT output_tokens FROM cost_event").get() as { output_tokens: number }).output_tokens).toBeGreaterThan(0);
+
     const failing = setup(async () => new Response(`invalid key ${KEY}`, { status: 401 }));
     const cv2 = failing.chat.create({ provider: "GROQ", model: "openai/gpt-oss-20b" });
     const errEvents = await turn(failing.chat, cv2.id, "go");
     const err = errEvents.find(e => e.type === "error") as { error: string };
     expect(err.error).toContain("[redacted]");
     expect(err.error).not.toContain(KEY);
+  });
+
+  it("a Stop before the request leaves books nothing: the call was never sent; one after it is booked (MOB-07)", async () => {
+    const store = new DaemonStore(":memory:"); stores.push(store);
+    const stream = vi.fn(async function* (_params: unknown, options: { signal: AbortSignal }) {
+      if (stopIn === "request") chat.abort(cv.id);
+      options.signal.throwIfAborted();
+      yield { type: "message_start", message: { usage: { input_tokens: 5, output_tokens: 1 } } };
+    });
+    let stopIn: "client" | "request" = "client";
+    const chat: ChatService = new ChatService(store, {
+      keys: { get: () => KEY }, keyProviders: () => ["anthropic"],
+      // The real client is loaded first; that takes a moment, and the Stop can arrive in it.
+      anthropicClient: async () => { if (stopIn === "client") chat.abort(cv.id); await Promise.resolve(); return { messages: { stream } } as never; },
+    });
+    const cv = chat.create({ provider: "ANTHROPIC", model: "claude-sonnet-5-5" });
+    const booked = () => (store.db.prepare("SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS n FROM cost_event").get() as { n: number }).n;
+    expect((await turn(chat, cv.id, "go")).at(-1)).toMatchObject({ type: "done", stopReason: "aborted" });
+    expect(stream).not.toHaveBeenCalled();
+    expect(booked()).toBe(0);
+    stopIn = "request";
+    expect((await turn(chat, cv.id, "go")).at(-1)).toMatchObject({ type: "done", stopReason: "aborted" });
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(booked()).toBeGreaterThan(0);
+  });
+
+  it("a Stop while the budget is asked books nothing either, for a provider called by fetch (MOB-07)", async () => {
+    const store = new DaemonStore(":memory:"); stores.push(store);
+    const fetchImpl = vi.fn();
+    const outcomes: unknown[] = [];
+    const chat: ChatService = new ChatService(store, {
+      keys: { get: () => KEY }, keyProviders: () => ["groq"], fetchImpl: fetchImpl as never,
+      gateFor: () => ({ reserve: async () => { chat.abort(cv.id); return outcome => { outcomes.push(outcome); }; } }),
+    });
+    const cv = chat.create({ provider: "GROQ", model: "openai/gpt-oss-20b" });
+    expect((await turn(chat, cv.id, "go")).at(-1)).toMatchObject({ type: "done", stopReason: "aborted" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(outcomes).toEqual([{ kind: "no-charge" }]);
+    expect(store.db.prepare("SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS n FROM cost_event").get()).toEqual({ n: 0 });
   });
 
   it("imports idempotently and suggests models from the user's own keys and local models", async () => {

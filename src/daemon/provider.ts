@@ -88,11 +88,15 @@ async function defaultAnthropicClient(apiKey: string, maxRetries?: number): Prom
  * `onEvent` marks the call as accepted at the first raw SDK event: `message_start` already bills the input,
  * although the mapped stream yields nothing for it.
  */
-function watchStop(client: AnthropicStreamingClient, onStop: () => void, onEvent: () => void): AnthropicStreamingClient {
+function watchStop(client: AnthropicStreamingClient, leave: () => void, onStop: () => void, onEvent: () => void): AnthropicStreamingClient {
   return { messages: { async *stream(params, options) {
+    leave();
     for await (const ev of client.messages.stream(params, options)) { onEvent(); if (ev?.type === "message_stop") onStop(); yield ev; }
   } } };
 }
+
+/** Stopped before the request was handed to the network: nothing was sent, so nothing can be billed. */
+class NeverLeft extends Error {}
 
 /** The request never left this machine. */
 export function neverConnected(error: unknown): boolean {
@@ -106,6 +110,7 @@ export function neverConnected(error: unknown): boolean {
 
 /** Only what certainly was not billed: refused before any output, or never connected. Everything else may have been. */
 function notCharged(error: unknown): boolean {
+  if (error instanceof NeverLeft) return true;
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === "number" ? status >= 400 && status < 500 && status !== 408 : neverConnected(error);
 }
@@ -188,13 +193,16 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         const full = personal.request;
         let complete = false; // set only by a stream that proved its counts are final
         // A reported call is one request: a hidden SDK retry could bill twice and show only its last answer.
+        // The last look before the request goes out. A Stop after it is in doubt, and a call in doubt is booked.
+        const leave = () => { if (signal.aborted) throw new NeverLeft(); };
+        const send = deps.fetchImpl ?? fetch;
         const client = async () => {
           const c = await (deps.anthropicClient ? deps.anthropicClient(apiKey!) : defaultAnthropicClient(apiKey!, single ? 0 : undefined));
-          return watchStop(c, () => { if (single) complete = true; }, () => { started = true; });
+          return watchStop(c, leave, () => { if (single) complete = true; }, () => { started = true; });
         };
         const source = provider === "ANTHROPIC"
           ? streamAnthropic(await client(), target.model, full, { signal })
-          : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: (deps.fetchImpl ?? fetch) as never, signal, requireFinish: deps.requireFinish, onFinalUsage: () => { complete = true; } });
+          : streamOpenAICompatible({ provider, model: target.model, apiKey }, full, { fetchImpl: ((url: string, init: RequestInit) => { leave(); return send(url, init); }) as never, signal, requireFinish: deps.requireFinish, onFinalUsage: () => { complete = true; } });
         // Local models cost nothing: only calls on the customer's own key are reported.
         // Same line as the usage report: an error is unbilled only when the provider sent nothing at all before it.
         const watched = (async function* () { for await (const event of source) { started = true; yield event; } })();
@@ -210,7 +218,7 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
         const redacted = gone ? Object.assign(new ProviderHttpError(status, provider, ""), { message: t('The model "{0}" is no longer offered by {1}. Choose another model.', target.model, provider) })
           : error instanceof ProviderHttpError ? new ProviderHttpError(error.status, provider, "[redacted]") : new Error("Provider request failed [redacted]");
         // The SDK retries on its own unless reports or reservations built it with maxRetries 0: then the last refusal can hide a billed first attempt.
-        if (!started && notCharged(error) && (provider !== "ANTHROPIC" || single)) unbilled.add(redacted);
+        if (!started && notCharged(error) && (provider !== "ANTHROPIC" || single || error instanceof NeverLeft)) unbilled.add(redacted);
         throw redacted;
       }
     },
