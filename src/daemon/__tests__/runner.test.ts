@@ -125,6 +125,9 @@ describe("launchd agent", () => {
     expect(names({ masking: true })).toEqual(["BRAAVO_MODEL_TEXT_MASKING"]);
     expect(names({ masking: true, relay: true, sealed: true })).toEqual(["BRAAVO_SEALED_RELAY", "BRAAVO_MODEL_TEXT_MASKING"]);
     expect(renderPlist({ ...o, masking: false })).toBe(plist);
+    // Nor the receipts (MOB-07), which exist only with the relay.
+    expect(names({ relay: true, receipts: true })).toEqual(["BRAAVO_RELAY_RECEIPTS"]);
+    expect(renderPlist({ ...o, receipts: true })).toBe(plist);
   });
 
   it("points at Homebrew's version-free node link so upgrades do not break the agent", () => {

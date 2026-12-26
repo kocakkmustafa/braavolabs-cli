@@ -48,6 +48,8 @@ export interface SealedHostOptions {
   /** Kept by the caller, so that a new host of the same session still knows the open questions. */
   approvals?: SealedApprovals;
   now?(): number;
+  /** Relay commands v2: a message this host drops is told to the phone, sealed, as long as its phone still counts. Default off. */
+  receipts?: boolean;
 }
 
 interface Phone {
@@ -67,6 +69,14 @@ const EPOCH_MAX_EVENTS = 1_000_000;
 /** A phone that needs more fresh keys than this in one epoch gets a new epoch instead. */
 const MAX_REJOINS = 32;
 const MAX_APPROVALS = 200;
+/** With receipts on, a message that waited longer than this is told, not carried out (the relay's own rule for a readable one). */
+export const COMMAND_MAX_AGE_MS = 10 * 60_000;
+/** Message ids whose answer is known here (oldest forgotten first). */
+const MAX_ANSWERS = 500;
+/** One length for every `turn` and `command-receipt`, above the longest of them: the size must not tell the server which it is. Measured as it is sealed, a string inside JSON, where each quote counts twice. */
+export const SIGNAL_LENGTH = 400;
+const padded = (inner: Record<string, unknown>): Record<string, unknown> => inner.type !== "turn" && inner.type !== "command-receipt" ? inner
+  : { ...inner, pad: "".padEnd(Math.max(0, SIGNAL_LENGTH - JSON.stringify(JSON.stringify({ ...inner, pad: "" })).length), "0") };
 /** Questions whose text a new epoch says again, newest first. */
 const MAX_REPEATED = 20;
 /** Epoch numbers follow the clock, so a restarted host always starts above its last one. */
@@ -102,6 +112,10 @@ export class SealedHost {
   private quickAt = -Infinity;
   /** How many Stops arrived. A message or Yes that was on its way before one no longer counts. */
   private stops = 0;
+  /** What became of a message with an id: `null` when it was handed on, else what the phone was told. */
+  private answers = new Map<string, string | null>();
+  /** The smallest distance seen between this clock and the server's stamp. It takes a wrong clock out of a message's age. */
+  private lag = Infinity;
 
   constructor(private readonly o: SealedHostOptions) {
     this.approvals = o.approvals ?? new Map();
@@ -313,7 +327,7 @@ export class SealedHost {
   private async sendInner(inner: Record<string, unknown>, remember: boolean): Promise<void> {
     const { crypto: c, sessionId, identity: { kid } } = this.o;
     const ctr = ++this.ctr;
-    const p = JSON.stringify(inner);
+    const p = JSON.stringify(padded(inner));
     const digest = eventDigest(c, sessionId, this.epoch, kid, ctr, p);
     const m = Object.fromEntries([...this.phones].map(([phone, k]) => [phone, eventMac(c, k.authKey, digest)]));
     if (remember) {
@@ -378,6 +392,7 @@ export class SealedHost {
     const frame = parseSealed(raw);
     if (!frame) return;
     const { stops } = this;
+    const waited = this.waited(raw);
     await this.run(async () => {
       if (this.ended || frame.epoch !== this.epoch) return;
       if (frame.type === SEALED_KEY) return await this.announced(frame);
@@ -386,10 +401,18 @@ export class SealedHost {
       let inner: unknown;
       try { inner = open(this.o.crypto, phone.commandKey, this.o.sessionId, "commands", frame); } catch { return; }
       phone.lastCtr = frame.ctr;
-      if (stops !== this.stops) return;
       const command = inner as Record<string, unknown> | null;
+      if (stops !== this.stops) { this.dropped(command, "refused_not_running"); return; }
       if (command?.type === "steer") {
-        if (await this.look() && stops === this.stops && this.trusted(frame.kid) === phone.publicKey) {
+        const told = this.answers.get(String(command.commandId));
+        if (told) { this.dropped(command, told); return; }
+        if (waited > COMMAND_MAX_AGE_MS && this.dropped(command, "refused_expired")) return;
+        const looked = await this.look();
+        // Its phone was removed: nobody is told anything.
+        if (looked && this.trusted(frame.kid) !== phone.publicKey) return;
+        if (!looked || stops !== this.stops) this.dropped(command, looked ? "refused_not_running" : "write_failed");
+        else {
+          this.answered(command, null);
           this.o.onCommand(command, async () => stops === this.stops && await this.stillCounts(frame.kid, phone.publicKey) && stops === this.stops);
         }
       } else if (command?.type === "approve" && typeof command.actionId === "string") {
@@ -399,6 +422,33 @@ export class SealedHost {
         await this.settle(command.actionId, open);
       }
     }).catch(() => undefined);
+  }
+
+  /** How long a command was under way. The phone's announcement comes before its first message, so the distance of the clocks is known by then. */
+  private waited(raw: unknown): number {
+    const sent = Date.parse(String((raw as { ts?: unknown }).ts));
+    if (!Number.isFinite(sent)) return 0;
+    const distance = this.now() - sent;
+    this.lag = Math.min(this.lag, distance);
+    return distance - this.lag;
+  }
+
+  /** False: this message carries no id (or receipts are off), so nothing can be told about it here. */
+  private answered(command: Record<string, unknown> | null, outcome: string | null): boolean {
+    const id = command?.type === "steer" ? command.commandId : undefined;
+    if (!this.o.receipts || typeof id !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) return false;
+    // Handed on before: whoever took it answers, and nothing else is said about it.
+    if (this.answers.get(id) === null) return false;
+    this.answers.set(id, outcome);
+    if (this.answers.size > MAX_ANSWERS) this.answers.delete(this.answers.keys().next().value!);
+    return true;
+  }
+
+  /** Tells the phone, sealed, that its message was not handed on. Not awaited: the queue this runs in also carries the answer. */
+  private dropped(command: Record<string, unknown> | null, outcome: string): boolean {
+    if (!this.answered(command, outcome)) return false;
+    void this.event({ type: "command-receipt", commandId: command!.commandId, outcome }).catch(() => undefined);
+    return true;
   }
 
   private async announced(frame: SealedKeyFrame): Promise<void> {

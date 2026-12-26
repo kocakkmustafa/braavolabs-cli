@@ -1019,3 +1019,91 @@ describe("the owner's list of phones", () => {
 it("the binding text is the contract's", () => {
   expect(bindingStatement("k", "p", "s", 3)).toBe("braavo.relay.agreement.v1\nk\np\ns\n3");
 });
+
+describe("receipts inside a sealed session (MOB-07)", () => {
+  let host: Identity, me: Identity, relay: Relay, bridge: RelayBridge, phone: ReturnType<typeof phoneOn>;
+  let handlers: { [K in keyof BridgeHandlers]-?: ReturnType<typeof vi.fn> };
+  const open = async (receipts = true) => {
+    host = identity(`executor.${COMPUTER}.hk1`);
+    me = identity(phoneKid());
+    relay = new Relay(host.kid);
+    relay.phones = [{ kid: me.kid, publicKey: me.publicKey }];
+    handlers = { onSteer: vi.fn(() => "written"), onApprove: vi.fn(async () => {}), onReject: vi.fn(async () => {}), onKill: vi.fn(async () => "signalled"), currentTurnId: vi.fn(() => null) };
+    const config: Config = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() };
+    const transport = sealTransport(createRelayTransport({ cfg: config, fetchImpl: relay.fetch, sealed: true, receipts }), {
+      cfg: config, fetchImpl: relay.fetch, identity: { computerId: COMPUTER, keyId: "hk1", sign: host.sign }, allowed: () => me.publicKey, receipts,
+    });
+    bridge = new RelayBridge(transport, handlers as unknown as BridgeHandlers, { receipts });
+    await bridge.start({ surface: "cli" });
+    await wait(() => relay.events.length > 0);
+    phone = phoneOn(relay, me, host);
+    await phone.read();
+    relay.onEvent = e => { void phone.phone.receive(e); };
+    await wait(() => phone.phone.getState() === "open");
+  };
+  afterEach(async () => { await bridge.stop(); });
+  const told = () => phone.shown.filter(s => s.event.type === "command-receipt").map(s => [s.event.commandId, s.event.outcome]);
+  const id = (n: number) => `cmd_0000000${n}`;
+  /** A command that waited in the relay's queue. */
+  const late = (cmd: any, ageMs: number) => {
+    const stored = { ...cmd, sessionId: relay.sessionId, seq: relay.commands.length + 1, ts: new Date(Date.now() - ageMs).toISOString() };
+    relay.commands.push(stored);
+    for (const send of (relay as any).readers) send((relay as any).frame(stored));
+  };
+
+  it("message and Stop are answered sealed; the relay sees neither an answer nor its kind", async () => {
+    await open();
+    await phone.phone.steer({ message: "go", commandId: id(1) });
+    await wait(() => told().length === 1);
+    relay.command({ type: "kill", commandId: id(2) });
+    await wait(() => told().length === 2);
+    bridge.emitTurn("t".repeat(128));
+    await wait(() => phone.shown.some(s => s.event.type === "turn"));
+    expect(told()).toEqual([[id(1), "written"], [id(2), "signalled"]]);
+    expect(JSON.stringify(relay.events)).not.toMatch(/command-receipt|"turn"|cmd_0000|written|signalled/);
+    // One size for all of them: the length does not tell a refusal from a delivery either.
+    expect(new Set(relay.events.filter(e => e.type === "sealed").map(e => e.ct.length)).size).toBe(1);
+  });
+
+  it("the same message sent again is not carried out twice and gets the same answer", async () => {
+    await open();
+    for (let i = 1; i <= 2; i++) { await phone.phone.steer({ message: "go", commandId: id(1) }); await wait(() => told().length === i); }
+    expect(handlers.onSteer).toHaveBeenCalledTimes(1);
+    expect(told()).toEqual([[id(1), "written"], [id(1), "written"]]);
+  });
+
+  it("a message that is dropped is not silent: too old, or the phones cannot be read", async () => {
+    await open();
+    await phone.phone.steer({ message: "now", commandId: id(1) }); // sets the clock distance
+    await wait(() => told().length === 1);
+    const direct = relay.command.bind(relay);
+    relay.command = cmd => late(cmd, 11 * 60_000);
+    await phone.phone.steer({ message: "eleven minutes old", commandId: id(2) });
+    await wait(() => told().length === 2);
+    relay.command = direct;
+    relay.peersStatus = 503;
+    await phone.phone.steer({ message: "nobody can say who asks", commandId: id(3) });
+    await wait(() => told().length === 3);
+    expect(told().slice(1)).toEqual([[id(2), "refused_expired"], [id(3), "write_failed"]]);
+    expect(handlers.onSteer).toHaveBeenCalledTimes(1);
+  });
+
+  it("the answer to the Stop that ends the session still gets out", async () => {
+    await open();
+    handlers.onKill.mockImplementation(async () => { void bridge.stop(); return "signalled"; });
+    relay.command({ type: "kill", commandId: id(1) });
+    await wait(() => told().length === 1);
+    expect(told()).toEqual([[id(1), "signalled"]]);
+  });
+
+  it("switch off: nothing is answered, also not for a dropped message", async () => {
+    await open(false);
+    const before = relay.events.length;
+    await phone.phone.steer({ message: "go", commandId: id(1) });
+    await wait(() => handlers.onSteer.mock.calls.length === 1);
+    relay.peersStatus = 503;
+    await phone.phone.steer({ message: "dropped", commandId: id(2) });
+    await new Promise(r => setTimeout(r, 80));
+    expect(relay.events).toHaveLength(before);
+  });
+});

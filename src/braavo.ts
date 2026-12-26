@@ -1791,7 +1791,7 @@ async function main(): Promise<void> {
         // MOB-07 relay v2, OFF by default: turn events, command receipts, turn-targeted steer, driven codex app-server.
         const receipts = process.env.BRAAVO_RELAY_RECEIPTS === "1";
         const handlers =makeSpawnBridgeHandlers(childRef, undefined, text => { void bridge.emitAudit(text.slice(0, 4000)).catch(() => undefined); },
-          {}, process.env.BRAAVO_STEER_FEEDBACK === "1" ? () => bridge.getSessionId() : undefined, turns);
+          { nameHalfDone: receipts }, process.env.BRAAVO_STEER_FEEDBACK === "1" ? () => bridge.getSessionId() : undefined, turns);
         // zod + the relay contract load only on this opt-in path (and `daemon run --relay`).
         const { createRelayTransport } = await import("./forge/relay-transport");
         const { RelayBridge } = await import("./forge/relay-bridge");
@@ -1799,9 +1799,9 @@ async function main(): Promise<void> {
         const { sealedRelayEnabled, sealTransport } = await import("./forge/relay-sealed-transport");
         const sealed = sealedRelayEnabled();
         const plain = createRelayTransport({ cfg, receipts, sealed });
-        const transport = sealed ? sealTransport(plain, await import("./forge/relay-sealed-setup")
+        const transport = sealed ? sealTransport(plain, { ...await import("./forge/relay-sealed-setup")
           .then(m => m.openSealedRelay(cfg, CONFIG_DIR, line => console.error(line)))
-          .catch((error: Error) => die(error.message))) : plain;
+          .catch((error: Error) => die(error.message)), receipts }) : plain;
         const bridge = new RelayBridge(transport, handlers, { receipts, onOutputDropped: () => ui.warn(t("Companion output omitted: relay is slower than the local program. Local output is unchanged.")) });
         lastLook();
         try {
@@ -3632,7 +3632,10 @@ async function main(): Promise<void> {
           const { RelayChat } = await import("./daemon/relay-chat");
           const { hostname } = await import("node:os");
           const { phoneCompany } = await import("./daemon/company");
+          // MOB-07 relay v2, OFF by default: the same receipts and turn events as `spawn --bridge`.
+          const receipts = process.env.BRAAVO_RELAY_RECEIPTS === "1";
           const relayChat = new RelayChat(chat, store, {
+            receipts,
             defaultModel: async () => {
               const mid = (await chat.models()).suggestions.mid;
               return mid.status === "ok" ? { provider: mid.provider, model: mid.model } : undefined;
@@ -3644,12 +3647,13 @@ async function main(): Promise<void> {
           const { createRelayTransport } = await import("./forge/relay-transport");
           const { RelayBridge } = await import("./forge/relay-bridge");
           // BRA-095: one relay session per daemon, kept across restarts; a new one only when the server forgets it.
-          const { RelaySessionStore } = await import("./daemon/relay-session-store");
+          const { RelaySessionStore, RelayCommandStore } = await import("./daemon/relay-session-store");
           const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
+          const commandStore = receipts ? new RelayCommandStore(`${paths.dir}/relay-commands.json`) : undefined;
           const { readOwner } = await import("./forge/owner-prompt");
           const { sealedRelayEnabled, sealTransport } = await import("./forge/relay-sealed-transport");
           const sealed = sealedRelayEnabled();
-          const plain = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined, sealed });
+          const plain = createRelayTransport({ cfg, owner: pairOwner ? { input: readOwner } : undefined, sealed, receipts });
           let transport = plain;
           if (sealed) {
             const wait = new AbortController();
@@ -3659,15 +3663,15 @@ async function main(): Promise<void> {
               delayS => console.error(t("Relay unavailable; retrying in {0}s", delayS)), wait.signal)).catch((error: Error) => die(error.message));
             process.off("SIGTERM", stopWaiting); process.off("SIGINT", stopWaiting);
             if (!options || wait.signal.aborted) { await localAddress?.close(); await daemon.close(); outbox?.close(); store.close(); clearState(paths); return; }
-            transport = sealTransport(plain, options);
+            transport = sealTransport(plain, { ...options, receipts });
           }
           // A stored readable session is never resumed as a sealed one, nor the other way round.
           const relayScope = sealed ? `${cfg.apiUrl}#sealed` : cfg.apiUrl;
           ownerGrant = transport.askGrant;
           let showWaiting: (() => void) | undefined; // questions that still wait, for a new relay session
           const bridge = new RelayBridge(transport, relayChat.handlers(), {
-            recover: true,
-            onSessionId: id => { if (id) sessionStore.save(id, 0, relayScope); else sessionStore.clear(); },
+            recover: true, receipts, memory: commandStore,
+            onSessionId: id => { commandStore?.clear(); if (id) sessionStore.save(id, 0, relayScope); else sessionStore.clear(); },
             onCommandSeq: (id, seq) => sessionStore.save(id, seq, relayScope),
             onRegistered: () => { relayChat.registered(); showWaiting?.(); pushSnapshot(); },
           });
@@ -3768,7 +3772,7 @@ async function main(): Promise<void> {
           return;
         }
         const { realpathSync } = await import("node:fs");
-        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1", masking: process.env.BRAAVO_MODEL_TEXT_MASKING === "1", localAddress: process.env.BRAAVO_LOCAL_ADDRESS === "1" };
+        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1", receipts: process.env.BRAAVO_RELAY_RECEIPTS === "1", masking: process.env.BRAAVO_MODEL_TEXT_MASKING === "1", localAddress: process.env.BRAAVO_LOCAL_ADDRESS === "1" };
         if (has(flags, "dry-run")) {
           const plan = launchd.planInstall(target);
           emit(flags, plan, () => `${plan.path}\n\n${plan.plist}`);

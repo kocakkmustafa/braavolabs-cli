@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonStore } from "../store";
 import { ChatService } from "../chat";
 import { RelayChat, type RelayChatBridge } from "../relay-chat";
-import { RelayBridge, type RelayTransport } from "../../forge/relay-bridge";
+import { RelayBridge, type CommandMemory, type RelayTransport } from "../../forge/relay-bridge";
 
 const stores: DaemonStore[] = [];
 afterEach(() => { while (stores.length) stores.pop()!.close(); });
@@ -107,5 +107,105 @@ describe("company commands from the phone", () => {
     await relay.onSteer("/findings");
     expect(frames.filter(f => f[0] === "agent-turn").at(-1)![1]).toBe("No findings yet.");
     expect(chat.list()).toEqual([]); // commands never open a model conversation
+  });
+});
+
+describe("receipts of the daemon chat (MOB-07, BRAAVO_RELAY_RECEIPTS=1)", () => {
+  const hanging = async (_u: string, init: any) => new Response(new ReadableStream({
+    start(c) { init.signal.addEventListener("abort", () => c.error(new DOMException("aborted", "AbortError"))); },
+  }), { status: 200 });
+  async function live(fetchImpl: (...a: any[]) => Promise<Response>, o: { receipts?: boolean; model?: null; memory?: CommandMemory; resume?: boolean } = {}) {
+    const posted: any[] = [];
+    let deliver!: (raw: unknown) => void;
+    const transport: RelayTransport = {
+      register: async () => ({ sessionId: "s1" }),
+      postEvent: async (_id, ev) => { posted.push(ev); },
+      subscribeCommands: (_id, onCmd) => { deliver = onCmd; return () => {}; },
+    };
+    const receipts = o.receipts ?? true;
+    const s = setup(fetchImpl, o.model === null ? null : undefined);
+    const relay = new RelayChat(s.chat, s.store, { defaultModel: async () => o.model === null ? undefined : { provider: "OLLAMA", model: "qwen3:8b" }, flushMs: 5, receipts });
+    const bridge = new RelayBridge(transport, relay.handlers(), { receipts, memory: o.memory });
+    relay.attach(bridge);
+    await bridge.start({ surface: "cli", label: "Braavo chat · test" }, o.resume ? { resumeSessionId: "s1" } : undefined);
+    const told = () => posted.filter(e => e.type === "command-receipt").map(e => [e.commandId, e.outcome]);
+    return { ...s, relay, bridge, posted, told, deliver: (raw: unknown) => deliver(raw), until: (ok: () => void) => vi.waitFor(ok, { timeout: 3000, interval: 5 }) };
+  }
+
+  it("a message is 'written' once it is kept, a second one meanwhile is 'busy', and the turn is named and closed", async () => {
+    const l = await live(hanging);
+    l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "written"]]));
+    const turn = l.posted.find(e => e.type === "turn").turnId;
+    expect(turn).toMatch(/^chat-/);
+    l.deliver({ type: "steer", message: "more", commandId: "cmd_00000002" });
+    l.deliver({ type: "steer", message: "for an old turn", commandId: "cmd_00000003", turnId: "chat-old" });
+    await l.until(() => expect(l.told().slice(1).sort()).toEqual([["cmd_00000002", "refused_busy"], ["cmd_00000003", "refused_stale_turn"]]));
+    l.deliver({ type: "kill", commandId: "cmd_00000004" });
+    await l.until(() => expect(l.told().at(-1)).toEqual(["cmd_00000004", "signalled"]));
+    await l.until(() => expect(l.posted.filter(e => e.type === "turn").at(-1)).toEqual({ type: "turn", turnId: null }));
+    expect(l.chat.list()[0]).toMatchObject({ messageCount: 1 });
+    // Nothing runs any more: a Stop does not claim to have stopped anything.
+    l.deliver({ type: "kill", commandId: "cmd_00000005" });
+    await l.until(() => expect(l.told().at(-1)).toEqual(["cmd_00000005", "refused_not_running"]));
+  });
+
+  it("the same message sent twice is done once and answered twice", async () => {
+    const fetchImpl = vi.fn(async () => sse("ok"));
+    const l = await live(fetchImpl);
+    for (let i = 0; i < 2; i++) l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "written"], ["cmd_00000001", "written"]]));
+    await l.until(() => expect(l.posted.at(-1)).toEqual({ type: "status", state: "idle" }));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("a message that cannot be noted for a restart is not carried out; a Stop is", async () => {
+    const fetchImpl = vi.fn(hanging);
+    let full = false;
+    const l = await live(fetchImpl, { memory: { load: () => [], put: () => !full } });
+    l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });
+    await l.until(() => expect(l.told()).toHaveLength(1));
+    full = true;
+    l.deliver({ type: "kill", commandId: "cmd_00000002" });
+    await l.until(() => expect(l.posted.at(-1)).toEqual({ type: "status", state: "idle" }));
+    l.deliver({ type: "steer", message: "more", commandId: "cmd_00000003" });
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "written"], ["cmd_00000002", "signalled"], ["cmd_00000003", "write_failed"]]));
+    expect(l.chat.list()[0]).toMatchObject({ messageCount: 1 });
+  });
+
+  it("a store that fails before the message is kept: not confirmed, never silent", async () => {
+    const l = await live(async () => sse("x"));
+    vi.spyOn(l.chat, "create").mockImplementation(() => { throw new Error("disk I/O error"); });
+    l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "write_failed"]]));
+  });
+
+  it("no model: the message was not taken, and the receipt says so", async () => {
+    const l = await live(async () => sse("x"), { model: null });
+    l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "refused_program"]]));
+  });
+
+  it("after a restart a message without a known end is 'not confirmed' and is not run again; an answered one repeats its answer", async () => {
+    const known = new Map<string, any>([["steer cmd_00000001", null], ["steer cmd_00000002", { outcome: "written" }], ["kill cmd_00000003", null]]);
+    const memory: CommandMemory = { load: () => [...known], put: (k, r) => { known.set(k, r); return true; } };
+    const fetchImpl = vi.fn(async () => sse("ok"));
+    const l = await live(fetchImpl, { memory, resume: true });
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "write_failed"]]));
+    for (const id of ["cmd_00000001", "cmd_00000002"]) l.deliver({ type: "steer", message: "go", commandId: id });
+    await l.until(() => expect(l.told().slice(1)).toEqual([["cmd_00000001", "write_failed"], ["cmd_00000002", "written"]]));
+    // A Stop is never swallowed because an earlier run may have taken it.
+    l.deliver({ type: "kill", commandId: "cmd_00000003" });
+    await l.until(() => expect(l.told().at(-1)).toEqual(["cmd_00000003", "refused_not_running"]));
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(known.get("steer cmd_00000001")).toEqual({ outcome: "write_failed" });
+  });
+
+  it("switch off: no receipt, no turn event, and the ids do nothing", async () => {
+    const l = await live(async () => sse("ok"), { receipts: false });
+    l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001", turnId: "chat-old" });
+    await l.until(() => expect(l.posted.at(-1)).toEqual({ type: "status", state: "idle" }));
+    expect(l.posted.some(e => e.type === "turn" || e.type === "command-receipt")).toBe(false);
+    expect(l.posted.at(-2)).toEqual({ type: "agent-turn", summary: "ok" });
   });
 });

@@ -252,6 +252,8 @@ export interface KillOptions {
   killImpl?: (pid: number, signal: NodeJS.Signals) => void;
   /** SIGTERM → SIGKILL grace in ms (default 2500, as for CLI employees). */
   killGraceMs?: number;
+  /** Receipts on (MOB-07): a Stop also names what it cannot undo. */
+  nameHalfDone?: boolean;
 }
 
 const DEFAULT_KILL_GRACE_MS = 2_500;
@@ -407,7 +409,10 @@ export function makeSpawnBridgeHandlers(
       // child reference so an unresponsive group can still be stopped.
       if (child.stdin) watchInput(child.stdin).close();
       signalChild(child, "SIGTERM", killImpl);
-      try { tellPhone?.(t("Stopped from the phone: the session is being ended.")); } catch { /* best effort */ }
+      try {
+        tellPhone?.(t("Stopped from the phone: the session is being ended.") +
+          (kill.nameHalfDone ? " " + t("Work in progress may be half done. What it already changed on the computer stays: check it there.") : ""));
+      } catch { /* best effort */ }
       const timer = setTimeout(() => {
         // A leader that already left had its group swept at exit (spawnVendorBridged): signalling the pid again could hit a reused one.
         if (ref.current !== child) return;
