@@ -372,6 +372,7 @@ export class RelayBridge {
       this.lastRegisteredAt = Date.now();
       this.sessionId = sessionId;
       this.commandSeq = 0;
+      this.turnLast = undefined; // the new session was told no turn yet
       this.authDelayS = 0;
       this.recovering = false;
       this.options.onSessionId?.(sessionId);
@@ -416,7 +417,7 @@ export class RelayBridge {
     if (!handled) {
       // A message that cannot be noted (disk full) could be carried out a second time after a restart: it is not taken. A Stop always is.
       const kept = this.note(key, null);
-      handled = !kept && cmd.type === "steer" ? Promise.resolve<CommandReceipt>({ outcome: "write_failed" }) : this.runHandler(cmd, stillAllowed).then((outcome) => {
+      handled = !kept && cmd.type === "steer" ? Promise.resolve<CommandReceipt>({ outcome: "refused_not_taken" }) : this.runHandler(cmd, stillAllowed).then((outcome) => {
         if (!outcome) return null;
         const turnId = this.handlers.currentTurnId?.();
         const receipt = { outcome, ...(turnId ? { turnId } : {}) };

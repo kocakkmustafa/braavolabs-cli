@@ -48,6 +48,8 @@ export interface SealedHostOptions {
   /** Kept by the caller, so that a new host of the same session still knows the open questions. */
   approvals?: SealedApprovals;
   now?(): number;
+  /** The server's own time (ms) as it was with the last answer of `peers`. Absent: the server does not name it. */
+  serverTime?(): number | undefined;
   /** Relay commands v2: a message this host drops is told to the phone, sealed, as long as its phone still counts. Default off. */
   receipts?: boolean;
 }
@@ -114,8 +116,6 @@ export class SealedHost {
   private stops = 0;
   /** What became of a message with an id: `null` when it was handed on, else what the phone was told. */
   private answers = new Map<string, string | null>();
-  /** The smallest distance seen between this clock and the server's stamp. It takes a wrong clock out of a message's age. */
-  private lag = Infinity;
 
   constructor(private readonly o: SealedHostOptions) {
     this.approvals = o.approvals ?? new Map();
@@ -392,7 +392,6 @@ export class SealedHost {
     const frame = parseSealed(raw);
     if (!frame) return;
     const { stops } = this;
-    const waited = this.waited(raw);
     await this.run(async () => {
       if (this.ended || frame.epoch !== this.epoch) return;
       if (frame.type === SEALED_KEY) return await this.announced(frame);
@@ -406,12 +405,12 @@ export class SealedHost {
       if (command?.type === "steer") {
         const told = this.answers.get(String(command.commandId));
         if (told) { this.dropped(command, told); return; }
-        if (waited > COMMAND_MAX_AGE_MS && this.dropped(command, "refused_expired")) return;
         const looked = await this.look();
         // Its phone was removed: nobody is told anything.
         if (looked && this.trusted(frame.kid) !== phone.publicKey) return;
-        if (!looked || stops !== this.stops) this.dropped(command, looked ? "refused_not_running" : "write_failed");
-        else {
+        // Without the phones it is certainly not handed on, now or later. That is another answer than "not known".
+        if (!looked || stops !== this.stops) this.dropped(command, looked ? "refused_not_running" : "refused_not_taken");
+        else if (this.waited(raw) <= COMMAND_MAX_AGE_MS || !this.dropped(command, "refused_expired")) {
           this.answered(command, null);
           this.o.onCommand(command, async () => stops === this.stops && await this.stillCounts(frame.kid, phone.publicKey) && stops === this.stops);
         }
@@ -424,13 +423,11 @@ export class SealedHost {
     }).catch(() => undefined);
   }
 
-  /** How long a command was under way. The phone's announcement comes before its first message, so the distance of the clocks is known by then. */
+  /** How long a command was under way, both times from the server: this computer's clock may be wrong or set anew. Not known: 0, nothing is refused for its age. */
   private waited(raw: unknown): number {
     const sent = Date.parse(String((raw as { ts?: unknown }).ts));
-    if (!Number.isFinite(sent)) return 0;
-    const distance = this.now() - sent;
-    this.lag = Math.min(this.lag, distance);
-    return distance - this.lag;
+    const waited = (this.o.serverTime?.() ?? NaN) - sent;
+    return Number.isFinite(waited) ? waited : 0;
   }
 
   /** False: this message carries no id (or receipts are off), so nothing can be told about it here. */

@@ -117,6 +117,21 @@ describe("RelayBridge: re-registration when the server forgets the session (BRA-
     expect(registered).toHaveBeenCalledTimes(2);
   });
 
+  it("a session registered again in the middle of a turn is told that turn (MOB-07)", async () => {
+    const r = fakeRelay();
+    const bridge: RelayBridge = daemon(r, { receipts: true, onRegistered: () => bridge.emitTurn("chat-1") });
+    await bridge.start(REG);
+    await tick();
+    r.gone("404");
+    await tick(60_000);
+    const turns = () => r.posts.filter(p => p.ev.type === "turn").map(p => [p.id, (p.ev as { turnId: string | null }).turnId]);
+    expect(turns()).toEqual([["sess_1", "chat-1"], ["sess_2", "chat-1"]]);
+    // Within one session the same turn is still said once.
+    bridge.emitTurn("chat-1");
+    await tick();
+    expect(turns()).toHaveLength(2);
+  });
+
   it("`done` (session ended server-side, e.g. phone kill) also re-registers", async () => {
     const r = fakeRelay();
     const bridge = daemon(r);

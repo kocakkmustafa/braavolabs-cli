@@ -59,6 +59,8 @@ class Relay {
   failEvents = 0;
   /** A server from before the lasting key answers without `you`. */
   old = false;
+  /** A server whose answer does not name its own time. */
+  timeless = false;
   /** Status per coming post; then 202. */
   refuse: number[] = [];
   looks = 0;
@@ -78,7 +80,7 @@ class Relay {
     if (at.pathname.endsWith("/sealed-peers")) {
       this.looks++;
       await this.onLook?.();
-      return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones, ...(this.old ? {} : { you: null }) });
+      return json(this.peersStatus, { host: { kid: this.hostKid }, phones: this.phones, ...(this.old ? {} : { you: null }), ...(this.timeless ? {} : { now: new Date().toISOString() }) });
     }
     if (at.pathname.endsWith("/events") && this.refuse.length) {
       const status = this.refuse.shift()!;
@@ -1074,7 +1076,7 @@ describe("receipts inside a sealed session (MOB-07)", () => {
 
   it("a message that is dropped is not silent: too old, or the phones cannot be read", async () => {
     await open();
-    await phone.phone.steer({ message: "now", commandId: id(1) }); // sets the clock distance
+    await phone.phone.steer({ message: "now", commandId: id(1) });
     await wait(() => told().length === 1);
     const direct = relay.command.bind(relay);
     relay.command = cmd => late(cmd, 11 * 60_000);
@@ -1084,8 +1086,70 @@ describe("receipts inside a sealed session (MOB-07)", () => {
     relay.peersStatus = 503;
     await phone.phone.steer({ message: "nobody can say who asks", commandId: id(3) });
     await wait(() => told().length === 3);
-    expect(told().slice(1)).toEqual([[id(2), "refused_expired"], [id(3), "write_failed"]]);
+    expect(told().slice(1)).toEqual([[id(2), "refused_expired"], [id(3), "refused_not_taken"]]);
     expect(handlers.onSteer).toHaveBeenCalledTimes(1);
+    // The same message delivered again when the phones can be read: it was told as not run, so it stays not run.
+    relay.peersStatus = 200;
+    await phone.phone.steer({ message: "nobody can say who asks", commandId: id(3) });
+    await wait(() => told().length === 4);
+    expect(told()[3]).toEqual([id(3), "refused_not_taken"]);
+    expect(handlers.onSteer).toHaveBeenCalledTimes(1);
+  });
+
+  it("a new time on this computer makes no message old: its age is measured by the server alone", async () => {
+    await open();
+    await phone.phone.steer({ message: "one", commandId: id(1) });
+    await wait(() => told().length === 1);
+    const real = Date.now.bind(Date);
+    let n = 1;
+    for (const by of [11 * 60_000, -11 * 60_000]) {
+      const count = ++n;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + by);
+      try {
+        await phone.phone.steer({ message: `after ${by}`, commandId: id(count) });
+        await wait(() => told().length === count);
+      } finally { clock.mockRestore(); }
+    }
+    expect(told().map(([, outcome]) => outcome)).toEqual(["written", "written", "written"]);
+  });
+
+  it("the very first message is measured too; without the server's time no message is refused for its age", async () => {
+    await open();
+    relay.command = cmd => late(cmd, 11 * 60_000);
+    await phone.phone.steer({ message: "old", commandId: id(1) });
+    await wait(() => told().length === 1);
+    relay.timeless = true;
+    await phone.phone.steer({ message: "old, but nobody can say so", commandId: id(2) });
+    await wait(() => told().length === 2);
+    expect(told()).toEqual([[id(1), "refused_expired"], [id(2), "written"]]);
+  });
+
+  it("after a restart the answer about a message without a known end is opened by a phone that joins only later", async () => {
+    await open();
+    await bridge.stop();
+    // The phone is away while the computer comes back to the same session.
+    relay.onEvent = undefined;
+    const from = relay.events.length;
+    const known = new Map<string, any>([[`steer ${id(1)}`, null]]);
+    const config: Config = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() };
+    const transport = sealTransport(createRelayTransport({ cfg: config, fetchImpl: relay.fetch, sealed: true, receipts: true }), {
+      cfg: config, fetchImpl: relay.fetch, identity: { computerId: COMPUTER, keyId: "hk1", sign: host.sign }, allowed: () => me.publicKey, receipts: true,
+    });
+    const memory = { load: () => [...known], put: (k: string, r: any) => { known.set(k, r); return true; } };
+    bridge = new RelayBridge(transport, handlers as unknown as BridgeHandlers, { receipts: true, memory });
+    // An epoch is numbered by the second; a computer that starts again takes longer than that.
+    const real = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + 5_000);
+    try {
+      await bridge.start({ surface: "cli" }, { resumeSessionId: relay.sessionId, resumeAfterSeq: relay.commands.length });
+      await wait(() => relay.events.slice(from).some(e => e.type === "sealed"));
+      expect(told()).toEqual([]);
+      const missed = relay.events.slice(from);
+      relay.onEvent = e => { void phone.phone.receive(e); };
+      await phone.read(missed);
+      await wait(() => told().length === 1);
+      expect(told()).toEqual([[id(1), "write_failed"]]);
+    } finally { clock.mockRestore(); }
   });
 
   it("the answer to the Stop that ends the session still gets out", async () => {

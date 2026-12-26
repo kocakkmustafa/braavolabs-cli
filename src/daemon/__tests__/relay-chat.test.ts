@@ -169,15 +169,21 @@ describe("receipts of the daemon chat (MOB-07, BRAAVO_RELAY_RECEIPTS=1)", () => 
     l.deliver({ type: "kill", commandId: "cmd_00000002" });
     await l.until(() => expect(l.posted.at(-1)).toEqual({ type: "status", state: "idle" }));
     l.deliver({ type: "steer", message: "more", commandId: "cmd_00000003" });
-    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "written"], ["cmd_00000002", "signalled"], ["cmd_00000003", "write_failed"]]));
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "written"], ["cmd_00000002", "signalled"], ["cmd_00000003", "refused_not_taken"]]));
     expect(l.chat.list()[0]).toMatchObject({ messageCount: 1 });
   });
 
-  it("a store that fails before the message is kept: not confirmed, never silent", async () => {
-    const l = await live(async () => sse("x"));
-    vi.spyOn(l.chat, "create").mockImplementation(() => { throw new Error("disk I/O error"); });
+  it("a store that fails before the message is kept: certainly not taken, and never silent", async () => {
+    const fetchImpl = vi.fn(async () => sse("x"));
+    const l = await live(fetchImpl);
+    const create = vi.spyOn(l.chat, "create").mockImplementation(() => { throw new Error("disk I/O error"); });
     l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });
-    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "write_failed"]]));
+    await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "refused_not_taken"]]));
+    create.mockRestore();
+    vi.spyOn(l.store, "addMessage").mockImplementation(() => { throw new Error("disk I/O error"); });
+    l.deliver({ type: "steer", message: "go", commandId: "cmd_00000002" });
+    await l.until(() => expect(l.told()[1]).toEqual(["cmd_00000002", "refused_not_taken"]));
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("no model: the message was not taken, and the receipt says so", async () => {

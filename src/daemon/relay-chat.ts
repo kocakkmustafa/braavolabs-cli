@@ -82,7 +82,7 @@ export class RelayChat {
       // Settles when it is known what became of the message, not when it is answered. The bridge looks at it only for a receipt.
       onSteer: (message: string, opts?: { turnId?: string }) => new Promise<ReceiptOutcome | void>(resolve => {
         if (opts?.turnId && opts.turnId !== this.turn?.id) { resolve("refused_stale_turn"); return; }
-        void this.onSteer(message, resolve).then(() => resolve(), () => resolve("write_failed")); // the first word counts
+        void this.onSteer(message, resolve).then(() => resolve(), () => resolve("refused_not_taken")); // the first word counts; none yet: it failed before the message was kept
       }),
       currentTurnId: () => this.turn?.id ?? null,
       onKill: async (): Promise<ReceiptOutcome> => {
@@ -210,7 +210,7 @@ export class RelayChat {
         });
       } catch (error) {
         failure = error instanceof ChatError ? error.message : "the turn failed";
-        tell(error instanceof ChatError ? "refused_program" : "write_failed"); // counts only when the message was not kept
+        tell(error instanceof ChatError ? "refused_program" : "refused_not_taken"); // counts only when the message was not kept, so it certainly did not run
       } finally {
         turn.sending = undefined;
         clearInterval(timer);
