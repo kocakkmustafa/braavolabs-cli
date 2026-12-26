@@ -127,9 +127,9 @@ describe("offer text and matching", () => {
       expect(text).toContain("unknown");
       expect(text).not.toMatch(/\$0|0\.000000|\bfree\b/);
     }
-    expect(renderOffer(parseCostQuote({ quote: unverified }), "p1").join("\n")).toContain(
-      "spend-cap-off, provider-proxy-base-url",
-    );
+    const reasons = renderOffer(parseCostQuote({ quote: unverified }), "p1").join("\n");
+    expect(reasons).toContain("The spend cap is off, so the budget is only checked between steps.");
+    expect(reasons).toContain("A provider uses its own proxy address that we cannot price.");
     expect(renderOffer(parseCostQuote({ quote: verified }), "p1").join("\n")).toContain("$1.500000 (verified");
   });
   it("matches only the exact value", () => {
@@ -331,7 +331,7 @@ describe("braavo run against the stub", () => {
     const r = f.run(["run", "p1", "--yes", "--approve-cost", "unknown"], unverified, ON);
     expect(r.status).toBe(EXIT.OK);
     expect(r.stdout).toContain("NOT verified");
-    expect(r.stdout).toContain("spend-cap-off");
+    expect(r.stdout).toContain("The spend cap is off, so the budget is only checked between steps.");
     expect(f.calls()[1].body.costConsent).toEqual({ quoteId: ID, upperBoundUsd: null });
   });
   it("stale offer is refused by the server and reported as not started", () => {
@@ -341,6 +341,34 @@ describe("braavo run against the stub", () => {
     expect(r.stderr).toContain("changed");
     expect(r.stdout).not.toContain("Run started");
   });
+  it.each([
+    ["de", "Angebot für das Kostenlimit", "stimmt nicht mit dem Angebot", "Das Kostenlimit hat sich geändert", "Ausführung gestartet"],
+    ["tr", "maliyet sınırı teklifi", "eşleşmiyor", "Maliyet sınırı değişti", "Çalışma başlatıldı"],
+    ["ar", "عرض حد التكلفة", "لا تطابق العرض", "تغيّر حد التكلفة", "بدأ التشغيل"],
+  ])("the whole path in %s: offer, wrong word, no terminal, yes, 409", (lang, offer, differs, stale, started) => {
+    const go = (args: string[], env = {}) => {
+      const f = fx();
+      return { f, r: f.run(["--lang", lang, "run", "p1", "--yes", ...args], verified, { ...ON, ...env }) };
+    };
+    const wrong = go(["--approve-cost", "no"]);
+    expect(wrong.r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(wrong.r.stderr).toContain(differs);
+    expect(wrong.f.calls().map(last)).toEqual(["cost-quote"]);
+    const nobody = go([]);
+    expect(nobody.r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(nobody.r.stderr).toContain("--approve-cost 1.500000");
+    const yes = go(["--approve-cost", "1.500000"]);
+    expect(yes.r.status).toBe(EXIT.OK);
+    expect(yes.r.stdout).toContain(started);
+    const late = go(["--approve-cost", "1.500000"], { STALE: "1" });
+    expect(late.r.status).toBe(EXIT.CONFIRMATION_REQUIRED);
+    expect(late.r.stderr).toContain(stale);
+    for (const { r } of [wrong, nobody, yes, late]) {
+      expect(r.stdout).toContain(offer);
+      expect(r.stdout).toContain("$1.500000");
+      expect(r.stdout + r.stderr).not.toMatch(/Cost|Upper|Nothing|Type|match|Run started/);
+    }
+  }, 60_000);
   it("a budget-less offer is not approved by the plain word unknown", () => {
     const f = fx();
     const r = f.run(["run", "p1", "--yes", "--approve-cost", "unknown"], unbounded, ON);

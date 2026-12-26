@@ -34,6 +34,24 @@ export function outsideAsk(row: Row): { program: string; platform: string; text:
   return { program: line(program), platform: line(PLATFORMS.get(platform) ?? platform), text: seen(text) };
 }
 
+const CONTROLS = new Map([["PAUSE", "Pause this automation?"], ["RESUME", "Resume this automation?"], ["RETRY", "Repeat this execution?"], ["STOP", "Stop this execution?"], ["TRIGGER", "Trigger"]]);
+/**
+ * ENT-10: what the server's line of an n8n or Make control says ("PAUSE N8N · connection · target · run", "PAUSE MAKE
+ * webhook id", 'PAUSE MAKE automation "name"'), in the words of the web and the desktop. Null for every other approval, for
+ * a line that was cut and for a form that is not known here: then the line itself is shown.
+ */
+export function externalControl(row: Row): { title: string; target: string } | null {
+  if (row.type !== "EXTERNAL_CONTROL" || typeof row.description !== "string" || row.descriptionCut) return null;
+  const [, action, platform, rest] = /^([A-Z]+) ([A-Z0-9]+) (.+)$/s.exec(row.description) ?? [];
+  const question = CONTROLS.get(action ?? ""), name = PLATFORMS.get(platform ?? "");
+  if (!rest || !question || !name) return null;
+  const webhook = /^webhook (.+)$/s.exec(rest)?.[1];
+  // The run is left out only when it is the run of this very approval; anything else at the end is shown.
+  const end = ` · ${row.runId}`, exact = rest.startsWith("· ") && row.runId && rest.endsWith(end) ? rest.slice(2, -end.length) : "";
+  const target = (exact.includes(" · ") ? exact : undefined) ?? webhook ?? /^automation (".+")$/s.exec(rest)?.[1];
+  return target ? { title: `${t(action === "TRIGGER" && webhook ? "Trigger webhook" : question)} · ${name}`, target } : null;
+}
+
 const words = (v: unknown): string | null => typeof v === "string" && v.trim() ? v : null;
 const cutBehind = (v: unknown, length: number) => typeof v === "string" && v.length > length && v.endsWith("…");
 /** The content of the approval itself. A draft that the server only guesses to belong to it is not. */
@@ -69,14 +87,15 @@ export function waitingLines(row: Row): string[] {
 
 /** A card of our own agents: everything a person decides on. Every line that is not ours carries the mark. */
 function waitingText(row: Row, width?: number): string {
+  const control = externalControl(row);
   const own = ownContent(row), hidden = hiddenFields(row), tool = isObj(row.metadata) ? words(row.metadata.toolName) : null;
   const amount = row.amountUsd === null || row.amountUsd === undefined ? null : Number(row.amountUsd);
   const said = (v: unknown) => words(v) ? [quoted(seen(v as string), width)] : [];
   const named = (label: string, v: unknown) => words(v) ? [`${label}:`, ...said(v)] : [];
-  return [...[[line(row.type), tool && line(tool)].filter(Boolean).join("  ")].filter(Boolean), ...waitingLines(row),
+  return [...[control?.title ?? [line(row.type), tool && line(tool)].filter(Boolean).join("  ")].filter(Boolean), ...waitingLines(row),
     ...(amount === null ? [] : [t("Amount: {0}", Number.isFinite(amount) ? moneyText(amount) : line(row.amountUsd))]),
-    ...said(row.description), ...said(own?.title), ...said(own?.body),
-    ...named(t("Full target"), escapeTarget(row)), ...named(t("Text from the agent"), row.additionalText),
+    ...(control ? [] : said(row.description)), ...said(own?.title), ...said(own?.body),
+    ...named(t("Full target"), control?.target ?? escapeTarget(row)), ...named(t("Text from the agent"), row.additionalText),
     ...(hidden.names.length ? [`${t("Not shown here are the values of these fields:")} ${hidden.names.map(line).join(", ")}`] : []),
     ...(hidden.more ? [t("Further input values that are not shown here: {0}", hidden.more)] : []),
     ...(waits(row) && contentCut(row) ? [t("This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text.")] : []),
@@ -133,7 +152,10 @@ export function listText(rows: Row[], more: boolean, width?: number): string {
     const ask = outsideAsk(row), id = line(row.id), since = waitingLines(row).map(said => `\n  ${said}`).join("");
     if (ask) return `${id}  ${t("An outside program asks for an approval")}: ${ask.program} (${ask.platform})${since}\n  ${t("Its own words, not checked")}:\n${quoted(ask.text, width ?? columns(process.stdout, process.stderr))}`;
     if (noYes(row)) return `${id}  ${cardText(row).split("\n").join("\n  ")}`;
-    const words = [...line(row.description)];
+    // The title stands alone here, so it names the target: two controls must not read alike.
+    // For the same reason the target is not cut; the server bounds it.
+    const control = externalControl(row), words = [...line(row.description)];
+    if (control) return `${id}  ${control.title} · ${line(control.target)}${since}`;
     return `${id}  ${line(row.type)}  ${words.length > MAX_LINE ? words.slice(0, MAX_LINE - 1).join("") + "…" : words.join("")}${since}`;
   }), ...(more ? [t("More approvals are waiting than this list shows.")] : [])].join("\n");
 }
