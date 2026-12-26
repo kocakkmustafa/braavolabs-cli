@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { managedLines } from "../../forge/approval-inspect";
 import { managedRows } from "../../forge/locale-managed";
-import { DEFAULT_ADAPTERS, runWorkerTurn, type WorkerEvent } from "../acp";
+import { DEFAULT_ADAPTERS, namesOutside, runWorkerTurn, type WorkerEvent } from "../acp";
 import { isManagedAuthority, managedActionHash, managedMode, readManagedQuestion, verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "../managed-decision";
 import { RelayApprovals } from "../relay-approval";
 import { searchBudget, searchLeaves } from "../search-links";
+import { readBudget, spellsParent } from "../search-parent";
 import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import { runTask } from "../tasks";
@@ -525,7 +526,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     for (const rawInput of [{ path: "src", pattern: "**/*.ts" }, { pattern: "src/*.ts" }, { path: "clean", pattern: "TODO.*x", glob: "**/*.ts" }]) expect(await play({ ask: { ...search, rawInput } }, true, cwd), JSON.stringify(rawInput)).toMatchObject({ asked: 0, outcome: "yes" });
   }, 60_000);
 
-  it.each([".{.,x}", "[.][.]", ".[.x]", ".?", "{.{.,x},y}", ".{{.,x},y}", "{,}.{.,x}", ".{,a}.", "{a,}..", ".[!x]", ".[[:punct:]]", ".+(.)", "@(.)@(.)", "D:secret", "\\.\\.", "C:*"])("asks for the search %j without a slash", async pattern => {
+  it.each([".{.,x}", "[.][.]", ".[.x]", ".?", "{.{.,x},y}", ".{{.,x},y}", "{,}.{.,x}", ".{,a}.", "{a,}..", "{.{.,x},y z}", "[.]{.,x}", "{[.],x}[.]", "[{.,x}].", "{[,x}.].", "{x},.}.", "{a,{x}.,.}.", "{Z..a}.]{Z..a}.]", ".{Z..a}.", "[z-a.].", "D:secret", "\\.\\.", "C:*"])("asks for the search %j without a slash", async pattern => {
     expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 1 });
   });
 
@@ -554,8 +555,33 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(await play({ ask: { ...read, ...extra } }, false)).toMatchObject({ asked: 0, outcome: "yes" });
   });
 
-  it("still lets an ordinary search run", async () => {
-    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", "x: number", "a ?? b", "??", "?.", "if (a) { b { c.d", "{a,b}.ts", "{{ .Values.image }}", "[a-z]+(foo)", "*.{ts,{js,jsx}}", ".github/*.yml", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
+  it.each([
+    "TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", "x: number", "a ?? b", "??", "?.", "if (a) { b { c.d", "{a,b}.ts", "{{ .Values.image }}", "[a-z]+(foo)", "*.{ts,{js,jsx}}", ".github/*.yml", "(foo|bar)$",
+    // names of files
+    "{src,lib}/**/*.{ts,tsx}", "{a,b}.{ts,js}", "{package,tsconfig}.json", "{package,tsconfig.build}.{json,yaml}", "**/{README,CHANGELOG}.md", "{*.ts,*.{js,jsx}}", "{.env,.env.*}", "[a-z]*.{ts,js}", "[!.]*.{ts,tsx}",
+    ".env*", ".env.{local,test}", ".*", ".*rc", ".{eslintrc,prettierrc}*", ".{git,docker}ignore", ".[a-z]*", ".gitleaks-*.json", ".github/**/*.{yml,yaml}", "*.test.ts", "{docs,scripts}/**", "*",
+    // regular expressions for text
+    ".{0,80}error.{0,80}", ".{3,}", ".{1,3}", ".{,5}", "^.{80,}$", "[.]{3,}", "[0-9]{1,3}[.][0-9]{1,3}", "[a-z]{2,}[.](com|org)", ".*(TODO|FIXME)", ".+(foo)", ".?(x)", "(a|b){2,3}", "[A-Z][a-z]+(Error|Exception)", ".[a-z]",
+    "...", "[^,]+,[^,]+", "{name,value}", "{ id, name, ...rest }", "import {a,b} from", "{a:1,b:.5}", ".then(", "{.name,.value}", "[{,]", "}, {", "it.each([", "await play({",
+  ])("does not take the ordinary search %j for a place outside", pattern => expect(namesOutside(pattern)).toBe(false));
+
+  it.each(["{src,lib}/**/*.{ts,tsx}", "{a,b}.{ts,js}", ".{0,80}error.{0,80}", ".{3,}", ".*(TODO|FIXME)", ".env*", "x: number"])("still lets the ordinary search %j run", async pattern => {
+    for (const rawInput of [{ path: ".", pattern }, { pattern: "x", glob: pattern }]) expect(await play({ ask: { ...read, kind: "search", rawInput } })).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
+  // A class, a group or a wildcard is compared with the names a folder lists, and no folder lists `..`: glob 10 to 13, Node's own glob and ripgrep were tried.
+  it.each([".[!x]", ".[[:punct:]]", ".+(.)", "@(.)@(.)", "[.][!x]", "{.,x}[!x]", "[.]@(.)", "@(.)?", "@(.){.,x}"])("does not ask for %j, which the search tools do not take for the parent folder", pattern => expect(namesOutside(pattern)).toBe(false));
+
+  it("reads a search text of any shape quickly, and asks when it is too much to read", () => {
+    const start = Date.now();
+    for (const pattern of [`{${".".repeat(150_000)}`, "{.,x}".repeat(30_000), ".{1,2}".repeat(30_000), `${"{a,".repeat(300)}b${"}".repeat(300)}`]) expect(spellsParent(pattern)).toBe(false);
+    expect(spellsParent(`${"{,".repeat(300)}..${"}".repeat(300)}`)).toBe(true);
+    for (const pattern of [`[${"{".repeat(100_000)}`, `${"{,".repeat(50_000)}${"}".repeat(50_000)}`]) expect(spellsParent(pattern)).toBe(true);
+    // All texts of one request share what may be read.
+    const budget = readBudget(), slow = `[${"{".repeat(1_000)}`;
+    expect(spellsParent(slow, budget)).toBe(false);
+    expect([spellsParent(slow, budget), spellsParent(slow, budget)]).toEqual([true, true]);
+    expect(Date.now() - start).toBeLessThan(5_000);
   });
 
   it("asks for an option that calls itself lasting, and asks nobody when a yes could pick nothing", async () => {
