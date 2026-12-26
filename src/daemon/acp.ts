@@ -185,10 +185,15 @@ const PLAIN_GLOB = /^(?:[\w.*/-]|\{\w[\w-]*(?:,\w[\w-]*)*\})+$/;
 const DOT_SEGMENT = /(^|\/)\.[.*{]/;
 /** `..` or a drive spelled without a slash: `[.][.]`, `.{.,x}`, `\.\.`, `.?`, `C:*`. No part of it is read twice: the text is the agent's. */
 const SPELLED_PARENT = /^(?:\.|\\\.|\[[^\].]*\.[^\]]*\]|\{[^}.]*\.[^}]*\})(?:[.?]|\\\.|\[[^\].]*\.[^\]]*\]|\{[^}.]*\.[^}]*\})$|^[A-Za-z]:(?!\s)/; // `??`, `?.` and `x: number` are ordinary searches
-/** With several braces or an empty part (`{.{.,x},y}`, `.{,a}.`) the ways to spell `..` are too many to read: such a text is asked when a dot, a bracket or a brace begins it. */
+/**
+ * With several braces or an empty part (`{.{.,x},y}`, `.{,a}.`) the ways to spell `..` are too many to read. Such a text is asked when it
+ * begins like one and has a dot and a comma but no space: `{{ .Values.x }}` is an ordinary search.
+ */
 const MANY_WAYS = /\{(?:[^]*\{|,|[^{}]*,[,}])/;
-const spelledByBraces = (v: string) => /^[.\\[{]/.test(v) && v.includes(".") && MANY_WAYS.test(v);
-const namesOutside = (v: string) => SPELLED_PARENT.test(v) || spelledByBraces(v) || /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && (!PLAIN_GLOB.test(v) || DOT_SEGMENT.test(v)));
+const spelledByBraces = (v: string) => /^[.\\[{]/.test(v) && v.includes(".") && v.includes(",") && !/\s/.test(v) && MANY_WAYS.test(v);
+/** The same with a class or a group that does not name the dot itself: `.[!x]`, `.+(.)`, `@(.)@(.)`. */
+const SPELLED_BY_CLASS = /^\.\[[^]*\]$|^\.?[@+*?!]\([^()]*\)(?:\.|[@+*?!]\([^()]*\))?$/;
+const namesOutside = (v: string) => SPELLED_PARENT.test(v) || spelledByBraces(v) || SPELLED_BY_CLASS.test(v) || /[\u0000-\u001f\u007f]/.test(v) || OUTSIDE_PATTERN.test(v) || (/[/\\]/.test(v) && (!PLAIN_GLOB.test(v) || DOT_SEGMENT.test(v)));
 /** Words of an option that sounds like more than this one time. */
 const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
 const onlyKeys = (v: any, keys: string[]) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
@@ -247,9 +252,10 @@ function saysMore(update: any, shown: any[]): boolean {
     if (NO_NEWS.has(key)) return false;
     if (key === "status") return !isEmpty(value) && value !== "pending" && value !== "in_progress";
     if (isEmpty(value)) return shown.some(call => !isEmpty(call?.[key]));
-    // A yes is for the newest version: an earlier one again is another call. A title only names it.
-    const versions = shown.map(call => call?.[key]).filter(was => !isEmpty(was));
-    return !(key === "title" ? versions : versions.slice(-1)).some(was => isDeepStrictEqual(was, value));
+    // A yes is for the newest version: an earlier one again is another call. A title only names it, and the same places without their lines are the same places.
+    const versions = shown.filter(call => !isEmpty(call?.[key])), newest = versions.at(-1);
+    return !versions.some(call => isDeepStrictEqual(call[key], value) &&
+      (call === newest || key === "title" || (key === "locations" && isDeepStrictEqual(placesOf(call), placesOf(newest)))));
   });
 }
 

@@ -359,6 +359,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(await play({ ask, before: [{ update: earlier }], during: [{ update: back }] })).toEqual({ asked: 1, voided: ["t1"], outcome: "cancelled" });
     // The newest version again, a field that only the earlier update had, and the title it began with say nothing new.
     expect(await play({ ask, before: [{ update: earlier }], during: [{ update: { ...deploy, title: "Terminal", locations: earlier.locations } }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
+    expect(await play({ ask: { ...ask, locations: [{ path: "a", line: 1 }] }, before: [{ update: earlier }], during: [{ update: { ...deploy, locations: earlier.locations } }] })).toEqual({ asked: 1, voided: [], outcome: "yes" });
   });
 
   it("closes the question outside a managed computer too, when the call ended or is another one now", async () => {
@@ -524,7 +525,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     for (const rawInput of [{ path: "src", pattern: "**/*.ts" }, { pattern: "src/*.ts" }, { path: "clean", pattern: "TODO.*x", glob: "**/*.ts" }]) expect(await play({ ask: { ...search, rawInput } }, true, cwd), JSON.stringify(rawInput)).toMatchObject({ asked: 0, outcome: "yes" });
   }, 60_000);
 
-  it.each([".{.,x}", "[.][.]", ".[.x]", ".?", "{.{.,x},y}", ".{{.,x},y}", "{,}.{.,x}", ".{,a}.", "{a,}..", "D:secret", "\\.\\.", "C:*"])("asks for the search %j without a slash", async pattern => {
+  it.each([".{.,x}", "[.][.]", ".[.x]", ".?", "{.{.,x},y}", ".{{.,x},y}", "{,}.{.,x}", ".{,a}.", "{a,}..", ".[!x]", ".[[:punct:]]", ".+(.)", "@(.)@(.)", "D:secret", "\\.\\.", "C:*"])("asks for the search %j without a slash", async pattern => {
     expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 1 });
   });
 
@@ -554,7 +555,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   });
 
   it("still lets an ordinary search run", async () => {
-    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", "x: number", "a ?? b", "??", "?.", "if (a) { b { c.d", "{a,b}.ts", "*.{ts,{js,jsx}}", ".github/*.yml", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
+    for (const pattern of ["TODO: *", "a..b", "src/**/*.ts", "src/**/*.{ts,tsx}", "x: number", "a ?? b", "??", "?.", "if (a) { b { c.d", "{a,b}.ts", "{{ .Values.image }}", "[a-z]+(foo)", "*.{ts,{js,jsx}}", ".github/*.yml", "(foo|bar)$"]) expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern } } })).toMatchObject({ asked: 0, outcome: "yes" });
   });
 
   it("asks for an option that calls itself lasting, and asks nobody when a yes could pick nothing", async () => {
