@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -234,6 +234,20 @@ globalThis.fetch = async (url, init = {}) => {
   fs.appendFileSync(process.env.CALLS, JSON.stringify({ path, body }) + "\\n");
   const quote = JSON.parse(process.env.QUOTE);
   const send = (s, b) => new Response(JSON.stringify(b), { status: s });
+  // FATE is what becomes of the request named by AT: "run" unless said otherwise.
+  const fate = process.env.FATE;
+  if (fate && path.endsWith("/" + (process.env.AT || "run"))) {
+    if (/^[A-Z_]+$/.test(fate)) throw new TypeError("fetch failed", { cause: Object.assign(new Error(fate), { code: fate }) });
+    if (fate === "hang") return new Promise((_, no) => {
+      process.stderr.write("WAITING");
+      setTimeout(() => {}, 20000);
+      init.signal.addEventListener("abort", () => no(init.signal.reason));
+    });
+    if (fate === "html") return new Response("<html>", { status: 200 });
+    if (fate === "empty") return send(201, {});
+    const [status, code] = fate.split(" ");
+    return send(Number(status), { error: "SERVER TEXT", ...(code ? { code } : {}) });
+  }
   if (path.endsWith("/cost-quote")) return send(200, { quote, consentRequired: true });
   if (path.endsWith("/run")) {
     const c = body && body.costConsent;
@@ -242,6 +256,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (c.quoteId !== current || c.upperBoundUsd !== quote.upperBoundUsd) return send(409, { error: "Confirm the run's cost limit before starting." });
     return send(201, { id: "run-1" });
   }
+  if (process.env.COMPARE && path.endsWith("/compare")) return send(202, { id: "s1", status: "PENDING" });
   return send(404, { error: "nope" });
 };`,
   );
@@ -259,6 +274,17 @@ function fx() {
     { mode: 0o600 },
   );
   const calls = join(home, "calls.jsonl");
+  const environment = (quote: unknown, env: Record<string, string>) => ({
+    PATH: process.env.PATH,
+    LANG: "C",
+    TERM: "dumb",
+    NO_COLOR: "1",
+    BRAAVO_TEST_HOME: home,
+    CALLS: calls,
+    BRAAVO_NO_KEYCHAIN: "1",
+    QUOTE: JSON.stringify(quote),
+    ...env,
+  });
   return {
     calls: () =>
       existsSync(calls)
@@ -273,18 +299,10 @@ function fx() {
         encoding: "utf8",
         timeout: 15000,
         input: "",
-        env: {
-          PATH: process.env.PATH,
-          LANG: "C",
-          TERM: "dumb",
-          NO_COLOR: "1",
-          BRAAVO_TEST_HOME: home,
-          CALLS: calls,
-          BRAAVO_NO_KEYCHAIN: "1",
-          QUOTE: JSON.stringify(quote),
-          ...env,
-        },
+        env: environment(quote, env),
       }),
+    start: (args: string[], quote: unknown, env: Record<string, string> = {}) =>
+      spawn(process.execPath, ["--require", preload, bin, ...args], { cwd: home, timeout: 15000, env: environment(quote, env) }),
   };
 }
 const ON = { BRAAVO_RUN_COST_CONSENT: "1" };
@@ -369,6 +387,76 @@ describe("braavo run against the stub", () => {
       expect(r.stdout + r.stderr).not.toMatch(/Cost|Upper|Nothing|Type|match|Run started/);
     }
   }, 60_000);
+  const YES = ["run", "p1", "--yes", "--approve-cost", "1.500000"];
+  const NOT = "The run was not started.";
+  const UNKNOWN = "It is not known whether the run was started. Look at the list of runs before you say yes again: braavo runs";
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  it.each([
+    ["ECONNREFUSED", NOT, EXIT.GENERAL], ["ENOTFOUND", NOT, EXIT.GENERAL], ["UND_ERR_CONNECT_TIMEOUT", NOT, EXIT.GENERAL],
+    ["ECONNRESET", UNKNOWN, EXIT.GENERAL], ["UND_ERR_SOCKET", UNKNOWN, EXIT.GENERAL], ["html", UNKNOWN, EXIT.GENERAL],
+    ["empty", UNKNOWN, EXIT.API], ["500", UNKNOWN, EXIT.API], ["504", UNKNOWN, EXIT.API], ["408", UNKNOWN, EXIT.API],
+    ["403 SEAT_REQUIRED", NOT, EXIT.API], ["429", NOT, EXIT.API], ["404", NOT, EXIT.NOT_FOUND], ["401", NOT, EXIT.AUTH],
+  ])("after a yes, %s: the person hears what became of the run", (fate, said, status) => {
+    for (const [args, env] of [[YES, ON], [YES.slice(0, 3), {}]] as const) { // with and without the switch
+      const f = fx();
+      const r = f.run([...args], verified, { ...env, FATE: fate });
+      expect(r.status).toBe(status);
+      expect(flat(r.stderr)).toContain(said);
+      expect(r.stderr).not.toContain(said === NOT ? "not known" : "not started");
+      expect(r.stderr).not.toContain("fetch failed");
+      expect(r.stdout).not.toContain("Run started");
+      expect(f.calls().map(last).filter(c => c === "run")).toHaveLength(1);
+    }
+  }, 60_000);
+  it.each(["ECONNRESET", "500", "403"])("no offer (%s): nobody said yes, so nothing was started", fate => {
+    const f = fx();
+    const r = f.run(YES, verified, { ...ON, FATE: fate, AT: "cost-quote" });
+    expect(flat(r.stderr)).toContain(NOT);
+    expect(r.stderr).not.toContain("not known");
+    expect(f.calls().map(last)).toEqual(["cost-quote"]);
+  }, 60_000);
+  it.each([
+    ["de", "nicht bekannt, ob die Ausführung", "nicht gestartet", "Platz in diesem Team"],
+    ["tr", "başlayıp başlamadığı bilinmiyor", "başlatılmadı", "bir koltuğunuz"],
+    ["ar", "لا يُعرف ما إذا كان التشغيل قد بدأ", "لم يبدأ التشغيل", "مقعد في هذا الفريق"],
+  ])("the same in %s, without English", (lang, unknown, not, seat) => {
+    const go = (fate: string) => flat(fx().run(["--lang", lang, ...YES], verified, { ...ON, FATE: fate }).stderr);
+    const lost = go("ECONNRESET"), closed = go("ECONNREFUSED"), refused = go("403 SEAT_REQUIRED");
+    expect(lost).toContain(unknown);
+    expect(closed).toContain(not);
+    expect(refused).toContain(not);
+    expect(refused).toContain(seat);
+    expect(lost + closed + refused).not.toMatch(/SERVER TEXT|server|run was|known|fetch|reached/);
+    expect(go("404")).toContain("API 404: SERVER TEXT"); // no code: the server's own text, as it is
+  }, 60_000);
+  it("--json: nothing on stdout, the refusal as the server wrote it, and still what became of the run", () => {
+    const r = fx().run(["--lang", "de", ...YES, "--json"], verified, { ...ON, FATE: "403 SEAT_REQUIRED" });
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("API 403: SERVER TEXT");
+    expect(flat(r.stderr)).toContain("Die Ausführung wurde nicht gestartet.");
+  });
+  it.skipIf(process.platform === "win32")("Ctrl-C while the start is on its way: not known, exit 130", async () => {
+    const child = fx().start(YES, verified, { ...ON, FATE: "hang" });
+    let err = "", asked = false;
+    child.stderr.on("data", d => {
+      err += d;
+      if (!asked && err.includes("WAITING")) { asked = true; child.kill("SIGINT"); }
+    });
+    expect(await new Promise(resolve => child.on("close", resolve))).toBe(EXIT.INTERRUPTED);
+    expect(flat(err)).toContain(UNKNOWN);
+  }, 30_000);
+  it("any other command says it in words too", () => {
+    const r = fx().run(["runs"], verified, { FATE: "ECONNRESET", AT: "runs" });
+    expect(r.status).toBe(EXIT.GENERAL);
+    expect(flat(r.stderr)).toContain("The connection to the server broke before an answer came (braavolabs.com, ECONNRESET). Try again.");
+  });
+  it("a comparison that is already running is never advised to be started again", () => {
+    const f = fx();
+    const r = f.run(["ask", "why", "--company", "c1"], verified, { FATE: "ECONNRESET", AT: "s1", COMPARE: "1" });
+    expect(f.calls().map(last)).toEqual(["compare", "s1"]);
+    expect(flat(r.stderr)).toContain("Research may still be running; cancel explicitly: braavo cancel s1 --yes");
+    expect(r.stderr).not.toMatch(/try again/i);
+  });
   it("a budget-less offer is not approved by the plain word unknown", () => {
     const f = fx();
     const r = f.run(["run", "p1", "--yes", "--approve-cost", "unknown"], unbounded, ON);

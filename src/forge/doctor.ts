@@ -1,5 +1,6 @@
 import { withRequestScope } from "./request-scope";
 import { t, numberText } from "./locale";
+import { lostReason } from "./request-words";
 /**
  * `braavo doctor` (BR-P1-002, roadmap §5.2: "doctor API host fingerprint,
  * keychain/config permission, sandbox, CLI vendor, MCP ve relay'i kontrol
@@ -79,7 +80,7 @@ async function checkApiReachable(cfg: Config, fetchImpl?: typeof fetch): Promise
     });
     return check("api reachable", res.ok ? "ok" : "fail", "{0}/health → {1}", cfg.apiUrl, String(res.status));
   } catch (e) {
-    return check("api reachable", "fail", "{0} unreachable: {1}", cfg.apiUrl, (e as Error).message);
+    return check("api reachable", "fail", "{0} unreachable: {1}", cfg.apiUrl, lostReason(e) ?? (e as Error).message);
   }
 }
 

@@ -91,6 +91,8 @@ export interface SubscribeOptions {
   afterSeq?: number;
   /** The highest delivered command `seq`, recorded BEFORE the command handler runs (at-most-once). */
   onSeq?: (seq: number) => void;
+  /** Relay commands v2: whether a message with this id was taken before in this session; sent again it only gets its receipt. */
+  taken?: (commandId: string) => boolean;
 }
 
 export interface RelayBridgeOptions {
@@ -314,6 +316,7 @@ export class RelayBridge {
           try { this.options.onCommandSeq?.(sessionId, seq); } catch { /* persistence must never break delivery */ }
         },
         onGone: (why) => this.handleGone(sessionId, generation, why),
+        taken: (commandId) => this.seen.has(`steer ${commandId}`),
       },
     );
   }
@@ -360,6 +363,7 @@ export class RelayBridge {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.sessionId = null; // events posted meanwhile are dropped (best-effort mirror), not sent to a dead session
+    this.lastRegisteredAt = Math.min(this.lastRegisteredAt, Date.now()); // a clock set back must not add to the wait
     const gapMs = Math.max(MIN_REGISTER_GAP_MS, this.rapidGoneS * 1000) - (Date.now() - this.lastRegisteredAt);
     if (gapMs > 0) { this.scheduleRecover(generation, gapMs, previousDelayS); return; }
     try {
@@ -372,6 +376,7 @@ export class RelayBridge {
       this.lastRegisteredAt = Date.now();
       this.sessionId = sessionId;
       this.commandSeq = 0;
+      this.turnLast = undefined; // the new session was told no turn yet
       this.authDelayS = 0;
       this.recovering = false;
       this.options.onSessionId?.(sessionId);
@@ -416,7 +421,7 @@ export class RelayBridge {
     if (!handled) {
       // A message that cannot be noted (disk full) could be carried out a second time after a restart: it is not taken. A Stop always is.
       const kept = this.note(key, null);
-      handled = !kept && cmd.type === "steer" ? Promise.resolve<CommandReceipt>({ outcome: "write_failed" }) : this.runHandler(cmd, stillAllowed).then((outcome) => {
+      handled = !kept && cmd.type === "steer" ? Promise.resolve<CommandReceipt>({ outcome: "refused_not_taken" }) : this.runHandler(cmd, stillAllowed).then((outcome) => {
         if (!outcome) return null;
         const turnId = this.handlers.currentTurnId?.();
         const receipt = { outcome, ...(turnId ? { turnId } : {}) };

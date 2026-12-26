@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { t } from "./locale";
+import { neverArrived, refuses } from "./request-words";
 import { approvalMatches, offerValue, parseCostQuote, renderOffer, runCostConsentEnabled } from "./run-cost-consent";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -50,6 +51,8 @@ export async function enrollOwner(options: {
   post: (path: string, body: string) => Promise<Response>;
   input: PairingInput;
   password: (signal: AbortSignal) => Promise<string>;
+  /** Told after a yes to a review whose outcome no screen can show any more. */
+  tell?: (text: string) => void;
 }) {
   const { base, current, signal, post, input } = options;
   const check = (until = Infinity) => requireMatch(current() && Date.now() < until);
@@ -68,22 +71,23 @@ export async function enrollOwner(options: {
     check(until);
     return reply;
   }
+  const revokeAsk = () => "\n" + t("{0} unlinks this phone, {1} keeps it.", "REVOKE", "CANCEL") + "\nREVOKE / CANCEL";
   const label = (d: Device) => JSON.stringify({ deviceId: d.deviceId, keyId: d.keyId });
   async function revoke(device: Device) {
     const response = binding.parse(await call("revoke", { deviceId: device.deviceId, keyId: device.keyId, confirmed: true }));
     requireMatch(label(response) === label(device));
   }
-  const action = await ask("PAIR / LINK / LIST / CANCEL");
+  const action = await ask(t("{0} shows a code, {1} shows a link, {2} shows the linked phones, {3} ends.", "PAIR", "LINK", "LIST", "CANCEL") + "\nPAIR / LINK / LIST / CANCEL");
   if (action === "LIST") {
     // An inventory entry cannot authorize a mirror.
     const { devices } = z.strictObject({ devices: binding.array().max(100) }).parse(await call("list", {}));
     requireMatch(new Set(devices.map(label)).size === devices.length);
-    const selection = await ask([...devices.map((d, i) => (i + 1) + " " + label(d)), "REVOKE <#> / CANCEL"].join("\n"));
+    const selection = await ask([...devices.map((d, i) => (i + 1) + " " + label(d)), t("{0} and the number unlinks that phone, {1} ends.", "REVOKE", "CANCEL"), "REVOKE <#> / CANCEL"].join("\n"));
     if (selection === "CANCEL") return;
     const n = /^REVOKE ([1-9][0-9]{0,2})$/.exec(selection);
     requireMatch(n);
     const device = devices[Number(n[1]) - 1];
-    requireMatch(device && await ask(label(device) + "\nREVOKE / CANCEL") === "REVOKE");
+    requireMatch(device && await ask(label(device) + revokeAsk()) === "REVOKE");
     await revoke(device);
     return;
   }
@@ -102,7 +106,7 @@ export async function enrollOwner(options: {
   // No local fingerprint is displayed until the user supplies the independent value.
   const typed = await ask(label(row) + "\n" + t("Enter the SHA-256 fingerprint shown on your phone."), expiry);
   requireMatch(typed === fingerprint);
-  const decision = await ask(label(row) + "\nSHA-256 " + fingerprint + "\nAPPROVE / DENY / CANCEL", expiry);
+  const decision = await ask(label(row) + "\nSHA-256 " + fingerprint + "\n" + t("{0} links this phone, {1} refuses it, {2} ends.", "APPROVE", "DENY", "CANCEL") + "\nAPPROVE / DENY / CANCEL", expiry);
   requireMatch(decision === "APPROVE" || decision === "DENY");
   const password = await options.password(AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, expiry - Date.now()))]));
   requireMatch(password && Buffer.byteLength(password) <= 72);
@@ -138,33 +142,48 @@ export async function enrollOwner(options: {
   async function requestReview(pipeline: string) {
     if (attempted) return;
     attempted = true;
-    const confirmation = label(row) + "\nPipeline " + pipeline +
-      "\nReview a snapshot only. Uses one run quota unit. No execution.";
+    const confirmation = label(row) + "\n" + t("Pipeline {0}", pipeline) + "\n" +
+      t("Review a snapshot only. Uses one run quota unit. No execution.");
     const offer = runCostConsentEnabled() ? await readOffer(pipeline) : undefined;
     if (offer) {
       // MAL-02: the exact limit takes the place of SEND.
       const typed = await ask([confirmation, ...renderOffer(offer.quote, pipeline),
         t("Type {0} to approve exactly this limit and send the review. Anything else cancels.", offerValue(offer.quote))].join("\n"), deadline);
       if (!approvalMatches(offer.quote, typed)) return;
-    } else if (await ask(confirmation + " SEND / CANCEL", deadline) !== "SEND") return;
-    await verify(deadline);
-    check(deadline);
-    // The pair lives at most 5 minutes, no longer than an offer, so check() above covers the offer's own end.
-    // A server that does not ask for consent refuses the extra key.
-    const costConsent = offer?.consentRequired
-      ? { quoteId: offer.quote.quoteId, upperBoundUsd: offer.quote.upperBoundUsd } : undefined;
-    const path = "/pipelines/" + pipeline + "/paired-review";
-    const pairedStep = { surface: "cli", relaySessionId: options.relaySessionId, requestId: randomUUID(),
-      deviceId: row.deviceId, keyId: row.keyId, challengeHash };
-    // Ambiguous delivery consumes this attempt. Never fall back to /run.
-    const response = await post(path, JSON.stringify({ pairedStep, ...(costConsent ? { costConsent } : {}) }));
-    const receipt = z.strictObject({
-      reviewOnly: z.literal(true),
-      approvalId: z.string().regex(/^p16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
-      runId: z.string().regex(/^pr16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
-    }).parse(await read(response, base + path, 201));
-    await verify(deadline);
-    return "Review requested only. " + receipt.runId + " " + receipt.approvalId;
+    } else if (await ask(confirmation + "\n" + t("{0} asks for the review, {1} does not.", "SEND", "CANCEL") + "\nSEND / CANCEL", deadline) !== "SEND") return;
+    // From this yes on the person hears what became of it. Only a certain no is called one.
+    let requested: boolean | undefined = false;
+    let done = "";
+    try {
+      await verify(deadline);
+      check(deadline);
+      // The pair lives at most 5 minutes, no longer than an offer, so check() above covers the offer's own end.
+      // A server that does not ask for consent refuses the extra key.
+      const costConsent = offer?.consentRequired
+        ? { quoteId: offer.quote.quoteId, upperBoundUsd: offer.quote.upperBoundUsd } : undefined;
+      const path = "/pipelines/" + pipeline + "/paired-review";
+      const pairedStep = { surface: "cli", relaySessionId: options.relaySessionId, requestId: randomUUID(),
+        deviceId: row.deviceId, keyId: row.keyId, challengeHash };
+      // Ambiguous delivery consumes this attempt. Never fall back to /run.
+      requested = undefined;
+      const response = await post(path, JSON.stringify({ pairedStep, ...(costConsent ? { costConsent } : {}) }))
+        .catch(error => { if (neverArrived(error)) requested = false; throw error; });
+      // The server also answers 409 when something failed after the review was written, so that one stays unknown.
+      if (response.status !== 409 && refuses(response.status)) requested = false;
+      const receipt = z.strictObject({
+        reviewOnly: z.literal(true),
+        approvalId: z.string().regex(/^p16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+        runId: z.string().regex(/^pr16_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+      }).parse(await read(response, base + path, 201));
+      requested = true;
+      done = t("Review requested only.") + " " + receipt.runId + " " + receipt.approvalId;
+      await verify(deadline);
+      return done;
+    } catch (error) {
+      options.tell?.(requested ? done : requested === false ? t("The review was not requested.")
+        : t("It is not known whether the review was requested. Look at the list of runs before you ask again: {0}", "braavo runs"));
+      throw error;
+    }
   }
   return {
     deadline,
@@ -172,15 +191,16 @@ export async function enrollOwner(options: {
     phone: { deviceId: row.deviceId, keyId: row.keyId, challengeHash },
     verify: () => verify(deadline),
     async manage(disarm: () => void) {
-      let choice = await ask(label(row) + "\nREVIEW <pipeline ID> / " + t("Pair verified. Type REVOKE to unlink or STOP to end this session."), deadline);
+      let choice = await ask(label(row) + "\n" + t("{0} and a pipeline ID asks for a review.", "REVIEW") + "\n" + t("Pair verified. Type REVOKE to unlink or STOP to end this session."), deadline);
       const pipeline = /^REVIEW ([A-Za-z0-9_-]{1,200})$/.exec(choice);
       if (pipeline) {
         const message = await requestReview(pipeline[1]);
-        choice = await ask((message ?? "Cancelled") + "\n" + label(row) + "\nREVOKE / STOP", deadline);
+        choice = await ask((message ?? t("Cancelled. The review was not requested.")) + "\n" + label(row) + "\n" +
+          t("{0} unlinks this phone, {1} ends this session.", "REVOKE", "STOP") + "\nREVOKE / STOP", deadline);
       }
       disarm();
       if (choice !== "REVOKE") return;
-      requireMatch(await ask(label(row) + "\nREVOKE / CANCEL", deadline) === "REVOKE");
+      requireMatch(await ask(label(row) + revokeAsk(), deadline) === "REVOKE");
       await revoke(row);
     },
   };

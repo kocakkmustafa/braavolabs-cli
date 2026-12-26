@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { LOCALES, setLocale } from "../locale";
-import { cardText, externalControl, listText, quoted } from "../outside-ask";
+import { cardText, externalControl, jsonCardText, listText, quoted, shownRow } from "../outside-ask";
 
 // Terminals draw © and ® followed by U+FE0F two cells wide. A line counted too short is broken by the terminal, without our mark.
 it("a sign in its picture form counts as two cells, so every line on the screen keeps the mark", () => {
@@ -53,5 +53,31 @@ describe("the approval of an n8n or Make control", () => {
     const card = cardText(row({ description: 'PAUSE MAKE automation "a\u001b[2J\nPause nothing"' }), 60);
     expect(card).not.toContain("\u001b");
     expect(card).toContain("\n  > Pause nothing");
+  });
+});
+
+describe("the kind of an approval", () => {
+  afterEach(() => { setLocale("en"); });
+  it("is a word of the person's language on the card and in the list; in JSON it stays the server's", () => {
+    for (const type of ["SPEND", "INPUT", "HANDOFF", "EXTERNAL_CONTROL", "SANDBOX_ESCAPE"]) {
+      for (const locale of LOCALES) {
+        setLocale(locale);
+        const row = { id: "a1", runId: "r1", type, description: "Send mail" };
+        expect(cardText(row, 60), locale).not.toContain(type);
+        expect(listText([row], false, 60), locale).not.toContain(type);
+        expect(jsonCardText(row).split("\n")[0]).toBe(type);
+        expect(shownRow(row).type).toBe(type);
+      }
+    }
+    setLocale("tr");
+    expect(listText([{ id: "a1", runId: "r1", type: "SPEND", description: "Send mail" }], false, 60)).toBe("a1  Harcama  Send mail");
+  });
+  it("a trigger does not read as switching on", () => {
+    const title = (description: string) => externalControl({ id: "a1", runId: "r1", type: "EXTERNAL_CONTROL", description })?.title;
+    for (const [locale, start, webhook] of [["it", "Avvia", "Richiama webhook"], ["ar", "استدعاء", "استدعاء الويب هوك"]] as const) {
+      setLocale(locale);
+      expect(title('TRIGGER MAKE automation "x"')).toBe(`${start} · Make`);
+      expect(title("TRIGGER MAKE webhook 7")).toBe(`${webhook} · Make`);
+    }
   });
 });

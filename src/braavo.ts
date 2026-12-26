@@ -32,9 +32,10 @@ import { Config, isConfigOwnerCurrent, loadConfig, saveConfig, clearConfig, capt
 import { approvalConflict, parseApprovalDecision } from "./forge/approvalDecision";
 import { blockedText, goneText, isGone, openCard, SHOWN, stillOpen, waits } from "./forge/approval-open";
 import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice";
-import { cardText, findWaiting, listText, listWaiting, noYes, outsideAsk, seen, shownRow, whyNotWaiting } from "./forge/outside-ask";
+import { cardText, findWaiting, jsonCardText, listText, listWaiting, noYes, outsideAsk, seen, shownRow, whyNotWaiting } from "./forge/outside-ask";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
+import { lostReason, lostWords, outcomeOf, refusalWords, withOutcome, withRunOutcome } from "./forge/request-words";
 import { CostOfferError, runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
@@ -1037,8 +1038,8 @@ async function main(): Promise<void> {
       }
       const n = selections?.length ?? 3;
       const spin = ui.spinner(t("asking models ({0})…", numberText(n)));
+      let sessionId: string | undefined;
       try {
-        let sessionId: string | undefined;
         const session = await interruptible(() => sessionId
           ? t("Stopped waiting. Research may still be running; cancel explicitly: {0}", `braavo cancel ${sessionId} --yes`)
           : t("Stopped waiting. The compare request may have started; inspect research sessions before retrying."), async signal => {
@@ -1057,7 +1058,9 @@ async function main(): Promise<void> {
         for (const line of renderCompareLines(ui, session)) console.log(line);
       } catch (e) {
         spin.stop();
-        throw e;
+        // The research goes on without this line, so "try again" would pay for a second one.
+        const lost = sessionId ? lostReason(e) : null;
+        throw lost ? withOutcome(e, t("Stopped waiting. Research may still be running; cancel explicitly: {0}", "braavo cancel " + sessionId + " --yes"), lost) : e;
       }
       return;
     }
@@ -1625,7 +1628,7 @@ async function main(): Promise<void> {
         }
         if (action === "check") {
           // An unclear answer about the key must not hold back a revocation that the trusted key has signed.
-          await syncKey().catch(e => console.error(e instanceof Error ? e.message : String(e)));
+          await syncKey().catch(e => console.error(lostReason(e) ?? (e instanceof Error ? e.message : String(e))));
           market.assertMarketAvailable();
           const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
           const entries = market.saveRevocations(skillsDir, list);
@@ -2149,7 +2152,9 @@ async function main(): Promise<void> {
         costConsent = await obtainCostConsent({
           pipelineId: id,
           approveFlag: flags["approve-cost"],
-          fetchQuote: () => apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: limits, cfg }),
+          // Asked before the yes: whatever happens here, no run was started.
+          fetchQuote: () => apiFetch(`/pipelines/${encodeURIComponent(id)}/cost-quote`, { method: "POST", body: limits, cfg })
+            .catch(err => { throw withOutcome(err, t("The run was not started."), lostReason(err) ?? undefined); }),
           width: screenWidth(flags.json ? process.stderr : process.stdout),
           askWidth: screenWidth(process.stderr),
           print: line => (flags.json ? console.error(line) : console.log(line)),
@@ -2160,11 +2165,11 @@ async function main(): Promise<void> {
           }) : undefined,
         });
       }
-      const d = await apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
-        method: "POST", body: { input, ...limits, ...(costConsent ? { costConsent } : {}) }, cfg,
-      }).catch(err => { throw costConsent ? explainStartRefusal(err) : err; });
+      const d = await interruptible(() => t("Stopped waiting for the answer."), signal => apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
+        method: "POST", body: { input, ...limits, ...(costConsent ? { costConsent } : {}) }, cfg, signal,
+      })).catch(err => { withRunOutcome(err); throw costConsent ? explainStartRefusal(err) : err; });
       if (typeof d?.id !== "string" || !d.id.trim()) {
-        throw new ApiError(502, t("Invalid run response; inspect recent runs before retrying."));
+        throw withRunOutcome(new ApiError(502, t("Invalid run response; inspect recent runs before retrying.")));
       }
       if (flags.json) emit(flags, d, () => "");
       else ui.ok(t("Run started: {0}", d.id));
@@ -3652,7 +3657,7 @@ async function main(): Promise<void> {
           const { RelayBridge } = await import("./forge/relay-bridge");
           // BRA-095: one relay session per daemon, kept across restarts; a new one only when the server forgets it.
           const { RelaySessionStore, RelayCommandStore } = await import("./daemon/relay-session-store");
-          const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`);
+          const sessionStore = new RelaySessionStore(`${paths.dir}/relay-session.json`, receipts);
           const commandStore = receipts ? new RelayCommandStore(`${paths.dir}/relay-commands.json`) : undefined;
           const { readOwner } = await import("./forge/owner-prompt");
           const { sealedRelayEnabled, sealTransport } = await import("./forge/relay-sealed-transport");
@@ -3713,7 +3718,7 @@ async function main(): Promise<void> {
           };
           void connect(30).then(async () => {
             if (!pairOwner || stopped || !bridge.getSessionId()) return;
-            const finished = await transport.openOwner((signal, origin) => readOwner(signal, origin + " · " + t("Password: ")));
+            const finished = await transport.openOwner((signal, origin) => readOwner(signal, origin + " · " + t("Password: ")), text => console.error(errorUi.fail(text)));
             if (!stopped) console.log(finished ? t("Owner session ended.") : t("Owner session unavailable. No automatic retry."));
           });
           relayStop = async () => { stopped = true; if (retry) clearTimeout(retry); await bridge.stop(); };
@@ -3814,7 +3819,7 @@ async function main(): Promise<void> {
         const response = await apiFetch(`/approvals/${encodeURIComponent(id)}/advice`, { cfg, raw: true });
         const advice = response.status === 200 ? parseApprovalAdvice(id, response.body) : null;
         if (advice) return void emit(flags, advice, () => approvalAdviceText(advice));
-        if (![200, 404, 409].includes(response.status)) throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText);
+        if (![200, 404, 409].includes(response.status)) throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText, response.body?.code);
         throw new ApiError(response.status === 200 ? 502 : response.status, t("No advice is available for this approval."));
       }
       const decision = has(flags, "deny") ? "REJECTED" : "APPROVED";
@@ -3823,6 +3828,8 @@ async function main(): Promise<void> {
       const card = decision === "APPROVED" && flags.approval === undefined && (flags.yes === undefined || flags.yes === true)
         ? await findWaiting(id, path => apiFetch(path, { cfg })) : null;
       const denyWith = t("To deny it: {0}", `braavo approve ${id} --deny --yes`);
+      // Without a seat nothing is decided: the approval stays for somebody who has one.
+      const stillWaiting = (error: ApiError) => error.code === "SEAT_REQUIRED" && !flags.json ? withOutcome(error, t("The approval is still waiting.")) : error;
       const failConflict = (body: unknown): void => {
         const conflict = approvalConflict(body), open = stillOpen((body as { code?: unknown } | null)?.code);
         console.error(flags.json
@@ -3839,8 +3846,8 @@ async function main(): Promise<void> {
         ? await openCard(id, flags.seen ?? card.row.shown, (path, body) => apiFetch(path, { method: "POST", body, cfg, raw: true })) : null;
       if (opened && "status" in opened) {
         if (opened.status === 409) return failConflict(opened.body);
-        const said = opened.body as { error?: string; message?: string } | null;
-        throw new ApiError(opened.status, said?.error ?? said?.message ?? t("Nothing was sent. Read it once more and approve it again."));
+        const said = opened.body as { error?: string; message?: string; code?: unknown } | null;
+        throw stillWaiting(new ApiError(opened.status, said?.error ?? said?.message ?? t("Nothing was sent. Read it once more and approve it again."), said?.code));
       }
       const row = opened?.card ?? card?.row;
       const quiet = !!flags.json && (flags.yes === true || !!opened);
@@ -3848,7 +3855,7 @@ async function main(): Promise<void> {
       // A question is answered, never approved: without the text the run would go on with no answer.
       if (row && !noYes(row) && (row.type === "INPUT") !== (flags.answer !== undefined)) {
         const command = `braavo approve ${id} --yes${row.type === "INPUT" ? " --answer <text>" : ""}`;
-        console.error(flags.json ? JSON.stringify({ reason: row.type === "INPUT" ? "answer_needed" : "no_question", retryable: true, next: "approve", command, card: { ...shownRow(row), text: cardText(row, Infinity) } })
+        console.error(flags.json ? JSON.stringify({ reason: row.type === "INPUT" ? "answer_needed" : "no_question", retryable: true, next: "approve", command, card: { ...shownRow(row), text: jsonCardText(row) } })
           : t(row.type === "INPUT" ? "This is a question. To answer it: {0}" : "This is not a question, so it takes no answer. Nothing was sent. Without one: {0}", command));
         process.exitCode = EXIT.CONFIRMATION_REQUIRED;
         return;
@@ -3880,7 +3887,7 @@ async function main(): Promise<void> {
         const command = `braavo approve ${id} --yes --seen ${value}`;
         const changed = flags.seen !== undefined && (flags.seen !== value || !!opened?.changed);
         const again = flags.seen === undefined ? [] : [t(changed ? "This has changed. Read it again, then decide. Nothing was sent." : "Nothing was sent. Read it once more and approve it again.")];
-        console.error(flags.json ? JSON.stringify({ reason: changed ? "changed" : "read_first", retryable: true, next: "approve", command, card: { ...shownRow(row), text: cardText(row, Infinity) } })
+        console.error(flags.json ? JSON.stringify({ reason: changed ? "changed" : "read_first", retryable: true, next: "approve", command, card: { ...shownRow(row), text: jsonCardText(row) } })
           : [...again, t("Read this. To approve exactly this: {0}", command)].join("\n"));
         process.exitCode = EXIT.CONFIRMATION_REQUIRED;
         return;
@@ -3915,7 +3922,7 @@ async function main(): Promise<void> {
         });
         if (response.status === 409) return failConflict(response.body);
         if (response.status < 200 || response.status >= 300) {
-          throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText);
+          throw stillWaiting(new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText, response.body?.code));
         }
         d = response.body;
       } catch (error) {
@@ -4142,7 +4149,14 @@ async function main(): Promise<void> {
 if (require.main === module) {
   main().catch((e) => {
     const ui = makeUi();
-    console.error(ui.fail(e instanceof CostOfferError ? wrapWords(`API ${e.status}: ${e.message}`, screenWidth(process.stderr, 2)) : e instanceof ApiError && !(e instanceof SessionEndedError) ? `API ${e.status}: ${e.message}` : e instanceof ConfirmationRequiredError ? wrapWords(e.message, screenWidth(process.stderr, 2)) : e instanceof Error ? e.message : String(e)));
+    const ours = (text: string) => wrapWords(text, screenWidth(process.stderr, 2));
+    const outcome = outcomeOf(e), lost = outcome?.why ?? lostWords(e);
+    // A program that asked for JSON may also read a refusal, so there it stays as the server wrote it.
+    const json = process.argv.includes("--json");
+    console.error(ui.fail(lost ? ours(lost) : e instanceof CostOfferError ? ours(`API ${e.status}: ${e.message}`)
+      : e instanceof ApiError && !(e instanceof SessionEndedError) ? json || refusalWords(e) === e.message ? `API ${e.status}: ${e.message}` : ours(`API ${e.status}: ${refusalWords(e)}`)
+      : e instanceof ConfirmationRequiredError ? ours(e.message) : e instanceof Error ? e.message : String(e)));
+    if (outcome) console.error(ours(outcome.said).replace(/^/gm, "  "));
     // Documented exit codes (forge/exit-codes.ts) — a non-interactive caller
     // branches on these, so "1 for everything" is not a contract.
     if (e instanceof CommandInterruptedError) process.exit(EXIT.INTERRUPTED);

@@ -527,9 +527,16 @@ export class DaemonStore {
   }
   addMessage(conversationId: string, role: string, content: string, opts: { at?: string; stopReason?: string } = {}): string {
     const id = `ms_${randomUUID()}`; const at = opts.at ?? this.now();
-    this.db.prepare("INSERT INTO message(id, conversation_id, role, content, at, stop_reason) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(id, conversationId, role, content, at, opts.stopReason ?? null);
-    this.db.prepare("UPDATE conversation SET updated_at = MAX(updated_at, ?) WHERE id = ?").run(at, conversationId);
+    this.db.exec("SAVEPOINT add_message"); // kept whole or not at all: whoever sent it is told which
+    try {
+      this.db.prepare("INSERT INTO message(id, conversation_id, role, content, at, stop_reason) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(id, conversationId, role, content, at, opts.stopReason ?? null);
+      this.db.prepare("UPDATE conversation SET updated_at = MAX(updated_at, ?) WHERE id = ?").run(at, conversationId);
+      this.db.exec("RELEASE add_message");
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK TO add_message; RELEASE add_message"); // a full disk may have ended it already
+      throw error;
+    }
     return id;
   }
   messages(conversationId: string): MessageRow[] {

@@ -152,7 +152,7 @@ export function parseSseEvent(block: string): unknown | null {
 // ── the real transport ────────────────────────────────────────────────
 
 export function createRelayTransport(opts: RelayTransportOptions): RelayTransport & {
-  openOwner(prompt: OwnerPrompt): Promise<boolean>;
+  openOwner(prompt: OwnerPrompt, tell?: (text: string) => void): Promise<boolean>;
   /** Asks the proven phone of the open owner session for one executor effect (EK2-04). */
   askGrant(assignmentId: string, requestId: string): Promise<GrantAsk>;
 } {
@@ -160,7 +160,7 @@ export function createRelayTransport(opts: RelayTransportOptions): RelayTranspor
   const pairing = opts.owner && createOwnerSession(cfg, opts.fetchImpl as typeof fetch ?? globalThis.fetch, opts.owner.enrolled, opts.owner.input);
 
   return {
-    async openOwner(prompt) { return pairing ? pairing.open(prompt) : false; },
+    async openOwner(prompt, tell) { return pairing ? pairing.open(prompt, tell) : false; },
     async askGrant(assignmentId, requestId) { return pairing?.grant ? pairing.grant(assignmentId, requestId) : "unavailable"; },
 
     async register(reg: SessionRegistration) {

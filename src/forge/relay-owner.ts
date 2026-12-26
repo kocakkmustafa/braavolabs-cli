@@ -60,7 +60,7 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
   }
   let currentDetach: () => void;
 
-  async function open(prompt: OwnerPrompt): Promise<boolean> {
+  async function open(prompt: OwnerPrompt, tell?: (text: string) => void): Promise<boolean> {
     if (attempted) return false;
     attempted = true;
     const id = active;
@@ -131,7 +131,7 @@ export function createOwnerSession(cfg: Config, request: typeof fetch, enrolled?
       const enrollment = input && await enrollOwner({
         base, signal, current: valid, input, relaySessionId: id,
         post: (path, body) => post(path, body, handle),
-        password: abort => prompt(abort, new URL(base).origin),
+        tell, password: abort => prompt(abort, new URL(base).origin),
       });
       if (input && !enrollment) {
         close();
