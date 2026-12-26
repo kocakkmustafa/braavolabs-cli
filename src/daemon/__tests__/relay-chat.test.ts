@@ -191,6 +191,8 @@ describe("receipts of the daemon chat (MOB-07, BRAAVO_RELAY_RECEIPTS=1)", () => 
     const title = vi.spyOn(l.store, "updateConversation").mockImplementation(() => { throw new Error("database is locked"); });
     l.deliver({ type: "steer", message: "go", commandId: "cmd_00000001" });
     await l.until(() => expect(l.told()).toEqual([["cmd_00000001", "written"]]));
+    // The turn goes on without its title.
+    await l.until(() => expect(l.posted).toContainEqual({ type: "agent-turn", summary: "x" }));
     title.mockRestore();
     // Half kept is not kept: without its conversation row the message is not there either.
     const { id } = l.chat.list()[0]!;

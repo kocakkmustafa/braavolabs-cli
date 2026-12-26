@@ -45,13 +45,13 @@ describe("RelaySessionStore", () => {
     }
   });
 
-  it("a cursor that cannot be kept forgets the session: resumed from the older one, its commands would run again", () => {
+  it.each([true, false])("a cursor that cannot be kept forgets the session with receipts on: resumed from the older one, its commands would run again (%s)", once => {
     const path = file();
-    const store = new RelaySessionStore(path);
+    const store = new RelaySessionStore(path, once);
     store.save("sess_abc", 3);
     mkdirSync(`${path}.tmp`); // the next write fails, as on a full disk
     store.save("sess_abc", 4);
-    expect(new RelaySessionStore(path).load()).toBeNull();
+    expect(new RelaySessionStore(path).load()).toEqual(once ? null : { sessionId: "sess_abc", commandSeq: 3 });
     rmdirSync(`${path}.tmp`);
     store.save("sess_abc", 5);
     expect(new RelaySessionStore(path).load()).toEqual({ sessionId: "sess_abc", commandSeq: 5 });

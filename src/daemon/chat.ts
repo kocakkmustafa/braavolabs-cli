@@ -260,7 +260,7 @@ export class ChatService {
       const safeContent = call.mask(content);
       const userId = this.store.addMessage(id, "user", safeContent);
       emit({ type: "message", id: userId, role: "user" }); // first: from here on it is kept, whatever fails after it
-      if (!c.title) this.store.updateConversation(id, { title: safeContent.trim().replace(/\s+/g, " ").slice(0, 60) });
+      try { if (!c.title) this.store.updateConversation(id, { title: safeContent.trim().replace(/\s+/g, " ").slice(0, 60) }); } catch { /* the turn goes on without a title; the next message tries again */ }
       this.onChange(id);
 
       // Plan 4.4: a long conversation is folded first — the agent's memory gets the durable bits

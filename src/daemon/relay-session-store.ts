@@ -23,7 +23,8 @@ function writePrivate(path: string, value: unknown): void {
 export interface StoredRelaySession { sessionId: string; commandSeq: number }
 
 export class RelaySessionStore {
-  constructor(private readonly path: string) {}
+  /** `once` (receipts on): a cursor that cannot be kept forgets the session. Resumed from an older one it would run the commands since then again. */
+  constructor(private readonly path: string, private readonly once = false) {}
 
   load(scope?: string): StoredRelaySession | null {
     try {
@@ -42,7 +43,7 @@ export class RelaySessionStore {
   save(sessionId: string, commandSeq = 0, scope?: string): void {
     try {
       writePrivate(this.path, { sessionId, commandSeq, scope });
-    } catch { this.clear(); } // the next start registers a new session: resumed from an older cursor it would run the commands since then again
+    } catch { if (this.once) this.clear(); } // persistence is an optimisation: without it the next start registers a new session
   }
 
   clear(): void {
