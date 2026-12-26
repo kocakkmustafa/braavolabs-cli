@@ -21,7 +21,8 @@ owns the store, and a restart ends every call.
 Worst case: one token per UTF-8 byte of everything sent (system text, memory,
 skills, pages, results), 64 tokens per message, 1,024 fixed, and the full output
 limit. The same bound is charged when a goal call may have been billed without a
-count, and it is the hold of a `braavo code --budget` call.
+count, and it is the hold of a `braavo code --budget` call. A chat or routine call that a
+Stop cut before the provider sent its usage is charged the same bound.
 
 ## On the platform (`BRAAVO_SPEND_HOLDS=1`, off by default)
 

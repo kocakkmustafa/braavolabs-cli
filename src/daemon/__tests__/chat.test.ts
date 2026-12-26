@@ -86,7 +86,7 @@ describe("chat service", () => {
   });
 
   it("keeps the partial answer on abort and redacts provider errors", async () => {
-    const { chat } = setup(async (_url: string, init: any) => new Response(new ReadableStream({
+    const { chat, store } = setup(async (_url: string, init: any) => new Response(new ReadableStream({
       start(c) {
         c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "Partial" } }] })}\n\n`));
         init.signal.addEventListener("abort", () => c.error(new DOMException("aborted", "AbortError")));
@@ -98,6 +98,10 @@ describe("chat service", () => {
     await sending;
     expect(events.at(-1)).toMatchObject({ type: "done", stopReason: "aborted" });
     expect(chat.get(cv.id).messages.at(-1)).toMatchObject({ role: "assistant", content: "Partial", stopReason: "aborted" });
+    // MOB-07: the cut call sent no usage, but the provider may bill it. It is counted at its worst case, never as nothing.
+    const [cost] = store.db.prepare("SELECT input_tokens, output_tokens FROM cost_event").all() as Array<{ input_tokens: number; output_tokens: number }>;
+    expect(cost.input_tokens).toBeGreaterThan(0);
+    expect(cost.output_tokens).toBeGreaterThan(0);
 
     const failing = setup(async () => new Response(`invalid key ${KEY}`, { status: 401 }));
     const cv2 = failing.chat.create({ provider: "GROQ", model: "openai/gpt-oss-20b" });

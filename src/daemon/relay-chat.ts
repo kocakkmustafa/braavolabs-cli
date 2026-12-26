@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { DaemonStore } from "./store";
 import { ChatError, type ChatService } from "./chat";
 import { isAIProvider } from "../core/providers";
 import { t } from "../forge/locale";
 import type { RelayApprovals } from "./relay-approval";
+import type { ReceiptOutcome } from "../forge/relay-protocol";
 /**
  * Phone chat over the cloud relay (plan 1.4; docs/DAEMON-CHAT.md §4). The daemon
  * registers one relay session and treats every `steer` as a user turn in its
@@ -19,6 +21,8 @@ export interface RelayChatBridge {
   emitAgentTurn(summary: string): Promise<void>;
   setStatus(state: "running" | "idle" | "ended"): Promise<void>;
   emitAudit?(summary: string): Promise<void>;
+  /** Relay commands v2: the turn this chat is answering. It posts nothing while receipts are off. */
+  emitTurn?(turnId: string | null): void;
 }
 
 export interface RelayChatOptions {
@@ -30,7 +34,12 @@ export interface RelayChatOptions {
   company?: (command: string, arg: string, signal?: AbortSignal) => Promise<string | undefined>;
   /** How long a Stop waits for a routine to end before it says that the result is not known yet. */
   stopWaitMs?: number;
+  /** Relay commands v2 (BRAAVO_RELAY_RECEIPTS=1): a Stop is answered with its receipt at once, not after the wait above. */
+  receipts?: boolean;
 }
+
+/** Says once what became of a phone message, for its receipt. */
+type Tell = (outcome: ReceiptOutcome) => void;
 
 const SOURCE = "relay";
 const MAX_SUMMARY = 4000;
@@ -47,7 +56,7 @@ export class RelayChat {
   private queue: Promise<void> = Promise.resolve();
   private current?: string;
   // Reserve synchronously, before discovery can yield to another phone command.
-  private turn?: { cancelled: boolean; sending?: string };
+  private turn?: { id: string; cancelled: boolean; sending?: string };
   // MOB-07: routines this chat started with /run and that have not ended. Only these are stopped by its Stop.
   private readonly runs = new Set<{ ac: AbortController; ended: Promise<void>; stopping: boolean }>();
   private nextModel?: { provider: string; model: string };
@@ -62,7 +71,7 @@ export class RelayChat {
   attachApprovals(approvals: Pick<RelayApprovals, "remote">): void { this.approvals = approvals; }
 
   /** The relay (re-)registered: say what is true now, so a phone never keeps "running" from before a crash, nor misses a running routine. */
-  registered(): void { void this.post(b => b.setStatus(this.turn || this.runs.size ? "running" : "idle")); }
+  registered(): void { this.bridge?.emitTurn?.(this.turn?.id ?? null); void this.post(b => b.setStatus(this.turn || this.runs.size ? "running" : "idle")); }
 
   /**
    * BridgeHandlers for RelayBridge: steer = a turn, kill = stop the turn and the routines started from this chat (never the
@@ -70,15 +79,22 @@ export class RelayChat {
    */
   handlers() {
     return {
-      onSteer: (message: string) => { void this.onSteer(message); },
-      onKill: async () => {
+      // Settles when it is known what became of the message, not when it is answered. The bridge looks at it only for a receipt.
+      onSteer: (message: string, opts?: { turnId?: string }) => new Promise<ReceiptOutcome | void>(resolve => {
+        if (opts?.turnId && opts.turnId !== this.turn?.id) { resolve("refused_stale_turn"); return; }
+        void this.onSteer(message, resolve).then(() => resolve(), () => resolve("write_failed")); // the first word counts
+      }),
+      currentTurnId: () => this.turn?.id ?? null,
+      onKill: async (): Promise<ReceiptOutcome> => {
         const turn = this.turn;
-        if (!turn && !this.runs.size) { await this.reply(t("Not stopped: nothing started from this chat is running.")); return; }
+        if (!turn && !this.runs.size) { await this.reply(t("Not stopped: nothing started from this chat is running.")); return "refused_not_running"; }
         if (turn && !turn.cancelled) {
           turn.cancelled = true;
           if (turn.sending) this.chat.abort(turn.sending);
         }
-        await this.stopRuns();
+        const ended = this.stopRuns();
+        if (!this.options.receipts) await ended;
+        return "signalled";
       },
       onApprove: async (actionId: string) => { await this.decide(actionId, "allow"); },
       onReject: async (actionId: string) => { await this.decide(actionId, "reject"); },
@@ -138,9 +154,10 @@ export class RelayChat {
     }
   }
 
-  async onSteer(raw: string): Promise<void> {
+  async onSteer(raw: string, tell: Tell = () => {}): Promise<void> {
     const message = raw.trim();
     const companyCmd = /^\/(company|findings|run|pause|resume)(?:\s+(.+))?$/.exec(message);
+    if (companyCmd && this.options.company) tell("written"); // its answer says what came of it
     if (companyCmd?.[1] === "run" && this.options.company) return this.runRoutine((companyCmd[2] ?? "").trim());
     if (companyCmd && this.options.company) {
       const respond = (text: string) => this.turn ? this.post(b => b.emitAgentTurn(summary(text))) : this.reply(text);
@@ -149,11 +166,13 @@ export class RelayChat {
     }
     if (this.turn) {
       // Never change conversation or report idle under the active turn.
+      tell("refused_busy");
       return this.post(b => b.emitAgentTurn("error: still answering the previous message. Send stop first."));
     }
-    if (message === "/new") { this.current = undefined; return this.reply("New conversation started."); }
+    if (message === "/new") { tell("written"); this.current = undefined; return this.reply("New conversation started."); }
     const model = /^\/model\s+([A-Z_]+)\/(\S{1,200})$/.exec(message);
     if (model) {
+      tell("written");
       if (!isAIProvider(model[1])) return this.reply(`error: unknown provider ${model[1]}`);
       const choice = { provider: model[1], model: model[2] };
       if (this.current && this.store.getConversation(this.current)) this.chat.update(this.current, choice);
@@ -161,17 +180,20 @@ export class RelayChat {
       return this.reply(`Model: ${choice.provider}/${choice.model}`);
     }
 
-    const turn: NonNullable<RelayChat["turn"]> = { cancelled: false };
+    const turn: NonNullable<RelayChat["turn"]> = { id: `chat-${randomUUID()}`, cancelled: false };
     this.turn = turn;
+    this.bridge?.emitTurn?.(turn.id);
     try {
       if (!this.current || !this.store.getConversation(this.current)) {
         const choice = this.nextModel ?? await this.options.defaultModel().catch(() => undefined);
-        if (turn.cancelled) return this.reply(t("Stopped before model selection finished."));
+        if (turn.cancelled) { tell("refused_not_running"); return this.reply(t("Stopped before model selection finished.")); }
+        if (!choice) tell("refused_program");
         if (!choice) return this.reply("error: setup required. Add a key on your computer (braavo keys add <provider>) or pull a local model (Ollama, LM Studio).");
         this.current = this.chat.create({ ...choice, source: SOURCE }).id;
         this.nextModel = undefined;
       }
       const id = this.current;
+      if (this.chat.isBusy(id)) tell("refused_busy");
       if (this.chat.isBusy(id)) return this.reply("error: still answering the previous message. Send stop first.");
 
       this.post(b => b.setStatus("running"));
@@ -181,12 +203,14 @@ export class RelayChat {
       try {
         turn.sending = id;
         await this.chat.send(id, message, ev => {
-          if (ev.type === "delta") { pending += ev.text; full += ev.text; }
+          if (ev.type === "message") tell("written"); // kept in the conversation: from here on it cannot get lost
+          else if (ev.type === "delta") { pending += ev.text; full += ev.text; }
           else if (ev.type === "done") stopped = ev.stopReason === "aborted";
           else if (ev.type === "error") failure = ev.error;
         });
       } catch (error) {
         failure = error instanceof ChatError ? error.message : "the turn failed";
+        tell(error instanceof ChatError ? "refused_program" : "write_failed"); // counts only when the message was not kept
       } finally {
         turn.sending = undefined;
         clearInterval(timer);
@@ -197,7 +221,10 @@ export class RelayChat {
     } finally {
       // Return mirror promises without awaiting them. The next turn may
       // begin once the final frames are queued, even on a slow relay.
-      if (this.turn === turn) this.turn = undefined;
+      if (this.turn === turn) {
+        this.turn = undefined;
+        this.bridge?.emitTurn?.(null);
+      }
     }
   }
 }

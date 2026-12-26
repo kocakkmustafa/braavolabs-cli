@@ -194,6 +194,14 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([true, false])("with receipts (%s) the phone is also told what a Stop cannot undo", nameHalfDone => {
+    const phone: string[] = []; const childRef = makeChildRef();
+    childRef.current = fakeChild(4243).child;
+    void makeSpawnBridgeHandlers(childRef, () => {}, text => phone.push(text), { killGraceMs: 1, killImpl: () => {}, nameHalfDone }).onKill();
+    expect(phone).toHaveLength(1);
+    expect(phone[0]!.includes("half done")).toBe(nameHalfDone);
+  });
+
   it("a child that leaves on SIGTERM alone is not announced as forced, and leftovers of its group are swept AT ONCE (no grace to wait for)", async () => {
     vi.useFakeTimers();
     try {

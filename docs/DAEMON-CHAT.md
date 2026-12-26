@@ -87,7 +87,7 @@ event: error      data: {"error":"…","code":"missing-key|model-required|provid
 
 The phone never connects to the daemon directly. With `braavo daemon run --relay` (or a
 LaunchAgent installed with `--relay`), the daemon registers **one relay session** with the
-existing cloud relay. The relay protocol is unchanged, so no platform deploy is needed.
+existing cloud relay. The relay protocol is unchanged, so no platform deploy is needed (receipts, below, are the exception).
 
 - Registration: `{ surface: "cli", label: "Braavo chat · <hostname>" }`. `surface` is exactly
   `desktop` or `cli` (the relay rejects anything else, `web` included). A mobile client
@@ -129,6 +129,16 @@ existing cloud relay. The relay protocol is unchanged, so no platform deploy is 
   3. `agent-turn { summary }`: the final answer (cut to 4000 chars). This closes the
      bubble. On failure the summary starts with `error:`.
   4. `status { state: "idle" }`.
+- **Receipts (relay commands v2, OFF; `BRAAVO_RELAY_RECEIPTS=1`, kept by the LaunchAgent that was installed with it).** The
+  same contract as `spawn --bridge` (docs/spawn-turns.md). `turn` names the message being answered (`chat-<uuid>`) and is `null`
+  after it. `command-receipt` for a message: `written` once it is stored in the conversation, `refused_busy`,
+  `refused_stale_turn`, `refused_program` (no usable model, or the chat refused it), `refused_not_running` (stopped before it was
+  taken) or `write_failed` (not known). For a Stop: `signalled` at once, or `refused_not_running`; what became of a routine
+  follows as an answer, as above. `relay-commands.json` next to the state keeps ids and outcomes of the last 250 commands,
+  never a text: after a crash a message whose end is not known is told as `write_failed` and is not run again. A message whose id cannot be kept (disk full) is not taken and gets `write_failed` at once; a Stop is always taken.
+- **A Stop during a model call** aborts the call to the provider. It then sends no usage, although it may bill what it had
+  worked on, so the call is counted at its worst case (docs/spend-holds.md), a local model at nothing. This does not depend on
+  a switch.
 - Both the daemon and the relay server redact secrets in event text. What the phone shows
   can therefore differ from the stored answer where a secret-looking string was masked.
 - **Panel snapshot (opt-in):** after company changes (at most every 10 s) and at start, the daemon
