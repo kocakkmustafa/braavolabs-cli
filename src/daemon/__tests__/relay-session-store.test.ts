@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmdirSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { RelayBridge } from "../../forge/relay-bridge";
 import { RelayCommandStore, RelaySessionStore } from "../relay-session-store";
 
 const dir = () => mkdtempSync(join(tmpdir(), "braavo-relay-session-"));
@@ -89,5 +90,35 @@ describe("RelayCommandStore (relay commands v2)", () => {
       expect(new RelayCommandStore(path).load(), text).toEqual([]);
     }
     expect(new RelayCommandStore(join(path, "below-a-file.json")).put("kill cmd_00000001", null)).toBe(false); // and it says so
+  });
+
+  it("a message that was refused because it could not be noted stays refused, also when a later write keeps it", async () => {
+    const path = join(dir(), "relay-commands.json");
+    let push!: (raw: unknown) => void;
+    const told: unknown[] = [], ran: string[] = [];
+    const transport = {
+      register: async () => ({ sessionId: "s1" }), postEvent: async (_id: string, event: unknown) => { told.push(event); },
+      subscribeCommands: (_id: string, on: typeof push) => { push = on; return () => undefined; },
+    };
+    const bridge = new RelayBridge(transport as never, {
+      onSteer: (message: string) => { ran.push(message); return "written"; }, onApprove: async () => undefined, onReject: async () => undefined, onKill: async () => undefined,
+    } as never, { receipts: true, memory: new RelayCommandStore(path) });
+    await bridge.start({ surface: "cli" } as never);
+    mkdirSync(`${path}.tmp`); // the next write fails, as on a full disk
+    push({ type: "steer", message: "one", commandId: "cmd_00000001" });
+    await new Promise(r => setTimeout(r, 20));
+    rmdirSync(`${path}.tmp`);
+    push({ type: "steer", message: "two", commandId: "cmd_00000002" });
+    await new Promise(r => setTimeout(r, 20));
+    expect(ran).toEqual(["two"]);
+    expect(told).toEqual([
+      expect.objectContaining({ commandId: "cmd_00000001", outcome: "refused_not_taken" }),
+      expect.objectContaining({ commandId: "cmd_00000002", outcome: "written" }),
+    ]);
+    // After a restart an id without an outcome is told as "may have run": this one did not.
+    expect(new RelayCommandStore(path).load()).toEqual([
+      ["steer cmd_00000001", { outcome: "refused_not_taken" }], ["steer cmd_00000002", { outcome: "written" }],
+    ]);
+    await bridge.stop();
   });
 });
