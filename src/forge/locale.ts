@@ -21,6 +21,7 @@ import { scopeStopRows } from "./locale-scope-stop";
 import { phoneStopRows } from "./locale-phone-stop";
 import { runPlaceRows } from "./locale-run-place";
 import { sealedRelayRows } from "./locale-sealed-relay";
+import { requestRows } from "./locale-request";
 import { retiredModelRows } from "./locale-retired-model";
 import { sessionTotalRows } from "./locale-session-total";
 import { signInRows } from "./locale-signin";
@@ -736,7 +737,7 @@ for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]
 for (const row of [...adviceRows, ...outsideAskRows, ...approvalOpenRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of memberRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 // MAL-02: cost limit approval, same shape.
-for (const row of runCostRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...runCostRows, ...requestRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 export function t(source: string, ...values: unknown[]): string {
   const template = catalogue[active][source] ?? catalogue.en[source] ?? source;
   return template.replace(/\{(\d+)\}/g, (_match, index) => {
