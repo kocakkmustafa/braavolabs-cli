@@ -1355,6 +1355,22 @@ export const skillDraftRows = [
   ],
   // ── curated catalog (EK3-03) ──
   [
+    "Community skills are switched off in this version. Your own skills still work: {0}",
+    "Topluluk becerileri bu sürümde kapalı. Kendi becerileriniz çalışmaya devam eder: {0}",
+    "Las habilidades de la comunidad están desactivadas en esta versión. Tus propias habilidades siguen funcionando: {0}",
+    "As habilidades da comunidade estão desativadas nesta versão. Suas próprias habilidades continuam funcionando: {0}",
+    "Community-Skills sind in dieser Version ausgeschaltet. Ihre eigenen Skills funktionieren weiterhin: {0}",
+    "Les compétences de la communauté sont désactivées dans cette version. Vos propres compétences fonctionnent toujours : {0}",
+    "このバージョンではコミュニティスキルはオフになっています。自分のスキルは引き続き使えます：{0}",
+    "مهارات المجتمع متوقفة في هذا الإصدار. مهاراتك الخاصة ما زالت تعمل: {0}",
+    "Le competenze della community sono disattivate in questa versione. Le tue competenze continuano a funzionare: {0}",
+    "Keahlian komunitas dinonaktifkan di versi ini. Keahlian Anda sendiri tetap berfungsi: {0}",
+    "이 버전에서는 커뮤니티 스킬이 꺼져 있습니다. 직접 만든 스킬은 계속 사용할 수 있습니다: {0}",
+    "Umiejętności społeczności są wyłączone w tej wersji. Twoje własne umiejętności nadal działają: {0}",
+    "इस संस्करण में समुदाय के स्किल बंद हैं। आपके अपने स्किल पहले की तरह काम करते हैं: {0}",
+    "此版本中的社区技能已关闭。你自己的技能仍可使用：{0}",
+  ],
+  [
     "The skill catalog is switched off in this version.",
     "Beceri kataloğu bu sürümde kapalı.",
     "El catálogo de habilidades está desactivado en esta versión.",
