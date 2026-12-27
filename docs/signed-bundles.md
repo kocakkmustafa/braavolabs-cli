@@ -10,6 +10,6 @@ Off in every build: it needs `BRAAVO_SIGNED_BUNDLES=1`, a registry key and a pla
 
 `--requests` holds `{"skillRequests": [], "pluginRequests": [], "connectorRequests": []}`; `--bindings` holds `[{"agent": "agent-1", "tools": ["mcp_<connector>_<tool>"]}]`.
 
-The signature is accepted only from the registry key of this build, after asking whether that key changed. It proves that the package is unchanged since Braavolabs exported it, not that somebody reviewed it. A changed file ends with the exit code of a failed verification and nothing is sent. What the platform enforces when a package is applied: `docs/signed-bundles.md` in its repository. Skills of a package are installed afterwards with `braavo skills install`, which asks as always.
+The signature is accepted only from the registry key of this build, after asking whether that key changed. It proves that the package is unchanged since Braavolabs exported it, not that somebody reviewed it. A changed file ends with the exit code of a failed verification and nothing is sent. What the platform enforces when a package is applied: `docs/signed-bundles.md` in its repository. Skills of a package are installed afterwards with `braavo skills install`, which asks as always and works only while community skills are switched on (`docs/skill-catalog.md`).
 
 `braavo skills catalog --import-from micro-app` stays what it was: a look at an unsigned manifest.

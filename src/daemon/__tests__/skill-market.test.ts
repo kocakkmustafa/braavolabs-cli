@@ -864,20 +864,30 @@ globalThis.fetch = async (url, init) => {
     expect(drive(kept, ["skills", "list"]).out).not.toContain(p.name);
     expect(drive(kept, ["skills", "remove", p.name, "--yes"]).status).toBe(0);
 
+    // An installed daemon gets the switch only when it was set during the install.
+    if (process.platform === "darwin") for (const [env, has] of [[{}, false], [{ BRAAVO_SKILL_STORE: "0" }, false], [{ BRAAVO_SKILL_STORE: "1" }, true]] as Array<[Record<string, string>, boolean]>) {
+      const plan = drive(world(""), ["daemon", "install", "--dry-run"], env);
+      expect.soft(plan.out).toContain("LaunchAgents");
+      expect.soft(plan.out.includes("<key>BRAAVO_SKILL_STORE</key>")).toBe(has);
+    }
+
     // The real daemon, its first check a minute after the start brought forward.
-    const daemon = async (env: Record<string, string>) => {
+    const daemon = async (env: Record<string, string>, acts = false) => {
       const home = world("installed");
       const child = spawn(process.execPath, ["--require", preload, bin, "daemon", "run"], { cwd: home, stdio: "ignore",
-        env: { PATH: process.env.PATH!, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", HURRY: "1", FIXTURE: JSON.stringify({ pkg: p, list: revoked }), ...env } });
+        env: { PATH: join(home, "none"), HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", HURRY: "1", FIXTURE: JSON.stringify({ pkg: p, list: revoked }), ...env } });
       const ended = new Promise(done => child.once("exit", done));
+      const marked = () => !!JSON.parse(readFileSync(join(home, ".braavo/skills", p.name, LOCK_FILE), "utf8")).revoked;
       try {
         await vi.waitFor(() => expect(existsSync(join(home, "minute"))).toBe(true), { timeout: 20000, interval: 50 });
-        await new Promise(done => setTimeout(done, 1500));
+        // Switched on: until the lock is marked. Switched off: time enough for a question that must not come.
+        if (acts) await vi.waitFor(() => expect(marked()).toBe(true), { timeout: 20000, interval: 50 });
+        else await new Promise(done => setTimeout(done, 1500));
       } finally { child.kill(); await ended; }
-      return { asked: asked(home).filter(path => path.includes("/skills")), revoked: !!JSON.parse(readFileSync(join(home, ".braavo/skills", p.name, LOCK_FILE), "utf8")).revoked };
+      return { asked: asked(home).filter(path => path.includes("/skills")), revoked: marked() };
     };
     expect.soft(await daemon({})).toEqual({ asked: [], revoked: false });
-    expect.soft(await daemon({ BRAAVO_SKILL_STORE: "1" })).toEqual({ asked: ["/api/v1/skills/key-rotation", "/api/v1/skills/revocations"], revoked: true });
+    expect.soft(await daemon({ BRAAVO_SKILL_STORE: "1" }, true)).toEqual({ asked: ["/api/v1/skills/key-rotation", "/api/v1/skills/revocations"], revoked: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 180000);
 
