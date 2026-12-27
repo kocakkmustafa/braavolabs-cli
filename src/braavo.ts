@@ -1170,7 +1170,7 @@ async function main(): Promise<void> {
         for (const line of renderMediaPreview(ui, res.body?.estimate, true, false)) console.log(line);
         die(t("cost changed since preview — re-run to acknowledge the new estimate"));
       }
-      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, res.body?.message ?? res.statusText));
+      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, refusalWords({ message: res.body?.message ?? res.body?.error ?? res.statusText, code: res.body?.code })));
       for (const line of renderImageResult(ui, res.body?.result)) console.log(line);
       return;
     }
@@ -1198,7 +1198,7 @@ async function main(): Promise<void> {
         for (const line of renderMediaPreview(ui, res.body?.estimate, true, false)) console.log(line);
         die(t("cost changed since preview — re-run to acknowledge the new estimate"));
       }
-      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, res.body?.message ?? res.statusText));
+      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, refusalWords({ message: res.body?.message ?? res.body?.error ?? res.statusText, code: res.body?.code })));
       const audioB64 = res.body?.result?.audioBase64;
       if (!audioB64) die(t("no audio in response"));
       const out = flag(flags, "out") ?? "voice.mp3";
@@ -2165,7 +2165,7 @@ async function main(): Promise<void> {
         });
       }
       const d = await interruptible(() => t("Stopped waiting for the answer."), signal => apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
-        method: "POST", body: { input, ...limits, ...(costConsent ? { costConsent } : {}) }, cfg, signal,
+        method: "POST", body: { input, ...limits, ...(costConsent ? { costConsent } : {}) }, cfg, signal, paid: true,
       })).catch(err => { withRunOutcome(err); throw costConsent ? explainStartRefusal(err) : err; });
       if (typeof d?.id !== "string" || !d.id.trim()) {
         throw withRunOutcome(new ApiError(502, t("Invalid run response; inspect recent runs before retrying.")));
