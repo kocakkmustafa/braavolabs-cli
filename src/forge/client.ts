@@ -116,6 +116,8 @@ const refreshes = new WeakMap<Config, { owner: SessionSnapshot; promise: Promise
 /** The refresh token the server refused, per config: a running program does not send it a second time. */
 const refused = new WeakMap<Config, string>();
 /** A closed account stays closed: its answer is repeated here instead of asking the server at every request. */
+/** The server's own sentence about a closed account. */
+const closedAccount = (status: number, message: string) => Object.assign(new TransientRefreshError(status, message), { fromServer: true as const });
 const closedAccounts = new WeakMap<Config, { refreshToken: string; status: number; message: string }>();
 let sessionEnded: ((cfg: Config) => void) | undefined;
 /** For a program that keeps running: told once when the server refuses to renew the sign-in. */
@@ -186,7 +188,7 @@ async function refreshSession(
   }
   if (!owner.refreshToken) return undefined;
   const closed = closedAccounts.get(cfg);
-  if (closed && closed.refreshToken === owner.refreshToken) throw new TransientRefreshError(closed.status, closed.message);
+  if (closed && closed.refreshToken === owner.refreshToken) throw closedAccount(closed.status, closed.message);
   // A refused token is not sent again, but another program may have saved a newer pair in the meantime.
   if (refused.get(cfg) === owner.refreshToken) return takeRenewedPair(cfg, current, owner.apiUrl);
   let flight = refreshes.get(cfg);
@@ -210,7 +212,7 @@ async function refreshSession(
           const body = await scope.wait(r.json()).catch(() => undefined) as { code?: unknown; error?: unknown } | undefined;
           if (body?.code === "ACCOUNT_CLOSED" && typeof body.error === "string") {
             closedAccounts.set(cfg, { refreshToken: owner.refreshToken!, status: r.status, message: body.error });
-            throw new TransientRefreshError(r.status, body.error);
+            throw closedAccount(r.status, body.error);
           }
           return undefined;
         }
@@ -399,7 +401,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: De
     assertNotAborted(opts.signal);
       if (opts.raw && error instanceof TransientRefreshError) {
         const body = { error: error.message };
-        ownWords.add(body);
+        if (!error.fromServer) ownWords.add(body);
         return { status: error.status, statusText: error.message, body } satisfies RawResult;
       }
       throw error;

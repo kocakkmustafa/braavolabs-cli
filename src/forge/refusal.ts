@@ -73,7 +73,8 @@ const SENTENCES = new Map<string, Sentence>([
   ["SPEND_OUTCOME_UNKNOWN", { text: "It is not certain how this call ended or what it cost. It may already have been charged. Check with the provider before you try again.", detail: true }],
   ["SPEND_STOPPED", { text: "A spending limit has been reached. Raise the limit, then try again." }],
   ["RUN_LOOP_LIMIT", { text: "The limit on how much the agents may do in one run was reached. To go on, start the job as a new run." }],
-  ["cost-limit-not-enforced", { text: "The cost limit you approved can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit." }],
+  // Steps beside this one may still have spent something, so nothing is said about money already spent.
+  ["cost-limit-not-enforced", { text: "The cost limit you approved can no longer be guaranteed, so this did not go on. Start the run again to see the current limit." }],
 ]);
 
 /** Whose limit it is, when the server says that. */
@@ -123,10 +124,13 @@ export function reasonWords(text: unknown, given?: unknown): string {
   return own && sentenceOf(reason!)?.detail ? sentence + detail(own) : sentence;
 }
 
-/** Statuses of a run that did not end well. A run that goes on may carry the error of an earlier try. */
-const ENDED = new Set(["FAILED", "STOPPED", "CANCELLED"]);
+/**
+ * Statuses with a reason. A run that goes on, and one a person cancelled, may still carry the error of an earlier try: cancelling
+ * writes no error, so what stands there is never why it was cancelled.
+ */
+const ENDED = new Set(["FAILED", "STOPPED"]);
 type Row = { id?: unknown; status?: unknown; error?: unknown; errorReason?: unknown };
-/** Why a run ended; null when it ended well, still runs, or was stopped without a text. */
+/** Why a run ended; null when it ended well, still runs, was cancelled, or was stopped without a text. */
 export function runReason(run: Row): string | null {
   if (!ENDED.has(String(run.status))) return null;
   return run.error || run.errorReason || run.status === "FAILED" ? reasonWords(run.error, run.errorReason) : null;

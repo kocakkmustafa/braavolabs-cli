@@ -5,6 +5,7 @@
 import { getLocale, t } from "./locale";
 import { readReason, reasonSentence, reasonWords, serverSaid } from "./refusal";
 import { RequestTimeoutError } from "./request-scope";
+import { sanitize } from "./tui/theme";
 
 /** not_sent: it never left. refused: the server said no before it did anything. unknown: it may have arrived. */
 export type DeliveryState = "not_sent" | "refused" | "unknown";
@@ -67,21 +68,24 @@ const CODES = new Map([
   ["REQUEST_RUNNING", "This request is still being worked on. Run the same command again in a moment to get its result; it is not started a second time."],
   ["MODEL_NOT_OFFERED", "The provider no longer offers this model. Choose another one."],
 ]);
+/** Texts of an older server that carry SCOPE_STOPPED but are not the global Stop. */
+const OTHER_STOP = /(?:Agent ".+" is locked|Stop state could not be read|This work was stopped by support)$/s;
 type Refused = { message: string; code?: string; reason?: unknown; fromServer?: true };
 /**
  * A refused request in the person's words. The reason comes first: every stop has the code SCOPE_STOPPED, and only the reason tells a
- * lock, support or an unreadable stop apart. Without a reason the server's text is good enough for an English reader; for the others
+ * lock, support or an unreadable stop apart. From an older server the text is good enough for an English reader; for the others
  * it stands below a sentence that says whose words it is. A message this program wrote itself stays as it is.
  */
 export function refusalWords(error: Refused): string {
   const reason = readReason(error.reason);
   // Refused just now, so the Stop is on: said in the present here, and in the past of a run that ended earlier.
   if (reason) return reason.code === "SCOPE_STOPPED" ? t(CODES.get("SCOPE_STOPPED")!) : reasonWords(error.message, reason);
-  if (getLocale() === "en") return error.message;
-  const known = error.code === undefined ? undefined : CODES.get(error.code);
+  if (reason === undefined && getLocale() === "en") return error.message;
+  const other = error.code === "SCOPE_STOPPED" && OTHER_STOP.test(error.message);
+  const known = error.code === undefined || other ? undefined : CODES.get(error.code);
   // Only the text about a model names something, so it stays below ours.
-  if (known) return `${t(known)}${error.code === "MODEL_NOT_OFFERED" ? `\n  ${error.message}` : ""}`;
-  const named = error.code === undefined ? null : { code: error.code, params: {} };
+  if (known) return `${t(known)}${error.code === "MODEL_NOT_OFFERED" ? `\n  ${sanitize(error.message)}` : ""}`;
+  const named = error.code === undefined || other ? null : { code: error.code, params: {} };
   return named && reasonSentence(named) ? reasonWords(error.message, named) : error.fromServer ? serverSaid(error.message) : error.message;
 }
 
@@ -93,11 +97,14 @@ export function withOutcome<T>(error: T, said: string, why?: string): T {
 }
 export const outcomeOf = (error: unknown): { why?: string; said: string } | undefined => isObj(error) ? outcomes.get(error) : undefined;
 
+/** Refusals of a repeated request: the first one may have started the run. */
+const FIRST_MAY_RUN = new Set(["REQUEST_RESULT_GONE", "REQUEST_OUTCOME_UNKNOWN", "REQUEST_RUNNING"]);
 /** After a yes to a run: whether it was started. */
 export function withRunOutcome<T>(error: T): T {
   const why = lostReason(error) ?? (error instanceof RequestTimeoutError ? t("The server did not answer in time.")
     : error instanceof SyntaxError ? t("The server's answer could not be read.") : undefined);
-  return withOutcome(error, fateOf(error) === "unknown"
+  const code = isObj(error) ? error.code : undefined;
+  return withOutcome(error, fateOf(error) === "unknown" || (typeof code === "string" && FIRST_MAY_RUN.has(code))
     ? t("It is not known whether the run was started. Look at the list of runs before you say yes again: {0}", "braavo runs")
     : t("The run was not started."), why);
 }

@@ -253,10 +253,10 @@ export function renderCompareLines(ui: Ui, session: any): string[] {
   return out;
 }
 
-/** Why a cascade asked no further model. Every refusal of a spend rule ends it as "budget-cap", so its sentence names no reached limit. */
+/** Why a cascade asked no further model. Every refusal of a spend rule and a check that failed end it as "budget-cap", so its sentence names no limit. */
 const CASCADE_STOPS = new Map<unknown, string>([
   ["confident", "the answer was sure enough"],
-  ["budget-cap", "a spending limit or rule allowed no further model"],
+  ["budget-cap", "the spending check allowed no further model"],
   ["frontier-reached", "there was no stronger model left"],
   ["max-attempts", "the number of tries was used up"],
 ]);
@@ -3875,8 +3875,7 @@ async function main(): Promise<void> {
         ? await openCard(id, flags.seen ?? card.row.shown, (path, body) => apiFetch(path, { method: "POST", body, cfg, raw: true })) : null;
       if (opened && "status" in opened) {
         if (opened.status === 409) return failConflict(opened.body);
-        const said = opened.body as { error?: string; message?: string; code?: unknown } | null;
-        throw stillWaiting(new ApiError(opened.status, said?.error ?? said?.message ?? t("Nothing was sent. Read it once more and approve it again."), said?.code));
+        throw stillWaiting(serverError(opened.status, opened.body, t("Nothing was sent. Read it once more and approve it again.")));
       }
       const row = opened?.card ?? card?.row;
       const quiet = !!flags.json && (flags.yes === true || !!opened);

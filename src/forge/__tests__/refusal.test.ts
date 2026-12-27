@@ -6,7 +6,8 @@ import { ApiError, apiFetch, serverError } from "../client";
 import { LOCALES, setLocale, t } from "../locale";
 import { refusalRows } from "../locale-refusal";
 import { reasonSentence, reasonWords, readReason, runReason, withListReasons } from "../refusal";
-import { refusalWords } from "../request-words";
+import { noteFate, outcomeOf, refusalWords, withRunOutcome } from "../request-words";
+import { listStops } from "../scope-stop";
 import { makeUi } from "../ui";
 
 afterEach(() => { setLocale("en"); });
@@ -126,7 +127,7 @@ it("compare names every model that gave no answer and a failed joining, with the
 
 it("a cascade says why it asked no further model, and never that a limit is reached when any spend rule can be meant", () => {
   const stop = (stoppedReason: string) => renderCascadeLines(ui, { answer: "a", stoppedReason }).at(-1);
-  expect(stop("budget-cap")).toBe("  stopped: a spending limit or rule allowed no further model");
+  expect(stop("budget-cap")).toBe("  stopped: the spending check allowed no further model");
   expect(stop("new-word")).toBe("  stopped: new-word");
   setLocale("tr");
   expect(stop("max-attempts")).toBe("  durdu: deneme sayısı doldu");
@@ -160,4 +161,56 @@ it("the list reads one run per text, and stops at an older server or a failed re
   const none = vi.fn();
   await withListReasons([row("1", null), row("2", "x", "COMPLETED")], none);
   expect(none).not.toHaveBeenCalled();
+});
+
+it("a lock, support or an unreadable stop of an older server is not called the global Stop", () => {
+  setLocale("tr");
+  for (const error of ['Agent "Ada" is locked', "Stop state could not be read", "This work was stopped by support"]) {
+    expect(refusalWords(serverError(409, { error, code: "SCOPE_STOPPED" }))).toBe(`Sunucunun iletisi:\n  ${error}`);
+  }
+});
+
+it("a server that knows no reason: the general sentence above its text, in English too", () => {
+  expect(refusalWords(serverError(400, { error: "odd", errorReason: null }))).toBe("The server’s message:\n  odd");
+  expect(refusalWords(serverError(400, { error: "odd" }))).toBe("odd");
+});
+
+it("a repeated run request is never said to have started nothing", () => {
+  const said = (code: string) => {
+    const error = serverError(409, { error: "x", code });
+    noteFate(error, { state: "refused", host: "h", reads: false });
+    return outcomeOf(withRunOutcome(error))?.said;
+  };
+  for (const code of ["REQUEST_RESULT_GONE", "REQUEST_OUTCOME_UNKNOWN", "REQUEST_RUNNING"]) expect(said(code)).toMatch(/^It is not known whether the run was started/);
+  expect(said("SPEND_STOPPED")).toBe("The run was not started.");
+});
+
+it("a cancelled run gives no reason: its text is from an earlier try", () => {
+  const old = { error: "Provider spend blocked: tenant", errorReason: { code: "SPEND_STOPPED", params: {} } };
+  expect(runReason({ status: "CANCELLED", ...old })).toBeNull();
+  expect(runReason({ status: "STOPPED", ...old })).toMatch(/^A spending limit has been reached/);
+});
+
+it("the list of stops keeps the server's text for a program that reads JSON", async () => {
+  setLocale("tr");
+  const cfg = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() };
+  const fetchImpl = async () => ({ status: 503, ok: false, statusText: "", json: async () => ({ error: "Database down" }) });
+  const text = async () => (await listStops({ cfg, fetchImpl }).catch((e: unknown) => e) as Error).message;
+  expect(await text()).toMatch(/Sunucunun iletisi:\n {2}Database down$/);
+  process.argv.push("--json");
+  try {
+    const said = await text();
+    expect(said).toMatch(/ Database down$/);
+    expect(said).not.toContain("Sunucunun iletisi");
+  } finally { process.argv.pop(); }
+});
+
+it("the text about a closed account is said to be the server's", async () => {
+  const cfg = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID(), refreshToken: randomUUID() };
+  const fetchImpl = async (url: string) => url.endsWith("/auth/refresh")
+    ? { status: 403, ok: false, statusText: "", json: async () => ({ code: "ACCOUNT_CLOSED", error: "Closed" }) }
+    : { status: 401, ok: false, statusText: "", json: async () => ({ error: "Unauthorized" }) };
+  setLocale("tr");
+  const error = await apiFetch("/x", { cfg, fetchImpl }).catch((e: unknown) => e) as ApiError;
+  expect(refusalWords(error)).toBe("Sunucunun iletisi:\n  Closed");
 });
