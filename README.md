@@ -463,7 +463,7 @@ database and its side files before upgrading.
 - Data in `~/.braavo/braavo.db` (SQLite, WAL, owner-only): companies, agents with reporting lines, tasks, routines and their execution ledger, conversations (full-text search), costs and activity.
 - Routines tick every 60 s. After a sleep only the latest missed firing runs, once, and is reported; the others are recorded as skipped. Routines cannot create routines. `POST /v1/routines/:id/run` runs one now without moving its schedule.
 - A due routine makes one model call for its agent (provider, model and effort from the agent) and stores the reply as a searchable conversation with a token cost event. Keys come from `braavo keys add <provider>` (macOS keychain) and are only sent to that provider; local providers (Ollama, LM Studio) need none. Supported: Anthropic (official SDK), OpenAI, Groq, Cerebras, Mistral, OpenRouter, DeepSeek, Kimi, Qwen, Zhipu, Ollama, LM Studio. Routine preflight checks and an agent tool loop are not implemented yet; USD cost is not computed yet (tokens only).
-- `install` writes `~/Library/LaunchAgents/com.braavolabs.daemon.plist` (no secrets, no environment) and loads it into your login session; the daemon restarts only after a crash. `--dry-run` prints the plist without installing.
+- `install` writes `~/Library/LaunchAgents/com.braavolabs.daemon.plist` (no secrets; of the environment only the switches that the documents name for it, when they are set during the install) and loads it into your login session; the daemon restarts only after a crash. `--dry-run` prints the plist without installing.
 - Chat: multi-turn, streamed conversations on your own keys or local models (see `chat` below and [docs/DAEMON-CHAT.md](docs/DAEMON-CHAT.md) for the API the desktop and mobile apps use).
 - `--relay` (opt-in, needs `braavo login`) registers one relay session so the mobile app can chat with this computer. Outbound connections only; each message from the phone is a turn in the current conversation (`/new`, `/model PROVIDER/model`), stop aborts the turn.
 
@@ -942,20 +942,20 @@ fetches sources, installs plugins, runs hooks or changes the trusted registry.
 #### Community skills
 
 ```bash
-# Community skills (search, info, install, update) are off until this build ships its registry key;
-# until then use your own skills with `braavo skills add-dir <path>`.
+# Community skills (search, info, install, update, recover) are switched off in this version;
+# use your own skills with `braavo skills add-dir <path>`.
 braavo skills search "weekly report"
 braavo skills info weekly-report
 braavo skills install weekly-report          # shows SKILL.md, files, trust and reports, then asks
 braavo skills update                         # newer versions, with the SKILL.md diff, each confirmed
 braavo skills report weekly-report --reason "asks for keys" --high
-braavo skills check                          # fetch the revocation list now
+braavo skills check                          # fetch the revocation list now (switched off: only if one is installed)
 braavo skills remove weekly-report --yes
 ```
 
 - Packages come from the Braavolabs skill registry. Nothing is written unless the registry's ed25519 signature verifies with the key built into this CLI, the manifest names the skill and version you asked for, the bundle and every file match their signed SHA-256, and the version is not revoked.
 - Installed skills go to `~/.braavo/skills/<name>/` with a `.braavo-skill.json` lock; a skill you wrote yourself is never overwritten. Scripts in a skill are listed, never run.
-- The daemon checks the signed revocation list a minute after it starts and then daily. A revoked skill is switched off at once (it disappears from every prompt), removed from your agents, and you get a notification; its files stay until you run `braavo skills remove`.
+- While community skills are switched on, the daemon checks the signed revocation list a minute after it starts and then daily. A revoked skill is switched off at once (it disappears from every prompt), removed from your agents, and you get a notification; its files stay until you run `braavo skills remove`.
 
 #### Your company as an MCP server
 

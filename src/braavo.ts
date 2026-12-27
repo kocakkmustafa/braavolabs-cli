@@ -1516,8 +1516,9 @@ async function main(): Promise<void> {
           emit(flags, answer, () => lines.join("\n"));
           return;
         }
-        // Registry commands stop here, before any network request, while this build has no registry key.
+        // Registry commands stop here, before any network request, while the store is off or this build has no registry key.
         if (action === "store" && !(await import("./daemon/skill-catalog")).skillStoreEnabled()) die(t("The skill catalog is switched off in this version."));
+        market.assertStoreOpen(action, skillsDir);
         if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
         market.gateSkillsAction(action);
         if (action === "store") {
@@ -3780,7 +3781,7 @@ async function main(): Promise<void> {
           return;
         }
         const { realpathSync } = await import("node:fs");
-        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1", receipts: process.env.BRAAVO_RELAY_RECEIPTS === "1", masking: process.env.BRAAVO_MODEL_TEXT_MASKING === "1", localAddress: process.env.BRAAVO_LOCAL_ADDRESS === "1" };
+        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1", receipts: process.env.BRAAVO_RELAY_RECEIPTS === "1", masking: process.env.BRAAVO_MODEL_TEXT_MASKING === "1", localAddress: process.env.BRAAVO_LOCAL_ADDRESS === "1", skillStore: process.env.BRAAVO_SKILL_STORE === "1" };
         if (has(flags, "dry-run")) {
           const plan = launchd.planInstall(target);
           emit(flags, plan, () => `${plan.path}\n\n${plan.plist}`);

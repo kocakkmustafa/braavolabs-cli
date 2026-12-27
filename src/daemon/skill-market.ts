@@ -82,13 +82,25 @@ export function assertMarketAvailable(key = registryKey()): void {
 }
 /** `braavo skills` actions that talk to the registry. */
 export const REGISTRY_ACTIONS = ["store", "search", "info", "install", "update", "recover"];
+/** Everything about community skills is off until BRAAVO_SKILL_STORE=1; a built-in key alone opens nothing (EK3-01). */
+export const skillStoreEnabled = (env: NodeJS.ProcessEnv = process.env) => env.BRAAVO_SKILL_STORE === "1";
+/**
+ * Call before any request, also the one about a changed key: throws while the store is off. `check` stays
+ * for whoever already has a community skill, so that a revocation can still reach it.
+ */
+export function assertStoreOpen(action: string, skillsDir: string): void {
+  if (skillStoreEnabled()) return;
+  if (REGISTRY_ACTIONS.includes(action) || (action === "check" && !installed(skillsDir).size)) {
+    throw new MarketError(t("Community skills are switched off in this version. Your own skills still work: {0}", "braavo skills add-dir <path>"));
+  }
+}
 /** Gate for a `braavo skills <action>`; throws before any request for registry actions while the key is empty. */
 export function gateSkillsAction(action: string, key = registryKey()): void {
   if (REGISTRY_ACTIONS.includes(action)) assertMarketAvailable(key);
   if (["install", "update", "recover"].includes(action)) assertMarketAvailable(builtinPin());
 }
-/** Usage line for `braavo skills`; the registry commands appear only while the market is open. */
-export function skillsUsage(open = marketAvailable()): string {
+/** Usage line for `braavo skills`; the registry commands appear only while the store is on and a key is there. */
+export function skillsUsage(open = skillStoreEnabled() && marketAvailable()): string {
   return open
     ? "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | from-run <runId> --name <name> --out <new-folder> | check-draft <folder> | search <words> | info <name> | install <name>[@version] [--yes] | update [<name>] [--yes] | recover <name> [--yes] | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]"
     : "usage: braavo skills [list] | show <name> | add-dir <path> | rm-dir <path> | from-run <runId> --name <name> --out <new-folder> | check-draft <folder> | remove <name> --yes | report <name> --reason <text> [--high] [--version <v>] | check [--json]";
@@ -535,17 +547,17 @@ export interface RevocationDeps {
 /**
  * The daemon's daily check: fetch and verify the signed list, mark revoked installs, take
  * them off every agent and tell the user. A list that does not verify changes nothing.
+ * With the store off nobody is asked; what is already marked as revoked still leaves the agents.
  */
 export async function refreshRevocations(d: RevocationDeps): Promise<string[]> {
   // A rotation applied while the daemon runs takes effect at once; a published one is fetched.
   // An unclear answer about the key must not hold back a revocation the trusted key has signed.
   loadKeyRotation(d.skillsDir);
-  if (d.fetchKeyChange) await syncKeyRotation(d.skillsDir, d.fetchKeyChange).catch(() => undefined);
+  const on = skillStoreEnabled();
+  if (on && d.fetchKeyChange) await syncKeyRotation(d.skillsDir, d.fetchKeyChange).catch(() => undefined);
   const key = d.key ?? registryKey();
   if (!marketAvailable(key)) return [];
-  const list = await d.fetchList();
-  const entries = saveRevocations(d.skillsDir, list, Date.now(), key);
-  const revoked = applyRevocations(d.skillsDir, entries);
+  const revoked = on ? applyRevocations(d.skillsDir, saveRevocations(d.skillsDir, await d.fetchList(), Date.now(), key)) : [];
   // A manual check may already have marked a lock, or a prior store update may have failed.
   const disabled = new Set([...installed(d.skillsDir)].filter(([, lock]) => lock.revoked).map(([name]) => name));
   if (!disabled.size) return revoked;
