@@ -79,7 +79,7 @@ function world() {
     }
     if (url.pathname.endsWith("/spend/usage-reports")) {
       const body = JSON.parse(String(init?.body));
-      if (w.platform.reportStatus !== 201) return json({}, w.platform.reportStatus);
+      if (w.platform.reportStatus !== 201) return json(w.platform.reportStatus === 404 ? { status: "unknown-scope" } : {}, w.platform.reportStatus);
       w.reports.push(body);
       if (w.platform.unknownCost) { w.platform.unknown++; return json({ status: "recorded", costMicros: null }, 201); }
       const cost = body.inputTokens + body.outputTokens * 10;
