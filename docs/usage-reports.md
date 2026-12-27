@@ -52,7 +52,8 @@ answer) or met a 409, the company cannot be linked elsewhere.
 | 201 recorded, 200 duplicate, with a readable cost or null | reported |
 | 429, 401, 403, other statuses, no answer, unreadable answer | same body later (30 s, doubling to 1 h) |
 | 400, 409 | not reported, never sent again |
-| 404 | not reported; sent again only after `company usage retry` |
+| 404 with `unknown-scope` | not reported; sent again only after `company usage retry` |
+| any other 404 (the spend cap of the server is off) | same body later, as above |
 
 A report problem never stops, delays for a network answer, or repeats the
 provider call. A call whose row could not be written is counted as not reported.
