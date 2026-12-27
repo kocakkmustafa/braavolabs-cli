@@ -34,6 +34,12 @@ import {
   writeDraft,
 } from "../from-run";
 
+let pins: { active: string; standby: string } | null = null; // null: what this build ships with
+vi.mock("../../daemon/skill-registry-pins", async (original) => {
+  const real = await original<typeof import("../../daemon/skill-registry-pins")>();
+  return { ...real, builtinPins: () => pins ?? real.builtinPins() };
+});
+
 // The same file as in the platform's tests (modules/templates/__tests__): both sides must read one statement alike.
 const vector = JSON.parse(readFileSync(join(__dirname, "run-provenance.vector.json"), "utf8"));
 
@@ -1008,6 +1014,17 @@ describe("signing and writing", () => {
     const now = () => new Date();
     expect(() => signDraft(d, keys.privateKey, "acme", API, now, ["", b64(keys)])).toThrow(/registry's own key/);
     expect(signDraft(d, keys.privateKey, "acme", API, now, [""]).publicKey).toBe(b64(keys));
+    try {
+      for (const own of [
+        { active: "", standby: b64(keys) },
+        { active: b64(keys), standby: "" },
+      ]) {
+        pins = own;
+        expect(() => signDraft(d, keys.privateKey, "acme", API)).toThrow(/registry's own key/);
+      }
+    } finally {
+      pins = null;
+    }
     vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", b64(keys)); // the key of a development registry
     try {
       expect(() => signDraft(d, keys.privateKey, "acme", API)).toThrow(/registry's own key/);
