@@ -1,14 +1,14 @@
 import { checkCatalogSkill, localCatalog, openCatalog, previewCatalog, skillStoreEnabled } from "../skill-catalog";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { getLocale, setLocale } from "../../forge/locale";
+import { getLocale, LOCALES, setLocale } from "../../forge/locale";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  declaredPermissions, installVerdicts, registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, cachedRevocations, releaseRevoked, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, syncKeyRotation, fetchKeyRotation, skillsUsage, verifyPackage,
+  declaredPermissions, installVerdicts, registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, assertStoreOpen, cachedRevocations, releaseRevoked, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, syncKeyRotation, fetchKeyRotation, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
 } from "../skill-market";
 import { SkillRegistry } from "../skills";
@@ -457,6 +457,8 @@ describe("interrupted skill updates", () => {
 });
 
 describe("revocations", () => {
+  beforeEach(() => { vi.stubEnv("BRAAVO_SKILL_STORE", "1"); });
+  afterEach(() => { vi.unstubAllEnvs(); });
   trustedFixture();
   it("rejects other signed payloads, invalid counts, bad entries and stale or future issues", () => {
     const list = revocationList([]);
@@ -594,6 +596,8 @@ describe("revocations", () => {
 });
 
 describe("community skill gate (no registry key)", () => {
+  beforeEach(() => { vi.stubEnv("BRAAVO_SKILL_STORE", "1"); });
+  afterEach(() => { vi.unstubAllEnvs(); });
   const saved = process.env.BRAAVO_SKILL_REGISTRY_KEY;
   afterEach(() => { if (saved === undefined) delete process.env.BRAAVO_SKILL_REGISTRY_KEY; else process.env.BRAAVO_SKILL_REGISTRY_KEY = saved; });
 
@@ -649,7 +653,7 @@ describe("community skill gate (no registry key)", () => {
   });
 });
 
-it("verifies installs through the packed CLI with isolated registry responses", () => {
+it("verifies installs through the packed CLI with isolated registry responses", async () => {
   const root = mkdtempSync(join(tmpdir(), "braavo-market-"));
   try {
     const stage = join(root, "stage");
@@ -669,6 +673,8 @@ it("verifies installs through the packed CLI with isolated registry responses", 
 require("node:os").homedir = () => process.cwd();
 const { pkg, list } = JSON.parse(process.env.FIXTURE);
 const sha = s => require("node:crypto").createHash("sha256").update(s).digest("hex");
+const later = globalThis.setTimeout;
+globalThis.setTimeout = (act, ms, ...rest) => ms === 60000 && process.env.HURRY ? later(() => { require("node:fs").appendFileSync("minute", "x"); act(...rest); }, 20) : later(act, ms, ...rest);
 globalThis.fetch = async (url, init) => {
   const path = new URL(url).pathname;
   require("node:fs").appendFileSync("calls", path + "\\n");
@@ -707,7 +713,7 @@ globalThis.fetch = async (url, init) => {
       writeFileSync(join(home, ".braavo/config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token: "access" }), { mode: 0o600 });
       const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", "recover", p.name, "--yes", "--json"], {
         cwd: home, encoding: "utf8", timeout: 10000,
-        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", ISSUER: "ok",
+        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", BRAAVO_SKILL_STORE: "1", LANG: "C", ISSUER: "ok",
           FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }) },
       });
       return { status: result.status, error: result.stderr, restored: existsSync(join(home, ".braavo/skills", p.name, "SKILL.md")) };
@@ -720,7 +726,7 @@ globalThis.fetch = async (url, init) => {
       }
       const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", "install", p.name, "--yes"], {
         cwd: home, encoding: "utf8", timeout: 10000,
-        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C",
+        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", BRAAVO_SKILL_STORE: "1", LANG: "C",
           BRAAVO_SKILL_REGISTRY_KEY: key, ISSUER: issuer, FIXTURE: JSON.stringify({ pkg: p, list }) },
       });
       expect(result.error).toBeUndefined();
@@ -759,7 +765,7 @@ globalThis.fetch = async (url, init) => {
     const show = (args: string[], listing: unknown) => {
       const home = mkdtempSync(join(root, "home-"));
       const result = spawnSync(process.execPath, ["--require", preload, bin, "skills", ...args], { cwd: home, encoding: "utf8", timeout: 10000,
-        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", LISTING: JSON.stringify(listing), FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }) } });
+        env: { PATH: process.env.PATH, HOME: home, BRAAVO_NO_KEYCHAIN: "1", BRAAVO_SKILL_STORE: "1", LANG: "C", LISTING: JSON.stringify(listing), FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }) } });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/);
       return result.stdout.trimEnd().split("\n");
@@ -818,8 +824,100 @@ globalThis.fetch = async (url, init) => {
     })).toMatchObject({ status: 0, error: expect.stringContaining("Revoked and switched off: a-good") });
     expect(JSON.parse(readFileSync(lock, "utf8")).revoked).toMatchObject({ reason: "withdrawn" });
     expect(store([], {}, "1", dir => mkdirSync(join(dir, ".revocations.json"))).status).toBe(1);
+
+    // The store switched off, with an active key built in: nothing asks the registry and nothing opens.
+    const world = (kind: "" | "installed" | "interrupted") => {
+      const home = mkdtempSync(join(root, "home-")), at = join(home, ".braavo/skills");
+      mkdirSync(at, { recursive: true, mode: 0o700 });
+      writeFileSync(join(home, ".braavo/config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token: "access" }), { mode: 0o600 });
+      const m = JSON.parse(p.signedManifest);
+      for (const to of kind === "installed" ? [join(at, p.name)] : kind ? ["previous", "next"].map(d => join(at, ".install-2147483647-ABC123", d)) : []) {
+        for (const f of JSON.parse(p.bundle).files as Array<{ path: string; content: string }>) { mkdirSync(join(to, f.path, ".."), { recursive: true }); writeFileSync(join(to, f.path), f.content); }
+        writeFileSync(join(to, LOCK_FILE), JSON.stringify({ name: p.name, version: p.version, sha256: p.sha256, publisher: m.publisher, trust: m.trust, signedManifest: p.signedManifest, signature: p.signature, installedAt: "" }));
+      }
+      return home;
+    };
+    const asked = (home: string) => existsSync(join(home, "calls")) ? readFileSync(join(home, "calls"), "utf8").trim().split("\n") : [];
+    const drive = (home: string, args: string[], env: Record<string, string> = {}) => {
+      const r = spawnSync(process.execPath, ["--require", preload, bin, ...args], { cwd: home, encoding: "utf8", timeout: 10000,
+        env: { PATH: process.env.PATH!, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", ISSUER: "ok", FIXTURE: JSON.stringify({ pkg: p, list: revocationList([]) }), ...env } });
+      return { status: r.status, out: r.stdout, error: r.stderr };
+    };
+    const files = (home: string) => (readdirSync(join(home, ".braavo/skills"), { recursive: true }) as string[]).sort();
+    const cases: Array<[string[], "" | "installed" | "interrupted"]> = [[["search", "x"], ""], [["info", p.name], ""], [["install", p.name, "--yes"], ""], [["update", "--yes"], "installed"],
+      [["update", p.name, "--yes"], "interrupted"], [["recover", p.name, "--yes"], "interrupted"], [["check"], ""]];
+    const open: string[] = [];
+    for (const [args, kind] of cases) {
+      for (const env of [{}, { BRAAVO_SKILL_STORE: "0" }, { BRAAVO_SKILL_STORE: "true" }] as Array<Record<string, string>>) {
+        const home = world(kind), before = files(home), r = drive(home, ["skills", ...args], env);
+        if (r.status !== 1 || r.out || !r.error.includes("Community skills are switched off in this version") || asked(home).length || files(home).join() !== before.join())
+          open.push(`${args[0]} ${JSON.stringify(env)}: exit ${r.status}, asked ${asked(home).join(" ")}`);
+      }
+    }
+    expect.soft(open).toEqual([]);
+    expect.soft(drive(world(""), ["skills", "nonsense"]).error).not.toMatch(/search|install|update|recover/);
+    // Somebody who already has a community skill keeps it, can still ask by hand whether it was revoked, and can remove it.
+    const kept = world("installed");
+    expect(drive(kept, ["skills", "list"])).toMatchObject({ status: 0, out: expect.stringContaining(p.name) });
+    expect(asked(kept)).toEqual([]);
+    expect(drive(kept, ["skills", "check"], { FIXTURE: JSON.stringify({ pkg: p, list: revoked }) })).toMatchObject({ status: 0, out: expect.stringContaining("Revoked and switched off: weekly-report") });
+    expect(drive(kept, ["skills", "list"]).out).not.toContain(p.name);
+    expect(drive(kept, ["skills", "remove", p.name, "--yes"]).status).toBe(0);
+
+    // The real daemon, its first check a minute after the start brought forward.
+    const daemon = async (env: Record<string, string>) => {
+      const home = world("installed");
+      const child = spawn(process.execPath, ["--require", preload, bin, "daemon", "run"], { cwd: home, stdio: "ignore",
+        env: { PATH: process.env.PATH!, HOME: home, BRAAVO_NO_KEYCHAIN: "1", LANG: "C", HURRY: "1", FIXTURE: JSON.stringify({ pkg: p, list: revoked }), ...env } });
+      const ended = new Promise(done => child.once("exit", done));
+      try {
+        await vi.waitFor(() => expect(existsSync(join(home, "minute"))).toBe(true), { timeout: 20000, interval: 50 });
+        await new Promise(done => setTimeout(done, 1500));
+      } finally { child.kill(); await ended; }
+      return { asked: asked(home).filter(path => path.includes("/skills")), revoked: !!JSON.parse(readFileSync(join(home, ".braavo/skills", p.name, LOCK_FILE), "utf8")).revoked };
+    };
+    expect.soft(await daemon({})).toEqual({ asked: [], revoked: false });
+    expect.soft(await daemon({ BRAAVO_SKILL_STORE: "1" })).toEqual({ asked: ["/api/v1/skills/key-rotation", "/api/v1/skills/revocations"], revoked: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 120000);
+}, 180000);
+
+describe("with the store switched off (EK3-01)", () => {
+  let dir: string;
+  const before = getLocale();
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "off-")); pinKey = KEY; vi.stubEnv("BRAAVO_SKILL_STORE", ""); });
+  afterEach(() => { pinKey = ""; vi.unstubAllEnvs(); setLocale(before); rmSync(dir, { recursive: true, force: true }); });
+
+  it.each(["search", "info", "install", "update", "recover"])("refuses %s although a key is built in", action => {
+    expect(marketAvailable()).toBe(true);
+    expect(() => assertStoreOpen(action, dir)).toThrow(MarketError);
+    vi.stubEnv("BRAAVO_SKILL_STORE", "1");
+    expect(() => assertStoreOpen(action, dir)).not.toThrow();
+  });
+
+  it("leaves everything that asks nobody alone, and names no closed command in the usage text", () => {
+    for (const action of ["list", "show", "add-dir", "rm-dir", "remove", "rotate", "from-run", "check-draft"]) expect(() => assertStoreOpen(action, dir)).not.toThrow();
+    expect(skillsUsage()).toBe(skillsUsage(false));
+    vi.stubEnv("BRAAVO_SKILL_STORE", "1");
+    expect(skillsUsage()).toBe(skillsUsage(true));
+  });
+
+  it("says so in every language", () => {
+    const said = LOCALES.map(locale => { setLocale(locale); try { assertStoreOpen("search", dir); } catch (e) { return (e as Error).message; } return ""; });
+    expect(said.every(text => text.includes("braavo skills add-dir"))).toBe(true);
+    expect(new Set(said).size).toBe(LOCALES.length);
+  });
+
+  it("the daily check asks nobody, but a skill that is already marked as revoked still leaves the agents", async () => {
+    const at = join(dir, "weekly-report"); mkdirSync(at);
+    writeFileSync(join(at, LOCK_FILE), JSON.stringify({ name: "weekly-report", version: "1.0.0", revoked: { reason: "x", at: "" } }));
+    const setAgentSkills = vi.fn(), fetchList = vi.fn(), fetchKeyChange = vi.fn();
+    const store = { listCompanies: () => [{ id: "c" }], listAgents: () => [{ id: "a", name: "A" }], agentSkills: () => ["weekly-report", "own"], setAgentSkills };
+    await expect(refreshRevocations({ skillsDir: dir, store, notify: vi.fn(), fetchList, fetchKeyChange })).resolves.toEqual(["weekly-report"]);
+    expect(setAgentSkills).toHaveBeenCalledWith("a", ["own"]);
+    expect(fetchList).not.toHaveBeenCalled();
+    expect(fetchKeyChange).not.toHaveBeenCalled();
+  });
+});
 
 describe("closed local catalog", () => {
   const declaration = { access: "free" as const, sourceRef: "a".repeat(40), sourceRepo: "acme/report" };
@@ -934,8 +1032,8 @@ describe("standby key rotation (EK3-01 J)", () => {
   const rotation = { signedRotation: text, signature: sign(null, Buffer.from(text), standbyPair.privateKey).toString("base64") };
   const forged = { signedRotation: text, signature: sign(null, Buffer.from(text), privateKey).toString("base64") };
   let dir: string;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "rot-")); });
-  afterEach(() => { pinKey = ""; standbyPin = ""; loadKeyRotation(dir); rmSync(dir, { recursive: true, force: true }); });
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "rot-")); vi.stubEnv("BRAAVO_SKILL_STORE", "1"); });
+  afterEach(() => { vi.unstubAllEnvs(); pinKey = ""; standbyPin = ""; loadKeyRotation(dir); rmSync(dir, { recursive: true, force: true }); });
 
   it("without a standby pin nothing changes and a rotation is refused", () => {
     pinKey = KEY; loadKeyRotation(dir);

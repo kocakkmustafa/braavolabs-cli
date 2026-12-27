@@ -942,8 +942,8 @@ fetches sources, installs plugins, runs hooks or changes the trusted registry.
 #### Community skills
 
 ```bash
-# Community skills (search, info, install, update) are off until this build ships its registry key;
-# until then use your own skills with `braavo skills add-dir <path>`.
+# Community skills (search, info, install, update, recover) are switched off in this version;
+# use your own skills with `braavo skills add-dir <path>`.
 braavo skills search "weekly report"
 braavo skills info weekly-report
 braavo skills install weekly-report          # shows SKILL.md, files, trust and reports, then asks
@@ -955,7 +955,7 @@ braavo skills remove weekly-report --yes
 
 - Packages come from the Braavolabs skill registry. Nothing is written unless the registry's ed25519 signature verifies with the key built into this CLI, the manifest names the skill and version you asked for, the bundle and every file match their signed SHA-256, and the version is not revoked.
 - Installed skills go to `~/.braavo/skills/<name>/` with a `.braavo-skill.json` lock; a skill you wrote yourself is never overwritten. Scripts in a skill are listed, never run.
-- The daemon checks the signed revocation list a minute after it starts and then daily. A revoked skill is switched off at once (it disappears from every prompt), removed from your agents, and you get a notification; its files stay until you run `braavo skills remove`.
+- While community skills are switched on, the daemon checks the signed revocation list a minute after it starts and then daily. A revoked skill is switched off at once (it disappears from every prompt), removed from your agents, and you get a notification; its files stay until you run `braavo skills remove`.
 
 #### Your company as an MCP server
 

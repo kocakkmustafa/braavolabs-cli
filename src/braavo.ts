@@ -1516,8 +1516,9 @@ async function main(): Promise<void> {
           emit(flags, answer, () => lines.join("\n"));
           return;
         }
-        // Registry commands stop here, before any network request, while this build has no registry key.
+        // Registry commands stop here, before any network request, while the store is off or this build has no registry key.
         if (action === "store" && !(await import("./daemon/skill-catalog")).skillStoreEnabled()) die(t("The skill catalog is switched off in this version."));
+        market.assertStoreOpen(action, skillsDir);
         if (market.REGISTRY_ACTIONS.includes(action)) await syncKey();
         market.gateSkillsAction(action);
         if (action === "store") {

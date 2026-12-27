@@ -21,8 +21,7 @@ const review = z.strictObject({
   access: z.literal("free"),
 });
 
-/** The general skill store is off until BRAAVO_SKILL_STORE=1. */
-export const skillStoreEnabled = (env: NodeJS.ProcessEnv = process.env) => env.BRAAVO_SKILL_STORE === "1";
+export { skillStoreEnabled } from "./skill-market";
 export const CATALOG_MAX = 500;
 const listed = review.extend({ license: z.string().regex(/^[A-Za-z0-9.+-]{1,40}$/) });
 export type CatalogSkill = z.infer<typeof listed>;
