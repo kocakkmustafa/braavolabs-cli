@@ -250,5 +250,26 @@
   "Message": "feat(daemon): real model calls for routines, run-now, macOS LaunchAgent install\n\n- Routine runner: one streamed model call per run through the @braavo/core\n  client (mirrored in src/core: providers, stream, effort at 00071da).\n  Anthropic via the official SDK (~0.135.0), OpenAI-compatible providers,\n  Ollama/LM Studio without a key. Per-agent effort from the exact profiles.\n  BYOK keys come from `braavo keys` (keychain), are only handed to the\n  provider client and are redacted from errors; nothing key-shaped is stored.\n  The reply is stored as a searchable conversation plus a token cost event.\n  Preflight checks (other than none), the tool loop and USD pricing are not\n  implemented yet.\n- POST /v1/routines/:id/run runs a routine now through the same path as the\n  scheduler (409 while it is running; schedule unchanged).\n- `braavo daemon install [--dry-run] | uninstall`: per-user LaunchAgent in\n  ~/Library/LaunchAgents (no secrets, no environment, umask 077), restarted\n  only after a crash, Homebrew's version-free node link. macOS only.\n- 5 strings x 14 languages.\n\nCo-Authored-By: Claude Opus 5.5 \u003cnoreply@anthropic.com\u003e",
   "Tags": [],
   "Fingerprint": "6d15e8d8a1825afba033e7b5fecf69c6ac086336:src/daemon/__tests__/runner.test.ts:generic-api-key:6"
+ },
+ {
+  "RuleID": "generic-api-key",
+  "Description": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+  "StartLine": 16,
+  "EndLine": 16,
+  "StartColumn": 14,
+  "EndColumn": 104,
+  "Match": "SKILL_REGISTRY_STANDBY_KEY = \"REDACTED\"",
+  "Secret": "REDACTED",
+  "File": "src/daemon/skill-registry-pins.ts",
+  "SymlinkFile": "",
+  "Commit": "34d49240340debfa4ae6fcc5c2c95e70ca6ef6e6",
+  "Link": "https://github.com/kocakkmustafa/braavolabs-cli/blob/34d49240340debfa4ae6fcc5c2c95e70ca6ef6e6/src/daemon/skill-registry-pins.ts#L16",
+  "Entropy": 4.9739876,
+  "Author": "Mustafa Kaan Koçak",
+  "Email": "kocakmkaan@gmail.com",
+  "Date": "2026-12-27T13:24:42Z",
+  "Message": "Skill registry: build in the standby key's public half\n\nThe active pin stays empty, so nothing opens: the standby alone verifies nothing and no key change is usable.\n\nCo-Authored-By: Claude Code \u003cnoreply@anthropic.com\u003e",
+  "Tags": [],
+  "Fingerprint": "34d49240340debfa4ae6fcc5c2c95e70ca6ef6e6:src/daemon/skill-registry-pins.ts:generic-api-key:16"
  }
 ]

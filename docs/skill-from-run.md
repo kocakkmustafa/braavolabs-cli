@@ -95,7 +95,7 @@ from its own records and signs with its registry key. `from-run` compares it wit
 - no route, flag off, or no signing key (404, 503): the draft is written and says that there is no statement. The provenance
   is then what the platform answered to the signed-in user: evidence for a reviewer, not proof to a third party.
 
-This build pins no key, so the signature is stored but reported as not checked. The pin is Braavolabs' own, so the statement
+This build pins no active key, so the signature is stored but reported as not checked. The pin is Braavolabs' own, so the statement
 of a self-hosted platform is also reported as not checked. The statement also says when the reviewer set up or changed an agent of the
 run, and when nobody is recorded as the one who made the agent or the job; the command prints these as notes.
 

@@ -122,6 +122,11 @@ describe("pin list (EK3-01 J)", () => {
     expect(verifyRotation(rotate(), { active: standby.spki, standby: standby.spki })).toBe(false);
     expect(pinsComplete({ active: "x", standby: standby.spki })).toBe(false);
     expect(effectivePin({ active: "", standby: standby.spki }, rotate())).toBe("");
+    // Even a statement the standby really signed cannot be used or stored while the active pin is empty.
+    const alone: PinList = { active: "", standby: standby.spki };
+    const genuine = rotate(statement({ from: "" }));
+    expect(verifyRotation(genuine, alone)).toBe(false);
+    expect(() => saveRotation(dir, genuine, alone)).toThrow();
   });
 
   it("stores a verified rotation, reloads it, and refuses to store or load an invalid one", () => {
