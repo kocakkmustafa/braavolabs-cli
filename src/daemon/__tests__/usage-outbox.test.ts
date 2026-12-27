@@ -114,6 +114,15 @@ it.each([429, 500, 503, 408, 403])("sends again later after %i and stops the pas
   expect(stub.bodies.filter(b => b === stub.bodies[0])).toHaveLength(2);
 });
 
+it("a server whose spend cap is off loses no report: it waits and is sent once the cap is on", async () => {
+  link(); done(); stub.next.push({ status: 404, body: null });
+  expect(await flush()).toBe(0);
+  expect(status()).toMatchObject({ reported: 0, notReported: 1, refused: 0 });
+  later(60_000);
+  expect(await flush()).toBe(1);
+  expect(stub.bodies[1]).toBe(stub.bodies[0]);
+});
+
 it.each([400, 404, 409])("never sends again by itself after %i", async code => {
   link(); done(); stub.next.push({ status: code, body: { status: code === 404 ? "unknown-scope" : "conflict" } });
   expect(await flush()).toBe(0);
