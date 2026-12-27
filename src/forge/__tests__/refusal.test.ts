@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
-import { renderCascadeLines, renderCompareLines } from "../../braavo";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { renderCascadeLines, renderCompareLines, renderStoppedAnswer } from "../../braavo";
 import { parseApprovalDecision } from "../approvalDecision";
-import { ApiError, apiFetch, serverError } from "../client";
+import { ApiError, apiFetch, cascade, serverError } from "../client";
 import { LOCALES, setLocale, t } from "../locale";
 import { refusalRows } from "../locale-refusal";
+import { paidOnceSettings } from "../paid-once";
 import { reasonSentence, reasonWords, readReason, runReason, withListReasons } from "../refusal";
 import { noteFate, outcomeOf, refusalWords, withRunOutcome } from "../request-words";
 import { listStops } from "../scope-stop";
@@ -253,6 +257,26 @@ it("the list of stops keeps the server's text for a program that reads JSON", as
     expect(said).toMatch(/ Database down$/);
     expect(said).not.toContain("Sunucunun iletisi");
   } finally { process.argv.pop(); }
+});
+
+it.each(LOCALES)("%s: the answer of an earlier model that a Stop left behind is marked, with its cost, and cleaned", async locale => {
+  setLocale(locale);
+  paidOnceSettings.dir = mkdtempSync(join(tmpdir(), "braavo-stopped-"));
+  onTestFinished(() => rmSync(paidOnceSettings.dir, { recursive: true, force: true }));
+  const cfg = { apiUrl: "https://braavolabs.com/api/v1", token: randomUUID() };
+  const refused = (stoppedAnswer?: unknown) => cascade(cfg, { prompt: randomUUID() }, { save: () => {}, fetchImpl: async () => ({ status: 409, ok: false, statusText: "",
+    json: async () => ({ error: "Global stop is engaged", code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: { mayHaveCost: 1 } }, ...(stoppedAnswer === undefined ? {} : { stoppedAnswer }) }) }) }).catch((e: unknown) => e);
+  const error = await refused({ text: "First\u001b[31m line\nsecond", provider: "CEREBRAS", model: "gpt-oss-120b" });
+  const lines = renderStoppedAnswer(ui, error);
+  expect(lines[0]).toBe(`${t("Answer of an earlier model")} · CEREBRAS/gpt-oss-120b`);
+  expect(lines[1]).toBe(t(refusalRows.find(row => row[0].startsWith("The work was stopped before a further model"))![0]));
+  if (locale === "en") expect(lines[1]).toContain("may have cost money");
+  expect(lines[3]).toBe("First[31m line\nsecond");
+  expect(refusalWords(error as ApiError)).toContain(t("What ran before this may have cost money."));
+  // An older server, odd data and every other failure add nothing.
+  for (const odd of [undefined, null, "x", {}, { text: 5 }, { text: " " }]) expect(renderStoppedAnswer(ui, await refused(odd))).toEqual([]);
+  expect(renderStoppedAnswer(ui, new Error("x"))).toEqual([]);
+  expect(renderStoppedAnswer(ui, await refused({ text: "42" }))[0]).toBe(t("Answer of an earlier model"));
 });
 
 it("the text about a closed account is said to be the server's", async () => {
