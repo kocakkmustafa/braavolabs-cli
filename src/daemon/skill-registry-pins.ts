@@ -10,10 +10,10 @@ import { SKILL_REGISTRY_PUBLIC_KEY } from "./skill-registry-key";
  * `{ version, kind, from: <active pin>, to: <standby pin>, issuedAt }` signed by the STANDBY
  * private key (held offline), so a stolen active key cannot forge or block it and a lost active
  * key can still be retired. After a verified rotation only the standby verifies; the old active
- * key is never trusted again on this machine. Pin values stay empty until the founder approves
- * real ones; with an empty active pin nothing changes (the market stays closed).
+ * key is never trusted again on this machine. While the active pin is empty the standby alone does
+ * nothing: it verifies no signature, no rotation can be used and the market stays closed.
  */
-export const SKILL_REGISTRY_STANDBY_KEY = "";
+export const SKILL_REGISTRY_STANDBY_KEY = "MCowBQYDK2VwAyEAUoV4XkqZx4T+DTXooka+k2uciWsJ23spCkoJL3WkmK0=";
 
 export interface PinList { active: string; standby: string }
 export interface KeyRotation { signedRotation: string; signature: string }
