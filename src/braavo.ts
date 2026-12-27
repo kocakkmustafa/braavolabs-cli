@@ -1439,7 +1439,7 @@ async function main(): Promise<void> {
           draft.checkRequest({ name, version, description });
           requireAuth(cfg);
           // The official platform signs its statement about the run with the registry key. Without a connection the next request says so.
-          if (classifyApiHost(cfg.apiUrl).kind === "official") await syncKey().catch(e => { if (e instanceof market.MarketError) throw e; });
+          if (classifyApiHost(cfg.apiUrl).kind === "official") await syncKey().catch(e => { if (e instanceof market.KeyAnswerUnclear) die(e.message, EXIT.API); if (e instanceof market.MarketError) throw e; });
           const source = await draft.loadReviewedRun(
             path => apiFetch(path, { cfg, raw: true, fetchImpl: (url, init) => fetch(url, { ...init, cache: "no-store" }) }).catch(e => {
               // No connection, or one lost while the answer was read; a time limit has its own translated text.

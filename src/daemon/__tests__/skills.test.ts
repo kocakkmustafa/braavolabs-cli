@@ -31,6 +31,9 @@ const sse = (text: string) => new Response([
   `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 2 } })}\n\n`, "data: [DONE]\n\n",
 ].join(""), { status: 200 });
 
+// A build without a registry key: a community folder is then "unchecked" (the verdicts with a key: skill-market.test.ts).
+vi.mock("../skill-registry-key", () => ({ SKILL_REGISTRY_PUBLIC_KEY: "" }));
+
 describe("SKILL.md front matter", () => {
   it("reads name and description in the forms real skills use", () => {
     expect(parseSkillFile("---\nname: reddit-fetch\ndescription: Fetch Reddit.\n---\n\n# Body\n")).toEqual({ meta: { name: "reddit-fetch", description: "Fetch Reddit." }, body: "# Body" });

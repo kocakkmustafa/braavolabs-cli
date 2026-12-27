@@ -64,7 +64,8 @@ export async function syncKeyRotation(skillsDir: string, fetchChange: () => Prom
 export async function fetchKeyRotation(get: (path: string) => Promise<{ status: number; body: unknown }>): Promise<unknown> {
   const { status, body } = await get("/skills/key-rotation");
   if (status === 404) return null;
-  if (status !== 200) throw new MarketError(t("The registry could not say whether its key changed. Try again later."));
+  // A 200 without any statement comes from something in between, such as the sign-in page of a network.
+  if (status !== 200 || !body || typeof body !== "object" || !("signedRotation" in body)) throw new KeyAnswerUnclear(t("The registry could not say whether its key changed. Try again later."));
   return body;
 }
 /** This build's trusted pin now: the standby after a verified rotation, else the active pin; "" while unpinned. */
@@ -74,7 +75,7 @@ export const registryKey = () => rotationBroken ? "" : builtinPin() || (builtinP
 
 const registryPublicKey = spkiKey;
 
-/** Community skills can be used only when a registry key is present (this build's or BRAAVO_SKILL_REGISTRY_KEY). */
+/** Community skills can be used only when a registry key is present (this build's, or BRAAVO_SKILL_REGISTRY_KEY in a build without an active pin). */
 export const marketAvailable = (key = registryKey()): boolean => !!registryPublicKey(key);
 /** Call before any registry network request; throws a clear MarketError while the key is empty. */
 export function assertMarketAvailable(key = registryKey()): void {
@@ -111,6 +112,8 @@ const REVOCATIONS_FILE = ".revocations.json";
 export const REVOCATIONS_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export class MarketError extends Error {}
+/** The registry gave no clear answer about its key: a failed request, not a refused key. */
+export class KeyAnswerUnclear extends MarketError {}
 
 /** Text from the registry on its way to a terminal: no control characters and no reversed reading order; line breaks stay. */
 export const registryText = (text: unknown): string => String(text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "\uFFFD");
