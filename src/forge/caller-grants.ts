@@ -1,4 +1,4 @@
-import { ApiError, apiFetch, type RawResult } from "./client";
+import { ApiError, apiFetch, serverError, type RawResult } from "./client";
 import type { Config } from "./config";
 import { dateText, t } from "./locale";
 import { emit, requireConfirmation, type Flags } from "./output";
@@ -14,7 +14,7 @@ const BASE = "/media/caller-grants";
 export async function callerGrantsCommand(cfg: Config, args: string[], flags: Flags, usage: (message: string) => never): Promise<void> {
   const [sub, id, providerArg, model] = args;
   const call = (path: string, method = "GET", body?: unknown): Promise<RawResult> => apiFetch(BASE + path, { cfg, method, body, raw: true });
-  const failed = (r: RawResult) => new ApiError(r.status, r.body?.error ?? r.body?.message ?? r.statusText);
+  const failed = (r: RawResult) => serverError(r.status, r.body, r.statusText);
   const read = async (path: string): Promise<any> => {
     const r = await call(path);
     if (r.status === 404) throw new ApiError(404, t("Model grants are not available on this server."));

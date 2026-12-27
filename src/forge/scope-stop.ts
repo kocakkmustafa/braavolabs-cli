@@ -9,7 +9,7 @@
 import { ApiError, apiFetch, type FetchLike } from "./client";
 import { assertHostSafeForCredentials, type Config } from "./config";
 import { dateText, t } from "./locale";
-import { lostReason } from "./request-words";
+import { lostReason, refusalWords } from "./request-words";
 import { sanitize } from "./tui/theme";
 
 export type StopTarget = { scope: "tenant" } | { scope: "company" | "agent"; id: string };
@@ -79,6 +79,9 @@ export function latchText(l: Latch): string {
     ...(l.reason ? [`  ${t("Reason: {0}", sanitize(l.reason))}`] : [])].join("\n");
 }
 
+/** A program that asked for JSON reads the server's text as it was written (the last line in braavo.ts keeps the same rule). */
+const inWords = (error: ApiError): string => process.argv.includes("--json") ? error.message : refusalWords(error);
+
 type Deps = { cfg: Config; fetchImpl?: FetchLike };
 
 /** Refused before anything is sent: no "unknown" and no "may have happened", but the reason and its own exit code. */
@@ -94,7 +97,7 @@ export async function listStops(d: Deps): Promise<Latch[]> {
     if (error instanceof ApiError && error.status === 404) throw notOffered();
     if (error instanceof ApiError && error.status === 401) throw error;
     // Whatever went wrong: the reader must not take silence for "nothing is stopped".
-    const why = lostReason(error) ?? (error instanceof Error ? error.message : String(error));
+    const why = lostReason(error) ?? (error instanceof ApiError ? inWords(error) : error instanceof Error ? error.message : String(error));
     throw new ApiError(error instanceof ApiError ? error.status : 503, `${t("What is stopped is unknown. This does not mean that work is running normally.")} ${why}`);
   }
 }
@@ -111,7 +114,7 @@ async function change(d: Deps, path: string, body: StopTarget & { reason?: strin
     // The team itself cannot be missing: a 404 there is the switched-off feature. For a company or an agent it can be either.
     if (error instanceof ApiError && error.status === 404) throw body.scope === "tenant" ? notOffered() : notOfferedOrUnknown();
     if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
-    throw unclear(lostReason(error) ?? (error instanceof Error ? error.message : String(error)));
+    throw unclear(lostReason(error) ?? (error instanceof ApiError ? inWords(error) : error instanceof Error ? error.message : String(error)));
   }
 }
 
