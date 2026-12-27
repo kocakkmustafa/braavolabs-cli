@@ -168,7 +168,7 @@ export class UsageOutbox {
    * server keeps turning away never holds up the others. Session, report and link
    * are read again before every send: a login, logout or switch ends the pass, and a
    * company linked anew meanwhile never gets its old body sent. Answers: 201/200 =
-   * reported; 400, 404 and 409 = refused, never sent again by itself; everything
+   * reported; 400, 409 and a 404 that names the scope = refused, never sent again by itself; everything
    * else (429, 401, 403, 5xx, no connection, an unreadable answer) = the same
    * body again later. Returns the number of reports the server confirmed.
    */
@@ -202,7 +202,8 @@ export class UsageOutbox {
         if (stored && (cost === null || (typeof cost === "string" && /^(0|[1-9][0-9]{0,17})$/.test(cost)))) {
           this.db.prepare("UPDATE report SET state = 'reported', cost_micros = ?, reason = NULL, next_at = NULL WHERE call_id = ? AND state = 'pending'").run(cost, row.call_id);
           confirmed++;
-        } else if (status === 400 || status === 404 || status === 409) {
+        } else if (status === 400 || status === 409 || (status === 404 && reply?.status === "unknown-scope")) {
+          // A 404 without that word is a server whose spend cap is off: it did not look at the report.
           this.db.prepare("UPDATE report SET state = 'refused', attempts = attempts + 1, reason = ?, next_at = NULL WHERE call_id = ? AND state = 'pending'").run(`http ${status}`, row.call_id);
         } else {
           const wait = Math.min(FIRST_DELAY_MS * 2 ** Math.min(row.attempts, 10), MAX_DELAY_MS);

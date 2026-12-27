@@ -27,7 +27,7 @@ const fetchImpl: FetchLike = async (url, init) => {
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   if (init?.method === "POST") {
     const b = JSON.parse(init.body); const text = (n: number | null) => (n === null ? null : String(n));
-    if (b.scope.companyId !== "cmp_1") return json(404, { error: "Not found" });
+    if (b.scope.companyId !== "cmp_1") return json(404, { status: "unknown-scope" });
     const seen = stored.has(b.callId);
     if (!seen) stored.set(b.callId, { callId: b.callId, route: b.route, provider: b.provider, model: b.model, inputTokens: text(b.inputTokens), outputTokens: text(b.outputTokens), costMicros: b.inputTokens === null ? null : "700" });
     return json(seen ? 200 : 201, { status: seen ? "duplicate" : "recorded", costMicros: stored.get(b.callId)!.costMicros });
