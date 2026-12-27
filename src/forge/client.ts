@@ -26,6 +26,8 @@ export class ApiError extends Error {
   reason?: unknown;
   /** The message is the server's own text, not a sentence of this program. */
   fromServer?: true;
+  /** The answer of an earlier model that was already paid for when a Stop ended the cascade, as it came. */
+  stoppedAnswer?: unknown;
   constructor(status: number, message: string, code?: unknown) {
     super(message);
     this.name = "ApiError";
@@ -38,10 +40,11 @@ export class ApiError extends Error {
 const ownWords = new WeakSet<object>();
 /** The error of a refused answer: the server's text, its code and its reason. */
 export function serverError(status: number, body: unknown, statusText = ""): ApiError {
-  const b = (body && typeof body === "object" ? body : {}) as { error?: any; message?: any; code?: unknown; errorReason?: unknown };
+  const b = (body && typeof body === "object" ? body : {}) as { error?: any; message?: any; code?: unknown; errorReason?: unknown; stoppedAnswer?: unknown };
   const said = b.error ?? b.message;
   const error = new ApiError(status, said ?? statusText, b.code);
   if (b.errorReason !== undefined) error.reason = b.errorReason;
+  if (b.stoppedAnswer) error.stoppedAnswer = b.stoppedAnswer;
   if (said && !ownWords.has(b)) error.fromServer = true;
   return error;
 }
