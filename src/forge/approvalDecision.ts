@@ -8,6 +8,8 @@ export interface ApprovalDecisionOutcome {
   decision: ApprovalDecision;
   claimFailed?: boolean;
   error?: string;
+  /** The server's code for `error`, when it sends one (refusal.ts). */
+  errorReason?: unknown;
 }
 
 export function parseApprovalDecision(value: unknown, expected: ApprovalDecision): ApprovalDecisionOutcome {
@@ -25,6 +27,7 @@ export function parseApprovalDecision(value: unknown, expected: ApprovalDecision
     decision: expected,
     ...(result.claimFailed === undefined ? {} : { claimFailed: result.claimFailed as boolean }),
     ...(typeof result.error === "string" && result.error.trim() ? { error: result.error.trim() } : {}),
+    ...(result.errorReason === undefined ? {} : { errorReason: result.errorReason }),
   };
 }
 

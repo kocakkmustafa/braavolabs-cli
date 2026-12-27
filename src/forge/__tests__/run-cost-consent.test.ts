@@ -416,10 +416,10 @@ describe("braavo run against the stub", () => {
     expect(f.calls().map(last)).toEqual(["cost-quote"]);
   }, 60_000);
   it.each([
-    ["de", "nicht bekannt, ob die Ausführung", "nicht gestartet", "Platz in diesem Team"],
-    ["tr", "başlayıp başlamadığı bilinmiyor", "başlatılmadı", "bir koltuğunuz"],
-    ["ar", "لا يُعرف ما إذا كان التشغيل قد بدأ", "لم يبدأ التشغيل", "مقعد في هذا الفريق"],
-  ])("the same in %s, without English", (lang, unknown, not, seat) => {
+    ["de", "nicht bekannt, ob die Ausführung", "nicht gestartet", "Platz in diesem Team", "Die Meldung des Servers:"],
+    ["tr", "başlayıp başlamadığı bilinmiyor", "başlatılmadı", "bir koltuğunuz", "Sunucunun iletisi:"],
+    ["ar", "لا يُعرف ما إذا كان التشغيل قد بدأ", "لم يبدأ التشغيل", "مقعد في هذا الفريق", "رسالة الخادم:"],
+  ])("the same in %s, without English", (lang, unknown, not, seat, said) => {
     const go = (fate: string) => flat(fx().run(["--lang", lang, ...YES], verified, { ...ON, FATE: fate }).stderr);
     const lost = go("ECONNRESET"), closed = go("ECONNREFUSED"), refused = go("403 SEAT_REQUIRED");
     expect(lost).toContain(unknown);
@@ -427,7 +427,7 @@ describe("braavo run against the stub", () => {
     expect(refused).toContain(not);
     expect(refused).toContain(seat);
     expect(lost + closed + refused).not.toMatch(/SERVER TEXT|server|run was|known|fetch|reached/);
-    expect(go("404")).toContain("API 404: SERVER TEXT"); // no code: the server's own text, as it is
+    expect(go("404")).toContain(`API 404: ${said} SERVER TEXT`); // no code: the server's own text, named as such
   }, 60_000);
   it("--json: nothing on stdout, the refusal as the server wrote it, and still what became of the run", () => {
     const r = fx().run(["--lang", "de", ...YES, "--json"], verified, { ...ON, FATE: "403 SEAT_REQUIRED" });

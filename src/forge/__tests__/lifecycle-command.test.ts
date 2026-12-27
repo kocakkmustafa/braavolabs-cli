@@ -356,7 +356,7 @@ describe("compiled CLI lifecycle", () => {
 
   it.each(["FAILED", "CANCELLED"])("reports terminal compare %s without synthesis", status => {
     const result = run(["ask", "synthetic question"], [{ body: { id: "research" } }, { body: { status, error: "synthetic failure" } }]);
-    expect(result.status).toBe(EXIT.API); expect(result.stderr).toContain(`Compare ${status.toLowerCase()}: synthetic failure`);
+    expect(result.status).toBe(EXIT.API); expect(result.stderr).toContain(`Compare ${status.toLowerCase()}: The server’s message:\n  synthetic failure\n`);
     expect(result.stdout).not.toContain("synthesis"); expect(result.calls).toHaveLength(2);
   });
 
@@ -1307,6 +1307,65 @@ describe("run receipts", () => {
       expect(refused.calls).toEqual([]);
       expect(refused.status).toBe(EXIT.USAGE);
     }
+  });
+});
+
+describe("R1-REASONS: why, in the person's words", () => {
+  const halted = { error: "Provider spend blocked: halted", errorReason: { code: "SPEND_HALTED", params: {} } };
+  const turkish = "Bu çalışma alanında ücretli çağrılar durdurulmuştu.";
+  it("the last line of a failed command: a code, an unknown code, an older server; --json stays as the server wrote it", () => {
+    const go = (body: object, ...more: string[]) => run(["run", "p", "--yes", "--lang", "tr", ...more], [{ status: 422, body }]);
+    const known = go({ ...halted, code: "SPEND_HALTED" });
+    expect(known.status).toBe(EXIT.API);
+    expect(known.calls).toHaveLength(1);
+    expect(known.stderr).toContain(turkish);
+    expect(known.stderr).not.toContain("spend blocked");
+    for (const body of [{ error: "Some text" }, { error: "Some text", code: "NEW", errorReason: { code: "NEW", params: {} } }]) {
+      expect(go(body).stderr).toContain("API 422: Sunucunun iletisi:\n  Some text\n");
+    }
+    const json = go({ ...halted, code: "SPEND_HALTED" }, "--json");
+    expect(json.status).toBe(EXIT.API);
+    expect(json.stderr).toContain("API 422: Provider spend blocked: halted\n");
+  });
+  it("a handoff keeps the code of its refusal and is not repeated for it", () => {
+    const result = run(["continue", "r", "--provider", "OPENAI", "--yes", "--lang", "tr"], [{ status: 403, body: { error: "You need a seat", code: "SEAT_REQUIRED" } }]);
+    expect(result.status).toBe(EXIT.API);
+    expect(result.calls).toHaveLength(1);
+    expect(result.stderr).toContain("bir koltuğunuz olmalı");
+    expect(result.stderr).not.toContain("You need");
+  });
+  it("a reached spending limit is not called a missing media key", () => {
+    const go = (body: object) => run(["image", "a cat", "--yes"], [{ body: { estimate: { usd: 0.01 }, keyConfigured: true } }, { status: 402, body }]);
+    const limit = go({ error: "Spend limit reached", code: "SPEND_STOPPED", errorReason: { code: "SPEND_STOPPED", params: { scope: "tenant" } } });
+    expect(limit.stderr).toContain("A spending limit has been reached. Raise the limit, then try again. It is the limit of the whole workspace.");
+    expect(limit.stderr).not.toContain("media-key add");
+    expect(go({ error: "No FAL API key configured" }).stderr).toContain("media-key add");
+  });
+  it("watch says why the run ended; --json only gains the code", () => {
+    const body = { id: "r", status: "FAILED", ...halted }, older = { id: "r", status: "FAILED", error: halted.error };
+    const shown = run(["watch", "r", "--lang", "tr"], [{ body }]);
+    expect(shown.status).toBe(EXIT.GENERAL);
+    expect(shown.stdout).toContain(`  r\n  ${turkish}`);
+    expect(JSON.parse(run(["watch", "r", "--json"], [{ body }]).stdout)).toEqual({ id: "r", status: "FAILED", terminal: true, errorReason: halted.errorReason });
+    expect(JSON.parse(run(["watch", "r", "--json"], [{ body: older }]).stdout)).toEqual({ id: "r", status: "FAILED", terminal: true });
+    expect(run(["watch", "r"], [{ body: older }]).stdout).toContain("  r\n  The server’s message:\n    Provider spend blocked: halted\n");
+  });
+  it("runs says why a run failed, also with an older server", () => {
+    const list = { body: { runs: [{ id: "r1", status: "FAILED", pipelineId: "p", error: halted.error }, { id: "r2", status: "COMPLETED", pipelineId: "p" }] } };
+    const shown = run(["runs", "--lang", "tr"], [list, { body: { id: "r1", status: "FAILED", ...halted } }]);
+    expect(shown.calls.map(c => c.path)).toEqual(["/api/v1/dashboard/runs", "/api/v1/runs/r1"]);
+    expect(shown.stdout.split("\n")[1]).toContain(turkish);
+    expect(shown.stdout.split("\n")[2]).toContain("  r2  p");
+    for (const answer of [{ body: { id: "r1", status: "FAILED", error: halted.error } }, { status: 500, body: {} }]) {
+      const older = run(["runs"], [list, answer]);
+      expect(older.status).toBe(EXIT.OK);
+      expect(older.stdout).toContain("  The server’s message:\n    Provider spend blocked: halted\n");
+    }
+  });
+  it("a recorded approval whose handoff did not finish says whose words follow", () => {
+    const result = run(["approve", "approval1", "--yes"], [waiting(spend), older, { body: { success: true, decision: "APPROVED", claimFailed: true, error: "Handoff was already claimed" } }]);
+    expect(result.status).toBe(EXIT.API);
+    expect(result.stdout).toContain("handoff incomplete. Check the run.\n  The server’s message:\n    Handoff was already claimed\n");
   });
 });
 

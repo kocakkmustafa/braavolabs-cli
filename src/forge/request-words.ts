@@ -3,6 +3,7 @@
  * only the last line a person reads is written here. "Not carried out" is said only when that is certain.
  */
 import { getLocale, t } from "./locale";
+import { readReason, reasonSentence, reasonWords, serverSaid } from "./refusal";
 import { RequestTimeoutError } from "./request-scope";
 
 /** not_sent: it never left. refused: the server said no before it did anything. unknown: it may have arrived. */
@@ -55,7 +56,7 @@ export function lostWords(error: unknown): string | null {
   return `${why} ${fate.state === "unknown" ? t("It is not known whether the request arrived. Check what happened before you send it again.") : t("The request was not carried out.")}`;
 }
 
-/** Refusals the server names by code. A code or a text that is not here is shown as the server wrote it. */
+/** Refusals the server names by code alone. */
 const CODES = new Map([
   ["SEAT_REQUIRED", "You need a seat in this team for this. Ask a workspace admin for one."],
   ["COMPUTER_REQUIRED", "This task runs on a computer, so it cannot be started here."],
@@ -66,10 +67,22 @@ const CODES = new Map([
   ["REQUEST_RUNNING", "This request is still being worked on. Run the same command again in a moment to get its result; it is not started a second time."],
   ["MODEL_NOT_OFFERED", "The provider no longer offers this model. Choose another one."],
 ]);
-/** The server writes English, so an English reader gets its own text. Only the text about a model names something, so it stays below ours. */
-export function refusalWords(error: { message: string; code?: string }): string {
-  const known = getLocale() === "en" || error.code === undefined ? undefined : CODES.get(error.code);
-  return known ? `${t(known)}${error.code === "MODEL_NOT_OFFERED" ? `\n  ${error.message}` : ""}` : error.message;
+type Refused = { message: string; code?: string; reason?: unknown; fromServer?: true };
+/**
+ * A refused request in the person's words. The reason comes first: every stop has the code SCOPE_STOPPED, and only the reason tells a
+ * lock, support or an unreadable stop apart. Without a reason the server's text is good enough for an English reader; for the others
+ * it stands below a sentence that says whose words it is. A message this program wrote itself stays as it is.
+ */
+export function refusalWords(error: Refused): string {
+  const reason = readReason(error.reason);
+  // Refused just now, so the Stop is on: said in the present here, and in the past of a run that ended earlier.
+  if (reason) return reason.code === "SCOPE_STOPPED" ? t(CODES.get("SCOPE_STOPPED")!) : reasonWords(error.message, reason);
+  if (getLocale() === "en") return error.message;
+  const known = error.code === undefined ? undefined : CODES.get(error.code);
+  // Only the text about a model names something, so it stays below ours.
+  if (known) return `${t(known)}${error.code === "MODEL_NOT_OFFERED" ? `\n  ${error.message}` : ""}`;
+  const named = error.code === undefined ? null : { code: error.code, params: {} };
+  return named && reasonSentence(named) ? reasonWords(error.message, named) : error.fromServer ? serverSaid(error.message) : error.message;
 }
 
 /** What a command adds below its error, for example what became of the run. */

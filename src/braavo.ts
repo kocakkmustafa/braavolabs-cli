@@ -35,13 +35,14 @@ import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice"
 import { cardText, findWaiting, jsonCardText, listText, listWaiting, noYes, outsideAsk, seen, shownRow, whyNotWaiting } from "./forge/outside-ask";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
+import { reasonWords, runReason, withListReasons } from "./forge/refusal";
 import { lostReason, lostWords, outcomeOf, refusalWords, withOutcome, withRunOutcome } from "./forge/request-words";
 import { CostOfferError, runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
 import { makeUi, Ui } from "./forge/ui";
 import { screenWidth, wrapWords } from "./forge/terminal-text";
-import { detectTheme } from "./forge/tui/theme";
+import { detectTheme, sanitize } from "./forge/tui/theme";
 import {
   ApiError,
   SessionChangedError,
@@ -52,6 +53,7 @@ import {
   startCompare,
   pollCompare,
   pollRun,
+  serverError,
   cancelCompare,
   cascade,
   savings,
@@ -210,6 +212,7 @@ export function extractSaved(findings: any): { usd: number; tokens?: number } | 
 }
 
 // ── renderers (pure: ui in, string[] out — unit-tested) ───────────────────────
+const indent = (text: string): string => text.replace(/^/gm, "  ");
 export function renderCompareLines(ui: Ui, session: any): string[] {
   const out: string[] = [];
   const findings = session?.findings ?? {};
@@ -228,6 +231,15 @@ export function renderCompareLines(ui: Ui, session: any): string[] {
     out.push("");
   }
 
+  // A model that was asked and gave no answer is named, with the reason.
+  for (const row of Array.isArray(mm.failed) ? mm.failed : []) {
+    const name = [row?.provider, row?.model].filter(Boolean).join("/") || "?";
+    out.push(t("{0} gave no answer:", sanitize(name)), indent(reasonWords(row?.error, row?.errorReason)), "");
+  }
+  if (mm.synthesizerError || mm.synthesizerErrorReason) {
+    out.push(t("The answers could not be brought together:"), indent(reasonWords(mm.synthesizerError, mm.synthesizerErrorReason)), "");
+  }
+
   const synthesis = mm.finalAnswer ?? mm.consensus ?? findings.summary;
   if (synthesis) {
     out.push(ui.primary(`── ${t("synthesis")} ──`));
@@ -240,6 +252,14 @@ export function renderCompareLines(ui: Ui, session: any): string[] {
   }
   return out;
 }
+
+/** Why a cascade asked no further model. Every refusal of a spend rule ends it as "budget-cap", so its sentence names no reached limit. */
+const CASCADE_STOPS = new Map<unknown, string>([
+  ["confident", "the answer was sure enough"],
+  ["budget-cap", "a spending limit or rule allowed no further model"],
+  ["frontier-reached", "there was no stronger model left"],
+  ["max-attempts", "the number of tries was used up"],
+]);
 
 export function renderCascadeLines(ui: Ui, res: any): string[] {
   const out: string[] = [];
@@ -259,7 +279,10 @@ export function renderCascadeLines(ui: Ui, res: any): string[] {
       out.push(ui.dim(`  ↳ ${a?.provider}/${a?.model} ${t("tier")}=${a?.tier} ${t("confidence")}=${numberText(a?.confidence, { style: "percent", maximumFractionDigits: 0 })} ${usd(a?.costUsd)}`));
     }
   }
-  if (res?.stoppedReason) out.push(ui.dim(`  ${t("stopped: {0}", res.stoppedReason)}`));
+  if (res?.stoppedReason) {
+    const why = CASCADE_STOPS.get(res.stoppedReason);
+    out.push(ui.dim(`  ${t("stopped: {0}", why ? t(why) : sanitize(res.stoppedReason))}`));
+  }
   return out;
 }
 
@@ -1053,7 +1076,7 @@ async function main(): Promise<void> {
         });
         spin.stop();
         if (String(session.status) !== "COMPLETED") {
-          throw new ApiError(502, `${t(session.status === "CANCELLED" ? "Compare cancelled" : "Compare failed")}${session.error ? `: ${session.error}` : ""}`);
+          throw new ApiError(502, `${t(session.status === "CANCELLED" ? "Compare cancelled" : "Compare failed")}${session.error || session.errorReason ? `: ${reasonWords(session.error, session.errorReason)}` : ""}`);
         }
         for (const line of renderCompareLines(ui, session)) console.log(line);
       } catch (e) {
@@ -1165,12 +1188,13 @@ async function main(): Promise<void> {
       const spin = ui.spinner(t("generating image…"));
       const res = await mediaGenerate(cfg, { ...body, acknowledgedCostUsd: estimateUsd(preview?.estimate) });
       spin.stop();
-      if (res.status === 402) die(res.body?.message ?? t("No {0} media key — run: braavo media-key add {0} <secret>", "FAL"));
+      // A 402 with a code is a reached spending limit, not a missing key.
+      if (res.status === 402 && !res.body?.code) die(res.body?.message ?? t("No {0} media key — run: braavo media-key add {0} <secret>", "FAL"));
       if (res.status === 400 && res.body?.code === "COST_ACK_REQUIRED") {
         for (const line of renderMediaPreview(ui, res.body?.estimate, true, false)) console.log(line);
         die(t("cost changed since preview — re-run to acknowledge the new estimate"));
       }
-      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, refusalWords({ message: res.body?.message ?? res.body?.error ?? res.statusText, code: res.body?.code })));
+      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, refusalWords(serverError(res.status, res.body, res.statusText))));
       for (const line of renderImageResult(ui, res.body?.result)) console.log(line);
       return;
     }
@@ -1193,12 +1217,13 @@ async function main(): Promise<void> {
       const spin = ui.spinner(t("synthesizing…"));
       const res = await mediaGenerate(cfg, { ...body, acknowledgedCostUsd: estimateUsd(preview?.estimate) });
       spin.stop();
-      if (res.status === 402) die(res.body?.message ?? t("No {0} media key — run: braavo media-key add {0} <secret>", provider));
+      // A 402 with a code is a reached spending limit, not a missing key.
+      if (res.status === 402 && !res.body?.code) die(res.body?.message ?? t("No {0} media key — run: braavo media-key add {0} <secret>", provider));
       if (res.status === 400 && res.body?.code === "COST_ACK_REQUIRED") {
         for (const line of renderMediaPreview(ui, res.body?.estimate, true, false)) console.log(line);
         die(t("cost changed since preview — re-run to acknowledge the new estimate"));
       }
-      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, refusalWords({ message: res.body?.message ?? res.body?.error ?? res.statusText, code: res.body?.code })));
+      if (res.status < 200 || res.status >= 300) die(t("generation failed ({0}): {1}", res.status, refusalWords(serverError(res.status, res.body, res.statusText))));
       const audioB64 = res.body?.result?.audioBase64;
       if (!audioB64) die(t("no audio in response"));
       const out = flag(flags, "out") ?? "voice.mp3";
@@ -1629,7 +1654,7 @@ async function main(): Promise<void> {
         }
         if (action === "check") {
           // An unclear answer about the key must not hold back a revocation that the trusted key has signed.
-          await syncKey().catch(e => console.error(lostReason(e) ?? (e instanceof Error ? e.message : String(e))));
+          await syncKey().catch(e => console.error(lostReason(e) ?? (e instanceof ApiError ? refusalWords(e) : e instanceof Error ? e.message : String(e))));
           market.assertMarketAvailable();
           const list = await pub("/skills/revocations") as import("./daemon/skill-market").RevocationList;
           const entries = market.saveRevocations(skillsDir, list);
@@ -2125,8 +2150,11 @@ async function main(): Promise<void> {
       }
       const { rowPlace } = await import("./forge/run-place");
       const { plain } = await import("./forge/company-tui");
-      for (const r of runs) {
+      const listed = await withListReasons(runs, id => apiFetch(`/runs/${encodeURIComponent(id)}`, { cfg, timeoutMs: 10_000 }));
+      for (const r of listed) {
+        const why = runReason(r);
         console.log(`${statusText(plain(r.status)).padEnd(10)}  ${plain(r.id)}  ${plain(r.pipelineId)}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}${rowPlace(r)}`);
+        if (why) console.log(wrapWords(indent(why), screenWidth(process.stdout)));
       }
       return;
     }
@@ -2258,7 +2286,6 @@ async function main(): Promise<void> {
           ui.ok(`${t("Handoff claimed")}: ${r.body.handoffId}  →  ${r.body.toProvider}/${r.body.toModel}  (${statusText(r.body.status)})`);
           return;
         }
-        const errMsg = r.body?.error ?? r.body?.message ?? r.statusText;
         // Current servers expose this legacy message without a machine code.
         // Other conflicts must not trigger repeated mutations or report freezing.
         const pending = r.body?.code === "CHECKPOINT_PENDING" || r.body?.error ===
@@ -2268,7 +2295,7 @@ async function main(): Promise<void> {
           await sleep(2000);
           continue;
         }
-        throw new ApiError(r.status, errMsg);
+        throw serverError(r.status, r.body, r.statusText);
       }
     }
 
@@ -2327,7 +2354,9 @@ async function main(): Promise<void> {
           onTick: status => { if (!flags.json && !terminal.has(status)) console.log(`${statusText(status)}  ${id}`); },
         }),
       );
-      emit(flags, { id, status: result.status, terminal: true }, () => `${statusText(result.status)}  ${id}` + observationText(result, id));
+      const why = runReason(result);
+      emit(flags, { id, status: result.status, terminal: true, ...(result.errorReason === undefined ? {} : { errorReason: result.errorReason }) },
+        () => `${statusText(result.status)}  ${id}${why ? `\n${wrapWords(indent(why), screenWidth(process.stdout))}` : ""}` + observationText(result, id));
       if (result.status !== "COMPLETED") process.exitCode = EXIT.GENERAL;
       return;
     }
@@ -3819,7 +3848,7 @@ async function main(): Promise<void> {
         const response = await apiFetch(`/approvals/${encodeURIComponent(id)}/advice`, { cfg, raw: true });
         const advice = response.status === 200 ? parseApprovalAdvice(id, response.body) : null;
         if (advice) return void emit(flags, advice, () => approvalAdviceText(advice));
-        if (![200, 404, 409].includes(response.status)) throw new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText, response.body?.code);
+        if (![200, 404, 409].includes(response.status)) throw serverError(response.status, response.body, response.statusText);
         throw new ApiError(response.status === 200 ? 502 : response.status, t("No advice is available for this approval."));
       }
       const decision = has(flags, "deny") ? "REJECTED" : "APPROVED";
@@ -3922,7 +3951,7 @@ async function main(): Promise<void> {
         });
         if (response.status === 409) return failConflict(response.body);
         if (response.status < 200 || response.status >= 300) {
-          throw stillWaiting(new ApiError(response.status, response.body?.error ?? response.body?.message ?? response.statusText, response.body?.code));
+          throw stillWaiting(serverError(response.status, response.body, response.statusText));
         }
         d = response.body;
       } catch (error) {
@@ -3936,7 +3965,7 @@ async function main(): Promise<void> {
       catch (error) { throw new ApiError(502, (error as Error).message); }
       const asked = card?.row ? outsideAsk(card.row) : null;
       emit(flags, { id, decision, ...(asked ? { outsideAsk: asked } : {}), result: d }, () => outcome.claimFailed
-        ? `${statusText("APPROVED")}  ${id} — ${t("approval recorded; handoff incomplete")}: ${outcome.error ?? "?"}. ${t("Check the run.")}`
+        ? `${statusText("APPROVED")}  ${id} — ${t("approval recorded; handoff incomplete")}. ${t("Check the run.")}\n${indent(reasonWords(outcome.error, outcome.errorReason))}`
         : `${statusText(decision)}  ${id}`);
       if (outcome.claimFailed) process.exitCode = EXIT.API;
       return;
