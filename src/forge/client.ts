@@ -13,6 +13,7 @@ import { callerIdentityEnabled, callerProof, callerRefusal, callerSessionRenewed
  *   GET  /billing/savings     → savings report (tenant-scoped, no companyId)
  */
 import { requestScope, withRequestScope, waitWithAbort, positiveTimeout, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_INFERENCE_TIMEOUT_MS } from "./request-scope";
+import { payOnce, type PaidAnswer } from "./paid-once";
 import { neverArrived, noteFate, refuses, type DeliveryState } from "./request-words";
 import { passSecondStep, secondStepHandle, type AskCode } from "./second-step";
 import { Config, adoptRenewedPair, hasConfigOwner, isConfigOwnerCurrent, saveConfigIfCurrent, assertHostSafeForCredentials, UntrustedHostError } from "./config";
@@ -56,6 +57,8 @@ export interface RequestOpts {
   /** One wall-clock budget for headers, refresh waiting, replay and JSON body. */
   timeoutMs?: number;
   method?: string;
+  /** It costs money: the same command is paid once, also when its answer is lost (paid-once.ts). */
+  paid?: boolean;
   body?: unknown;
   auth?: boolean;
   raw?: boolean;
@@ -245,8 +248,19 @@ async function refreshSession(
  * hands back {status,body} so callers can branch on codes.
  */
 export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
+  if (!opts.paid) return fetchOnce(path, opts, { state: "not_sent" });
+  // The yes to a cost limit is not what is asked for: the same start run again brings a newer one.
+  const { costConsent: _yes, ...asked } = (opts.body ?? {}) as Record<string, unknown>;
+  return payOnce([opts.cfg.apiUrl, path, asked], async (id, answer) => {
+    const delivery: Delivery = { state: "not_sent", answer };
+    try { return await fetchOnce(`${path}?once=${id}`, opts, delivery); }
+    finally { if (delivery.state === "not_sent") answer.neverSent = true; }
+  }, opts.signal);
+}
+interface Delivery { state: DeliveryState; answer?: PaidAnswer }
+
+async function fetchOnce(path: string, opts: RequestOpts, delivery: Delivery): Promise<any> {
   const scope = requestScope(opts);
-  const delivery: { state: DeliveryState } = { state: "not_sent" };
   try {
     assertNotAborted(scope.signal);
     const result = await scope.wait(apiFetchWithinScope(path, { ...opts, signal: scope.signal }, delivery));
@@ -261,7 +275,7 @@ export async function apiFetch(path: string, opts: RequestOpts): Promise<any> {
 }
 const hostOf = (url: string): string => { try { return new URL(url).host; } catch { return ""; } };
 
-async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: { state: DeliveryState }): Promise<any> {
+async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: Delivery): Promise<any> {
   const { cfg } = opts;
   const owner = captureSession(cfg);
   // BR-P0-004 — custom-host credential safety. Every credential the CLI holds
@@ -344,6 +358,11 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: { 
     return answer;
   };
 
+  // What the server said to a paid request. A page of a proxy in front of it carries no words of the server.
+  const heard = (r: any, body: any): void => {
+    if (delivery.answer) Object.assign(delivery.answer, { status: Number(r.status), code: body?.code, said: !!(body?.code || body?.error || body?.message),
+      replayed: r.headers?.get?.("Idempotency-Replayed") === "true" });
+  };
   let ended = false;
   let early: string | undefined;
   if (opts.validForMs && authed && owner.refreshToken && endsWithin(owner.token, opts.validForMs)) {
@@ -377,6 +396,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: { 
     const body = res.status === 204 ? null : await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; });
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
+    heard(res, body);
     const refusal = callerRefusal(res.status, body) ?? (ended ? new SessionEndedError().message : undefined);
     return { status: res.status, statusText: res.statusText, body: refusal ? { ...(body as object), error: refusal, message: refusal } : body } satisfies RawResult;
   }
@@ -385,6 +405,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: { 
     const b = (await waitWithAbort(res.json(), opts.signal).catch(error => { assertNotAborted(opts.signal); if (error instanceof SyntaxError) return {}; throw error; })) as { error?: string; message?: string; code?: unknown };
     assertSession(cfg, owner);
     assertNotAborted(opts.signal);
+    heard(res, b);
     if (ended && !callerRefusal(res.status, b)) throw new SessionEndedError();
     throw new ApiError(res.status, callerRefusal(res.status, b) ?? b.error ?? b.message ?? res.statusText, b.code);
   }
@@ -393,6 +414,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: { 
   const body = await waitWithAbort(res.json(), opts.signal);
   assertSession(cfg, owner);
     assertNotAborted(opts.signal);
+  heard(res, body);
   return body;
 }
 
@@ -448,7 +470,7 @@ export async function startCompare(
   if (p.maxCostUsd !== undefined) body.maxCostUsd = p.maxCostUsd;
   if (p.selections !== undefined) body.selections = p.selections;
   const result = await abortable(apiFetch(p.selections === undefined ? "/research/compare" : "/research/compare/selected", {
-    method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal: o.signal,
+    method: "POST", body, cfg, fetchImpl: o.fetchImpl, save: o.save, signal: o.signal, paid: true,
   }), o.signal);
   if (typeof result?.id !== "string" || !result.id.trim()) {
     throw new ApiError(502, t("Invalid compare response; inspect research sessions before retrying."));
@@ -594,7 +616,7 @@ export async function cascade(
   if (p.confidenceThreshold !== undefined) body.confidenceThreshold = p.confidenceThreshold;
   if (p.secondOpinion !== undefined) body.secondOpinion = p.secondOpinion;
   if (p.budgetUsdCap !== undefined) body.budgetUsdCap = p.budgetUsdCap;
-  return apiFetch("/research/cascade", { method: "POST", body, cfg, ...o, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS });
+  return apiFetch("/research/cascade", { method: "POST", body, cfg, ...o, paid: true, timeoutMs: o.timeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS });
 }
 
 /** POST /auth/logout — best-effort server-side refresh-token revocation. Sends
@@ -641,7 +663,7 @@ export async function mediaGenerate(
   body: Record<string, unknown>,
   o: { fetchImpl?: FetchLike; save?: (c: Config) => void } = {},
 ): Promise<RawResult> {
-  return apiFetch("/media/generate", { method: "POST", body, cfg, raw: true, fetchImpl: o.fetchImpl, save: o.save });
+  return apiFetch("/media/generate", { method: "POST", body, cfg, raw: true, paid: true, fetchImpl: o.fetchImpl, save: o.save });
 }
 
 /** GET /media/catalog → provider key-status (masked) + model/price catalogue. */

@@ -74,7 +74,7 @@ export async function callerProof(o: CallerRequest): Promise<string | undefined>
     const key = keys.get(account);
     if (!key) { keys.delete(account); return undefined; }
     misses.delete(account);
-    const operation = o.method === "POST" && path === "/media/generate" ? "media.generate" : `${o.method} ${path}`;
+    const operation = o.method === "POST" && path.split("?")[0] === "/media/generate" ? "media.generate" : `${o.method} ${path}`;
     const bodyHash = createHash("sha256").update(canonical(JSON.parse(o.text ?? "null")), "utf8").digest("hex");
     const requestId = randomUUID(), issuedAtMs = Date.now();
     const signature = await key.sign(JSON.stringify(["braavo.caller", 1, "ES256", operation, key.tenantId, key.userId,

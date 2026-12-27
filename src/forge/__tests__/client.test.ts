@@ -131,7 +131,7 @@ describe("command wrappers", () => {
     await startCompare({...baseCfg(), token: "t"}, {companyId: "c1", query: "question", selections}, {fetchImpl});
     expect(fetchImpl).toHaveBeenCalledOnce();
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, any];
-    expect(url).toBe("https://braavolabs.com/api/v1/research/compare/selected");
+    expect(url).toMatch(/^https:\/\/braavolabs\.com\/api\/v1\/research\/compare\/selected\?once=[0-9a-f-]{36}$/);
     expect(JSON.parse(init.body)).toEqual({companyId: "c1", query: "question", selections});
   });
   it("startCompare POSTs /research/compare with companyId + query + maxCandidates", async () => {
@@ -143,7 +143,7 @@ describe("command wrappers", () => {
     const cfg = { ...baseCfg(), token: "t" };
     const out = await startCompare(cfg, { companyId: "c1", query: "why is the sky blue", maxCandidates: 2 }, { fetchImpl });
     expect(out).toEqual({ id: "s1", status: "PENDING" });
-    expect(captured.url).toBe("https://braavolabs.com/api/v1/research/compare");
+    expect(captured.url).toMatch(/^https:\/\/braavolabs\.com\/api\/v1\/research\/compare\?once=[0-9a-f-]{36}$/);
     expect(captured.method).toBe("POST");
     expect(captured.body).toEqual({ companyId: "c1", query: "why is the sky blue", maxCandidates: 2 });
   });
@@ -172,7 +172,7 @@ describe("command wrappers", () => {
     const cfg = { ...baseCfg(), token: "t" };
     const out = await cascade(cfg, { prompt: "meaning of life?", confidenceThreshold: 0.8 }, { fetchImpl });
     expect(out.answer).toBe("42");
-    expect(captured.url).toBe("https://braavolabs.com/api/v1/research/cascade");
+    expect(captured.url).toMatch(/^https:\/\/braavolabs\.com\/api\/v1\/research\/cascade\?once=[0-9a-f-]{36}$/);
     expect(captured.body).toEqual({ prompt: "meaning of life?", confidenceThreshold: 0.8 });
     expect(captured.body).not.toHaveProperty("companyId");
   });

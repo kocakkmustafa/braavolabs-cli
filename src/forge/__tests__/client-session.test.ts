@@ -208,7 +208,7 @@ describe("explicit compare contract", () => {
     const selections = [{provider: "OPENAI", model: "gpt-4o"}, {provider: "GROQ", model: "llama-3.3-70b-versatile"}];
     const fetchImpl = vi.fn(async (_url: string, _init?: any) => resp(201, {id: "session", status: "PENDING"}));
     await startCompare(cfgA(), {companyId: "company", query: "question", selections}, {fetchImpl});
-    expect(fetchImpl.mock.calls[0]?.[0]).toBe("https://braavolabs.com/api/v1/research/compare/selected");
+    expect(fetchImpl.mock.calls[0]?.[0]).toMatch(/^https:\/\/braavolabs\.com\/api\/v1\/research\/compare\/selected\?once=[0-9a-f-]{36}$/);
     expect(JSON.parse((fetchImpl.mock.calls[0] as any)[1].body).selections).toEqual(selections);
   });
   it("does not retry on the legacy endpoint when old platform returns 404", async () => {
