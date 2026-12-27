@@ -75,7 +75,7 @@ below), 2 for a wrong option, 1 for every refusal.
 
 Without `--sign-key` the package says `signed: false`. The key is an unencrypted ed25519 PKCS8 PEM file that only its owner
 can read. No key is searched in the environment, the keychain or the configuration. The signature has the registry's manifest
-form, so `verifyPackage` accepts it for exactly that public key. This build pins no registry key, so no signature makes a
+form, so `verifyPackage` accepts it for exactly that public key. This build pins no active registry key, so no signature makes a
 skill installable here; install stays with the registry and the ENT-03 authority (`skill-install-authority.md`).
 A run read from an unofficial host is never signed.
 

@@ -14,6 +14,7 @@ import {
 import { SkillRegistry } from "../skills";
 
 import { installAuthority, type InstallTarget } from "../skill-authority";
+import { SKILL_REGISTRY_STANDBY_KEY } from "../skill-registry-pins";
 let pinKey = "";
 vi.mock("../skill-registry-key", () => ({ get SKILL_REGISTRY_PUBLIC_KEY() { return pinKey; } }));
 let standbyPin = "";
@@ -682,6 +683,8 @@ globalThis.fetch = async (url, init) => {
   }
   const other = JSON.parse(process.env.ANSWERS || "{}")[path.replace("/api/v1", "")];
   if (other) return Response.json(other.body ?? {}, { status: other.status ?? 200 });
+  // This copy carries the shipped standby key, so it asks for a key change; the registry has none unless a test says so.
+  if (path.endsWith("/skills/key-rotation")) return Response.json({ error: "no key change" }, { status: 404 });
   return Response.json(path.endsWith("/revocations") ? list :
     path.includes("/versions/") ? pkg : JSON.parse(process.env.LISTING || "null") ?? { latest: { version: pkg.version } });
 };
@@ -730,6 +733,8 @@ globalThis.fetch = async (url, init) => {
     // Run the untouched archive first, then vary only the trust anchor in this temporary copy.
     const actual = require(pin).SKILL_REGISTRY_PUBLIC_KEY;
     expect(actual === "" || marketAvailable(actual)).toBe(true);
+    // As shipped, with its real standby key and no active one: refused before any request.
+    if (actual === "") expect(install("")).toMatchObject({ status: 1, fetched: false, error: expect.stringMatching(/not available in this build yet/) });
     expect(install(KEY).status).toBe(1);
     const setPin = (value: string) => writeFileSync(pin, `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(value)};`);
     setPin("");
@@ -799,6 +804,11 @@ globalThis.fetch = async (url, init) => {
     expect(store([], { "/skills/catalog": { body: { ...listing(), signature: "broken" } } }).status).toBe(8);
     expect(store([], { "/skills/revocations": { body: { ...revocationList([]), signature: "broken" } } }).status).toBe(8);
     expect(store([], { "/skills/catalog": { body: listing([rows[0]!, rows[0]!]) } }).status).toBe(8);
+    // With an active key and the shipped standby: no clear answer about a key change, or a change the standby did not sign, stops the command.
+    expect(store([], { "/skills/key-rotation": { status: 503 } })).toMatchObject({ status: 1, out: "", error: expect.stringContaining("could not say") });
+    const change = JSON.stringify({ version: 1, kind: "registry-key-rotation", from: KEY, to: SKILL_REGISTRY_STANDBY_KEY, issuedAt: new Date().toISOString() });
+    const byActive = { signedRotation: change, signature: sign(null, Buffer.from(change), privateKey).toString("base64") };
+    expect(store([], { "/skills/key-rotation": { body: byActive } })).toMatchObject({ status: 1, out: "", error: expect.stringContaining("cannot confirm") });
     // A fresh list switches a revoked install off at once; a folder that cannot be written is not a bad signature.
     let lock = "";
     const withdrawn = revocationList([{ name: "a-good", version: "1.0.0", sha256: good!.sha256, reason: "withdrawn", revokedAt: new Date().toISOString() }]);
@@ -1010,6 +1020,7 @@ describe("standby key rotation (EK3-01 J)", () => {
     pinKey = KEY; standbyPin = STANDBY;
     for (const bad of [forged, {}, "x", { ...rotation, signature: "" }]) await expect(syncKeyRotation(dir, async () => bad)).rejects.toThrow("cannot confirm");
     await expect(syncKeyRotation(dir, () => fetchKeyRotation(async () => ({ status: 503, body: {} })))).rejects.toThrow("could not say");
+    await expect(syncKeyRotation(dir, () => fetchKeyRotation(async () => { throw new TypeError("fetch failed"); }))).rejects.toThrow("fetch failed");
     expect(existsSync(join(dir, ".key-rotation.json"))).toBe(false);
     expect(builtinPin()).toBe(KEY);
   });

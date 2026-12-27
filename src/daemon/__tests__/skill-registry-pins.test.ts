@@ -14,6 +14,7 @@ import {
   ROTATION_FILE,
   SKILL_REGISTRY_STANDBY_KEY,
   saveRotation,
+  spkiKey,
   verifyRotation,
 } from "../skill-registry-pins";
 
@@ -47,12 +48,39 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("pin list (EK3-01 J)", () => {
-  it("ships empty: no real pin is set until the founder approves one", () => {
+  it("ships the standby key and no active key; whatever is pinned is a real ed25519 key, and the two differ", () => {
+    // The exact values stand here a second time on purpose: a changed pin must never pass unnoticed.
+    expect(builtinPins()).toEqual({ active: SKILL_REGISTRY_PUBLIC_KEY, standby: SKILL_REGISTRY_STANDBY_KEY });
     expect(SKILL_REGISTRY_PUBLIC_KEY).toBe("");
-    expect(SKILL_REGISTRY_STANDBY_KEY).toBe("");
-    expect(builtinPins()).toEqual({ active: "", standby: "" });
+    expect(SKILL_REGISTRY_STANDBY_KEY).toBe("MCowBQYDK2VwAyEAUoV4XkqZx4T+DTXooka+k2uciWsJ23spCkoJL3WkmK0=");
+    expect(spkiKey(SKILL_REGISTRY_STANDBY_KEY)?.asymmetricKeyType).toBe("ed25519");
+    expect(SKILL_REGISTRY_PUBLIC_KEY === "" || pinsComplete(builtinPins())).toBe(true);
+  });
+
+  it("the shipped standby alone opens nothing: no key verifies, and no rotation is usable or stored", () => {
+    const toStandby = statement({ to: SKILL_REGISTRY_STANDBY_KEY });
+    const fromNothing = statement({ from: "", to: SKILL_REGISTRY_STANDBY_KEY });
+    expect(pinsComplete(builtinPins())).toBe(false);
     expect(effectivePin()).toBe("");
-    expect(effectivePin(builtinPins(), rotate())).toBe("");
+    for (const text of [statement(), toStandby, fromNothing]) {
+      for (const by of [active, standby, stranger]) {
+        expect(verifyRotation(rotate(text, by))).toBe(false);
+        expect(effectivePin(builtinPins(), rotate(text, by))).toBe("");
+        expect(() => saveRotation(dir, rotate(text, by))).toThrow();
+      }
+    }
+    expect(existsSync(join(dir, ROTATION_FILE))).toBe(false);
+  });
+
+  it("beside an active key, a change to the shipped standby is refused unless the standby itself signed it", () => {
+    const shipped: PinList = { active: active.spki, standby: SKILL_REGISTRY_STANDBY_KEY };
+    expect(pinsComplete(shipped)).toBe(true);
+    for (const by of [active, standby, stranger]) {
+      const forged = rotate(statement({ to: SKILL_REGISTRY_STANDBY_KEY }), by);
+      expect(verifyRotation(forged, shipped)).toBe(false);
+      expect(effectivePin(shipped, forged)).toBe(active.spki);
+      expect(() => saveRotation(dir, forged, shipped)).toThrow();
+    }
   });
 
   it("uses the active key until a rotation verifies", () => {
