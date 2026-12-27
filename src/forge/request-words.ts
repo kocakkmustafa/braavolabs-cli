@@ -3,7 +3,7 @@
  * only the last line a person reads is written here. "Not carried out" is said only when that is certain.
  */
 import { getLocale, t } from "./locale";
-import { readReason, reasonSentence, reasonWords, serverSaid } from "./refusal";
+import { ranBefore, readReason, reasonSentence, reasonWords, serverSaid } from "./refusal";
 import { RequestTimeoutError } from "./request-scope";
 import { sanitize } from "./tui/theme";
 
@@ -79,7 +79,8 @@ type Refused = { message: string; code?: string; reason?: unknown; fromServer?: 
 export function refusalWords(error: Refused): string {
   const reason = readReason(error.reason);
   // Refused just now, so the Stop is on: said in the present here, and in the past of a run that ended earlier.
-  if (reason) return reason.code === "SCOPE_STOPPED" ? t(CODES.get("SCOPE_STOPPED")!) : reasonWords(error.message, reason);
+  // Not where earlier work may have cost money: "then try again" could do it twice.
+  if (reason) return reason.code === "SCOPE_STOPPED" && !ranBefore(reason) ?t(CODES.get("SCOPE_STOPPED")!) : reasonWords(error.message, reason);
   if (reason === undefined && getLocale() === "en") return error.message;
   const other = error.code === "SCOPE_STOPPED" && OTHER_STOP.test(error.message);
   const known = error.code === undefined || other ? undefined : CODES.get(error.code);
@@ -104,7 +105,8 @@ export function withRunOutcome<T>(error: T): T {
   const why = lostReason(error) ?? (error instanceof RequestTimeoutError ? t("The server did not answer in time.")
     : error instanceof SyntaxError ? t("The server's answer could not be read.") : undefined);
   const code = isObj(error) ? error.code : undefined;
-  return withOutcome(error, fateOf(error) === "unknown" || (typeof code === "string" && FIRST_MAY_RUN.has(code))
+  const ran = isObj(error) && ranBefore(readReason(error.reason));
+  return withOutcome(error, ran || fateOf(error) === "unknown" || (typeof code === "string" && FIRST_MAY_RUN.has(code))
     ? t("It is not known whether the run was started. Look at the list of runs before you say yes again: {0}", "braavo runs")
     : t("The run was not started."), why);
 }

@@ -22,7 +22,8 @@ const CODES: Record<string, Record<string, string | number>> = {
   SCOPE_STOPPED: { scope: "tenant" }, AGENT_LOCKED: { agent: "Ada" }, STOPPED_BY_SUPPORT: {}, STEP_FAILURES: { count: 3 }, RUN_TIMED_OUT: { seconds: 60 },
   RUN_STOPPED: {}, RUN_CHANGED: {}, STEP_ATTEMPT_SUPERSEDED: {}, ACTION_NOT_RUN: {}, CALL_NOT_SENT: {}, VOICE_AGENT_DISABLED: {}, VOICE_AGENT_INACTIVE: {},
   OUTSIDE_CALL_WINDOW: {}, VOICE_CALL_LIMIT: { limit: 5 }, VOICE_QUOTA_UNREADABLE: {}, SPEND_OUTCOME_UNKNOWN: {}, SPEND_STOPPED: { scope: "run" },
-  RUN_LOOP_LIMIT: { kind: "turns" }, "cost-limit-not-enforced": {},
+  RUN_LOOP_LIMIT: { kind: "turns" }, "cost-limit-not-enforced": {}, JOB_BUDGET_OVER_AFTER_WORK: {}, RUN_BUDGET_EXHAUSTED_AFTER_ACTION: {}, STOPPED_AFTER_WORK: {},
+  TEAM_RULES_UNREADABLE: {}, CONNECTOR_CAP_GONE: {}, HANDOFF_INCOMPLETE: {},
 };
 
 it("every row is written in all languages with the same places, none left in English", () => {
@@ -95,8 +96,8 @@ it("a refused request: the reason first, then the code, then the server's text; 
   setLocale("tr");
   expect(stop()).toBe(t("The global Stop is on. An admin can lift it; then try again."));
   expect(refusalWords(serverError(402, { error: "Spend limit reached", code: "SPEND_STOPPED", errorReason: { code: "SPEND_STOPPED", params: { scope: "company" } } })))
-    .toBe("Bir harcama sınırına ulaşıldı. Sınırı yükseltip yeniden deneyin. Bu, şirketin limiti.");
-  expect(refusalWords(serverError(409, { error: "its budget cannot be read", code: "RUN_BUDGET_UNREADABLE" }))).toBe(t("A spend limit or a stop setting could not be checked, so this did not go on. Try again later."));
+    .toBe("Bir harcama limitine ulaşıldı. Bu, şirketin limiti.");
+  expect(refusalWords(serverError(409, { error: "its budget cannot be read", code: "RUN_BUDGET_UNREADABLE" }))).toBe(t("A spend limit or a stop setting could not be checked, so this did not go on. What ran before it may have cost money. Look at that before you try again later."));
   expect(refusalWords(serverError(404, { error: "Pipeline not found" }))).toBe("Sunucunun iletisi:\n  Pipeline not found");
   // A sentence of this program is not called the server's.
   expect(refusalWords(new ApiError(404, t("No advice is available for this approval.")))).toBe(t("No advice is available for this approval."));
@@ -146,13 +147,60 @@ it("a run says why it ended only when it did not end well", () => {
   expect(runReason({ status: "STOPPED", error: "The run was stopped.", errorReason: { code: "RUN_STOPPED" } })).toBe("The run was stopped.");
 });
 
-it("the list reads one run per text, and stops at an older server or a failed read", async () => {
+const PAID = "What ran before this may have cost money.";
+
+it("each new code has its own words, and none of them invites to repeat work that may have been paid", () => {
+  for (const code of ["JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK"]) {
+    const said = reasonWords("Server text", { code, params: { mayHaveCost: 1 } });
+    expect(said, code).toMatch(/may have cost money[\s\S]*\n {2}Server text$/);
+    expect(said, code).not.toMatch(/try again|then start|was not started|not run/i);
+    expect(said, code).not.toContain(PAID);
+  }
+  expect(reasonWords("x", { code: "TEAM_RULES_UNREADABLE" })).toMatch(/could not be checked, so this call was refused/);
+  expect(reasonWords("x", { code: "CONNECTOR_CAP_GONE" })).toMatch(/switched off or has no spend cap any more/);
+  expect(reasonWords("Server text", { code: "HANDOFF_INCOMPLETE" })).toMatch(/^Your decision was saved,.*before you start it again\.\n {2}Server text$/);
+});
+
+it.each(LOCALES)("%s: work before the refusal that may have cost money is said once, behind every sentence", locale => {
+  setLocale(locale);
+  const before = t(PAID);
+  for (const [code, params] of Object.entries(CODES)) {
+    const plain = reasonSentence({ code, params })!, said = reasonSentence({ code, params: { ...params, mayHaveCost: 1 } })!;
+    if (said === plain) expect(["JOB_BUDGET_EXHAUSTED", "RUN_BUDGET_EXHAUSTED", "ACTION_OVER_BUDGET", "RUN_COST_SHARE", "JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION",
+      "STOPPED_AFTER_WORK", "SPEND_BUDGET_UNREADABLE", "RUN_BUDGET_UNREADABLE", "STOP_UNREADABLE", "SPEND_UNAVAILABLE", "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "cost-limit-not-enforced"]).toContain(code);
+    else expect(said, code).toBe(`${plain}${plain.endsWith("。") ? "" : " "}${before}`);
+  }
+  // A code nobody here knows, and one whose value is missing.
+  for (const code of ["NEW_ONE", "AGENT_LOCKED"]) expect(reasonWords("raw", { code, params: { mayHaveCost: 1 } })).toMatch(new RegExp(`^${before.replace(/[.?]/g, "\\$&")}[\\s\\S]*raw$`));
+});
+
+it("a refused start with paid work before it is neither 'not started' nor 'then try again'", () => {
+  const of = (code: string, params: object) => {
+    const error = serverError(409, { error: "x", code: "SCOPE_STOPPED", errorReason: { code, params } });
+    noteFate(error, { state: "refused", host: "h", reads: false });
+    return { words: refusalWords(error), run: outcomeOf(withRunOutcome(error))!.said };
+  };
+  const paid = of("SCOPE_STOPPED", { mayHaveCost: 1 });
+  expect(paid.words).toMatch(/may have cost money\.$/);
+  expect(paid.words).not.toContain("try again");
+  expect(paid.run).toMatch(/^It is not known whether the run was started/);
+  for (const code of ["STOPPED_AFTER_WORK", "JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "SPEND_OUTCOME_UNKNOWN"]) expect(of(code, {}).run, code).toMatch(/^It is not known/);
+  expect(of("SCOPE_STOPPED", {})).toEqual({ words: "The global Stop is on. An admin can lift it; then try again.", run: "The run was not started." });
+});
+
+it("two runs with the same text can differ in their reason: each is read for itself", async () => {
+  const rows = ["1", "2"].map(id => ({ id, status: "FAILED", error: "same" }));
+  const listed = await withListReasons(rows, async id => ({ ...rows[Number(id) - 1], errorReason: { code: "SPEND_STOPPED", params: id === "2" ? { mayHaveCost: 1 } : {} } }));
+  expect(listed.map(runReason)).toEqual(["A spending limit was reached.", `A spending limit was reached. ${PAID}`]);
+});
+
+it("the list reads every ended run, and stops at an older server or a failed read", async () => {
   const row = (id: string, error: string | null, status = "FAILED") => ({ id, status, error });
   const rows = [row("1", "A"), row("2", "A"), row("3", "B"), row("4", null), row("5", "C", "RUNNING")];
   const reasons: Record<string, object | null> = { A: { code: "RUN_STOPPED" }, B: null };
   const read = vi.fn(async (id: string) => { const found = rows.find(r => r.id === id)!; return { ...found, errorReason: reasons[found.error!] }; });
   const listed = await withListReasons(rows, read);
-  expect(read.mock.calls.map(c => c[0])).toEqual(["1", "3"]);
+  expect(read.mock.calls.map(c => c[0])).toEqual(["1", "2", "3"]);
   expect(listed.map(r => (r as { errorReason?: unknown }).errorReason)).toEqual([reasons.A, reasons.A, null, undefined, undefined]);
   for (const broken of [vi.fn(async (id: string) => rows.find(r => r.id === id)), vi.fn(async () => { throw new Error("private"); })]) {
     expect(await withListReasons(rows, broken)).toEqual(rows);
@@ -188,7 +236,7 @@ it("a repeated run request is never said to have started nothing", () => {
 it("a cancelled run gives no reason: its text is from an earlier try", () => {
   const old = { error: "Provider spend blocked: tenant", errorReason: { code: "SPEND_STOPPED", params: {} } };
   expect(runReason({ status: "CANCELLED", ...old })).toBeNull();
-  expect(runReason({ status: "STOPPED", ...old })).toMatch(/^A spending limit has been reached/);
+  expect(runReason({ status: "STOPPED", ...old })).toMatch(/^A spending limit was reached\.$/);
 });
 
 it("the list of stops keeps the server's text for a program that reads JSON", async () => {

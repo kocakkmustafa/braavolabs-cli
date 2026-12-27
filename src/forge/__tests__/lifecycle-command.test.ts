@@ -1337,7 +1337,7 @@ describe("R1-REASONS: why, in the person's words", () => {
   it("a reached spending limit is not called a missing media key", () => {
     const go = (body: object) => run(["image", "a cat", "--yes"], [{ body: { estimate: { usd: 0.01 }, keyConfigured: true } }, { status: 402, body }]);
     const limit = go({ error: "Spend limit reached", code: "SPEND_STOPPED", errorReason: { code: "SPEND_STOPPED", params: { scope: "tenant" } } });
-    expect(limit.stderr).toContain("A spending limit has been reached. Raise the limit, then try again. It is the limit of the whole workspace.");
+    expect(limit.stderr).toContain("A spending limit was reached. It is the limit of the whole workspace.");
     expect(limit.stderr).not.toContain("media-key add");
     expect(go({ error: "No FAL API key configured" }).stderr).toContain("media-key add");
   });
