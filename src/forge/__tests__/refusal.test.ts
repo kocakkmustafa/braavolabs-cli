@@ -98,14 +98,7 @@ it("a refused request: the reason first, then the code, then the server's text; 
   // A kind of stop nobody here knows is not called the global Stop.
   expect(stop({ code: "NEW_STOP", params: {} })).toBe("The server’s message:\n  Global stop is engaged");
   setLocale("tr");
-  // An older server does not say whether an earlier model was paid before the Stop: the warning, and no "then try again".
-  expect(stop()).toBe("Genel Durdurma açık olduğu için devam edilmedi. Hâlâ açıksa bir yönetici kaldırabilir. Bundan önce yapılanlar ücretli olmuş olabilir.");
-  for (const locale of LOCALES.filter(l => l !== "en")) {
-    setLocale(locale);
-    expect(stop(), locale).toContain(t("What ran before this may have cost money."));
-    expect(stop(), locale).not.toBe(t("The global Stop is on. An admin can lift it; then try again."));
-  }
-  setLocale("tr");
+  expect(stop()).toBe(t("The global Stop is on. An admin can lift it; then try again."));
   // A reached limit of an older server: whether earlier work was paid is not known, so no "then try again".
   expect(refusalWords(serverError(402, { error: "Spend limit reached", code: "SPEND_STOPPED" }))).toBe("Bir harcama limitine ulaşıldı.");
   expect(refusalWords(serverError(402, { error: "Spend limit reached", code: "SPEND_STOPPED", errorReason: { code: "SPEND_STOPPED", params: { scope: "company" } } })))
@@ -174,14 +167,13 @@ it("each new code has its own words, and none of them invites to repeat work tha
   expect(reasonWords("Server text", { code: "HANDOFF_INCOMPLETE" })).toMatch(/^Your decision was saved,.*before you start it again\.\n {2}Server text$/);
 });
 
-it.each(LOCALES)("%s: work before the refusal that may have cost money is said once", locale => {
+it.each(LOCALES)("%s: work before the refusal that may have cost money is said once, behind every sentence", locale => {
   setLocale(locale);
   const before = t(PAID);
   for (const [code, params] of Object.entries(CODES)) {
     const plain = reasonSentence({ code, params })!, said = reasonSentence({ code, params: { ...params, mayHaveCost: 1 } })!;
     if (said === plain) expect(["JOB_BUDGET_EXHAUSTED", "RUN_BUDGET_EXHAUSTED", "ACTION_OVER_BUDGET", "RUN_COST_SHARE", "JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION",
-      "STOPPED_AFTER_WORK", "SPEND_BUDGET_UNREADABLE", "RUN_BUDGET_UNREADABLE", "STOP_UNREADABLE", "SPEND_UNAVAILABLE", "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "cost-limit-not-enforced", "BUDGET_INVALID"]).toContain(code);
-    else if (code.startsWith("SPEND_COMPANY_")) expect(said, code).toContain(before); // in front of the invitation, see below
+      "STOPPED_AFTER_WORK", "SPEND_BUDGET_UNREADABLE", "RUN_BUDGET_UNREADABLE", "STOP_UNREADABLE", "SPEND_UNAVAILABLE", "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "cost-limit-not-enforced"]).toContain(code);
     else expect(said, code).toBe(`${plain}${plain.endsWith("。") ? "" : " "}${before}`);
   }
   // A code nobody here knows, and one whose value is missing.
@@ -265,23 +257,6 @@ it("the list of stops keeps the server's text for a program that reads JSON", as
     expect(said).toMatch(/ Database down$/);
     expect(said).not.toContain("Sunucunun iletisi");
   } finally { process.argv.pop(); }
-});
-
-it.each(LOCALES)("%s: the cost is said before the invitation to choose a company, and at a budget that is not valid", locale => {
-  setLocale(locale);
-  const invites = t("This needs an active company. Choose one, then try again."), paid = t("What ran before this may have cost money.");
-  for (const code of ["SPEND_COMPANY_NEEDED", "SPEND_COMPANY_INACTIVE"]) {
-    expect(reasonSentence({ code, params: {} })).toBe(invites);
-    const said = reasonSentence({ code, params: { mayHaveCost: 1 } })!;
-    expect(said).toContain(paid);
-    expect(said).not.toContain(invites);
-    expect(said.endsWith(paid)).toBe(false); // the invitation stands behind the warning
-  }
-  for (const params of [{}, { mayHaveCost: 1 }] as Record<string, number>[]) {
-    const said = reasonSentence({ code: "BUDGET_INVALID", params })!;
-    expect(said).not.toContain(paid); // it says so itself, once
-    if (locale === "en") expect(said.match(/may have cost money/g)).toHaveLength(1);
-  }
 });
 
 it.each(LOCALES)("%s: the answer of an earlier model that a Stop left behind is marked, with its cost, and cleaned", async locale => {

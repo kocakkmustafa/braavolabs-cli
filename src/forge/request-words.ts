@@ -61,6 +61,7 @@ export function lostWords(error: unknown): string | null {
 const CODES = new Map([
   ["SEAT_REQUIRED", "You need a seat in this team for this. Ask a workspace admin for one."],
   ["COMPUTER_REQUIRED", "This task runs on a computer, so it cannot be started here."],
+  ["SCOPE_STOPPED", "The global Stop is on. An admin can lift it; then try again."],
   ["REQUEST_RESULT_GONE", "This request was already sent once and may have been paid, but its result is no longer available. Look whether it is there first: starting again may cost again."],
   ["REQUEST_OUTCOME_UNKNOWN", "This request was already sent once and may have been paid, but its result is no longer available. Look whether it is there first: starting again may cost again."],
   ["REQUEST_RUNNING", "This request is still being worked on. Run the same command again in a moment to get its result; it is not started a second time."],
@@ -78,15 +79,13 @@ export function refusalWords(error: Refused): string {
   const reason = readReason(error.reason);
   // Refused just now, so the Stop is on: said in the present here, and in the past of a run that ended earlier.
   // Not where earlier work may have cost money: "then try again" could do it twice.
-  if (reason) return reason.code === "SCOPE_STOPPED" && !ranBefore(reason) ? t("The global Stop is on. An admin can lift it; then try again.") :reasonWords(error.message, reason);
+  if (reason) return reason.code === "SCOPE_STOPPED" && !ranBefore(reason) ?t(CODES.get("SCOPE_STOPPED")!) : reasonWords(error.message, reason);
   if (reason === undefined && getLocale() === "en") return error.message;
   const other = error.code === "SCOPE_STOPPED" && OTHER_STOP.test(error.message);
   const known = error.code === undefined || other ? undefined : CODES.get(error.code);
   // Only the text about a model names something, so it stays below ours.
   if (known) return `${t(known)}${error.code === "MODEL_NOT_OFFERED" ? `\n  ${sanitize(error.message)}` : ""}`;
-  // Without a reason nobody knows whether an earlier model was paid before the Stop, so "then try again" is not said.
-  const params: Record<string, number> = error.code === "SCOPE_STOPPED" ? { mayHaveCost: 1 } : {};
-  const named = error.code === undefined || other ? null : { code: error.code, params };
+  const named = error.code === undefined || other ? null : { code: error.code, params: {} };
   return named && reasonSentence(named) ? reasonWords(error.message, named) : error.fromServer ? serverSaid(error.message) : error.message;
 }
 

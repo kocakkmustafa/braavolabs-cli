@@ -25,8 +25,6 @@ const UNREADABLE = "A spend limit or a stop setting could not be checked, so thi
 const MONTH = "The monthly spend limit leaves no room for this. Raise the limit or wait for the next month.";
 const BUDGET_USED = "What is left of the budget is not enough for this. Work that already ran may have cost money. Raise the budget before you start again.";
 const COMPANY = "This needs an active company. Choose one, then try again.";
-/** Where something was paid before: the warning stands in front of the invitation. */
-const COMPANY_PAID = "This needs an active company. What ran before this may have cost money. Look at it first, before you choose a company and try again.";
 const CHANGED = "The run has changed in the meantime. Look at its state before you try again.";
 const NO_CALL = "No phone call was placed.";
 const JOB_LIMIT: Sentence = { text: "A limit set for this task is used up, so it did not go on. Work that already ran may have cost money. Check the limits of the task before you start again.", detail: true };
@@ -44,7 +42,7 @@ const SENTENCES = new Map<string, Sentence>([
   ["RUN_COST_SHARE", { text: "This run has cost {0}. That is more than {1}% of its budget of {2}, so it was stopped.",
     values: [["costUsd", "money"], ["percent", "count"], ["budgetUsd", "money"]] }],
   ["CONNECTOR_CAP_REACHED", { text: "The spend cap of this connector is reached, so this action was not run. Raise the cap in the marketplace settings.", detail: true }],
-  ["BUDGET_INVALID", { text: "The budget is not valid, so this did not go on. Work that already ran may have cost money. Correct the budget before you start again.", detail: true }],
+  ["BUDGET_INVALID", { text: "The budget is not valid, so this did not go on. Correct it before you start again.", detail: true }],
   ["CONNECTOR_CAP_GONE", { text: "This connector was switched off or has no spend cap any more, so this action was not run. Check it in the marketplace settings." }],
   // The work ran, or a part of it: never "start again".
   ["JOB_BUDGET_OVER_AFTER_WORK", { text: "The work of this run was done and may have cost money. The budget check at its end did not pass, so the run counts as failed. Look at its results before you start anything again.", detail: true }],
@@ -90,7 +88,7 @@ const SENTENCES = new Map<string, Sentence>([
 /** Codes whose sentence says of itself that money may have been spent. */
 const SAYS_COST = new Set(["JOB_BUDGET_EXHAUSTED", "RUN_BUDGET_EXHAUSTED", "ACTION_OVER_BUDGET", "RUN_COST_SHARE", "JOB_BUDGET_OVER_AFTER_WORK",
   "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "SPEND_BUDGET_UNREADABLE", "RUN_BUDGET_UNREADABLE", "STOP_UNREADABLE", "SPEND_UNAVAILABLE",
-  "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "cost-limit-not-enforced", "BUDGET_INVALID"]);
+  "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "cost-limit-not-enforced"]);
 const PAID_BEFORE = "What ran before this may have cost money.";
 /** Japanese and Chinese put no space between two sentences. */
 const join = (first: string, then: string): string => `${first}${first.endsWith("。") ? "" : " "}${then}`;
@@ -126,7 +124,6 @@ function shown(value: string | number | undefined, kind: Kind): string | undefin
 export function reasonSentence(reason: ErrorReason): string | null {
   const sentence = sentenceOf(reason);
   if (!sentence) return null;
-  if (sentence.text === COMPANY && reason.params.mayHaveCost) return t(COMPANY_PAID);
   const values = (sentence.values ?? []).map(([name, kind]) => shown(reason.params[name], kind));
   if (values.includes(undefined)) return null;
   const said = t(sentence.text, ...values);
