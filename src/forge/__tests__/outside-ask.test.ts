@@ -72,9 +72,9 @@ describe("the kind of an approval", () => {
     setLocale("tr");
     expect(listText([{ id: "a1", runId: "r1", type: "SPEND", description: "Send mail" }], false, 60)).toBe("a1  Harcama  Send mail");
   });
-  it("a trigger does not read as switching on", () => {
+  it("a trigger is a question, and does not read as switching on", () => {
     const title = (description: string) => externalControl({ id: "a1", runId: "r1", type: "EXTERNAL_CONTROL", description })?.title;
-    for (const [locale, start, webhook] of [["it", "Avvia", "Richiama webhook"], ["ar", "استدعاء", "استدعاء الويب هوك"]] as const) {
+    for (const [locale, start, webhook] of [["en", "Run this automation once?", "Call this webhook?"], ["it", "Eseguire questa automazione una volta?", "Richiamare questo webhook?"], ["ar", "هل تريد تشغيل هذه الأتمتة مرة واحدة؟", "هل تريد استدعاء هذا الويب هوك؟"]] as const) {
       setLocale(locale);
       expect(title('TRIGGER MAKE automation "x"')).toBe(`${start} · Make`);
       expect(title("TRIGGER MAKE webhook 7")).toBe(`${webhook} · Make`);

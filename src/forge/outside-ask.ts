@@ -38,7 +38,7 @@ export function outsideAsk(row: Row): { program: string; platform: string; text:
   return { program: line(program), platform: line(PLATFORMS.get(platform) ?? platform), text: seen(text) };
 }
 
-const CONTROLS = new Map([["PAUSE", "Pause this automation?"], ["RESUME", "Resume this automation?"], ["RETRY", "Repeat this execution?"], ["STOP", "Stop this execution?"], ["TRIGGER", "Trigger"]]);
+const CONTROLS = new Map([["PAUSE", "Pause this automation?"], ["RESUME", "Resume this automation?"], ["RETRY", "Repeat this execution?"], ["STOP", "Stop this execution?"], ["TRIGGER", "Run this automation once?"]]);
 /**
  * ENT-10: what the server's line of an n8n or Make control says ("PAUSE N8N · connection · target · run", "PAUSE MAKE
  * webhook id", 'PAUSE MAKE automation "name"'), in the words of the web and the desktop. Null for every other approval, for
@@ -53,7 +53,7 @@ export function externalControl(row: Row): { title: string; target: string } | n
   // The run is left out only when it is the run of this very approval; anything else at the end is shown.
   const end = ` · ${row.runId}`, exact = rest.startsWith("· ") && row.runId && rest.endsWith(end) ? rest.slice(2, -end.length) : "";
   const target = (exact.includes(" · ") ? exact : undefined) ?? webhook ?? /^automation (".+")$/s.exec(rest)?.[1];
-  return target ? { title: `${t(action === "TRIGGER" && webhook ? "Trigger webhook" : question)} · ${name}`, target } : null;
+  return target ? { title: `${t(action === "TRIGGER" && webhook ? "Call this webhook?" : question)} · ${name}`, target } : null;
 }
 
 const words = (v: unknown): string | null => typeof v === "string" && v.trim() ? v : null;
