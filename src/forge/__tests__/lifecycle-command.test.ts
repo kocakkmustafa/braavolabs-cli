@@ -1936,6 +1936,19 @@ const receipt = { id: "rc1", runId: "r1", outcome: "COMPLETED", resultStatus: "U
 const missing = { status:"unavailable", source:null, value:null, reason:"no calls" };
 const pack = { version:1, receipt, runId:"r1", packHash:"b".repeat(64), truncated:false,
   code:{ commits:missing, pullRequest:{...missing, reason:"yalnız dry-run: gerçek PR açılmadı"}, tests:missing, diff:missing, ci:missing } };
+it.each([["cascade", "what is it"], ["fix", "--cmd", "exit 3", "--via", "ask"]])("%s: a Stop after a paid answer shows that answer and still ends as refused, after one request", (...args) => {
+  const refused = { error: "Global stop is engaged (company)", code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: { mayHaveCost: 1 } } };
+  const result = run(args, [{ status: 409, body: { ...refused, stoppedAnswer: { text: "It is 42.", provider: "CEREBRAS", model: "gpt-oss-120b" } } }]);
+  expect(result.status).toBe(EXIT.API);
+  expect(result.stdout).toMatch(/Answer of an earlier model · CEREBRAS\/gpt-oss-120b\n[^\n]*may have cost money\.\n\nIt is 42\./);
+  expect(result.stderr).toMatch(/may have\s+cost\s+money/);
+  expect(result.stderr).not.toContain("try again");
+  expect(result.calls.map(c => c.path)).toEqual(["/api/v1/research/cascade"]);
+  const older = run(args, [{ status: 409, body: refused }]);
+  expect(older.status).toBe(EXIT.API);
+  expect(older.stdout).not.toContain("earlier model");
+});
+
 it("reads only the requested server evidence and never upgrades a dry run", () => {
   const args = ["audit","evidence","--run","r1"];
   const result = run(args, [{body:receipt},{body:pack}]);

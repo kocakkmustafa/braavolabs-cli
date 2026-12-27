@@ -42,7 +42,7 @@ import { runDoctor, humanDoctorCheck } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
 import { makeUi, Ui } from "./forge/ui";
 import { screenWidth, wrapWords } from "./forge/terminal-text";
-import { detectTheme, sanitize } from "./forge/tui/theme";
+import { detectTheme, sanitize, sanitizeText } from "./forge/tui/theme";
 import {
   ApiError,
   SessionChangedError,
@@ -284,6 +284,16 @@ export function renderCascadeLines(ui: Ui, res: any): string[] {
     out.push(ui.dim(`  ${t("stopped: {0}", why ? t(why) : sanitize(res.stoppedReason))}`));
   }
   return out;
+}
+
+/** The answer an earlier model gave before a Stop ended the cascade, marked as what it is; the refusal itself follows below. Nothing without one. */
+export function renderStoppedAnswer(ui: Ui, error: unknown): string[] {
+  const kept = (error instanceof ApiError ? error.stoppedAnswer : null) as { text?: unknown; provider?: unknown; model?: unknown } | null | undefined;
+  if (typeof kept?.text !== "string" || !kept.text.trim()) return [];
+  const from = [kept.provider, kept.model].filter(v => typeof v === "string" && v).map(sanitize).join("/");
+  return [ui.steel(from ? `${t("Answer of an earlier model")} · ${from}` : t("Answer of an earlier model")),
+    t("The work was stopped before a further model had answered. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money."),
+    "", sanitizeText(kept.text), ""];
 }
 
 export function renderSavingsTable(ui: Ui, data: any): string[] {
@@ -1116,6 +1126,7 @@ async function main(): Promise<void> {
         for (const line of renderCascadeLines(ui, res)) console.log(line);
       } catch (e) {
         spin.stop();
+        for (const line of renderStoppedAnswer(ui, e)) console.log(line);
         throw e;
       }
       return;
@@ -1904,6 +1915,7 @@ async function main(): Promise<void> {
         spin.stop();
         if (e instanceof DirectApiError) die(`${e.provider} ${e.status}: ${e.message}`);
         if (e instanceof OllamaUnreachableError) die(e.message);
+        for (const line of renderStoppedAnswer(ui, e)) console.log(line);
         throw e;
       }
       return;
