@@ -5,7 +5,7 @@ The build pins two registry public keys (base64 SPKI, ed25519):
 - **active**: `SKILL_REGISTRY_PUBLIC_KEY` in `src/daemon/skill-registry-key.ts` (the key the live server signs with),
 - **standby**: `SKILL_REGISTRY_STANDBY_KEY` in `src/daemon/skill-registry-pins.ts` (its private half is kept offline; until a rotation it signs nothing for the registry).
 
-Both are public halves. This build carries the standby key; the active pin is **empty**. The standby alone does nothing: it verifies no manifest, revocation list or statement, no rotation can be used, and no request for one is made. The market stays closed, as in a build without any pin. The one difference: `skills from-run --sign-key` refuses the standby key, because a draft must not carry a registry signature.
+Both are public halves, and this build carries both. That opens nothing: community skills stay off until `BRAAVO_SKILL_STORE=1` (`skill-catalog.md`). `skills from-run --sign-key` refuses both keys, because a draft must not carry a registry signature. In a build without an active pin the standby alone does nothing: it verifies no manifest, revocation list or statement, no rotation can be used, and no request for one is made.
 
 A pin is taken only from an authenticated public half, never from an answer of the registry. `src/daemon/__tests__/skill-registry-pins.test.ts` names the exact values, so a changed pin is always a visible change of two files.
 

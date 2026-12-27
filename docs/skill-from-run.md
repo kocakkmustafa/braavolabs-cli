@@ -75,13 +75,13 @@ below), 2 for a wrong option, 1 for every refusal.
 
 Without `--sign-key` the package says `signed: false`. The key is an unencrypted ed25519 PKCS8 PEM file that only its owner
 can read. No key is searched in the environment, the keychain or the configuration. The signature has the registry's manifest
-form, so `verifyPackage` accepts it for exactly that public key. This build pins no active registry key, so no signature makes a
-skill installable here; install stays with the registry and the ENT-03 authority (`skill-install-authority.md`).
+form, so `verifyPackage` accepts it for exactly that public key. This build trusts only its pinned registry key, so a signature of
+your own makes no skill installable here; install stays with the registry and the ENT-03 authority (`skill-install-authority.md`).
 A run read from an unofficial host is never signed.
 
 A signature says who holds the key, not that the registry scanned or approved the skill: `trust` is `COMMUNITY` and
 `approvedAt` is the time of signing. The registry's own keys (the active and standby pins, and the
-`BRAAVO_SKILL_REGISTRY_KEY` of a development registry) are refused: their signature would say that the registry approved
+`BRAAVO_SKILL_REGISTRY_KEY` of a development registry in a build without an active pin) are refused: their signature would say that the registry approved
 the draft.
 
 ## The platform's statement
@@ -95,8 +95,8 @@ from its own records and signs with its registry key. `from-run` compares it wit
 - no route, flag off, or no signing key (404, 503): the draft is written and says that there is no statement. The provenance
   is then what the platform answered to the signed-in user: evidence for a reviewer, not proof to a third party.
 
-This build pins no active key, so the signature is stored but reported as not checked. The pin is Braavolabs' own, so the statement
-of a self-hosted platform is also reported as not checked. The statement also says when the reviewer set up or changed an agent of the
+This build pins the registry key of Braavolabs and checks the statement of the official platform with it. The statement
+of a self-hosted platform is signed with another key and is reported as not checked. The statement also says when the reviewer set up or changed an agent of the
 run, and when nobody is recorded as the one who made the agent or the job; the command prints these as notes.
 
 `braavo skills check-draft <folder> [--platform-key <base64>] [--json]` checks a draft folder without login or network: files,

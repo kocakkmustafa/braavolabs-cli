@@ -48,25 +48,38 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("pin list (EK3-01 J)", () => {
-  it("ships the standby key and no active key; whatever is pinned is a real ed25519 key, and the two differ", () => {
+  it("ships an active and a standby key, both real ed25519 keys, and the two differ", () => {
     // The exact values stand here a second time on purpose: a changed pin must never pass unnoticed.
     expect(builtinPins()).toEqual({ active: SKILL_REGISTRY_PUBLIC_KEY, standby: SKILL_REGISTRY_STANDBY_KEY });
-    expect(SKILL_REGISTRY_PUBLIC_KEY).toBe("");
+    expect(SKILL_REGISTRY_PUBLIC_KEY).toBe("MCowBQYDK2VwAyEAYnLAspGO6ZgCzl66phZGfBT2gNnG0eIGcMg6BBgG3/k=");
     expect(SKILL_REGISTRY_STANDBY_KEY).toBe("MCowBQYDK2VwAyEAUoV4XkqZx4T+DTXooka+k2uciWsJ23spCkoJL3WkmK0=");
     expect(spkiKey(SKILL_REGISTRY_STANDBY_KEY)?.asymmetricKeyType).toBe("ed25519");
-    expect(SKILL_REGISTRY_PUBLIC_KEY === "" || pinsComplete(builtinPins())).toBe(true);
+    expect(spkiKey(SKILL_REGISTRY_PUBLIC_KEY)?.asymmetricKeyType).toBe("ed25519");
+    expect(pinsComplete(builtinPins())).toBe(true);
+    expect(effectivePin()).toBe(SKILL_REGISTRY_PUBLIC_KEY);
+  });
+
+  it("the shipped pair takes a key change from nobody but the shipped standby", () => {
+    const text = statement({ from: SKILL_REGISTRY_PUBLIC_KEY, to: SKILL_REGISTRY_STANDBY_KEY });
+    for (const by of [active, standby, stranger]) {
+      expect(verifyRotation(rotate(text, by))).toBe(false);
+      expect(effectivePin(builtinPins(), rotate(text, by))).toBe(SKILL_REGISTRY_PUBLIC_KEY);
+      expect(() => saveRotation(dir, rotate(text, by))).toThrow();
+    }
+    expect(existsSync(join(dir, ROTATION_FILE))).toBe(false);
   });
 
   it("the shipped standby alone opens nothing: no key verifies, and no rotation is usable or stored", () => {
+    const lone: PinList = { active: "", standby: SKILL_REGISTRY_STANDBY_KEY };
     const toStandby = statement({ to: SKILL_REGISTRY_STANDBY_KEY });
     const fromNothing = statement({ from: "", to: SKILL_REGISTRY_STANDBY_KEY });
-    expect(pinsComplete(builtinPins())).toBe(false);
-    expect(effectivePin()).toBe("");
+    expect(pinsComplete(lone)).toBe(false);
+    expect(effectivePin(lone)).toBe("");
     for (const text of [statement(), toStandby, fromNothing]) {
       for (const by of [active, standby, stranger]) {
-        expect(verifyRotation(rotate(text, by))).toBe(false);
-        expect(effectivePin(builtinPins(), rotate(text, by))).toBe("");
-        expect(() => saveRotation(dir, rotate(text, by))).toThrow();
+        expect(verifyRotation(rotate(text, by), lone)).toBe(false);
+        expect(effectivePin(lone, rotate(text, by))).toBe("");
+        expect(() => saveRotation(dir, rotate(text, by), lone)).toThrow();
       }
     }
     expect(existsSync(join(dir, ROTATION_FILE))).toBe(false);

@@ -738,10 +738,9 @@ globalThis.fetch = async (url, init) => {
     }
     // Run the untouched archive first, then vary only the trust anchor in this temporary copy.
     const actual = require(pin).SKILL_REGISTRY_PUBLIC_KEY;
-    expect(actual === "" || marketAvailable(actual)).toBe(true);
-    // As shipped, with its real standby key and no active one: refused before any request.
-    if (actual === "") expect(install("")).toMatchObject({ status: 1, fetched: false, error: expect.stringMatching(/not available in this build yet/) });
-    expect(install(KEY).status).toBe(1);
+    expect(marketAvailable(actual)).toBe(true);
+    // As shipped, with its real keys and the store switched on: another signature is refused, also when the environment names its key.
+    for (const key of ["", KEY]) expect(install(key)).toMatchObject({ status: 1, fetched: true, error: expect.stringMatching(/signature/) });
     const setPin = (value: string) => writeFileSync(pin, `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(value)};`);
     setPin("");
     for (const key of ["", "malformed"]) expect(install(key)).toMatchObject({ status: 1, fetched: false });
@@ -847,11 +846,15 @@ globalThis.fetch = async (url, init) => {
     const cases: Array<[string[], "" | "installed" | "interrupted"]> = [[["search", "x"], ""], [["info", p.name], ""], [["install", p.name, "--yes"], ""], [["update", "--yes"], "installed"],
       [["update", p.name, "--yes"], "interrupted"], [["recover", p.name, "--yes"], "interrupted"], [["check"], ""]];
     const open: string[] = [];
-    for (const [args, kind] of cases) {
-      for (const env of [{}, { BRAAVO_SKILL_STORE: "0" }, { BRAAVO_SKILL_STORE: "true" }] as Array<Record<string, string>>) {
-        const home = world(kind), before = files(home), r = drive(home, ["skills", ...args], env);
-        if (r.status !== 1 || r.out || !r.error.includes("Community skills are switched off in this version") || asked(home).length || files(home).join() !== before.join())
-          open.push(`${args[0]} ${JSON.stringify(env)}: exit ${r.status}, asked ${asked(home).join(" ")}`);
+    // Once with the key of these tests and once exactly as shipped.
+    for (const shipped of [true, false]) {
+      setPin(shipped ? actual : KEY);
+      for (const [args, kind] of cases) {
+        for (const env of [{}, { BRAAVO_SKILL_STORE: "0" }, { BRAAVO_SKILL_STORE: "true" }] as Array<Record<string, string>>) {
+          const home = world(kind), before = files(home), r = drive(home, ["skills", ...args], env);
+          if (r.status !== 1 || r.out || !r.error.includes("Community skills are switched off in this version") || asked(home).length || files(home).join() !== before.join())
+            open.push(`${args[0]} ${JSON.stringify(env)}${shipped ? " as shipped" : ""}: exit ${r.status}, asked ${asked(home).join(" ")}`);
+        }
       }
     }
     expect.soft(open).toEqual([]);
@@ -887,6 +890,9 @@ globalThis.fetch = async (url, init) => {
       return { asked: asked(home).filter(path => path.includes("/skills")), revoked: marked() };
     };
     expect.soft(await daemon({})).toEqual({ asked: [], revoked: false });
+    setPin(actual);
+    expect.soft(await daemon({})).toEqual({ asked: [], revoked: false });
+    setPin(KEY);
     expect.soft(await daemon({ BRAAVO_SKILL_STORE: "1" }, true)).toEqual({ asked: ["/api/v1/skills/key-rotation", "/api/v1/skills/revocations"], revoked: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 180000);
