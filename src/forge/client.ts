@@ -361,7 +361,7 @@ async function apiFetchWithinScope(path: string, opts: RequestOpts, delivery: De
   // What the server said to a paid request. A page of a proxy in front of it carries no words of the server.
   const heard = (r: any, body: any): void => {
     if (delivery.answer) Object.assign(delivery.answer, { status: Number(r.status), code: body?.code, said: !!(body?.code || body?.error || body?.message),
-      replayed: r.headers?.get?.("Idempotency-Replayed") === "true" });
+      replayed: (r.headers?.get?.("Idempotency-Replayed") ?? null) !== null });
   };
   let ended = false;
   let early: string | undefined;

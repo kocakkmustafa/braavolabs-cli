@@ -87,6 +87,24 @@ describe("one command is paid once", () => {
     expect(ids[4]).not.toBe(ids[0]);
   });
 
+  it("a press that never arrived: the refusal the server wrote down for the next one ends the id, so a yes to the cost is a new request", async () => {
+    const asked = new Response(JSON.stringify({ error: "Approve the cost", code: "cost-consent-required" }), { status: 409, headers: { "Idempotency-Replayed": "false" } });
+    net.mockImplementationOnce(lost).mockResolvedValueOnce(asked).mockImplementation(async () => answer(200, {}));
+    await expect(ask("unsent")).rejects.toThrow();
+    await expect(ask("unsent")).rejects.toMatchObject({ status: 409 });
+    await ask("unsent");
+    const [first, again, next] = once();
+    expect(again).toBe(first);
+    expect(next).not.toBe(first);
+  });
+
+  it.each([408, 499])("a proxy that gave up waiting (%i) is no answer", async status => {
+    net.mockResolvedValueOnce(answer(status, {})).mockImplementation(async () => answer(200, {}));
+    await expect(ask("unsent")).rejects.toThrow();
+    await ask("unsent");
+    expect(new Set(once()).size).toBe(1);
+  });
+
   it("a plain refusal ends the command", async () => {
     net.mockResolvedValueOnce(answer(402, { error: "Refused" })).mockImplementation(async () => answer(200, {}));
     expect((await mediaGenerate(cfg(), { n: 1 }, { fetchImpl: net })).status).toBe(402);

@@ -73,9 +73,10 @@ export async function payOnce<T>(asked: unknown, send: (id: string, answer: Paid
       } else if ("value" in done && answer.status !== undefined && answer.status < 400) {
         over = true;
       } else {
-        const answered = answer.neverSent || (answer.status !== undefined && answer.status !== 408 && answer.status !== 499 && (answer.status < 500 || answer.said));
+        const answered = answer.neverSent || answer.replayed || (answer.status !== undefined && answer.status !== 408 && answer.status !== 499 && (answer.status < 500 || answer.said));
         if (!answered) held.lost = true;
         // After a lost answer a refusal such as "sign in again" or "too many requests" says nothing about the first request.
+        // `replayed`: the server has written this answer down under the id, so the id can only bring it again.
         over = !!answered && (!held.lost || answer.replayed === true || ENDED.has(answer.code));
       }
       if ("error" in done) throw done.error;
