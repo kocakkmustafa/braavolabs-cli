@@ -95,6 +95,8 @@ it("a refused request: the reason first, then the code, then the server's text; 
   expect(stop({ code: "NEW_STOP", params: {} })).toBe("The server’s message:\n  Global stop is engaged");
   setLocale("tr");
   expect(stop()).toBe(t("The global Stop is on. An admin can lift it; then try again."));
+  // A reached limit of an older server: whether earlier work was paid is not known, so no "then try again".
+  expect(refusalWords(serverError(402, { error: "Spend limit reached", code: "SPEND_STOPPED" }))).toBe("Bir harcama limitine ulaşıldı.");
   expect(refusalWords(serverError(402, { error: "Spend limit reached", code: "SPEND_STOPPED", errorReason: { code: "SPEND_STOPPED", params: { scope: "company" } } })))
     .toBe("Bir harcama limitine ulaşıldı. Bu, şirketin limiti.");
   expect(refusalWords(serverError(409, { error: "its budget cannot be read", code: "RUN_BUDGET_UNREADABLE" }))).toBe(t("A spend limit or a stop setting could not be checked, so this did not go on. What ran before it may have cost money. Look at that before you try again later."));

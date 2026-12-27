@@ -62,7 +62,6 @@ const CODES = new Map([
   ["SEAT_REQUIRED", "You need a seat in this team for this. Ask a workspace admin for one."],
   ["COMPUTER_REQUIRED", "This task runs on a computer, so it cannot be started here."],
   ["SCOPE_STOPPED", "The global Stop is on. An admin can lift it; then try again."],
-  ["SPEND_STOPPED", "A spending limit has been reached. Raise the limit, then try again."],
   ["REQUEST_RESULT_GONE", "This request was already sent once and may have been paid, but its result is no longer available. Look whether it is there first: starting again may cost again."],
   ["REQUEST_OUTCOME_UNKNOWN", "This request was already sent once and may have been paid, but its result is no longer available. Look whether it is there first: starting again may cost again."],
   ["REQUEST_RUNNING", "This request is still being worked on. Run the same command again in a moment to get its result; it is not started a second time."],
