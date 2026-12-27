@@ -10,7 +10,7 @@ Off in every build: it needs `BRAAVO_SKILL_STORE=1`, a registry key and a platfo
 | daily check of the daemon | asks nobody; a skill already marked as revoked still leaves the agents, as long as this build has a usable registry key |
 | `skills check` | refused without a request, unless a community skill is installed: then it asks the registry, because the user typed it and a revocation must still be able to arrive |
 | an installed community skill | stays, and agents go on using it; new revocations arrive only through `skills check`; `remove` works |
-| `list`, `show`, `add-dir`, `rm-dir`, `remove`, `rotate`, `check-draft` | unchanged: they ask nobody |
+| `list`, `show`, `add-dir`, `rm-dir`, `remove`, `rotate`, `check-draft` | work as always and ask nobody; `check-draft` checks with the built-in registry key (`skill-from-run.md`) |
 | `from-run`, `report` | unchanged: they talk to the platform the user is signed in to. With both keys built in, `from-run` first asks the official platform whether the registry key changed, so that a statement signed with a retired key is not believed |
 | `company approve` on a managed computer, `skills bundle` | unchanged: they have switches of their own |
 

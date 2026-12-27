@@ -743,7 +743,7 @@ globalThis.fetch = async (url, init) => {
     for (const key of ["", KEY]) expect(install(key)).toMatchObject({ status: 1, fetched: true, error: expect.stringMatching(/signature/) });
     const setPin = (value: string) => writeFileSync(pin, `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(value)};`);
     setPin("");
-    for (const key of ["", "malformed"]) expect(install(key)).toMatchObject({ status: 1, fetched: false });
+    for (const key of ["", "malformed"]) expect(install(key)).toMatchObject({ status: 1, fetched: false, error: expect.stringMatching(/not available in this build yet/) });
     expect(install(other)).toMatchObject({ status: 1, fetched: false });
     setPin("malformed");
     expect(install(KEY)).toMatchObject({ status: 1, fetched: false });
@@ -1133,7 +1133,7 @@ describe("standby key rotation (EK3-01 J)", () => {
   it("stops on a change it cannot confirm or an unclear answer, and stores nothing", async () => {
     pinKey = KEY; standbyPin = STANDBY;
     for (const bad of [forged, {}, "x", { ...rotation, signature: "" }]) await expect(syncKeyRotation(dir, async () => bad)).rejects.toThrow("cannot confirm");
-    await expect(syncKeyRotation(dir, () => fetchKeyRotation(async () => ({ status: 503, body: {} })))).rejects.toThrow("could not say");
+    for (const answer of [{ status: 503, body: {} }, { status: 200, body: "<html>" }, { status: 200, body: null }, { status: 200, body: {} }]) await expect(syncKeyRotation(dir, () => fetchKeyRotation(async () => answer))).rejects.toThrow("could not say");
     await expect(syncKeyRotation(dir, () => fetchKeyRotation(async () => { throw new TypeError("fetch failed"); }))).rejects.toThrow("fetch failed");
     expect(existsSync(join(dir, ".key-rotation.json"))).toBe(false);
     expect(builtinPin()).toBe(KEY);

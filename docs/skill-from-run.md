@@ -67,8 +67,8 @@ being read as a skill.
 
 The commands speak the chosen language (`--lang`); the JSON output and the written files are always the same English text.
 
-Exit codes: 3 when the platform does not accept the login, 6 when it does not know the run, 7 when it cannot be reached or
-answers with another error, 8 when `check-draft` could not check a draft that this build should be able to check (see
+Exit codes: 3 when the platform does not accept the login, 6 when it does not know the run, 7 when it cannot be reached,
+cannot say whether its key changed (`key-rotation.md`) or answers with another error, 8 when `check-draft` could not check a draft that this build should be able to check (see
 below), 2 for a wrong option, 1 for every refusal.
 
 ## Signing the draft

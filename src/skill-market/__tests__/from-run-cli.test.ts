@@ -40,7 +40,11 @@ globalThis.fetch = async (url, init) => {
   if (process.env.PLATFORM === "cut")
     return new Response(new ReadableStream({ start: (c) => c.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } })) }));
   // This build carries both registry keys, so it first asks, without a login, whether the key changed; the registry has no change unless a test says so.
-  if (pathname.endsWith("/skills/key-rotation")) return Response.json({ error: "no key change" }, { status: Number(process.env.ROTATION || 404) });
+  if (pathname.endsWith("/skills/key-rotation")) {
+    require("node:fs").appendFileSync("key-questions", (new Headers(init.headers).get("authorization") ?? "no login") + "\\n");
+    if (process.env.ROTATION === "page") return new Response("<html>Sign in to the network</html>", { headers: { "content-type": "text/html" } });
+    return Response.json({ error: "no key change" }, { status: Number(process.env.ROTATION || 404) });
+  }
   if (process.env.PLATFORM === "page") return new Response("<html>Sign in to the network</html>", { headers: { "content-type": "text/html" } });
   if (process.env.PLATFORM === "slow") return new Promise(() => setInterval(() => {}, 1000));
   if (process.env.PLATFORM) return Response.json({ error: "no" }, { status: Number(process.env.PLATFORM) });
@@ -259,9 +263,10 @@ it.each([
   60_000,
 );
 
-it("writes nothing while the registry cannot say whether its key changed", () => {
-  const r = cli(base, fixture(), { ROTATION: "500" });
-  expect(r).toMatchObject({ status: 1, out: "", calls: "", err: expect.stringContaining("could not say") });
+it.each(["429", "500", "page"])("writes nothing while the registry cannot say whether its key changed (%s)", (ROTATION) => {
+  const r = cli(base, fixture(), { ROTATION });
+  expect(readFileSync(join(r.home, "key-questions"), "utf8")).toBe("no login\n"); // asked once, without the login
+  expect(r).toMatchObject({ status: 7, out: "", calls: "", err: expect.stringContaining("could not say") });
   expect(existsSync(join(r.home, "draft"))).toBe(false);
 }, 60_000);
 
