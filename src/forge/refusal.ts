@@ -21,13 +21,13 @@ type Kind = "money" | "count" | "name";
 /** `detail`: the sentence is said of several reasons, so the server's own text stands below it. */
 type Sentence = { text: string; values?: readonly (readonly [string, Kind])[]; detail?: true };
 
-const UNREADABLE = "A spend limit or a stop setting could not be checked, so this did not go on. Try again later.";
+const UNREADABLE = "A spend limit or a stop setting could not be checked, so this did not go on. What ran before it may have cost money. Look at that before you try again later.";
 const MONTH = "The monthly spend limit leaves no room for this. Raise the limit or wait for the next month.";
-const BUDGET_USED = "What is left of the budget is not enough for this. Raise the budget, then start again.";
+const BUDGET_USED = "What is left of the budget is not enough for this. Work that already ran may have cost money. Raise the budget before you start again.";
 const COMPANY = "This needs an active company. Choose one, then try again.";
-const CHANGED = "The run has changed in the meantime. Look at it again, then try again.";
+const CHANGED = "The run has changed in the meantime. Look at its state before you try again.";
 const NO_CALL = "No phone call was placed.";
-const JOB_LIMIT: Sentence = { text: "A limit set for this task is used up, so it did not go on. Check the limits of the task, then start again.", detail: true };
+const JOB_LIMIT: Sentence = { text: "A limit set for this task is used up, so it did not go on. Work that already ran may have cost money. Check the limits of the task before you start again.", detail: true };
 
 /** The same codes and sentences as on the web (`lib/refusal.ts`). */
 const SENTENCES = new Map<string, Sentence>([
@@ -36,12 +36,19 @@ const SENTENCES = new Map<string, Sentence>([
   ["MONTH_LIMIT_REACHED", { text: MONTH }],
   ["RUN_BUDGET_NO_ROOM", { text: MONTH }],
   ["JOB_BUDGET_EXHAUSTED", { text: BUDGET_USED, detail: true }],
-  ["RUN_BUDGET_EXHAUSTED", { text: BUDGET_USED }],
-  ["ACTION_OVER_BUDGET", { text: BUDGET_USED }],
+  // An older server also says it after an action that ran and was paid: only its text tells.
+  ["RUN_BUDGET_EXHAUSTED", { text: BUDGET_USED, detail: true }],
+  ["ACTION_OVER_BUDGET", { text: BUDGET_USED, detail: true }],
   ["RUN_COST_SHARE", { text: "This run has cost {0}. That is more than {1}% of its budget of {2}, so it was stopped.",
     values: [["costUsd", "money"], ["percent", "count"], ["budgetUsd", "money"]] }],
   ["CONNECTOR_CAP_REACHED", { text: "The spend cap of this connector is reached, so this action was not run. Raise the cap in the marketplace settings.", detail: true }],
-  ["BUDGET_INVALID", { text: "The budget is not valid. Correct it, then try again.", detail: true }],
+  ["BUDGET_INVALID", { text: "The budget is not valid, so this did not go on. Correct it before you start again.", detail: true }],
+  ["CONNECTOR_CAP_GONE", { text: "This connector was switched off or has no spend cap any more, so this action was not run. Check it in the marketplace settings." }],
+  // The work ran, or a part of it: never "start again".
+  ["JOB_BUDGET_OVER_AFTER_WORK", { text: "The work of this run was done and may have cost money. The budget check at its end did not pass, so the run counts as failed. Look at its results before you start anything again.", detail: true }],
+  ["RUN_BUDGET_EXHAUSTED_AFTER_ACTION", { text: "An approved action before this was already sent and may have cost money. What is left of the budget is not enough to go on.", detail: true }],
+  ["STOPPED_AFTER_WORK", { text: "This was stopped. What was already done stays done and may have cost money. Starting the run again may do parts of it a second time.", detail: true }],
+  ["HANDOFF_INCOMPLETE", { text: "Your decision was saved, but the takeover was not completed. Look at the state of the run before you start it again.", detail: true }],
   ["SPEND_BUDGET_UNREADABLE", { text: UNREADABLE }],
   ["RUN_BUDGET_UNREADABLE", { text: UNREADABLE }],
   ["STOP_UNREADABLE", { text: UNREADABLE }],
@@ -49,10 +56,12 @@ const SENTENCES = new Map<string, Sentence>([
   ["OWN_KEY_NEEDED", { text: "This needs a provider key of your own. Add one in the settings or check the one that is there." }],
   ["MEMBER_KEY_NEEDED", { text: "The personal provider key that this call needs could not be used here. Check the key in the settings, or ask the person it belongs to." }],
   ["SPEND_PRICE_UNKNOWN", { text: "The price of this model is not known, so no spend limit can be kept with it. Choose another model." }],
-  ["TEAM_MODEL_DENIED", { text: "The rules of your team do not allow this model. Choose another one or ask an admin." }],
+  // An older server also says it when the rules could not be read.
+  ["TEAM_MODEL_DENIED", { text: "The rules of your team do not allow this model. Choose another one or ask an admin.", detail: true }],
+  ["TEAM_RULES_UNREADABLE", { text: "The model rules of your team could not be checked, so this call was refused. If it stays that way, ask an admin." }],
   ["SPEND_COMPANY_NEEDED", { text: COMPANY }],
   ["SPEND_COMPANY_INACTIVE", { text: COMPANY }],
-  ["SPEND_COST_WAITING", { text: "The cost of an earlier call was not known, so this paid call waited. If it is still missing, an admin can enter it." }],
+  ["SPEND_COST_WAITING", { text: "The cost of an earlier call was not known, so this paid call was refused. If the cost is still missing, an admin can enter it." }],
   ["SPEND_HALTED", { text: "Paid calls were stopped for this workspace. If they still are, an admin can contact support." }],
   ["SCOPE_STOPPED", { text: "The global Stop was on, so this did not go on. If it is still on, an admin can lift it." }],
   ["AGENT_LOCKED", { text: "The agent “{0}” was locked, so this did not go on. If it is still locked, an admin can unlock it.", values: [["agent", "name"]] }],
@@ -71,11 +80,23 @@ const SENTENCES = new Map<string, Sentence>([
   ["OUTSIDE_CALL_WINDOW", { text: NO_CALL, detail: true }],
   // It may have been paid: never "nothing happened".
   ["SPEND_OUTCOME_UNKNOWN", { text: "It is not certain how this call ended or what it cost. It may already have been charged. Check with the provider before you try again.", detail: true }],
-  ["SPEND_STOPPED", { text: "A spending limit has been reached. Raise the limit, then try again." }],
-  ["RUN_LOOP_LIMIT", { text: "The limit on how much the agents may do in one run was reached. To go on, start the job as a new run." }],
-  // Steps beside this one may still have spent something, so nothing is said about money already spent.
-  ["cost-limit-not-enforced", { text: "The cost limit you approved can no longer be guaranteed, so this did not go on. Start the run again to see the current limit." }],
+  ["SPEND_STOPPED", { text: "A spending limit was reached." }],
+  ["RUN_LOOP_LIMIT", { text: "The limit on how much the agents may do in one run was reached. Work that already ran may have cost money. Look at it before you start the job as a new run." }],
+  ["cost-limit-not-enforced", { text: "The cost limit you approved can no longer be guaranteed, so this did not go on. Work that already ran may have cost money. Look at it before you start the run again; then you see the current limit." }],
 ]);
+
+/** Codes whose sentence says of itself that money may have been spent. */
+const SAYS_COST = new Set(["JOB_BUDGET_EXHAUSTED", "RUN_BUDGET_EXHAUSTED", "ACTION_OVER_BUDGET", "RUN_COST_SHARE", "JOB_BUDGET_OVER_AFTER_WORK",
+  "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "SPEND_BUDGET_UNREADABLE", "RUN_BUDGET_UNREADABLE", "STOP_UNREADABLE", "SPEND_UNAVAILABLE",
+  "SPEND_OUTCOME_UNKNOWN", "RUN_LOOP_LIMIT", "cost-limit-not-enforced"]);
+const PAID_BEFORE = "What ran before this may have cost money.";
+/** Japanese and Chinese put no space between two sentences. */
+const join = (first: string, then: string): string => `${first}${first.endsWith("。") ? "" : " "}${then}`;
+
+/** Codes that say by themselves that work was done, or may have been, before the refusal. */
+const AFTER_WORK = new Set(["JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "SPEND_OUTCOME_UNKNOWN"]);
+/** Something was sent or paid before this refusal, or may have been: then nobody may read "nothing was started" or "just try again". */
+export const ranBefore = (reason: ErrorReason | null | undefined): boolean => !!reason && (!!reason.params.mayHaveCost || AFTER_WORK.has(reason.code));
 
 /** Whose limit it is, when the server says that. */
 const LIMIT_OF = new Map([
@@ -107,8 +128,8 @@ export function reasonSentence(reason: ErrorReason): string | null {
   if (values.includes(undefined)) return null;
   const said = t(sentence.text, ...values);
   const scope = SCOPED.has(reason.code) ? LIMIT_OF.get(String(reason.params.scope)) : undefined;
-  // Japanese and Chinese put no space between two sentences.
-  return scope ? `${said}${said.endsWith("。") ? "" : " "}${t(scope)}` : said;
+  const whose = scope ? join(said, t(scope)) : said;
+  return reason.params.mayHaveCost && !SAYS_COST.has(reason.code) ? join(whose, t(PAID_BEFORE)) : whose;
 }
 
 const detail = (text: string): string => `\n  ${sanitize(text).trim()}`;
@@ -120,7 +141,10 @@ export function reasonWords(text: unknown, given?: unknown): string {
   const own = typeof text === "string" && sanitize(text).trim() ? text : null;
   const reason = readReason(given);
   const sentence = reason ? reasonSentence(reason) : null;
-  if (!sentence) return own ? serverSaid(own) : t("The server gives no reason.");
+  if (!sentence) {
+    const general = own ? serverSaid(own) : t("The server gives no reason.");
+    return reason?.params.mayHaveCost ? join(t(PAID_BEFORE), general) : general;
+  }
   return own && sentenceOf(reason!)?.detail ? sentence + detail(own) : sentence;
 }
 
@@ -137,22 +161,20 @@ export function runReason(run: Row): string | null {
 }
 
 /**
- * The list of runs carries the text of an error without its reason; one run carries both. The reason follows from the text alone, so
- * one run is read per text. An older server or a failed read ends it: then the text itself is shown.
+ * The list of runs carries the text of an error without its reason; one run carries both. Two runs with the same text can differ in
+ * whether earlier work may have cost money, so every ended run is read. An older server or a failed first read ends it: then the
+ * texts themselves are shown.
  */
 export async function withListReasons<T extends Row>(rows: readonly T[], read: (id: string) => Promise<unknown>): Promise<T[]> {
-  const first = new Map<string, string>();
-  for (const { id, status, error, errorReason } of rows) {
-    if (ENDED.has(String(status)) && typeof id === "string" && typeof error === "string" && error && errorReason === undefined && !first.has(error)) first.set(error, id);
-  }
-  const reasons = new Map<string, unknown>();
-  const look = async ([error, id]: readonly [string, string]): Promise<boolean> => {
-    const run = await read(id).catch(() => null) as Row | null;
-    if (!run || run.error !== error || run.errorReason === undefined) return false;
-    reasons.set(error, run.errorReason);
+  const reasons = new Map<T, unknown>();
+  const look = async (row: T): Promise<boolean> => {
+    const run = await read(String(row.id)).catch(() => null) as Row | null;
+    if (!run || run.error !== row.error || run.errorReason === undefined) return false;
+    reasons.set(row, run.errorReason);
     return true;
   };
-  const [probe, ...rest] = first;
+  const [probe, ...rest] = rows.filter(({ id, status, error, errorReason }) =>
+    ENDED.has(String(status)) && typeof id === "string" && typeof error === "string" && error && errorReason === undefined);
   if (probe && await look(probe)) await Promise.all(rest.map(look));
-  return rows.map(row => typeof row.error === "string" && reasons.has(row.error) ? { ...row, errorReason: reasons.get(row.error) } : row);
+  return rows.map(row => reasons.has(row) ? { ...row, errorReason: reasons.get(row) } : row);
 }
