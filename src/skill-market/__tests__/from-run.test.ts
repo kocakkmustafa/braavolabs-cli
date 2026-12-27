@@ -1025,10 +1025,12 @@ describe("signing and writing", () => {
     } finally {
       pins = null;
     }
-    vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", b64(keys)); // the key of a development registry
+    vi.stubEnv("BRAAVO_SKILL_REGISTRY_KEY", b64(keys)); // the key of a development registry, read only by a build without an active pin
+    pins = { active: "", standby: "" };
     try {
       expect(() => signDraft(d, keys.privateKey, "acme", API)).toThrow(/registry's own key/);
     } finally {
+      pins = null;
       vi.unstubAllEnvs();
     }
   });

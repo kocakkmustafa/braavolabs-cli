@@ -30,8 +30,8 @@ read from the environment), all-or-nothing, no network, no file write.
    micro-app package is unsigned. Status: source documented, signature NOT
    present. The platform commit and files were not re-verified from this repo.
 
-No signed skill sample exists yet: the active registry key in
-`skill-registry-key.ts` is empty and no signed sample is known to this repo. The tests prove the chain with
+No signed skill sample exists yet: the active registry key is pinned in
+`skill-registry-key.ts`, but no signed sample is known to this repo. The tests prove the chain with
 an ephemeral key made inside the test only.
 
 ## What is not claimed

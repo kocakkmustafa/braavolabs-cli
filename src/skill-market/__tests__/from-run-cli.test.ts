@@ -39,6 +39,12 @@ globalThis.fetch = async (url, init) => {
   if (process.env.PLATFORM === "down") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
   if (process.env.PLATFORM === "cut")
     return new Response(new ReadableStream({ start: (c) => c.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } })) }));
+  // This build carries both registry keys, so it first asks, without a login, whether the key changed; the registry has no change unless a test says so.
+  if (pathname.endsWith("/skills/key-rotation")) {
+    require("node:fs").appendFileSync("key-questions", (new Headers(init.headers).get("authorization") ?? "no login") + "\\n");
+    if (process.env.ROTATION === "page") return new Response("<html>Sign in to the network</html>", { headers: { "content-type": "text/html" } });
+    return Response.json({ error: "no key change" }, { status: Number(process.env.ROTATION || 404) });
+  }
   if (process.env.PLATFORM === "page") return new Response("<html>Sign in to the network</html>", { headers: { "content-type": "text/html" } });
   if (process.env.PLATFORM === "slow") return new Promise(() => setInterval(() => {}, 1000));
   if (process.env.PLATFORM) return Response.json({ error: "no" }, { status: Number(process.env.PLATFORM) });
@@ -257,6 +263,13 @@ it.each([
   60_000,
 );
 
+it.each(["429", "500", "page"])("writes nothing while the registry cannot say whether its key changed (%s)", (ROTATION) => {
+  const r = cli(base, fixture(), { ROTATION });
+  expect(readFileSync(join(r.home, "key-questions"), "utf8")).toBe("no login\n"); // asked once, without the login
+  expect(r).toMatchObject({ status: 7, out: "", calls: "", err: expect.stringContaining("could not say") });
+  expect(existsSync(join(r.home, "draft"))).toBe(false);
+}, 60_000);
+
 it("reads from a host the user names, and signs nothing from there", () => {
   const host = ["--api", "https://self.example.com/api/v1"];
   const refused = cli([...base, ...host]);
@@ -302,10 +315,23 @@ it("checks a draft folder without login or network, with the key the user names"
     job: { id: "pipe-0001", createdBy: null },
   });
   const signature = sign(null, Buffer.from(statement), privateKey).toString("base64");
-  const r = cli(base, {
-    ...fixture(),
-    "/marketplace/templates/playbooks/book-0001/provenance": { statement, signature },
-  });
+  const stated = { ...fixture(), "/marketplace/templates/playbooks/book-0001/provenance": { statement, signature } };
+  // As shipped: the official platform's statement must carry the signature of the built-in key.
+  const pin = join(root, "dist/daemon/skill-registry-key.js");
+  const shipped = readFileSync(pin, "utf8");
+  const setPin = (value: string) => writeFileSync(pin, `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(value)};`);
+  const foreign = cli(base, stated);
+  expect(foreign).toMatchObject({ status: 1, err: expect.stringMatching(/signature .*does not verify/) });
+  expect(existsSync(join(foreign.home, "draft"))).toBe(false);
+  // A build with the key that signed it verifies it.
+  setPin(key);
+  const pinned = cli([...base, "--json"], stated);
+  expect(pinned.status, pinned.err).toBe(0);
+  expect(JSON.parse(pinned.out)).toMatchObject({ signed: false, trusted: false });
+  expect(cli(base, stated).out).toContain("its signature verifies");
+  // The rest of this test is a build without an active key.
+  setPin("");
+  const r = cli(base, stated);
   expect(r.status, r.err).toBe(0);
   expect(r.out).toContain("Its signature was not checked");
   expect(r.out).toContain("the reviewer also set up or changed an agent");
@@ -362,4 +388,7 @@ it("checks a draft folder without login or network, with the key the user names"
   });
   for (const bad of [[], ["draft", "x"], ["draft", "--platform-key"], ["draft", "--yes"]])
     expect(check(bad)).toMatchObject({ status: 2, err: expect.stringContaining("skills check-draft") });
+  // As shipped again: another statement or none is no draft of the official platform.
+  writeFileSync(pin, shipped);
+  expect(check(["bare"])).toMatchObject({ status: 1, out: "", err: expect.stringMatching(/holds no statement signed by the platform/) });
 }, 180_000);
