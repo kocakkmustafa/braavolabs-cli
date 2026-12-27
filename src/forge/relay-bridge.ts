@@ -421,7 +421,10 @@ export class RelayBridge {
     if (!handled) {
       // A message that cannot be noted (disk full) could be carried out a second time after a restart: it is not taken. A Stop always is.
       const kept = this.note(key, null);
-      handled = !kept && cmd.type === "steer" ? Promise.resolve<CommandReceipt>({ outcome: "refused_not_taken" }) : this.runHandler(cmd, stillAllowed).then((outcome) => {
+      const refused: CommandReceipt | null = !kept && cmd.type === "steer" ? { outcome: "refused_not_taken" } : null;
+      // The memory holds the id although its file does not: a later write must not keep it as "taken, no answer yet".
+      if (refused) this.note(key, refused);
+      handled = refused ? Promise.resolve(refused) : this.runHandler(cmd, stillAllowed).then((outcome) => {
         if (!outcome) return null;
         const turnId = this.handlers.currentTurnId?.();
         const receipt = { outcome, ...(turnId ? { turnId } : {}) };

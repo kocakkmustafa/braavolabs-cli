@@ -2158,11 +2158,10 @@ async function main(): Promise<void> {
           width: screenWidth(flags.json ? process.stderr : process.stdout),
           askWidth: screenWidth(process.stderr),
           print: line => (flags.json ? console.error(line) : console.log(line)),
-          ask: process.stdin.isTTY && process.stderr.isTTY ? q => new Promise<string>(resolve => {
-            const rl = createInterface({ input: process.stdin, output: process.stderr });
-            rl.once("close", () => resolve(""));
-            rl.question(q, ans => { resolve(ans.trim()); rl.close(); });
-          }) : undefined,
+          ask: process.stdin.isTTY && process.stderr.isTTY ? async q => {
+            const { askLine } = await import("./forge/owner-prompt");
+            return askLine(q, () => new CommandInterruptedError(t("The run was not started.")));
+          } : undefined,
         });
       }
       const d = await interruptible(() => t("Stopped waiting for the answer."), signal => apiFetch(`/pipelines/${encodeURIComponent(id)}/run`, {
