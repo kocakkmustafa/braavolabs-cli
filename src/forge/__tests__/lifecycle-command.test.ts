@@ -1949,6 +1949,15 @@ it.each([["cascade", "what is it"], ["fix", "--cmd", "exit 3", "--via", "ask"]])
   expect(older.stdout).not.toContain("earlier model");
 });
 
+it.each([["cascade", "what is it"], ["fix", "--cmd", "exit 3", "--via", "ask"]])("%s: a further model that fails after a paid answer shows that answer, says that it failed and still ends as a failure, after one request", (...args) => {
+  const result = run(args, [{ status: 500, body: { error: "A further model failed to answer.", stoppedAnswer: { text: "It is 42.", provider: "CEREBRAS", model: "gpt-oss-120b", failed: true } } }]);
+  expect(result.status).toBe(EXIT.API);
+  expect(result.stdout).toMatch(/Answer of an earlier model · CEREBRAS\/gpt-oss-120b\nA further model failed to answer\.[^\n]*may have cost money\.\n\nIt is 42\./);
+  expect(result.stdout).not.toContain("was stopped");
+  expect(result.stderr).toContain("A further model failed to answer.");
+  expect(result.calls.map(c => c.path)).toEqual(["/api/v1/research/cascade"]);
+});
+
 it("reads only the requested server evidence and never upgrades a dry run", () => {
   const args = ["audit","evidence","--run","r1"];
   const result = run(args, [{body:receipt},{body:pack}]);

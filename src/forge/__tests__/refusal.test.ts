@@ -271,6 +271,9 @@ it.each(LOCALES)("%s: the answer of an earlier model that a Stop left behind is 
   expect(lines[0]).toBe(`${t("Answer of an earlier model")} · CEREBRAS/gpt-oss-120b`);
   expect(lines[1]).toBe(t(refusalRows.find(row => row[0].startsWith("The work was stopped before a further model"))![0]));
   if (locale === "en") expect(lines[1]).toContain("may have cost money");
+  const failed = renderStoppedAnswer(ui, await refused({ text: "42", failed: true }))[1];
+  expect(failed).toBe(t(refusalRows.find(row => row[0].startsWith("A further model failed to answer"))![0]));
+  expect(failed).not.toBe(lines[1]);
   expect(lines[3]).toBe("First[31m line\nsecond");
   expect(refusalWords(error as ApiError)).toContain(t("What ran before this may have cost money."));
   // An older server, odd data and every other failure add nothing.
