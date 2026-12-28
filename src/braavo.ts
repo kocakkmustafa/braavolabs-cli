@@ -286,13 +286,14 @@ export function renderCascadeLines(ui: Ui, res: any): string[] {
   return out;
 }
 
-/** The answer an earlier model gave before a Stop ended the cascade, marked as what it is; the refusal itself follows below. Nothing without one. */
+/** The answer an earlier model gave before a Stop ended the cascade or a further model failed, marked as what it is; the refusal itself follows below. Nothing without one. */
 export function renderStoppedAnswer(ui: Ui, error: unknown): string[] {
-  const kept = (error instanceof ApiError ? error.stoppedAnswer : null) as { text?: unknown; provider?: unknown; model?: unknown } | null | undefined;
+  const kept = (error instanceof ApiError ? error.stoppedAnswer : null) as { text?: unknown; provider?: unknown; model?: unknown; failed?: unknown } | null | undefined;
   if (typeof kept?.text !== "string" || !kept.text.trim()) return [];
   const from = [kept.provider, kept.model].filter(v => typeof v === "string" && v).map(sanitize).join("/");
   return [ui.steel(from ? `${t("Answer of an earlier model")} · ${from}` : t("Answer of an earlier model")),
-    t("The work was stopped before a further model had answered. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money."),
+    kept.failed === true ? t("A further model failed to answer. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money.")
+      : t("The work was stopped before a further model had answered. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money."),
     "", sanitizeText(kept.text), ""];
 }
 
