@@ -1,13 +1,14 @@
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { managedLines } from "../../forge/approval-inspect";
 import { managedRows } from "../../forge/locale-managed";
-import { DEFAULT_ADAPTERS, namesOutside, runWorkerTurn, type WorkerEvent } from "../acp";
+import { DEFAULT_ADAPTERS, namesOutside, policyDecision, runWorkerTurn, type WorkerEvent } from "../acp";
 import { isManagedAuthority, managedActionHash, managedMode, readManagedQuestion, verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "../managed-decision";
 import { RelayApprovals } from "../relay-approval";
+import { leadsTo, placeBudget } from "../real-place";
 import { searchBudget, searchLeaves } from "../search-links";
 import { readBudget, spellsParent } from "../search-parent";
 import { Daemon } from "../server";
@@ -308,28 +309,31 @@ describe("an agent that changes its story", { timeout: 60_000 }, () => {
 const tell = list => { for (const u of list ?? []) say({ ...u.message, method: "session/update", params: { ...u.params, sessionId: u.session ?? (u.other ? "s2" : "s1"), update: u.fill ? { ...u.update, title: "x".repeat(u.fill) } : u.update } }); };
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => { const m = JSON.parse(line);
   if (m.method === "initialize") say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
-  else if (m.method === "session/new") { tell(s.open); say({ id: m.id, result: { sessionId: "s1" } }); }
+  else if (m.method === "session/new") { s.at = [process.cwd(), m.params.cwd]; tell(s.open); say({ id: m.id, result: { sessionId: "s1" } }); }
   else if (m.method === "session/prompt") { prompt = m.id; tell(s.before); if (s.first) say({ ...s.firstMessage, id: "q0", method: "session/request_permission", params: { ...s.firstBeside, sessionId: "s2", toolCall: s.first, options: s.firstOptions ?? [{ optionId: "yes", kind: "allow_once" }] } });
     say({ ...s.message, id: "q1", method: "session/request_permission", params: { ...s.beside, sessionId: "s1", toolCall: s.ask, options: s.options ?? [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }] } }); setTimeout(() => { tell(s.during); if (s.second) say({ id: "q2", method: "session/request_permission", params: { sessionId: "s1", toolCall: s.second, options: [{ optionId: "yes", kind: "allow_once" }] } }); }, 50); }
-  else if (m.id === "q1") { say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(m.result.outcome) } } } }); say({ id: prompt, result: { stopReason: "end_turn" } }); }
+  else if (m.id === "q1") { say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify({ ...m.result.outcome, at: s.at }) } } } }); say({ id: prompt, result: { stopReason: "end_turn" } }); }
 });`;
   const read = { toolCallId: "t1", kind: "read", title: "x", locations: [{ path: "a" }] };
   const deploy = { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run", rawInput: { command: "make deploy" } };
   const progress = (status: string) => ({ sessionUpdate: "tool_call_update", toolCallId: "t1", status });
-  const play = async (script: object, managed = true, cwd = mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), seen: Array<string | undefined> = []) => {
+  const play = async (script: object, managed = true, cwd = mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), seen: Array<string | undefined> = [], more: { policy?: "ask" | "edits"; onEvent?: () => void; at?: string[]; folders?: Array<string | undefined> } = {}) => {
     let asked = 0;
     const voided: string[] = [];
     let close: (() => void) | undefined;
-    const result = await runWorkerTurn({ engine: "gemini", command: process.execPath, args: ["-e", PLAY, scriptFile(script)], cwd, prompt: "p", policy: "ask", managed,
-      onEvent: () => {}, onQuestionVoid: id => { voided.push(id); close?.(); },
+    const result = await runWorkerTurn({ engine: "gemini", command: process.execPath, args: ["-e", PLAY, scriptFile(script)], cwd, prompt: "p", policy: more.policy ?? "ask", managed,
+      onEvent: () => more.onEvent?.(), onQuestionVoid: id => { voided.push(id); close?.(); },
       // The organization says yes after a while, unless the question is closed before.
-      ask: (_req, _command, whole) => new Promise(resolve => {
+      ask: (_req, _command, whole, folder) => new Promise(resolve => {
         asked++;
         seen.push(whole);
+        more.folders?.push(folder);
         const timer = setTimeout(() => resolve({ decision: "allow", by: "user", source: managed ? `org:${person}` : "local" }), 400);
         close = () => { clearTimeout(timer); resolve({ decision: "reject", by: "stop", source: "stop" }); };
       }), timeoutMs: 10_000 });
-    return { asked, voided, outcome: JSON.parse(result.text).optionId ?? "cancelled" };
+    const said = JSON.parse(result.text);
+    more.at?.push(...said.at);
+    return { asked, voided, outcome: said.optionId ?? "cancelled" };
   };
 
   it.each([
@@ -478,6 +482,98 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(searchLeaves(join(cwd, "gone"), ["."], "*")).toBe(true);
   });
 
+  it("follows a link whose text goes through another link and .. to where the system goes", async () => {
+    const cwd = linked(), search = { toolCallId: "t1", kind: "search", title: "x", locations: [{ path: "src" }] };
+    symlinkSync("Way/../outside/deep", join(cwd, "sub", "far"));
+    symlinkSync("link/../outside/secret.txt", join(cwd, "note"));
+    symlinkSync("Way/../work/src", join(cwd, "sub", "back")); // out and in again
+    symlinkSync("clean/home/../clean", join(cwd, "tidy")); // clean/home is src
+    symlinkSync("link/gone", join(cwd, "gone"));
+    symlinkSync("missing/../src", join(cwd, "lost"));
+    for (const pattern of ["note", "no*", "{note,x}", "sub/far/*", "sub/f*/x", "sub/{far,x}/*"]) {
+      expect(searchLeaves(cwd, ["."], pattern), pattern).toBe(true);
+      expect(await play({ ask: { ...search, rawInput: { path: ".", pattern } } }, true, cwd), pattern).toMatchObject({ asked: 1 });
+    }
+    expect(searchLeaves(cwd, ["sub/far"], "*")).toBe(true);
+    expect(searchLeaves(cwd, ["link/../src"], "*.ts")).toBe(false); // the place the system means is not there
+    expect(searchLeaves(cwd, ["link/../outside"], "*")).toBe(true);
+    for (const pattern of ["sub/back/*.ts", "sub/ba*/*", "tidy/*", "gone", "gone/*"]) {
+      expect(searchLeaves(cwd, ["."], pattern), pattern).toBe(false);
+      expect(await play({ ask: { ...search, rawInput: { path: ".", pattern } } }, true, cwd), pattern).toMatchObject({ asked: 0, outcome: "yes" });
+    }
+    expect(searchLeaves(cwd, ["."], "lost/*")).toBe(true); // a link that leads up from what is not there is not known
+    // The system finds another folder with the name of the link itself.
+    mkdirSync(join(cwd, "..", "self"));
+    symlinkSync("link/../self", join(cwd, "self"));
+    expect(searchLeaves(cwd, ["."], "self/*")).toBe(true);
+    // Following links costs of the one budget that all places of the request have.
+    const places = placeBudget();
+    expect(searchLeaves(cwd, ["src"], "*/x", searchBudget(20_000, 60_000, places))).toBe(false);
+    expect(places.work).toBeLessThan(placeBudget().work);
+    places.work = 0;
+    expect(searchLeaves(cwd, ["src"], "*/x", searchBudget(20_000, 60_000, places))).toBe(true);
+  }, 60_000);
+
+  it("judges every name from the folder where the agent really works", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "braavo-managed-start-")));
+    closers.push(() => rmSync(home, { recursive: true, force: true }));
+    for (const dir of ["data/app/src/lib", "data/current", "x/proj/way", "other/in", "other/proj/src"]) mkdirSync(join(home, dir), { recursive: true });
+    for (const file of ["data/current/secret.txt", "other/secret.txt", "other/proj/src/a.ts"]) writeFileSync(join(home, file), "x");
+    symlinkSync("data/app", join(home, "current")); // a folder that is a link
+    symlinkSync("src/lib", join(home, "data/app/sub"));
+    symlinkSync("../other/in", join(home, "x/link"));
+    symlinkSync("..", join(home, "other/proj/way"));
+    const link = join(home, "current"), up = `${home}/x/link/../proj`; // the second one is other/proj
+    for (const [cwd, path, there] of [[link, "sub/../../current/secret.txt", "data/app"], [link, "../current/secret.txt", "data/app"], [up, "way/secret.txt", "other/proj"]] as const) {
+      for (const managed of [false, true]) {
+        const at: string[] = [];
+        expect(await play({ ask: { ...read, locations: [{ path }] } }, managed, cwd, undefined, { at }), path).toMatchObject({ asked: 1 });
+        expect(at).toEqual([join(home, there), join(home, there)]); // where it runs, and what it is told
+      }
+      expect(await play({ ask: { ...read, kind: "edit", locations: [{ path }] } }, false, cwd, undefined, { policy: "edits" }), path).toMatchObject({ asked: 1 });
+      expect(policyDecision("edits", "edit", [path], cwd), path).toBe("ask");
+    }
+    expect(await play({ ask: { ...read, kind: "search", rawInput: { path: ".", pattern: "way/*" } } }, true, up)).toMatchObject({ asked: 1 });
+    for (const [cwd, path] of [[link, "sub/a.ts"], [link, "src/../a.ts"], [link, `${link}/a.ts`], [up, "src/a.ts"], [up, `${home}/other/proj/a.ts`]] as const) {
+      expect(await play({ ask: { ...read, locations: [{ path }] } }, true, cwd), path).toMatchObject({ asked: 0, outcome: "yes" });
+      expect(await play({ ask: { ...read, kind: "edit", locations: [{ path }] } }, false, cwd, undefined, { policy: "edits" }), path).toMatchObject({ asked: 0, outcome: "yes" });
+    }
+    // The link is turned while the agent works: it is still in the folder it was started in.
+    symlinkSync("..", join(home, "data/app/way"));
+    mkdirSync(join(home, "data/new/way"), { recursive: true });
+    mkdirSync(join(home, "data/new/src"));
+    const turn = async (call: object, managed: boolean) => {
+      const point = (to: string) => { rmSync(link); symlinkSync(to, link); }, folders: string[] = [];
+      point("data/app");
+      const { asked } = await play({ before: [{ update: { ...said, toolCallId: "t0" } }], ask: { ...read, locations: [{ path: "src" }], ...call } }, managed, link, undefined, { folders, onEvent: () => { if (readlinkSync(link) === "data/app") point("data/new"); } });
+      expect(readlinkSync(link)).toBe("data/new");
+      expect(folders).toEqual(asked ? [join(home, "data/app")] : []); // the question is for the folder of the start too
+      return asked;
+    };
+    expect(await turn({ locations: [{ path: "way/current/secret.txt" }] }, false)).toBe(1);
+    expect(await turn({ rawInput: { path: "way/current/secret.txt" } }, true)).toBe(1);
+    expect(await turn({ kind: "search", rawInput: { path: ".", pattern: "way/*" } }, true)).toBe(1);
+    expect(await turn({ rawInput: { path: "src/a" } }, true)).toBe(0);
+    // A name that is protected stays so under the folder as it was typed and as it is.
+    symlinkSync("data/app", join(home, "typed"));
+    symlinkSync("src", join(home, "data/app/.husky"));
+    for (const name of ["typed", "data/app"]) expect(await play({ ask: { ...read, kind: "edit", locations: [{ path: `${home}/${name}/.husky/a` }] } }, false, join(home, "typed"), undefined, { policy: "edits" }), name).toMatchObject({ asked: 1 });
+  }, 60_000);
+
+  it("has one budget for the places a search names and for the places it goes to", async () => {
+    const cwd = linked(), deep = join(cwd, "d/".repeat(250)), names = ["way", "way/", "way/.", "./way", "./way/"];
+    mkdirSync(join(deep, "end"), { recursive: true });
+    for (let i = 0; i < 38; i++) symlinkSync(join(deep, i < 37 ? `m${i + 1}` : "end"), join(deep, `m${i}`));
+    symlinkSync(join(deep, "m0"), join(cwd, "way"));
+    const search = (paths: string[]) => play({ ask: { toolCallId: "t1", kind: "search", title: "x", locations: paths.map(path => ({ path })), rawInput: { pattern: "*.ts" } } }, true, cwd);
+    const budget = placeBudget(), whole = budget.work;
+    for (const name of names) leadsTo(cwd, name, budget);
+    expect(budget.work).toBeGreaterThan(0); // once is within the budget, twice is not
+    expect(budget.work).toBeLessThan(whole / 2);
+    expect(await search(names)).toMatchObject({ asked: 1 });
+    expect(await search(names.slice(0, 1))).toMatchObject({ asked: 0, outcome: "yes" });
+  });
+
   it("is not slowed down by a pattern the agent made for that", async () => {
     const cwd = linked();
     writeFileSync(join(cwd, "src", "a".repeat(200)), "x");
@@ -507,11 +603,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   it("asks for a place with a wildcard unless it is there under that name", async () => {
     const cwd = linked();
     mkdirSync(join(cwd, "src", "[id]"));
-    for (const path of ["lin?/secret.txt", "[l]ink/secret.txt", "l*k/secret.txt", "{link,x}/secret.txt"]) {
+    writeFileSync(join(cwd, "secret.txt"), "x"); // what stands there under the tidied name does not count
+    for (const path of ["l*k/../secret.txt", "l*k/../src/a.ts", "lin?/secret.txt", "[l]ink/secret.txt", "l*k/secret.txt", "{link,x}/secret.txt"]) {
       expect(await play({ ask: { ...read, locations: [{ path }] } }, true, cwd), path).toMatchObject({ asked: 1 });
       expect(await play({ ask: { ...read, rawInput: { path } } }, true, cwd), path).toMatchObject({ asked: 1 });
     }
     expect(await play({ ask: { ...read, locations: [{ path: "src/[id]" }], rawInput: { path: "src/[id]" } } }, true, cwd)).toMatchObject({ asked: 0, outcome: "yes" });
+    expect(await play({ ask: { ...read, locations: [{ path: "src/[id]/../a.ts" }] } }, true, cwd)).toMatchObject({ asked: 0, outcome: "yes" });
   }, 60_000);
 
   it("asks for a search that leaves the folder through a link, however its parts were sent", async () => {
