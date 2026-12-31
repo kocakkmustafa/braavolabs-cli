@@ -2,7 +2,6 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { isManagedAuthority } from "./managed-decision";
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { isProtectedIn } from "./protected-paths";
 import { insideFolder, placeBudget, leadsTo, startsIn, within, type PlaceBudget } from "./real-place";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
