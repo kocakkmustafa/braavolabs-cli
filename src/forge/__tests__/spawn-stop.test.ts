@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +23,10 @@ function cleanupLater(dir: string, pidFile: string, spy?: { mockRestore(): void 
   });
 }
 
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+// A killed process whose parent is gone stays a zombie until the machine's init collects it, and some inits do that only
+// every second or two. kill(pid, 0) still answers for a zombie although the process has ended, so on Linux ask for its state.
+const zombie = (pid: number) => { try { const stat = readFileSync(`/proc/${pid}/stat`, "utf8"); return stat[stat.lastIndexOf(")") + 2] === "Z"; } catch { return false; } };
+const alive = (pid: number) => { try { process.kill(pid, 0); } catch { return false; } return !zombie(pid); };
 async function waitUntil(cond: () => boolean, ms = 6_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return cond(); }
 const tick = () => new Promise(r => setTimeout(r, 0));
 
@@ -49,6 +53,17 @@ function fakeChild(pid?: number) {
 }
 
 describe("spawn --bridge: a phone Stop ends the whole tree", () => {
+  it.runIf(process.platform === "linux")("an ended process that nobody has collected yet counts as ended, a running one as alive (real processes)", async () => {
+    // The shell starts a short child and then becomes `sleep`, which never collects it: the zombie stays for as long as we like.
+    const holder = spawn("/bin/sh", ["-c", "sleep 0 & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore"] });
+    cleanups.push(() => holder.kill("SIGKILL"));
+    const ended = await new Promise<number>(resolve => holder.stdout.once("data", data => resolve(Number(String(data)))));
+    expect(await waitUntil(() => zombie(ended))).toBe(true);
+    expect(() => process.kill(ended, 0)).not.toThrow(); // the signal probe alone would call it alive
+    expect(alive(ended)).toBe(false);
+    expect(alive(holder.pid!)).toBe(true);
+  });
+
   it("negative: a child that ignores SIGTERM with a grandchild that also ignores it — both are dead after the escalation (real processes)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-spawn-stop-"));
     const pidFile = join(dir, "pids");
