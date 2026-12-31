@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
-import { leadsTo, mayShareFolder, placeBudget, realPlace } from "../real-place";
+import { leadsTo, mayShareFolder, placeBudget, realPlace, startsIn } from "../real-place";
+import { searchLeaves } from "../search-links";
 import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
 import { ApprovalCenter, effectivePolicy, runWorkerTask, type WorkerDeps } from "../workers";
@@ -177,6 +178,40 @@ describe("approval policy (3.1)", () => {
       expect(mayShareFolder(a, b), `${a} ${b}`).toBe(shared);
       expect(mayShareFolder(b, a), `${b} ${a}`).toBe(shared);
     }
+    const start = process.cwd(), gone = mkdtempSync(join(tmpdir(), "braavo-pair-"));
+    try { // where the daemon itself runs plays no part, also when that cannot be told
+      process.chdir(gone);
+      rmSync(gone, { recursive: true });
+      expect(mayShareFolder(work, other)).toBe(false);
+      expect(mayShareFolder(work, join(work, "else"))).toBe(true);
+    } finally { process.chdir(start); }
+  });
+
+  it("a working folder is the place it leads to, and one that is not known holds nothing", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "braavo-base-")));
+    for (const dir of ["x/proj", "other/in", "other/proj/src"]) mkdirSync(join(home, dir), { recursive: true });
+    writeFileSync(join(home, "other/proj/src/a.ts"), "x");
+    symlinkSync("../other/in", join(home, "x/link"));
+    const up = `${home}/x/link/../proj`; // other/proj
+    expect(startsIn(up)).toBe(join(home, "other/proj"));
+    expect(insideFolder(up, "src/a.ts")).toBe(true);
+    expect(policyDecision("ask", "read", ["src/a.ts", join(home, "other/proj/b.ts")], up)).toBe("allow");
+    expect(policyDecision("ask", "read", [join(home, "x/proj/b.ts")], up)).toBe("ask");
+    expect(searchLeaves(up, ["."], "src/*")).toBe(false);
+    for (let i = 0; i < 3; i++) symlinkSync((i < 2 ? `far${i + 1}/` : "other/") + "./".repeat(2_000), join(home, `far${i}`)); // the system opens it, but it is longer than what is followed
+    const far = join(home, "far0");
+    expect(existsSync(far)).toBe(true);
+    expect(startsIn(far)).toBeUndefined();
+    for (const name of ["a.ts", join(home, "other/a.ts")]) {
+      expect(leadsTo(far, name)).toBeUndefined();
+      expect(policyDecision("edits", "read", [name], far)).toBe("reject");
+    }
+    let started = 0;
+    await expect(runWorkerTurn({ engine: "gemini", command: process.execPath, args: [], cwd: far, prompt: "x", policy: "ask", onEvent: () => {}, ask: async () => ({ decision: "reject", by: "user" }), spawnImpl: () => { started++; throw new Error("started"); } })).rejects.toThrow("working folder not found");
+    expect(started).toBe(0);
+    let where = "";
+    await expect(runWorkerTurn({ engine: "gemini", command: process.execPath, args: [], cwd: up, prompt: "x", policy: "ask", onEvent: () => {}, ask: async () => ({ decision: "reject", by: "user" }), spawnImpl: (_command, _args, cwd) => { where = cwd; throw new Error("started"); } })).rejects.toThrow("started");
+    expect(where).toBe(join(home, "other/proj"));
   });
 
   it.skipIf(process.platform === "win32")("names every place where a program really makes the file, also when it makes missing folders first", () => {

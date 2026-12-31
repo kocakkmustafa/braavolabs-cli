@@ -317,16 +317,17 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const read = { toolCallId: "t1", kind: "read", title: "x", locations: [{ path: "a" }] };
   const deploy = { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run", rawInput: { command: "make deploy" } };
   const progress = (status: string) => ({ sessionUpdate: "tool_call_update", toolCallId: "t1", status });
-  const play = async (script: object, managed = true, cwd = mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), seen: Array<string | undefined> = [], more: { policy?: "ask" | "edits"; onEvent?: () => void; at?: string[] } = {}) => {
+  const play = async (script: object, managed = true, cwd = mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), seen: Array<string | undefined> = [], more: { policy?: "ask" | "edits"; onEvent?: () => void; at?: string[]; folders?: Array<string | undefined> } = {}) => {
     let asked = 0;
     const voided: string[] = [];
     let close: (() => void) | undefined;
     const result = await runWorkerTurn({ engine: "gemini", command: process.execPath, args: ["-e", PLAY, scriptFile(script)], cwd, prompt: "p", policy: more.policy ?? "ask", managed,
       onEvent: () => more.onEvent?.(), onQuestionVoid: id => { voided.push(id); close?.(); },
       // The organization says yes after a while, unless the question is closed before.
-      ask: (_req, _command, whole) => new Promise(resolve => {
+      ask: (_req, _command, whole, folder) => new Promise(resolve => {
         asked++;
         seen.push(whole);
+        more.folders?.push(folder);
         const timer = setTimeout(() => resolve({ decision: "allow", by: "user", source: managed ? `org:${person}` : "local" }), 400);
         close = () => { clearTimeout(timer); resolve({ decision: "reject", by: "stop", source: "stop" }); };
       }), timeoutMs: 10_000 });
@@ -540,12 +541,23 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     // The link is turned while the agent works: it is still in the folder it was started in.
     symlinkSync("..", join(home, "data/app/way"));
     mkdirSync(join(home, "data/new/way"), { recursive: true });
-    const turned = () => { rmSync(link); symlinkSync("data/new", link); };
-    expect(await play({ before: [{ update: { ...said, toolCallId: "t0" } }], ask: { ...read, locations: [{ path: "way/current/secret.txt" }] } }, false, link, undefined, { onEvent: () => { if (readlinkSync(link) === "data/app") turned(); } })).toMatchObject({ asked: 1 });
-    // A name that is protected stays so under the folder as it was typed.
+    mkdirSync(join(home, "data/new/src"));
+    const turn = async (call: object, managed: boolean) => {
+      const point = (to: string) => { rmSync(link); symlinkSync(to, link); }, folders: string[] = [];
+      point("data/app");
+      const { asked } = await play({ before: [{ update: { ...said, toolCallId: "t0" } }], ask: { ...read, locations: [{ path: "src" }], ...call } }, managed, link, undefined, { folders, onEvent: () => { if (readlinkSync(link) === "data/app") point("data/new"); } });
+      expect(readlinkSync(link)).toBe("data/new");
+      expect(folders).toEqual(asked ? [join(home, "data/app")] : []); // the question is for the folder of the start too
+      return asked;
+    };
+    expect(await turn({ locations: [{ path: "way/current/secret.txt" }] }, false)).toBe(1);
+    expect(await turn({ rawInput: { path: "way/current/secret.txt" } }, true)).toBe(1);
+    expect(await turn({ kind: "search", rawInput: { path: ".", pattern: "way/*" } }, true)).toBe(1);
+    expect(await turn({ rawInput: { path: "src/a" } }, true)).toBe(0);
+    // A name that is protected stays so under the folder as it was typed and as it is.
     symlinkSync("data/app", join(home, "typed"));
     symlinkSync("src", join(home, "data/app/.husky"));
-    expect(await play({ ask: { ...read, kind: "edit", locations: [{ path: `${home}/typed/.husky/a` }] } }, false, join(home, "typed"), undefined, { policy: "edits" })).toMatchObject({ asked: 1 });
+    for (const name of ["typed", "data/app"]) expect(await play({ ask: { ...read, kind: "edit", locations: [{ path: `${home}/${name}/.husky/a` }] } }, false, join(home, "typed"), undefined, { policy: "edits" }), name).toMatchObject({ asked: 1 });
   }, 60_000);
 
   it("has one budget for the places a search names and for the places it goes to", async () => {

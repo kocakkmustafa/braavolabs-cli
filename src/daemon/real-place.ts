@@ -100,11 +100,11 @@ export function insideFolder(workdir: string, p: string, budget = placeBudget())
 }
 
 /**
- * Could two folders be the same one, or one lie in the other? To keep two employees apart, so the other way round than `insideFolder`:
+ * Could two absolute folders be the same one, or one lie in the other? The folder this program runs in plays no part. To keep two employees apart, so the other way round than `insideFolder`:
  * one shared place is enough, and a place that is not known may be shared.
  */
 export function mayShareFolder(a: string, b: string): boolean {
-  const one = leadsTo(".", a), two = leadsTo(".", b);
+  const one = leadsTo(parse(a).root, a), two = leadsTo(parse(b).root, b);
   return !one || !two || one.some(x => two.some(y => within(x, y) || within(y, x)));
 }
 

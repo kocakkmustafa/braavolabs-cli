@@ -305,6 +305,23 @@ describe("the daemon goes on while a question waits", () => {
     } as never);
   };
 
+  it("asks for the folder the program was started in, also when the link to it was turned before the question", async () => {
+    const s = setup(), home = folder(), link = join(home, "current"), seen: Array<string | null> = [];
+    for (const at of ["one", "two"]) mkdirSync(join(home, at));
+    symlinkSync("one", link);
+    s.center.observe({ onRequest: info => { seen.push(info.workdir); s.center.decide(info.id, "allow"); } });
+    const task = s.store.createTask({ companyId: s.co.id, title: "x", assigneeAgentId: s.hire("Linked", link).id, createdBy: "user" });
+    const turn = async (t: WorkerTurn) => {
+      expect(t.cwd).toBe(link);
+      rmSync(link);
+      symlinkSync("two", link);
+      expect(await t.ask(EDIT, undefined, undefined, join(home, "one"))).toMatchObject({ decision: "allow" });
+      return { stopReason: "end_turn", text: "ok" };
+    };
+    expect(await runWorkerTask(s.store, task, s.store.getAgent(task.assignee_agent_id!)!, { keys: { get: () => undefined }, approvals: s.center, env: { GEMINI_API_KEY: randomUUID(), GOOGLE_GENAI_USE_VERTEXAI: "0" }, adapters: DEFAULT_ADAPTERS, turn } as never)).toMatchObject({ outcome: "done" });
+    expect(seen).toEqual([join(home, "one")]);
+  });
+
   it("a task that waited when the program closed says so; one a person stopped says that", async () => {
     const s = setup();
     const { daemon, runs, run, task } = await daemonWith(s, { runTask: worker(s, (_t, answer) => answer) });
