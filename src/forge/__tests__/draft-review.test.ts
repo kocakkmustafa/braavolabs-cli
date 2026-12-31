@@ -390,7 +390,13 @@ it("also stops a short value and one without a digit, and lets a plan describe t
       expect(draftHoldsSecret(line), line).toBe(true);
     }
   }
-  for (const long of ["password: \"" + "{a}".repeat(10_000) + " x\"", "password: \"{a" + ".a".repeat(16_000) + "\"", "password: \"{a" + "()".repeat(16_000) + "\"", "password: \"" + "_".repeat(32_000) + "{\"", "password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000), "password:" + "a,".repeat(16_000), "password:" + "a.".repeat(16_000), "password: " + "a_".repeat(16_000), "password(".repeat(3_500), "password: a|".repeat(2_600), "password: " + "a|".repeat(16_000), "password: " + "a | ".repeat(8_000), "password" + "?".repeat(32_000), "password: \"a".repeat(2_600), "password: " + "a;".repeat(16_000)]) draftHoldsSecret(long);
+  for (const long of ["password: \"" + "{a}".repeat(10_000) + " x\"", "password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000), "password:" + "a,".repeat(16_000), "password:" + "a.".repeat(16_000), "password: " + "a_".repeat(16_000), "password(".repeat(3_500), "password: a|".repeat(2_600), "password: " + "a|".repeat(16_000), "password: " + "a | ".repeat(8_000), "password" + "?".repeat(32_000), "password: \"a".repeat(2_600), "password: " + "a;".repeat(16_000)]) draftHoldsSecret(long);
+  expect(performance.now() - start).toBeLessThan(2_000);
+});
+
+it("answers in time on a long code place and a long run of signs", () => {
+  const start = performance.now();
+  for (const long of ["password: \"{a" + ".a".repeat(16_000) + "\"", "password: \"{a" + "()".repeat(16_000) + "\"", "password: \"" + "_".repeat(32_000) + "{\"", "password: \"{a}" + "!".repeat(32_000) + "x\""]) draftHoldsSecret(long);
   expect(performance.now() - start).toBeLessThan(2_000);
 });
 
