@@ -24,12 +24,14 @@ LaunchAgent. Off means: the program gets its variables as described in [worker-e
   else. Written into a text it stays a placeholder.
 - Only model calls pass: messages, token count and the list of models (Claude Code); generate, count, embed and the list of
   models (Gemini CLI). Every other path is answered with 404.
-- If an answer repeats the key, `[redacted]` stands in its place. The same holds for the text of the task, its record, its
-  result and the memory. A question of the employee that holds the key is refused by itself.
+- If an answer repeats the key, `[redacted]` stands in its place. The same holds for the task text the program gets, and
+  for the record, the result, the memory, the activity list and the notifications of the run. The task itself keeps the
+  text as you typed it. A question of the employee that holds the key is refused by itself.
 - Headers in `ANTHROPIC_CUSTOM_HEADERS` or `GEMINI_CLI_CUSTOM_HEADERS` are added by the daemon; the program does not get the
   variable. Other variables that are a credential, or hold the key, are left out.
-- The call takes the proxy of the daemon's environment (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`; not `ALL_PROXY`). For the
-  program `127.0.0.1` is added to `NO_PROXY`.
+- An https call takes the proxy of the daemon's environment (`HTTPS_PROXY`, `NO_PROXY`; not `ALL_PROXY`), which passes it
+  on encrypted. A service on this computer without https is called directly. For the program `127.0.0.1` is added to
+  `NO_PROXY`.
 
 ## What does not start
 
@@ -55,6 +57,7 @@ The task waits and says why:
 - Claude Code treats the local address like the gateway of a company
   ([what that changes](https://code.claude.com/docs/en/llm-gateway-protocol)). A managed computer whose settings allow only
   Anthropic's own address (`allowedProviders`) refuses it.
+- It finds the key as it is. A key that the program itself shortens, splits or encodes in a text is not recognised.
 - `braavo spawn` starts a program in your own terminal with your own environment; the vault is not in between.
 
 Tried on 2026-12-31 on Linux with invented keys and a local stand-in for the model service:

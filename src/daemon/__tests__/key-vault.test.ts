@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, request, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -96,7 +96,7 @@ describe("the environment of an employee with the key vault on", () => {
         GOOGLE_APPLICATION_CREDENTIALS: "/made-up.json",
         SANDBOX_ENV: `A=${KEY}`,
       },
-      kept: { GEMINI_MODEL: "made-up-model" },
+      kept: { GEMINI_MODEL: "made-up-model", GEMINI_API_KEY_AUTH_MECHANISM: "bearer" },
     },
   ] as Array<{ engine: WorkerEngine; address: string } & Record<"keys" | "more" | "kept", Record<string, string>>>)(
     "$engine: a placeholder for each key, the local address, and no other credential",
@@ -283,6 +283,24 @@ describe("the way of a model call", () => {
     expect(asked).toEqual(["generativelanguage.googleapis.com:443"]);
   });
 
+  it("a service on this computer is called directly", async () => {
+    const model = await service();
+    const proxy = await service();
+    vi.stubEnv("NODE_USE_ENV_PROXY", "1");
+    for (const name of ["HTTP_PROXY", "http_proxy"]) {
+      vi.stubEnv(name, proxy.url);
+      const { env } = await open("claude-code", {
+        ANTHROPIC_API_KEY: KEY,
+        ANTHROPIC_BASE_URL: model.url,
+        [name]: proxy.url,
+      });
+      const answer = await call(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": env.ANTHROPIC_API_KEY });
+      expect(answer.status).toBe(200);
+    }
+    expect(model.seen).toHaveLength(2);
+    expect(proxy.seen).toEqual([]);
+  });
+
   it("leaves no connection to the service open", async () => {
     const model = await service();
     const vault = await open("claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url });
@@ -328,6 +346,11 @@ describe("what the vault takes", () => {
       plan("claude-code", { ANTHROPIC_BASE_URL: "https://gateway.invalid" }, SAVED).env.ANTHROPIC_API_KEY,
     ).toBeUndefined();
     expect(plan("claude-code", { ANTHROPIC_API_KEY: KEY }, SAVED).env.ANTHROPIC_API_KEY).toBe(KEY);
+    // Only then it helps to save one, and the waiting task says so.
+    expect(plan("claude-code", {}).takesSaved).toBe(true);
+    expect(plan("claude-code", {}, SAVED).takesSaved).toBe(false);
+    expect(plan("claude-code", { ANTHROPIC_AUTH_TOKEN: SECOND }).takesSaved).toBe(false);
+    expect(plan("claude-code", { ANTHROPIC_BASE_URL: "https://api.anthropic.com" }).takesSaved).toBe(false);
   });
 
   it.each<[WorkerEngine, Record<string, string>, string]>([
@@ -358,7 +381,37 @@ const { readFileSync, writeFileSync } = require("node:fs");
 const send = m => process.stdout.write(JSON.stringify(m) + "\\n");
 const update = u => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s", update: u } });
 let answered;
+const cuts = process.env.CLAUDE_CODE_MADE_UP_CUTS;
+/** Every text it can say, long enough to be cut in the middle of what it found. */
+async function long(id) {
+  const key = readFileSync("found.txt", "utf8");
+  const at = n => "y".repeat(n - 12) + key + "z".repeat(50);
+  const reply = await new Promise(done => { answered = done; send({ jsonrpc: "2.0", id: 900, method: "session/request_permission", params: { sessionId: "s",
+    toolCall: { toolCallId: "q", kind: "fetch", title: at(300) }, options: [{ optionId: "y", name: "Yes", kind: "allow_once" }, { optionId: "n", name: "No", kind: "reject_once" }] } }); });
+  writeFileSync("reply.txt", reply.outcome.optionId);
+  update({ sessionUpdate: "tool_call", toolCallId: at(200), kind: at(40), status: at(40), title: at(300), locations: [{ path: at(500) }] });
+  update({ sessionUpdate: "tool_call_update", toolCallId: "u", status: "completed", content: [
+    { type: "content", content: { type: "text", text: at(2000) } }, { type: "diff", path: at(500), oldText: at(8000), newText: at(8000) } ] });
+  update({ sessionUpdate: "plan", entries: [{ content: at(300), status: at(40) }] });
+  // The message: a piece that is cut, in it a key that ends in the next piece; then an end in the middle of one.
+  for (const text of ["a", "y".repeat(8100) + key.slice(0, 15), key.slice(15), " " + key.slice(0, 20)]) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  if (cuts === "refused") send({ jsonrpc: "2.0", id, error: { code: 1, message: at(300) } });
+  else if (cuts === "crash-end") process.stderr.write("a line\\n" + at(200), () => process.exit(1));
+  // Of a long complaint the last 2,000 characters are kept: they begin in the middle of the key.
+  else if (cuts === "crash-begin") process.stderr.write("y".repeat(3000) + key + "z".repeat(1985), () => process.exit(1));
+  else send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+}
 async function work(id, prompt) {
+  if (cuts === "word") return process.stderr.write("it was " + readFileSync("found.txt", "utf8").slice(0, 3), () => process.exit(1));
+  if (cuts === "reason") return send({ jsonrpc: "2.0", id, result: { stopReason: "y".repeat(28) + readFileSync("found.txt", "utf8") } });
+  if (cuts) return long(id);
+  if (process.env.CLAUDE_CODE_MADE_UP_LINK) {
+    const reply = await new Promise(done => { answered = done; send({ jsonrpc: "2.0", id: 900, method: "session/request_permission", params: { sessionId: "s",
+      toolCall: { toolCallId: "q", kind: "read", title: "read", locations: [{ path: readFileSync("found.txt", "utf8") }] }, options: [{ optionId: "y", name: "Yes", kind: "allow_once" }, { optionId: "n", name: "No", kind: "reject_once" }] } }); });
+    writeFileSync("reply.txt", reply.outcome.optionId);
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+    return send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+  }
   writeFileSync("prompt.txt", prompt);
   const key = process.env.ANTHROPIC_API_KEY, url = process.env.ANTHROPIC_BASE_URL;
   const answer = await fetch(url + "/v1/messages", { method: "POST", headers: { "x-api-key": key }, body: JSON.stringify({ said: prompt, key }) }).then(r => r.text()).catch(e => String(e)) + readFileSync("found.txt", "utf8");
@@ -382,7 +435,7 @@ process.stdin.on("end", () => process.exit(0));
 `;
 
 describe("a task of an employee with the key vault on", () => {
-  function company(env: Record<string, string>, saved?: string, over: Partial<WorkerDeps> = {}) {
+  function company(env: Record<string, string>, saved?: string, over: Partial<WorkerDeps> = {}, title = "Look") {
     const store = new DaemonStore(":memory:");
     closers.push(() => store.close());
     const workdir = mkdtempSync(join(tmpdir(), "braavo-vault-"));
@@ -402,12 +455,17 @@ describe("a task of an employee with the key vault on", () => {
     store.setWorker(agent.id, { workdir, approvalPolicy: "ask" });
     const task = store.createTask({
       companyId: co.id,
-      title: "Look",
+      title,
       body: `The key is ${KEY}`,
       assigneeAgentId: agent.id,
       createdBy: "user",
     });
     const asked = vi.fn();
+    const said: unknown[] = [];
+    const memory = {
+      journal: (...entry: unknown[]) => said.push(entry),
+      snapshotTrust: () => ({ trusted: true, untrusted: [] }),
+    } as unknown as WorkerDeps["memory"];
     const deps: WorkerDeps = {
       keys: { get: () => saved },
       env: { PATH: process.env.PATH!, HOME: workdir, ...env },
@@ -415,13 +473,31 @@ describe("a task of an employee with the key vault on", () => {
       verifiedAdapters: adapters,
       approvals: new ApprovalCenter(store, { onRequest: asked }),
       timeoutMs: 10_000,
+      memory,
+      notify: (...note) => said.push(note),
+      onEvent: (...event) => said.push(event),
       ...over,
+    };
+    /** All that this computer keeps or announces after a run, without the task as the person typed it. */
+    const kept = () => {
+      const tables = store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+        name: string;
+      }[];
+      const rows = tables.map(({ name }) => [name, store.db.prepare(`SELECT * FROM "${name}"`).all()] as const);
+      const own = (row: object) => ({ ...row, title: "", body: "" });
+      return JSON.stringify([
+        said,
+        rows.map(([name, all]) => [name, name === "task" ? all.map((r) => own(r as object)) : all]),
+      ]);
     };
     const file = (name: string) => readFileSync(join(workdir, name), "utf8");
     return {
       store,
       task,
       asked,
+      said,
+      kept,
+      workdir,
       file,
       deps,
       run: () => runWorkerTask(store, store.getTask(task.id)!, store.getAgent(agent.id)!, deps),
@@ -452,6 +528,92 @@ describe("a task of an employee with the key vault on", () => {
     expect(record).not.toContain(KEY);
     const at = JSON.parse(c.file("env.json")).ANTHROPIC_BASE_URL as string;
     await expect(call(`${at}/v1/messages`, {})).rejects.toThrow("ECONNREFUSED"); // over with the task
+  });
+
+  /** No piece of the key either: what can be told from an ordinary word. */
+  const expectNoPiece = (text: string) => {
+    for (let at = 0; at + 8 <= KEY.length; at++) expect(text).not.toContain(KEY.slice(at, at + 8));
+  };
+
+  it("a key in the title reaches no memory, notice or record", async () => {
+    const model = await service(echo);
+    const on = { BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url };
+    const done = company(on, undefined, {}, `Use ${KEY}`);
+    expect(await done.run()).toEqual({ outcome: "done" });
+    expect(done.said).toContainEqual([expect.any(String), "Use [redacted]", expect.any(String), expect.any(String)]);
+    expect(done.said).toContainEqual(["Claude: task done", "Use [redacted]"]);
+    expect(done.kept()).toContain('"task-done"');
+    expectNoPiece(done.kept());
+    expect(done.store.getTask(done.task.id)!.title).toBe(`Use ${KEY}`); // the person's own words stay theirs
+
+    const failed = company(on, undefined, { turn: () => Promise.reject(new Error(`no ${KEY}`)) }, `Use ${KEY}`);
+    expect(await failed.run()).toEqual({ outcome: "failed", note: "no [redacted]" });
+    const refused = company(on, undefined, { turn: async () => ({ stopReason: "refusal", text: "" }) }, `Use ${KEY}`);
+    expect(await refused.run()).toMatchObject({ outcome: "failed" });
+    expect(refused.kept()).toContain('"task-failed"');
+    const runs = new RunRegistry(() => false);
+    const turn: WorkerDeps["turn"] = async () => {
+      runs.stopAll();
+      return { stopReason: "stopped", text: "" };
+    };
+    const stopped = company(on, undefined, { runs, turn }, `Use ${KEY}`);
+    expect(await stopped.run()).toMatchObject({ outcome: "stopped" });
+    expect(stopped.kept()).toContain('"task-stopped"');
+    for (const c of [failed, refused, stopped]) expectNoPiece(c.kept());
+  });
+
+  it.each([
+    ["ends", { outcome: "done" }],
+    ["refused", { outcome: "failed", note: expect.stringMatching(/^y+\[redacted\]/) }],
+    ["crash-end", { outcome: "failed", note: expect.stringMatching(/: y+\[redacted\]/) }],
+    ["crash-begin", { outcome: "failed", note: expect.stringMatching(/\]?z+$/) }],
+  ])("no text is cut in the middle of the key: %s", async (cuts, outcome) => {
+    const c = company({ BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_MADE_UP_CUTS: cuts });
+    expect(await c.run()).toEqual(outcome);
+    // The question has the key beyond what a card shows. It is refused all the same.
+    expect(c.file("reply.txt")).toBe("n");
+    expect(c.asked).not.toHaveBeenCalled();
+    expect(c.store.taskEvents(c.task.id).map((e) => e.kind)).toEqual(
+      expect.arrayContaining(["permission", "tool_call", "tool_update", "diff", "plan", "message"]),
+    );
+    expectNoPiece(c.kept());
+    expect(c.store.getTask(c.task.id)!.result).toMatch(/^ay+\[redacted\] \[redacted\]$/); // a key begun and not finished too
+  });
+
+  it("nor in what the program says at its end, and an ordinary word stays whole", async () => {
+    const on = { BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY };
+    const note = async (cuts: string) => (await company({ ...on, CLAUDE_CODE_MADE_UP_CUTS: cuts }).run()).note;
+    expect(await note("reason")).toBe(`stopped: ${"y".repeat(28)}[redacted]`);
+    expect(await note("word")).toMatch(/: it was mad$/);
+    const missing = {
+      ...DEFAULT_ADAPTERS,
+      "claude-code": { command: `/${"y".repeat(200)}/${"y".repeat(170)}${KEY}`, args: [] },
+    };
+    const c = company(on, undefined, { adapters: missing, verifiedAdapters: missing });
+    expect(await c.run()).toMatchObject({
+      outcome: "failed",
+      note: expect.stringMatching(/^could not start \/y+\/y+/),
+    });
+    expectNoPiece(c.kept());
+  });
+
+  it("a call is judged by the place it names, not by what is shown of it", async () => {
+    const c = company({ BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_MADE_UP_LINK: "1" });
+    symlinkSync(tmpdir(), join(c.workdir, KEY)); // the shown name would be a place in the folder
+    expect(await c.run()).toEqual({ outcome: "done" });
+    expect(c.file("reply.txt")).toBe("n");
+    expectNoPiece(c.kept());
+  });
+
+  it("the waiting task speaks of a saved key only where one would be taken", async () => {
+    const note = async (env: Record<string, string>) => {
+      const waiting = await company({ BRAAVO_KEY_VAULT: "1", ...env }).run();
+      expect(waiting.outcome).toBe("waiting");
+      return waiting.note;
+    };
+    expect(await note({})).toContain("braavo keys add anthropic");
+    expect(await note({ ANTHROPIC_BASE_URL: "https://api.anthropic.com" })).not.toContain("braavo keys add");
+    expect(await note({ ANTHROPIC_AUTH_TOKEN: SECOND })).not.toContain("braavo keys add");
   });
 
   it("Stop ends the running call at once, while the program still has time to leave", async () => {

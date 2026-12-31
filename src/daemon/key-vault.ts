@@ -11,7 +11,7 @@ import type { AddressInfo } from "node:net";
 import { pipeline, Transform } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { t } from "../forge/locale";
-import type { WorkerEngine } from "./acp";
+import type { Hiding, WorkerEngine } from "./acp";
 import { isOn, soundsLikeCredential, workerEnv } from "./worker-env";
 
 /**
@@ -41,6 +41,8 @@ interface Route {
   paths: ReadonlyArray<{ method: string; path: RegExp }>;
   /** Another way to sign in, where the program itself needs the credential: switched on by a flag, or by being there. */
   otherWays: { flags: readonly string[]; names: readonly string[] };
+  /** Settings of this sign-in whose name sounds like a credential and whose value is none. */
+  settings: readonly string[];
   problem(status: number, message: string): object;
 }
 
@@ -66,6 +68,7 @@ const ROUTES: Readonly<Partial<Record<WorkerEngine, Route>>> = {
       ],
       names: ["CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY"],
     },
+    settings: [], // those that worker-env.ts names belong to other ways to sign in
     problem: (_status, message) => ({ type: "error", error: { type: "api_error", message } }),
   },
   gemini: {
@@ -82,6 +85,7 @@ const ROUTES: Readonly<Partial<Record<WorkerEngine, Route>>> = {
       { method: "GET", path: /^\/v1[a-z0-9]*\/models(?:\/[\w.@-]+)?$/ },
     ],
     otherWays: { flags: ["GOOGLE_GENAI_USE_VERTEXAI"], names: [] },
+    settings: ["GEMINI_API_KEY_AUTH_MECHANISM"], // `bearer`: which header the key goes into
     problem: (status, message) => ({ error: { code: status, message, status: "UNAVAILABLE" } }),
   },
 };
@@ -107,8 +111,10 @@ const NOT_PASSED = new Set([
 ]);
 const LOCAL = "127.0.0.1";
 const HIDDEN = "[redacted]";
-/** What a header can carry; shorter is no key, and taking it out of a text would take ordinary words with it. */
-const KEY = /^[\x21-\x7e]{8,}$/;
+/** Shorter is no key, and taking it out of a text would take ordinary words with it. */
+const SHORTEST = 8;
+/** What a header can carry. */
+const KEY = new RegExp(`^[\\x21-\\x7e]{${SHORTEST},}$`);
 
 /** Puts `[redacted]` in the place of each secret. */
 const taker = (secrets: Iterable<string>) => {
@@ -116,38 +122,55 @@ const taker = (secrets: Iterable<string>) => {
   return (text: string) => longestFirst.reduce((rest, secret) => rest.split(secret).join(HIDDEN), text);
 };
 
-/** The same for an answer that arrives in pieces: an end that may be the beginning of a secret waits for the next piece. */
-function takeOut(secrets: readonly string[]): Transform {
+/**
+ * The same for a text that arrives in pieces: an end that may be the beginning of a secret waits for the next piece. When
+ * no other piece comes, a beginning long enough to be told from an ordinary word is taken out too.
+ */
+function inPieces(secrets: readonly string[]): ReturnType<Hiding["pieces"]> {
   const take = taker(secrets);
   let held = "";
-  return new Transform({
-    transform(chunk: Buffer, _encoding, done) {
-      const text = take(held + chunk.toString("latin1"));
+  return {
+    next(piece) {
+      const text = take(held + piece);
       let keep = 0;
       for (const secret of secrets)
         for (let n = Math.min(secret.length - 1, text.length); n > keep; n--)
           if (text.endsWith(secret.slice(0, n))) keep = n;
       held = text.slice(text.length - keep);
-      done(null, Buffer.from(text.slice(0, text.length - keep), "latin1"));
+      return text.slice(0, text.length - keep);
+    },
+    end() {
+      const rest = held.length < SHORTEST ? held : HIDDEN;
+      held = "";
+      return rest;
+    },
+  };
+}
+
+function takeOut(secrets: readonly string[]): Transform {
+  const text = inPieces(secrets);
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      done(null, Buffer.from(text.next(chunk.toString("latin1")), "latin1"));
     },
     flush(done) {
-      done(null, Buffer.from(held, "latin1"));
+      done(null, Buffer.from(text.end(), "latin1"));
     },
   });
 }
 
-/** What the program gets, and what the rest of the daemon needs while it runs. */
 export interface KeyVault {
   /** The environment of the program: placeholders and the local address, no key. */
   env: Record<string, string>;
-  /** The value with each key replaced, at any depth. */
-  hide<T>(value: T): T;
-  holds(value: unknown): boolean;
   /** Ends the address and every call that runs through it. */
   close(): void;
 }
 
-export type VaultPlan = { ok: true; env: Env; open(): Promise<KeyVault> } | { ok: false; env: Env; message: string };
+export type VaultPlan = {
+  env: Env;
+  /** No key is there, and one saved with `braavo keys add` would be taken. */
+  takesSaved: boolean;
+} & ({ ok: true; hiding: Hiding; open(): Promise<KeyVault> } | { ok: false; message: string });
 
 /**
  * What the vault would do for this employee, before anything starts. `env` is the environment with a saved key in it, for
@@ -160,17 +183,19 @@ export function planKeyVault(
   platform: NodeJS.Platform = process.platform,
 ): VaultPlan {
   const route = ROUTES[engine];
-  if (!route) return { ok: false, env: source, message: otherWay(engine) };
+  if (!route) return { ok: false, env: source, takesSaved: false, message: otherWay(engine) };
   const nameOf = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
   const given = Object.fromEntries(
     Object.entries(source).flatMap(([name, value]) => (value?.trim() ? [[nameOf(name), value.trim()]] : [])),
   );
-  if (!route.keys.some((name) => given[name]) && !given[route.address]) {
-    const saved = savedKey(route.saved)?.trim();
-    if (saved) given[route.keys[0]] = saved;
+  let takesSaved = !route.keys.some((name) => given[name]) && !given[route.address];
+  const saved = takesSaved ? savedKey(route.saved)?.trim() : undefined;
+  if (saved) {
+    given[route.keys[0]] = saved;
+    takesSaved = false;
   }
   const env = { ...source, ...Object.fromEntries(route.keys.map((name) => [name, given[name]])) };
-  const refuse = (message: string): VaultPlan => ({ ok: false, env, message });
+  const refuse = (message: string): VaultPlan => ({ ok: false, env, takesSaved, message });
 
   const other =
     route.otherWays.flags.find((name) => isOn(given[name])) ?? route.otherWays.names.find((name) => given[name]);
@@ -186,7 +211,15 @@ export function planKeyVault(
         route.address,
       ),
     );
-  return { ok: true, env, open: () => openVault(engine, route, source, given, keys, service, platform) };
+  const own = ownHeaders(given[route.headers.name], route.headers.between);
+  const secrets = [...new Set([...keys.map((name) => given[name]), ...own.flatMap(credentialIn)])];
+  return {
+    ok: true,
+    env,
+    takesSaved,
+    hiding: hidingOf(secrets),
+    open: () => openVault(engine, route, source, given, keys, own, secrets, service, platform),
+  };
 }
 
 const otherWay = (name: string) =>
@@ -194,6 +227,12 @@ const otherWay = (name: string) =>
     "The key vault (BRAAVO_KEY_VAULT) can only hold an API key, and this employee would sign in another way ({0}). Use your own API key, or switch the vault off.",
     name,
   );
+
+function hidingOf(secrets: readonly string[]): Hiding {
+  const take = taker(secrets);
+  const hide = <T>(value: T): T => hideIn(value, take) as T;
+  return { hide, holds: (value) => !isDeepStrictEqual(hide(value), value), pieces: () => inPieces(secrets) };
+}
 
 /** The key leaves this computer encrypted or not at all. */
 function serviceAddress(text: string): URL | undefined {
@@ -211,6 +250,8 @@ async function openVault(
   source: Env,
   given: Readonly<Record<string, string>>,
   names: readonly string[],
+  own: ReturnType<typeof ownHeaders>,
+  secrets: readonly string[],
   service: URL,
   platform: NodeJS.Platform,
 ): Promise<KeyVault> {
@@ -219,15 +260,14 @@ async function openVault(
     key: given[name],
     placeholder: `braavo-placeholder-${randomBytes(24).toString("hex")}`,
   }));
-  const own = ownHeaders(given[route.headers.name], route.headers.between);
-  const secrets = [...new Set([...placeholders.map((p) => p.key), ...own.flatMap(credentialIn)])];
   const take = taker(secrets);
 
   const secure = service.protocol === "https:";
-  // Node.js 24.5: the proxy of the person's environment, as the program itself would use it.
+  // Node.js 24.5: the proxy of the person's environment, as the program itself would use it. It only passes an encrypted
+  // call on. A plain one goes to this computer (serviceAddress) and straight there.
   const proxyEnv = Object.fromEntries(Object.entries(source).filter(([name]) => /^(?:https?|no)_proxy$/i.test(name)));
-  const options = { keepAlive: true, proxyEnv };
-  const agent = secure ? new HttpsAgent(options) : new HttpAgent(options);
+  const throughProxy = { keepAlive: true, proxyEnv };
+  const agent = secure ? new HttpsAgent(throughProxy) : new HttpAgent({ keepAlive: true });
   const send = secure ? httpsRequest : httpRequest;
   let port = 0;
 
@@ -300,15 +340,12 @@ async function openVault(
   });
   port = (server.address() as AddressInfo).port;
 
-  const hide = <T>(value: T): T => hideIn(value, take) as T;
   return {
     env: {
       ...withoutKeys(engine, route, source, secrets, platform),
       ...Object.fromEntries(placeholders.map((p) => [p.name, p.placeholder])),
       [route.address]: `http://${LOCAL}:${port}`,
     },
-    hide,
-    holds: (value) => !isDeepStrictEqual(hide(value), value),
     close() {
       server.close();
       server.closeAllConnections();
@@ -331,7 +368,7 @@ function withoutKeys(
     Object.entries(workerEnv(engine, source, platform)).filter(
       ([name, value]) =>
         !replaced.has(nameOf(name)) &&
-        !soundsLikeCredential(nameOf(name), value) &&
+        (route.settings.includes(nameOf(name)) || !soundsLikeCredential(nameOf(name), value)) &&
         !secrets.some((secret) => value.includes(secret)),
     ),
   );
