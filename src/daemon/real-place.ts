@@ -34,20 +34,30 @@ function look(at: string, budget: PlaceBudget): string | boolean | null {
  * undefined: not known. It leads in a circle, is too long, cannot be looked at, or the budget is used up. Such a place is in no folder, and no yes is for it.
  */
 export function realPlace(p: string, budget = placeBudget()): string | undefined {
-  const path = resolve(p);
+  return walk(resolve(p), budget);
+}
+
+/**
+ * The way of an absolute path as it is written. A name that goes up from a folder that is not there yet goes on as if that folder were made,
+ * because a program may make it first. The text of a link that goes up from what is not there leads nowhere known.
+ */
+function walk(path: string, budget: PlaceBudget): string | undefined {
   let at = parse(path).root, links = 0, length = path.length;
   if (length > MAX_WAY) return undefined;
   const todo = path.slice(at.length).split(sep).reverse(); // the next part is the last one
+  let own = todo.length; // so many of them come from the name, the ones behind them from links
   while (todo.length) {
     const part = todo.pop()!;
+    own = Math.min(own, todo.length);
     length -= part.length + 1;
     if (part === "" || part === ".") continue;
     if (part === "..") { at = resolve(at, ".."); continue; }
     const next = at.endsWith(sep) ? at + part : at + sep + part; // each part is plain: nothing to normalize
     if (budget.work <= 0) return undefined;
     const found = look(next, budget);
-    if (found === false) return todo.includes("..") ? undefined : join(next, ...todo.reverse()); // nothing leads up from what is not there
-    if (found === true) { at = next; continue; }
+    if (found === false && !todo.includes("..")) return join(next, ...todo.reverse());
+    if (found === false && todo.includes("..", own)) return undefined;
+    if (found === false || found === true) { at = next; continue; }
     if (found === null) return undefined;
     length += found.length + 1;
     if (++links > MAX_LINKS || at.length + length > MAX_WAY) return undefined;
@@ -59,14 +69,47 @@ export function realPlace(p: string, budget = placeBudget()): string | undefined
   return at;
 }
 
-/** Inside the working folder after symlinks are followed (a link inside pointing outside is outside, and so is a place that is not known). */
-export function insideFolder(workdir: string, p: string, budget = placeBudget()): boolean {
-  const root = realPlace(workdir, budget), at = realPlace(resolve(workdir, p), budget);
-  return root !== undefined && at !== undefined && within(root, at);
+/** The name as it was given, from the top on, with every `..` still in it. */
+export const asWritten = (workdir: string, p: string) => (isAbsolute(p) ? p : `${isAbsolute(workdir) ? workdir : resolve(workdir)}${sep}${p}`);
+
+/** The folder a program really is in when it is started in this one: the system goes there by the folder as it is written. undefined: not known. */
+export function startsIn(workdir: string, budget = placeBudget()): string | undefined {
+  return sep === "/" ? walk(asWritten(workdir, "."), budget) : realPlace(workdir, budget);
 }
 
-/** The same for two real places. */
+/**
+ * Where a name leads that was given for the working folder, from where the program started there really is. Behind a link `..` has two meanings: the system goes up from where the link leads,
+ * a program that tidies the name first goes up from the link. Which one the agent's program does is not known, so both places count.
+ * undefined: one of them is not known.
+ */
+export function leadsTo(workdir: string, p: string, budget = placeBudget()): string[] | undefined {
+  const from = startsIn(workdir, budget);
+  if (from === undefined) return undefined;
+  const tidied = realPlace(resolve(from, p), budget);
+  if (tidied === undefined) return undefined;
+  if (sep !== "/" || !p.split("/").includes("..")) return [tidied]; // Windows itself tidies a name first
+  const written = walk(asWritten(from, p), budget);
+  if (written === undefined) return undefined;
+  return written === tidied ? [tidied] : [tidied, written];
+}
+
+/** Inside the working folder after symlinks are followed (a link inside pointing outside is outside, and so is a place that is not known). */
+export function insideFolder(workdir: string, p: string, budget = placeBudget()): boolean {
+  const root = startsIn(workdir, budget), places = leadsTo(workdir, p, budget);
+  return root !== undefined && places !== undefined && places.every(at => within(root, at));
+}
+
+/**
+ * Could two absolute folders be the same one, or one lie in the other? The folder this program runs in plays no part. To keep two employees apart, so the other way round than `insideFolder`:
+ * one shared place is enough, and a place that is not known may be shared.
+ */
+export function mayShareFolder(a: string, b: string): boolean {
+  const one = leadsTo(parse(a).root, a), two = leadsTo(parse(b).root, b);
+  return !one || !two || one.some(x => two.some(y => within(x, y) || within(y, x)));
+}
+
+/** Is the second real place in the first one? */
 export function within(root: string, at: string): boolean {
   const r = relative(root, at);
-  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
+  return r === "" || (!/^\.\.([/\\]|$)/.test(r) && !isAbsolute(r));
 }
