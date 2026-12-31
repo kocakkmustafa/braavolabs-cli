@@ -216,6 +216,35 @@ describe("copies the product makes", () => {
     expect([read(made.copy.root), read(main)]).toEqual(["original", "mine"]);
   });
 
+  it.each(["another folder", "the project itself"])("starts nothing where the commit leads the way to %s", async where => {
+    const { main, copies, git, trees } = project();
+    const target = where === "another folder" ? join(main, "..", "elsewhere") : join(main, "real");
+    mkdirSync(join(target, "x"), { recursive: true }); writeFileSync(join(target, "x", "a.txt"), "mine");
+    symlinkSync(target, join(main, "app")); git(main, "add", "."); git(main, "commit", "-qm", "link");
+    rmSync(join(main, "app")); mkdirSync(join(main, "app", "x"), { recursive: true });
+    await expect(createWorkCopy(copies, join(main, "app", "x"), "s")).rejects.toMatchObject({ reason: "not_in_commit" });
+    await expect(createWorkCopy(copies, join(main, "app"), "s")).rejects.toMatchObject({ reason: "not_in_commit" });
+    expect(readFileSync(join(target, "x", "a.txt"), "utf8")).toBe("mine");
+    expect(readdirSync(copies)).toEqual([]);
+    expect(trees()).toHaveLength(3);
+  });
+
+  it("frees a copy of a renamed computer after a day, not before", async () => {
+    const { main, copies } = project();
+    const { copy } = await createWorkCopy(copies, main, "s");
+    const record = (hours: number) => writeFileSync(join(copies, copy.id, "copy.json"),
+      JSON.stringify({ ...copy, pid: DEAD, host: "old-name", started: new Date(Date.now() - hours * 3_600_000).toISOString() }));
+    record(23); expect(await removeWorkCopy(copies, copy.id)).toEqual({ state: "in_use" });
+    record(25); expect(await removeWorkCopy(copies, copy.id)).toEqual({ state: "removed" });
+  });
+
+  it.skipIf(process.platform === "win32")("removes the copy of a project with a line break in its name", async () => {
+    const { main, copies } = project();
+    const odd = join(main, "..", "two\nlines"); renameSync(main, odd);
+    const { copy } = await createWorkCopy(copies, odd, "s");
+    expect(await settleWorkCopy(copies, copy)).toEqual({ state: "removed" });
+  });
+
   const kept: [string, (root: string, git: (...args: string[]) => string) => void, object][] = [
     ["a changed file", root => writeFileSync(join(root, "same.txt"), "work"), { files: 1 }],
     ["a new file", root => writeFileSync(join(root, "new.txt"), "work"), { files: 1 }],

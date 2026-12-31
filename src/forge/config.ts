@@ -319,19 +319,24 @@ function readConfig(path: string): DiskConfig {
   }
 }
 
+/** Commands started side by side wait this long for each other. One that finds the lock taken for longer is refused. */
+const LOCK_WAIT_MS = 500;
+const LOCK_STEP_MS = 10;
+
 /** All CLI writers share this short lock; no network work occurs while held. */
 function withConfigLock<T>(path: string, write: () => T): T {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   chmodSync(dirname(path), 0o700);
   const lockPath = `${path}.lock`;
-  let lock: number;
-  try {
-    lock = openSync(lockPath, "wx", 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      throw new Error(t("Config is being updated by another process; retry the command."));
+  let lock: number | undefined;
+  for (const until = performance.now() + LOCK_WAIT_MS; lock === undefined;) {
+    try {
+      lock = openSync(lockPath, "wx", 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (performance.now() >= until) throw new Error(t("Config is being updated by another process; retry the command."));
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_STEP_MS);
     }
-    throw error;
   }
   try {
     return write();

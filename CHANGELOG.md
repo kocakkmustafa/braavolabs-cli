@@ -40,6 +40,7 @@ development history remains grouped by date.
   in `GET /v1/companies/:id/approvals` (new `summary` field). Needs no new phone app version.
 
 ### Fixed
+- Commands started at the same moment wait up to half a second for each other's short lock on the settings file. A lock that stays is refused.
 - `braavo skills search|info|install|update|recover` now stop with a clear message before any network request while
   community skills are switched off (YENI-29, EK3-01; `BRAAVO_SKILL_STORE`, off), and those commands are left out of
   `braavo skills` usage. The daemon's daily revocation check waits for the same switch; `check` works for whoever

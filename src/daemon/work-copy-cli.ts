@@ -2,11 +2,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { t } from "../forge/locale";
 import { emit } from "../forge/output";
+import { WORK_COPIES_SYNTAX } from "../forge/work-copy-syntax";
 import { argvText } from "./approval-summary";
 import { createWorkCopy, inspectWorkCopy, removeWorkCopy, settleWorkCopy, workCopies, WorkCopyRefused, type CopyState, type WorkCopy } from "./work-copy";
 
 /** The terminal side of the work copies (KOD-06): `braavo code --copy`, `--copies` and `--remove-copy`. */
-export const COPIES_USAGE = "usage: braavo code <task> --copy [--dir <path>] ... | code --copies [--json] | code --remove-copy <id> [--json]";
+export const COPIES_USAGE = `usage: ${WORK_COPIES_SYNTAX}`;
 
 /** Not under ~/.braavo: the sandbox hides that folder from the commands and hooks of a session. */
 const copiesDir = () => join(homedir(), ".braavo-copies");

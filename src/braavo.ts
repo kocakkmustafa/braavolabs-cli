@@ -35,6 +35,7 @@ import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice"
 import { cardText, findWaiting, jsonCardText, listText, listWaiting, noYes, outsideAsk, seen, shownRow, whyNotWaiting } from "./forge/outside-ask";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
+import { workCopiesEnabled } from "./forge/work-copy-syntax";
 import { reasonWords, runReason, withListReasons } from "./forge/refusal";
 import { lostReason, lostWords, outcomeOf, refusalWords, withOutcome, withRunOutcome } from "./forge/request-words";
 import { CostOfferError, runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
@@ -734,7 +735,7 @@ async function main(): Promise<void> {
     return;
   }
   // KOD-06, OFF: without the switch these are flags `code` does not know.
-  if (cmd === "code" && process.env.BRAAVO_WORK_COPIES === "1" && language.argv.some(a => /^--(copies|remove-copy)(=|$)/.test(a))) {
+  if (cmd === "code" && workCopiesEnabled() && language.argv.some(a => /^--(copies|remove-copy)(=|$)/.test(a))) {
     return (await import("./daemon/work-copy-cli")).workCopiesCommand(language.argv, usage, die);
   }
   const riskView = flags["risk-labels"] === true;
@@ -2557,7 +2558,7 @@ async function main(): Promise<void> {
       let root = resolve(flag(flags, "dir") ?? process.cwd());
       // KOD-06: with the switch off a session that asks for its own copy is refused, never run in the person's folder.
       const copying = Object.keys(flags).some(k => /^copy(=|$)/.test(k));
-      if (copying && process.env.BRAAVO_WORK_COPIES !== "1") usage(codeUsage);
+      if (copying && !workCopiesEnabled()) usage(codeUsage);
       if (copying && (flags.copy !== true || language.argv.filter(a => a === "--copy").length !== 1)) usage((await import("./daemon/work-copy-cli")).COPIES_USAGE);
       let eventHooks = events ? (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true) : undefined;
       const { parseModelFlag } = await import("./forge/daemon-client");

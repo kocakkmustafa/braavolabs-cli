@@ -13,8 +13,6 @@ import { checkout, git } from "./repair-git";
  * cannot be read counts as something to lose. There is no way here to remove it anyway.
  * See docs/work-copies.md.
  */
-export const workCopiesEnabled = (env: NodeJS.ProcessEnv = process.env) => env.BRAAVO_WORK_COPIES === "1";
-
 export class WorkCopyRefused extends Error {
   constructor(readonly reason: "no_checkout" | "submodules" | "inside" | "not_in_commit" | "failed") { super(`Work copy refused: ${reason}`); }
 }
@@ -42,6 +40,7 @@ export type CopyState =
   | ({ state: "unsaved" } & Unsaved);
 
 const ID = /^[a-f0-9]{8}$/;
+const DAY_MS = 86_400_000;
 const BEGUN = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"];
 
 const within = (outer: string, inner: string) => {
@@ -53,6 +52,7 @@ const must = async (cwd: string, args: string[]) => {
   if (code !== 0) throw new Error(`git ${args[0]} failed`);
   return out;
 };
+const realPath = (path: string) => { try { return realpathSync(path); } catch { return null; } };
 const parts = (out: string, by = "\0") => out.split(by).filter(Boolean);
 
 function save(folder: string, copy: WorkCopy) {
@@ -85,7 +85,8 @@ export async function createWorkCopy(copies: string, dir: string, session: strin
     copy.gitDir = (await must(copy.root, ["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
     save(folder, copy);
     const root = join(copy.root, relative(at.root, copy.project));
-    if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return { copy, root, uncommitted: !at.clean };
+    // A link in the commit can lead out of the copy from any part of the way, not only from the last.
+    if (realPath(root) === root && lstatSync(root).isDirectory()) return { copy, root, uncommitted: !at.clean };
     await settleWorkCopy(copies, copy);
     throw new WorkCopyRefused("not_in_commit");
   }
@@ -111,10 +112,14 @@ export function workCopies(copies: string): WorkCopy[] {
     .sort((a, b) => a.started.localeCompare(b.started));
 }
 
-/** The process that made the copy still runs, or nobody here can say. A number used again only keeps a copy longer. */
+/**
+ * The process that made the copy still runs, or nobody here can say. A number used again only keeps a copy longer.
+ * Another computer name is another computer on a shared home, or this one renamed: a day after the start
+ * the session counts as ended.
+ */
 function atWork(copy: WorkCopy): boolean {
   if (copy.pid === 0) return false;
-  if (copy.host !== hostname()) return true;
+  if (copy.host !== hostname()) return !(Date.now() - Date.parse(copy.started) > DAY_MS);
   try { process.kill(copy.pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
@@ -150,8 +155,8 @@ export async function inspectWorkCopy(copy: WorkCopy, own = false): Promise<Copy
       return commits ? { state: "unsaved", files: 0, ignored: 0, commits, open: false } : { state: "gone" };
     }
     // Without its own .git the folder would be read as part of whatever checkout lies around it.
-    const top = parts(await must(root, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]), "\n").map(line => line.replace(/\r$/, ""));
-    if (!there.isDirectory() || top.length !== 2 || realpathSync(top[0]) !== realpathSync(root) || realpathSync(top[1]) !== realpathSync(gitDir)) return { state: "unknown" };
+    const said = async (what: string) => realpathSync((await must(root, ["rev-parse", what])).replace(/\r?\n$/, ""));
+    if (!there.isDirectory() || await said("--show-toplevel") !== realpathSync(root) || await said("--absolute-git-dir") !== realpathSync(gitDir)) return { state: "unknown" };
     const changed = parts(await must(root, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"]));
     const ignored = changed.filter(entry => entry.startsWith("!!")).length;
     // A person can tell git not to look at a file: status then says nothing about it.

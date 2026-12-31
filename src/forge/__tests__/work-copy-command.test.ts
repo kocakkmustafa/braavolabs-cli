@@ -153,6 +153,24 @@ it("starts nothing without a checkout, or when the flags are not exact", () => {
   expect([at.text(), at.copies()]).toEqual(["original", []]);
 });
 
+it("does not write through a link in the commit that leads out of the copy", () => {
+  const at = home();
+  const other = join(at.dir, "other"); mkdirSync(join(other, "x"), { recursive: true }); writeFileSync(join(other, "x", "a.txt"), "mine");
+  symlinkSync(other, join(at.project, "app")); at.git("add", "."); at.git("commit", "-qm", "link");
+  rmSync(join(at.project, "app")); mkdirSync(join(at.project, "app", "x"), { recursive: true });
+  const r = braavo(at, [...CODE, "--copy", "--dir", "app/x"], { ...ON, TEST_CONTENT: "work" });
+  expect(r.status).toBe(EXIT.GENERAL);
+  expect(r.stderr).toContain("not in the last commit");
+  expect(readFileSync(join(other, "x", "a.txt"), "utf8")).toBe("mine");
+  expect(at.copies()).toEqual([]);
+});
+
+it("names the option in the help only while it is there", () => {
+  const at = home();
+  expect(braavo(at, ["code", "--help"]).stdout).toContain("braavo code <task> --copy");
+  expect(braavo(at, ["code", "--help"], {}).stdout).not.toContain("--copy");
+});
+
 it("switched off, there are no copies, and a session that asks for one does not run in the folder instead", () => {
   const at = home();
   for (const args of [[...CODE, "--copy"], ["code", "--copies"], ["code", "--remove-copy", "00000000"]]) {

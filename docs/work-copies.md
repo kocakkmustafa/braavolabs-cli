@@ -25,7 +25,8 @@ and hooks.
 - Git hooks do not run while the copy is made.
 
 A copy is refused, and nothing starts, without a git checkout with a commit, with
-git submodules (they would be empty), when `--dir` is not in the last commit, and
+git submodules (they would be empty), when `--dir` is not in the last commit or a
+link in the commit leads there, and
 when `~/.braavo-copies` lies inside the project.
 
 `--copy` stands alone, without a value, and not together with `--start-code`,
@@ -47,13 +48,15 @@ Only when all of this holds:
 - the process that made it has ended;
 - no file is changed, new or ignored by git, also none that git was told not to
   look at;
-- every commit the copy ever stood on is on a branch, a tag or a remote;
+- every commit the copy ever stood on is on a branch, a tag or a remote, also one
+  that was amended or reset since;
 - no merge, rebase, pick or bisect is unfinished.
 
 What cannot be read counts as something to lose. There is no option to remove a
 copy anyway: look at it, then use `git worktree remove --force <path>` yourself.
 After a killed session the copy stays on the list until you remove it. If the
-number of the ended process is in use again, the copy is shown as in use.
+number of the ended process is in use again, the copy is shown as in use. After a
+killed session and a new computer name it is shown so for a day.
 
 A copy keeps the edits of file tools apart. It does not narrow what a command may
 read: the sandbox rules are those of every session.
