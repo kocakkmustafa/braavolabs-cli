@@ -251,6 +251,15 @@ describe("nightly memory consolidation (4.4)", () => {
       expect(await t.run(4, false)).toEqual(QUIET);
     });
 
+    it("without a model the line that names the archive stands once, below the user's own text", async () => {
+      const t = nights(`# Writer\n\nKeep it short.\n\n${journal(20)}`);
+      for (const d of [3, 4, 5]) {
+        t.memory.append(t.co.id, NOTES, `\n## New ${d}\n\nDid more.\n`, "test", "agent");
+        expect((await t.run(d, false)).report).toMatchObject({ agents: 1 });
+      }
+      expect(t.memory.read(t.co.id, NOTES)!.startsWith("# Writer\n\nKeep it short.\n\n_Older entries: archive/2026-11.md_\n\n## ")).toBe(true);
+    });
+
     it("entries that do not fit into the month's archive wait for the next month: no model is asked, the other agents go on", async () => {
       const t = nights(journal(20));
       t.memory.write(t.co.id, "agents/content-social/archive/2026-11.md", "a".repeat(NOTE_MAX - 100), "test", "agent");

@@ -118,6 +118,9 @@ export function journalEntries(text: string): { head: string; entries: string[] 
 /** The section this consolidation writes itself; everything else under a "## " heading is an entry. */
 const OWN_SUMMARY = /^## Consolidated through \d{4}-\d{2}-\d{2}(?=\s|$)/;
 
+/** The line it writes above the entries; only the newest one stays. */
+const OWN_POINTER = /^_Older entries: archive\/\d{4}-\d{2}\.md_\n*/gm;
+
 /** How many of the newest entries stay: within both limits, but never none. */
 function keepCount(entries: string[]): number {
   let keep = Math.min(JOURNAL_KEEP_ENTRIES, entries.length);
@@ -185,7 +188,8 @@ export async function consolidateMemory(
       if (o.signal?.aborted) break;
     }
     // Agents go on writing while the model works, so the journal is read again: only what was archived leaves it, everything else stays as it is now.
-    const { head, entries: current } = journalEntries(memory.read(companyId, notes) ?? "");
+    const { head: above, entries: current } = journalEntries(memory.read(companyId, notes) ?? "");
+    const head = above.replace(OWN_POINTER, "").trim();
     const rest = without(current, [...earlier, ...leaving]);
     if (!rest) { report.changed = (report.changed ?? 0) + 1; continue; }
     memory.append(companyId, archivePath, added, "consolidation", "agent");
