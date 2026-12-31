@@ -72,6 +72,32 @@ describe("the environment of a CLI employee", () => {
     }
   });
 
+  it.each([
+    ["Azure managed identity", "CLAUDE_CODE_USE_FOUNDRY", ["IDENTITY_ENDPOINT", "IDENTITY_HEADER", "IDENTITY_SERVER_THUMBPRINT", "IMDS_ENDPOINT", "MSI_ENDPOINT", "MSI_SECRET", "AZURE_POD_IDENTITY_AUTHORITY_HOST", "AZURE_CLIENT_ID"]],
+    ["Azure workload identity", "CLAUDE_CODE_USE_FOUNDRY", ["AZURE_FEDERATED_TOKEN_FILE", "AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_KUBERNETES_TOKEN_PROXY", "AZURE_KUBERNETES_CA_FILE", "AZURE_KUBERNETES_CA_DATA", "AZURE_KUBERNETES_SNI_NAME"]],
+    ["Azure command line and choice of credential", "CLAUDE_CODE_USE_FOUNDRY", ["AZURE_CONFIG_DIR", "AZURE_TOKEN_CREDENTIALS", "AZURE_ADDITIONALLY_ALLOWED_TENANTS", "AZURE_USERNAME", "AZURE_PASSWORD"]],
+    ["AWS container and web identity", "CLAUDE_CODE_USE_BEDROCK", ["AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE"]],
+    ["AWS instance role, own endpoint, own certificate", "CLAUDE_CODE_USE_BEDROCK", ["AWS_EC2_METADATA_SERVICE_ENDPOINT", "AWS_EC2_METADATA_DISABLED", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS", "AWS_USE_FIPS_ENDPOINT", "AWS_CA_BUNDLE"]],
+    ["Google federation and metadata server", "CLAUDE_CODE_USE_VERTEX", ["GOOGLE_APPLICATION_CREDENTIALS", "google_application_credentials", "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES", "GOOGLE_API_CERTIFICATE_CONFIG", "CLOUDSDK_CONFIG", "GCE_METADATA_HOST", "METADATA_SERVER_DETECTION"]],
+  ])("claude-code: a sign-in without a stored key keeps its variables: %s", (_way, flag, names) => {
+    const source = Object.fromEntries(names.map(name => [name, "made-up"]));
+    expect(workerEnv("claude-code", { ...source, [flag]: "1" }, "linux")).toEqual({ ...source, [flag]: "1" });
+    expect(workerEnv("claude-code", source, "linux")).toEqual({});
+  });
+
+  it("gemini: Vertex AI keeps its variables without a stored key", () => {
+    const names = ["GOOGLE_APPLICATION_CREDENTIALS", "google_application_credentials", "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES", "GOOGLE_API_CERTIFICATE_CONFIG", "CLOUDSDK_CONFIG", "GCE_METADATA_HOST", "METADATA_SERVER_DETECTION", "GOOGLE_CLOUD_UNIVERSE_DOMAIN", "GEMINI_API_KEY_AUTH_MECHANISM"];
+    const source = Object.fromEntries(names.map(name => [name, "made-up"]));
+    expect(workerEnv("gemini", source, "linux")).toEqual(source);
+  });
+
+  it("a name that sounds like a credential goes along only when it is listed, wherever the word stands", () => {
+    const unknown = { ANTHROPIC_API_KEY_OLD: "made-up", ANTHROPIC_ADMIN_KEY: "made-up", CLAUDE_SECRET_NOTE: "made-up", GEMINI_API_KEY_BACKUP: "made-up", GEMINI_TOKEN: "made-up" };
+    const known = { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: "1", CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS: "made-up", CLAUDE_CODE_DISABLE_EARLY_KEY_GUARD: "1", ANTHROPIC_IDENTITY_TOKEN_FILE: "/made-up", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "1" };
+    expect(workerEnv("claude-code", { ...unknown, ...known }, "linux")).toEqual(known);
+    expect(workerEnv("gemini", unknown, "linux")).toEqual({});
+  });
+
   it("claude-code: nothing of another running session, and nothing that takes a question away", () => {
     const names = ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID", "CLAUDE_JOB_DIR", "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"];
     expect(workerEnv("claude-code", Object.fromEntries(names.map(name => [name, "1"])), "linux")).toEqual({});
