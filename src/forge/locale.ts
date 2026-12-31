@@ -32,6 +32,7 @@ import { bundlePolicyRows } from "./locale-bundle-policy";
 import { signedBundleRows } from "./locale-signed-bundle";
 import { managedRows } from "./locale-managed";
 import { keyVaultRows } from "./locale-key-vault";
+import { workCopyRows } from "./locale-work-copy";
 export const LOCALES = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const;
 export type Locale = (typeof LOCALES)[number];
 const intlLocales: Record<Locale, string> = { tr: "tr-TR", en: "en-US", "es-419": "es-419", "pt-BR": "pt-BR", de: "de-DE", fr: "fr-FR", ja: "ja-JP", ar: "ar-u-nu-arab", it: "it-IT", ko: "ko-KR", id: "id-ID", pl: "pl-PL", hi: "hi-IN", "zh-Hans": "zh-Hans-CN" };
@@ -727,6 +728,8 @@ for (const row of spendHoldRows) { const all = [...columns, ...EXTRA_LOCALES]; a
 for (const row of runAccountRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // KOD-04: pull request repair, same shape.
 for (const row of repairRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// KOD-06: work copies, same shape.
+for (const row of workCopyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-03: receipt coverage and match, same shape.
 for (const row of receiptRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.

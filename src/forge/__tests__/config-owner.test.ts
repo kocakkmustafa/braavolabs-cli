@@ -1,6 +1,8 @@
 import "../../test-support/no-real-keychain";
 import { effectiveConfig } from "../../test-support/effective-config";
 /** Real config disk transactions; rename failures are injected at the filesystem boundary. */
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -97,6 +99,18 @@ describe("durable non-secret CLI owner", () => {
       expect(readFileSync(path, "utf8")).toBe(before); expect(marker()).toBe(beforeMarker);
       expect(existsSync(`${path}.lock`)).toBe(true);
     } finally { closeSync(held); rmSync(`${path}.lock`); }
+  });
+
+  it("waits for another command that holds the lock for a moment", async () => {
+    const cfg = cfgA(); saveConfig(cfg, path);
+    const other = spawn(process.execPath, ["-e", `const fs = require("node:fs"); const lock = process.argv[1];
+      fs.writeFileSync(lock, "", { flag: "wx" }); process.stdout.write("held"); setTimeout(() => fs.rmSync(lock), 150);`, `${path}.lock`], { stdio: ["ignore", "pipe", "inherit"] });
+    const ended = once(other, "close");
+    await once(other.stdout, "data");
+    expect(existsSync(`${path}.lock`)).toBe(true);
+    expect(loadConfig(path).token).toBe(cfg.token);
+    expect(await ended).toEqual([0, null]);
+    expect(existsSync(`${path}.lock`)).toBe(false);
   });
 
   it.each(["save", "login", "logout"] as const)("propagates a failed owner-marker replacement before %s can alter credentials", operation => {
