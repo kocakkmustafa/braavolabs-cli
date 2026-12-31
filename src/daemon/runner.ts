@@ -1,7 +1,7 @@
 import type { DaemonStore } from "./store";
 import type { CompanyMemory } from "./memory";
 import type { AgentRow } from "./store";
-import { consolidateMemory } from "./compaction";
+import { consolidateMemory, SUMMARY_INPUT_MAX } from "./compaction";
 import { budgetBlock, checkBudgets } from "./budget";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
@@ -93,14 +93,14 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
   if (!deps.memory) return { outcome: "skipped-preflight-unsupported", note: "company memory is not enabled" };
   const call = noModel ? null : prepareCall({ provider: agent.provider, model: agent.model, effort: agent.effort, effortRounding: agent.effort_rounding }, held(store, { companyId: routine.company_id, agentId: agent.id }, deps));
   const summarize = call?.ok ? async (_owner: AgentRow, text: string) => {
-    const r = await ask(store, routine.company_id, agent, deps, call, call.mask(text).slice(-60_000), CONSOLIDATE_SYSTEM);
+    const r = await ask(store, routine.company_id, agent, deps, call, call.mask(text).slice(-SUMMARY_INPUT_MAX), CONSOLIDATE_SYSTEM);
     store.recordCost({ companyId: routine.company_id, agentId: agent.id, provider: agent.provider, model: agent.model, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
     return r.text;
   } : undefined;
   const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize, signal: deps.signal });
   const how = summarize ? `${report.summarized} summarised` : `archived only${noModel ? ` (${noModel.split(":")[0]})` : call && !call.ok ? " (no usable model)" : ""}`;
   const cut = report.agents > 0 && deps.signal?.aborted === true;
-  return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}${report.waiting ? `, ${report.waiting} waiting (this month's archive is full)` : ""}${cut ? ", stopped before the end" : ""}`, ...(cut ? { cut } : {}) };
+  return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}${report.waiting ? `, ${report.waiting} waiting (this month's archive is full)` : ""}${report.changed ? `, ${report.changed} left for the next night (changed meanwhile)` : ""}${cut ? ", stopped before the end" : ""}`, ...(cut ? { cut } : {}) };
 }
 
 const CONSOLIDATE_SYSTEM = "You keep an agent's work journal short. Summarise the journal entries you are given into at most 12 bullets: what was done, decisions, facts worth keeping, open threads. Same language as the entries.";
