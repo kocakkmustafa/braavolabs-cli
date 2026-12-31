@@ -70,7 +70,7 @@ export interface DaemonOptions {
   version: string;
   now?: () => Date;
   /** Executes a due routine; resolves to a short note for the ledger. Default: record "ran" with no work. */
-  runRoutine?: (routineId: string, info: { scheduledFor: string; catchUp: boolean; signal?: AbortSignal }) => Promise<{ outcome: string; note?: string }>;
+  runRoutine?: (routineId: string, info: { scheduledFor: string; catchUp: boolean; signal?: AbortSignal }) => Promise<{ outcome: string; note?: string; cut?: boolean }>;
   /** Called for every catch-up run so the user is told what ran after a sleep. */
   notify?: (event: DaemonEvent) => void;
   /** Chat engine (plan 1.2); chat routes answer 404 without it. */
@@ -339,12 +339,14 @@ export class Daemon {
   private async execute(routineId: string, scheduledFor: string, catchUp: boolean, nextFireAt: string, signal?: AbortSignal): Promise<{ outcome: string; note?: string }> {
     this.running.add(routineId);
     try {
-      const result = this.o.runRoutine ? await this.o.runRoutine(routineId, { scheduledFor, catchUp, ...(signal ? { signal } : {}) }) : { outcome: "ran" };
+      const result: { outcome: string; note?: string; cut?: boolean } = this.o.runRoutine ? await this.o.runRoutine(routineId, { scheduledFor, catchUp, ...(signal ? { signal } : {}) }) : { outcome: "ran" };
       // BRA-231: a run the gate refused ("skipped") or that Stop cut ("stopped") did not happen: no execution is recorded and
       // the schedule is not advanced, so after a resume the routine is still due (its catch-up rule applies).
       // "stopped" is never recorded, even when the gate is already open again (a fast Stop → Resume); "skipped" only while it is closed.
       if (result.outcome === "stopped" || (result.outcome === "skipped" && this.o.store.stoppedAt())) return result;
-      this.o.store.recordExecution({ routineId, scheduledFor, outcome: result.outcome, note: result.note, nextFireAt, fired: true });
+      // A Stop that cut it after a part was saved: that part is recorded, and the routine stays due for the rest of its work.
+      const due = result.cut ? this.o.store.getRoutine(routineId)?.next_fire_at : undefined;
+      this.o.store.recordExecution({ routineId, scheduledFor, outcome: result.outcome, note: result.note, nextFireAt: due ?? nextFireAt, fired: true });
       const event: DaemonEvent = { type: "routine.executed", routineId, outcome: result.outcome, scheduledFor, catchUp };
       this.emit(event);
       if (catchUp) this.o.notify?.(event);

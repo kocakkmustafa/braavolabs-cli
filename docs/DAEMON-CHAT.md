@@ -122,6 +122,10 @@ existing cloud relay. The relay protocol is unchanged, so no platform deploy is 
   with what was already saved (memory consolidation), not stopped (it had
   already ended, or nothing started from this chat is running) or, when it has not ended after 10 seconds, that this is
   not known yet; the routine's own result then follows. `approve`/`reject` answer the mirrored approval of a CLI employee.
+- A question of a CLI employee that did not reach the relay (no answer, a busy or broken relay, a sign-in to renew) is sent
+  again after 5 seconds, then after twice as long each time, at most 5 minutes, until it arrives, is answered or the session
+  ends. It keeps its id and its text. When only the relay's answer was lost, the phone lists the question twice; both are the
+  same question and one answer closes it. The card for a phone linked with `BRAAVO_PAIRING_OWNER=1` is sent once only.
 - Daemon → phone, per turn:
   1. `status { state: "running" }`.
   2. `output { textB64 }`: base64 UTF-8 chunks of the answer as it streams (batched

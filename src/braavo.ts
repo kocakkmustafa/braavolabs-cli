@@ -1958,7 +1958,7 @@ async function main(): Promise<void> {
           // Plan 5.2: this computer's company as an MCP server (stdio) for Claude Code, Codex, Cursor.
           // stdout carries JSON-RPC only; the daemon is looked up per call, so it may start later.
           const { serveMcp } = await import("./forge/mcp-server");
-          const { DaemonClient } = await import("./forge/daemon-client");
+          const { DaemonClient, daemonFetch } = await import("./forge/daemon-client");
           const { computerGate } = await import("./forge/computer-gate");
           const paths = daemonPaths();
           const version = (require("../package.json") as { version: string }).version;
@@ -1969,7 +1969,7 @@ async function main(): Promise<void> {
               const live = runningDaemon(paths);
               if (!live) throw new Error("The Braavolabs daemon is not running. Start it: braavo daemon start");
               // The header labels memory edits made through MCP (provenance, not access control).
-              const tagged: typeof fetch = (input, init) => fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), "X-Braavo-Client": "mcp" } });
+              const tagged: typeof fetch = (input, init) => daemonFetch(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), "X-Braavo-Client": "mcp" } });
               return new DaemonClient({ port: live.port, token: ensureToken(paths) }, tagged);
             },
           });
@@ -3858,7 +3858,7 @@ async function main(): Promise<void> {
           return;
         }
         const { realpathSync } = await import("node:fs");
-        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), sealed: process.env.BRAAVO_SEALED_RELAY === "1", receipts: process.env.BRAAVO_RELAY_RECEIPTS === "1", masking: process.env.BRAAVO_MODEL_TEXT_MASKING === "1", localAddress: process.env.BRAAVO_LOCAL_ADDRESS === "1", skillStore: process.env.BRAAVO_SKILL_STORE === "1" };
+        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), ...launchd.serviceSwitches() };
         if (has(flags, "dry-run")) {
           const plan = launchd.planInstall(target);
           emit(flags, plan, () => `${plan.path}\n\n${plan.plist}`);

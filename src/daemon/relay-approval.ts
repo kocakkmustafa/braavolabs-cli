@@ -1,7 +1,8 @@
 import { commandRisk, type Risk } from "../forge/command-risk";
 import { t } from "../forge/locale";
 import { privateApprovalText } from "./approval-privacy";
-import { insideFolder } from "./acp";
+import type { Posted } from "../forge/relay-session";
+import { insideFolder, placeBudget } from "./real-place";
 import { approvalRef, hiddenOf, hiddenOfText, hiddenOfTitleLine, phoneText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
@@ -20,6 +21,8 @@ import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
  * - DGR-04: a request is mirrored only after `ApprovalCenter.sourceVerified` (it equals the stored pending row of a live agent);
  * - every refusal is told to the phone as an audit line, never silently swallowed;
  * - a lost mirror or a throwing bridge changes nothing: the request waits on; a new relay session is shown it again (`registered`);
+ * - a message about a waiting request that did not get through goes out again, unchanged and under the same id, until it gets
+ *   through, the request is settled or the session ends: a repeat, never a second request (`tell`);
  * - an approve for something that changed meanwhile acts on nothing: the request is asked again.
  */
 export interface ApprovalRelayBridge {
@@ -27,7 +30,13 @@ export interface ApprovalRelayBridge {
   emitCommandReview?(ref: string, risks: Risk[]): Promise<void>;
   emitApprovalRequest(actionId: string, kind: string, dialogText: string): Promise<void>;
   emitAudit(summary: string): Promise<void>;
+  /** The same bridge, which also says whether what is sent over it arrived. */
+  reporting?(onPosted: (posted: Posted) => void): Omit<ApprovalRelayBridge, "getSessionId">;
 }
+
+/** How long to wait before a message is sent again: 5 seconds, then twice as long each time, at most 5 minutes. */
+const AGAIN_FIRST_MS = 5_000;
+const AGAIN_MAX_MS = 300_000;
 
 export type RemoteDecisionResult = "settled" | "unknown" | "not-waiting" | "local-only" | "changed";
 
@@ -53,7 +62,8 @@ export function remoteClass(info: Pick<ApprovalInfo, "tool" | "paths" | "workdir
   if (info.tool === "fetch") return info.paths.length === 0 ? { remote: true } : { remote: false, why: "fetch names a local path" };
   if (!HARMLESS_KINDS.has(info.tool)) return { remote: false, why: `kind ${info.tool}` };
   if (!info.workdir || info.paths.length === 0) return { remote: false, why: `${info.tool} without a known folder or path` };
-  if (!info.paths.every(p => insideFolder(info.workdir as string, p))) return { remote: false, why: `${info.tool} outside the working folder` };
+  const budget = placeBudget();
+  if (!info.paths.every(p => insideFolder(info.workdir as string, p, budget))) return { remote: false, why: `${info.tool} outside the working folder` };
   return { remote: true };
 }
 
@@ -87,6 +97,18 @@ export class RelayApprovals {
 
   private audit(text: string): void { void this.bridge.emitAudit(text.slice(0, 4000)).catch(() => { /* best-effort mirror */ }); }
 
+  /** Tell the phone about a waiting request. Only what the bridge calls "failed" is sent again; a throw or a refusal is not. */
+  private tell(id: string, sessionId: string, send: (bridge: Omit<ApprovalRelayBridge, "getSessionId">) => Promise<void>, waitMs = AGAIN_FIRST_MS): void {
+    const bridge = this.bridge.reporting?.(posted => {
+      if (posted !== "failed") return;
+      setTimeout(() => {
+        if (this.approvals.isPending(id) && this.bridge.getSessionId() === sessionId && this.mirrored.get(id)?.sessionId === sessionId)
+          this.tell(id, sessionId, send, Math.min(waitMs * 2, AGAIN_MAX_MS));
+      }, waitMs).unref();
+    }) ?? this.bridge;
+    void send(bridge).catch(() => { /* best-effort mirror */ });
+  }
+
   /** The relay (re-)registered. A question outlives a relay session, so a new session is shown what still waits. */
   registered(): void {
     const sessionId = this.bridge.getSessionId();
@@ -98,9 +120,10 @@ export class RelayApprovals {
     if (!sessionId) return; // not on the relay: nobody can answer from the phone until `registered`; the request waits on the computer
     // DGR-04: only a request this daemon itself stored for a live agent of that company may reach a phone.
     // Anything else gets one fixed audit line, no card, and a phone approve stays refused (`local`).
+    const line = (text: string): void => this.tell(info.id, sessionId, bridge => bridge.emitAudit(text.slice(0, 4000)));
     const refuseSource = (): void => {
       this.mirrored.set(info.id, { sessionId, info, local: true, private: true });
-      this.audit(t("Approval refused: the request source could not be verified."));
+      line(t("Approval refused: the request source could not be verified."));
     };
     // Never derive indicators from a title, transcript, path or clipped summary.
     // Withhold the title on settlement too. An old bridge gets its legacy audit.
@@ -109,8 +132,8 @@ export class RelayApprovals {
       if (!this.approvals.isPending(info.id)) return;
       this.mirrored.set(info.id, { sessionId, info, local: true, private: true });
       const risks = commandRisk(this.approvals.pendingCommand(info.id));
-      void this.bridge.emitCommandReview(approvalRef(info.id), risks.length ? risks : ["unknown"])
-        .catch(() => { /* best effort, no fallback to raw text */ });
+      // Best effort, no fallback to raw text.
+      this.tell(info.id, sessionId, async bridge => bridge.emitCommandReview?.(approvalRef(info.id), risks.length ? risks : ["unknown"]));
       return;
     }
     const klass = remoteClass(info);
@@ -128,23 +151,25 @@ export class RelayApprovals {
     if (text && !this.approvals.sourceVerified(info)) return refuseSource();
     if (!text) {
       // BRA-350: nothing can be shown, but the phone must not stay silent: one fixed line, no card, the approve stays closed (`local` above).
-      this.audit(t("Approve on your computer: the request could not be shown"));
+      line(t("Approve on your computer: the request could not be shown"));
       return;
     }
     if (local && this.ownerRouted) {
       this.mirrored.set(info.id, { sessionId, info, local, private: true });
-      this.audit(t("Approve on your computer: the request could not be shown") + " (" + approvalRef(info.id) + ")");
+      line(t("Approve on your computer: the request could not be shown") + " (" + approvalRef(info.id) + ")");
       return;
     }
     if (local) {
       // No card with an Allow button that can only fail: the phone is told where to approve it (and, when it hides something, that it does).
       let verdict = hiddenOfText(text.audit, text.cut, text.upstreamCut, undefined, text.invisible);
       if (!verdict.hidden && hid.hidden) verdict = { hidden: true, n: null };
-      this.audit(withMarker(text.audit, verdict));
+      line(withMarker(text.audit, verdict));
       return;
     }
-    void this.bridge.emitApprovalRequest(info.id, info.tool, text.dialog)
-      .catch(() => { /* best-effort mirror */ });
+    const { dialog } = text;
+    // The proven phone's session takes each request once (relay-owner.ts), so its card is never repeated.
+    if (this.ownerRouted) void this.bridge.emitApprovalRequest(info.id, info.tool, dialog).catch(() => { /* best-effort mirror */ });
+    else this.tell(info.id, sessionId, async bridge => { if (this.approvals.sourceVerified(info)) await bridge.emitApprovalRequest(info.id, info.tool, dialog); });
   }
 
   private onSettled(info: ApprovalInfo, status: ApprovalStatus, by: string): void {

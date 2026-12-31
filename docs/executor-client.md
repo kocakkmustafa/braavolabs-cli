@@ -149,6 +149,9 @@ per process and account, so a running daemon sees an enrollment or revocation
 made in another window only after its restart. Without a readable key
 the request goes out without the header and the server decides.
 
+`braavo daemon install` writes the switch into the LaunchAgent when it is set during the
+install; an agent installed before keeps what it had until it is installed again.
+
 Enrolling with the switch on names the app (`cli`) in the signed text.
 
 A server can ask for a code that it sends to the person's verified e-mail

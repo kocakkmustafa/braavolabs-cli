@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { DEFAULT_ADAPTERS, runWorkerTurn, type WorkerTurn } from "../acp";
+import { DEFAULT_ADAPTERS, policyDecision, runWorkerTurn, type WorkerTurn } from "../acp";
 import { RelayApprovals } from "../relay-approval";
 import { RunRegistry } from "../runs";
 import { Daemon } from "../server";
@@ -93,6 +93,36 @@ describe("before a yes acts, what it was for is looked at again", () => {
     expect(center.decide(first, "allow")).toBe(false); // the old yes, sent once more
     expect(center.decide(second, "allow")).toBe(true);
     expect(await answer).toMatchObject({ decision: "allow", approvalId: second });
+  });
+
+  it.each([["read", "a.md"], ["read", "new.md"], ["edit", "new.md"], ["edit", "a.md"]])("no yes is for a place that takes too much to find (%s %s), nobody is asked for one", async (tool, name) => {
+    const { store, workdir, agent, center, waiting } = setup();
+    for (const at of ["one", "two"]) { mkdirSync(join(workdir, at)); writeFileSync(join(workdir, at, "a.md"), "a"); }
+    const long = Array.from({ length: 6 }, () => "f".repeat(200)).join("/"), deep = join(workdir, long);
+    mkdirSync(join(deep, "x"), { recursive: true });
+    for (let i = 0; i < 36; i++) symlinkSync("x/../".repeat(800) + (i < 35 ? `b${i + 1}` : "turn"), join(deep, `b${i}`));
+    symlinkSync(join(workdir, "one"), join(deep, "turn"));
+    symlinkSync(join(deep, "b0"), join(workdir, "docs"));
+    for (const policy of ["ask", "edits", "readonly"] as const) expect(policyDecision(policy, tool, [`docs/${name}`], workdir)).toBe("reject");
+    const answer = center.ask(agent, "t1", { ...EDIT, tool, paths: [`docs/${name}`] });
+    const [id] = waiting();
+    rmSync(join(deep, "turn"));
+    symlinkSync(join(workdir, "two"), join(deep, "turn"));
+    expect(center.decide(id, "allow")).toBe(false);
+    expect(await answer).toMatchObject({ decision: "reject" });
+    expect(store.getApproval(id)).toMatchObject({ status: "expired" });
+    expect(waiting()).toEqual([]); // not asked again without end
+  });
+
+  it("a yes does not act when the place cannot be found any more", async () => {
+    const { workdir, agent, center, waiting } = setup();
+    symlinkSync("notes.md", join(workdir, "link.md"));
+    const answer = center.ask(agent, null, { ...EDIT, tool: "read", paths: ["link.md"] });
+    rmSync(join(workdir, "link.md"));
+    symlinkSync("link.md", join(workdir, "link.md")); // a circle
+    expect(center.decide(waiting()[0], "allow")).toBe(false);
+    expect(await answer).toMatchObject({ decision: "reject" });
+    expect(waiting()).toEqual([]);
   });
 
   it("a no needs no second look, and a read is not asked again because the text of the file moved on", async () => {

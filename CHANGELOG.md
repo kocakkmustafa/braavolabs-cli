@@ -41,6 +41,17 @@ development history remains grouped by date.
 
 ### Fixed
 - Commands started at the same moment wait up to half a second for each other's short lock on the settings file. A lock that stays is refused.
+- Background program: `braavo daemon install` keeps `BRAAVO_USAGE_REPORTS`, `BRAAVO_SPEND_HOLDS` and `BRAAVO_CALLER_IDENTITY`
+  when they are on during the install. A question that did not reach the phone is sent again under the same id until it arrives
+  or is answered. `braavo company task run`, a goal, a routine and a chat message
+  wait for their answer however long the work takes.
+  A Stop during the memory consolidation says what was already saved, and the rest is done after `resume`. The working-folder
+  check of a CLI employee looks at each folder once, follows `..` in a link the way the system does and has one bound for all
+  places of a request. A request that goes past it, or names a place that cannot be found (links in a circle, a way longer
+  than the system takes), is refused. `braavo code --draft-review` also holds back a draft with a short password or one without a digit: a value after a name such as `password:` or `DB_PASSWORD=` that stands alone in
+  its line, in quotes or in a setting, or that holds a digit or a sign. It lets through words of letters in the middle of a
+  sentence, a value under 4 characters (6 for a key, secret or token), sizes, placeholders, describing words (`required`) and
+  names in code (`config.password`), so read a draft before you send it.
 - `braavo skills search|info|install|update|recover` now stop with a clear message before any network request while
   community skills are switched off (YENI-29, EK3-01; `BRAAVO_SKILL_STORE`, off), and those commands are left out of
   `braavo skills` usage. The daemon's daily revocation check waits for the same switch; `check` works for whoever
