@@ -20,6 +20,7 @@ import { spendHoldRows } from "./locale-spend-holds";
 import { scopeStopRows } from "./locale-scope-stop";
 import { phoneStopRows } from "./locale-phone-stop";
 import { runPlaceRows } from "./locale-run-place";
+import { goalReviewRows } from "./locale-goal-review";
 import { sealedRelayRows } from "./locale-sealed-relay";
 import { requestRows } from "./locale-request";
 import { refusalRows } from "./locale-refusal";
@@ -730,7 +731,7 @@ for (const row of receiptRows) { const all = [...columns, ...EXTRA_LOCALES]; all
 // MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
 for (const row of [...skillDraftRows, ...signInRows, ...secondStepRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // ONY-05: global Stop, same shape.
-for (const row of [...scopeStopRows, ...phoneStopRows, ...sealedRelayRows, ...sessionTotalRows, ...runPlaceRows, ...retiredModelRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
+for (const row of [...scopeStopRows, ...phoneStopRows, ...sealedRelayRows, ...sessionTotalRows, ...runPlaceRows, ...retiredModelRows, ...goalReviewRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 // EK3-02: shared policy revision, same shape.
 for (const row of [...signedBundleRows, ...managedRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }

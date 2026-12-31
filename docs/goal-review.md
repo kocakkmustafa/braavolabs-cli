@@ -1,0 +1,45 @@
+# A checked goal: finish it, or go on
+
+Off by default. Start the daemon with `BRAAVO_GOAL_FINISH=1`. The platform checks the
+budget too, so finishing also needs `BRAAVO_USAGE_REPORTS=1` and a linked company
+([usage-reports.md](usage-reports.md)). The installed service (`braavo daemon install`)
+takes neither switch over.
+
+When the manager's plan is done, a goal waits (`WAITING`, "independent verification
+required"). The manager's own word never finishes it.
+
+## Finish
+
+```
+braavo company goal verify <full-id> --tenant <id> --finish
+```
+
+- The **daemon** asks the server itself, with a new random number for every question.
+  It takes only the workspace id from the command. A pass from anywhere else counts
+  for nothing.
+- The verifier must be someone else than the person, the goal's manager and every
+  agent that worked on it.
+- The pass names one exact state of the goal, its tasks and its budget. The daemon
+  compares that state again in the same transaction that writes `DONE`. If anything
+  changed, if the pass has ended, or if the server gives no answer, the goal still
+  waits, unchanged.
+- The goal keeps the verifier's id, the time, the hash of the evidence and the state
+  that was checked (`goal show`). A finished goal stays finished: a pass that is
+  withdrawn later does not reopen it.
+
+Without `--finish` the command only prints the pass, as before, and stores nothing.
+
+## Go on with what is missing
+
+```
+braavo company goal run <id> --again "The prices are missing"
+```
+
+- The manager gets the text, plans the rest and goes on. Finished steps stay.
+- Nothing starts anew: used attempts (29), steps (12) and the monthly budgets keep
+  counting. At a limit the goal stops as always.
+- A goal that cannot start (limit reached, budget used up, everything stopped) is left
+  as it was, so it can still be checked.
+- Afterwards the goal waits for a new check. An earlier pass does not fit any more.
+
+Nobody is asked in the background, and no check starts by itself.
