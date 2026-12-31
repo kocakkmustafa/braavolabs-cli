@@ -128,6 +128,17 @@ const ownFrom = (secret: string) =>
   /^(?:eyJ[\w-]*\.[\w-]*\.(?=[\w-]+$)|sk-(?:ant-(?:[a-z]+\d*-)?|(?:proj|svcacct|admin)-|or-(?:v\d-)?)?)/.exec(
     secret,
   )?.[0].length ?? 0;
+/** Ordinary words in front, as in `company-gateway-...`: letters only, with a sign between two of them. */
+const WORDS = /^(?:(?:[A-Z]?[a-z]+|[A-Z]+)[-_.]+)*(?:[A-Z]?[a-z]+|[A-Z]+)?/;
+/**
+ * From how many signs on a beginning of the key is told from an ordinary text. Words in front of it need one sign more, as
+ * long as what follows them could be a key by itself: a key that is made of words has none to spare.
+ */
+const toldFrom = (secret: string) => {
+  const own = ownFrom(secret);
+  const words = own ? 0 : (WORDS.exec(secret)?.[0].length ?? 0);
+  return Math.max(own + CUT, isKey(secret.slice(words)) ? words + 1 : 0);
+};
 
 /** Puts `[redacted]` in the place of each whole secret. */
 const taker = (secrets: Iterable<string>) => {
@@ -157,18 +168,24 @@ function begun(secret: string): (text: string) => number {
  */
 function inPieces(secrets: readonly string[]): ReturnType<Hiding["pieces"]> {
   const take = taker(secrets);
-  const waiting = secrets.map(begun);
+  const beginnings = secrets.map((secret) => ({ length: begun(secret), told: toldFrom(secret) }));
   let held = "";
   return {
     next(piece) {
       const text = take(held + piece);
-      const keep = Math.max(0, ...waiting.map((length) => length(text)));
+      const keep = Math.max(0, ...beginnings.map(({ length }) => length(text)));
       held = text.slice(text.length - keep);
       return text.slice(0, text.length - keep);
     },
     end() {
-      const cut = secrets.some((secret) => held.length >= ownFrom(secret) + CUT && secret.startsWith(held));
-      const rest = cut ? HIDDEN : held;
+      const cut = Math.max(
+        0,
+        ...beginnings.map(({ length, told }) => {
+          const found = length(held);
+          return found >= told ? found : 0;
+        }),
+      );
+      const rest = cut ? held.slice(0, held.length - cut) + HIDDEN : held;
       held = "";
       return rest;
     },
