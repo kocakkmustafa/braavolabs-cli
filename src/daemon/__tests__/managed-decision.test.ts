@@ -8,6 +8,7 @@ import { managedRows } from "../../forge/locale-managed";
 import { DEFAULT_ADAPTERS, namesOutside, runWorkerTurn, type WorkerEvent } from "../acp";
 import { isManagedAuthority, managedActionHash, managedMode, readManagedQuestion, verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "../managed-decision";
 import { RelayApprovals } from "../relay-approval";
+import { leadsTo, placeBudget } from "../real-place";
 import { searchBudget, searchLeaves } from "../search-links";
 import { readBudget, spellsParent } from "../search-parent";
 import { Daemon } from "../server";
@@ -476,6 +477,52 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     while (!searchLeaves(cwd, ["src"], `*/x${round}`, budget) && round < 100) round++;
     expect(round).toBeLessThan(40);
     expect(searchLeaves(join(cwd, "gone"), ["."], "*")).toBe(true);
+  });
+
+  it("follows a link whose text goes through another link and .. to where the system goes", async () => {
+    const cwd = linked(), search = { toolCallId: "t1", kind: "search", title: "x", locations: [{ path: "src" }] };
+    symlinkSync("Way/../outside/deep", join(cwd, "sub", "far"));
+    symlinkSync("link/../outside/secret.txt", join(cwd, "note"));
+    symlinkSync("Way/../work/src", join(cwd, "sub", "back")); // out and in again
+    symlinkSync("clean/home/../clean", join(cwd, "tidy")); // clean/home is src
+    symlinkSync("link/gone", join(cwd, "gone"));
+    symlinkSync("missing/../src", join(cwd, "lost"));
+    for (const pattern of ["note", "no*", "{note,x}", "sub/far/*", "sub/f*/x", "sub/{far,x}/*"]) {
+      expect(searchLeaves(cwd, ["."], pattern), pattern).toBe(true);
+      expect(await play({ ask: { ...search, rawInput: { path: ".", pattern } } }, true, cwd), pattern).toMatchObject({ asked: 1 });
+    }
+    expect(searchLeaves(cwd, ["sub/far"], "*")).toBe(true);
+    expect(searchLeaves(cwd, ["link/../src"], "*.ts")).toBe(false); // the place the system means is not there
+    expect(searchLeaves(cwd, ["link/../outside"], "*")).toBe(true);
+    for (const pattern of ["sub/back/*.ts", "sub/ba*/*", "tidy/*", "gone", "gone/*"]) {
+      expect(searchLeaves(cwd, ["."], pattern), pattern).toBe(false);
+      expect(await play({ ask: { ...search, rawInput: { path: ".", pattern } } }, true, cwd), pattern).toMatchObject({ asked: 0, outcome: "yes" });
+    }
+    expect(searchLeaves(cwd, ["."], "lost/*")).toBe(true); // a link that leads up from what is not there is not known
+    // The system finds another folder with the name of the link itself.
+    mkdirSync(join(cwd, "..", "self"));
+    symlinkSync("link/../self", join(cwd, "self"));
+    expect(searchLeaves(cwd, ["."], "self/*")).toBe(true);
+    // Following links costs of the one budget that all places of the request have.
+    const places = placeBudget();
+    expect(searchLeaves(cwd, ["src"], "*/x", searchBudget(20_000, 60_000, places))).toBe(false);
+    expect(places.work).toBeLessThan(placeBudget().work);
+    places.work = 0;
+    expect(searchLeaves(cwd, ["src"], "*/x", searchBudget(20_000, 60_000, places))).toBe(true);
+  }, 60_000);
+
+  it("has one budget for the places a search names and for the places it goes to", async () => {
+    const cwd = linked(), deep = join(cwd, "d/".repeat(250)), names = ["way", "way/", "way/.", "./way", "./way/"];
+    mkdirSync(join(deep, "end"), { recursive: true });
+    for (let i = 0; i < 38; i++) symlinkSync(join(deep, i < 37 ? `m${i + 1}` : "end"), join(deep, `m${i}`));
+    symlinkSync(join(deep, "m0"), join(cwd, "way"));
+    const search = (paths: string[]) => play({ ask: { toolCallId: "t1", kind: "search", title: "x", locations: paths.map(path => ({ path })), rawInput: { pattern: "*.ts" } } }, true, cwd);
+    const budget = placeBudget(), whole = budget.work;
+    for (const name of names) leadsTo(cwd, name, budget);
+    expect(budget.work).toBeGreaterThan(0); // once is within the budget, twice is not
+    expect(budget.work).toBeLessThan(whole / 2);
+    expect(await search(names)).toMatchObject({ asked: 1 });
+    expect(await search(names.slice(0, 1))).toMatchObject({ asked: 0, outcome: "yes" });
   });
 
   it("is not slowed down by a pattern the agent made for that", async () => {

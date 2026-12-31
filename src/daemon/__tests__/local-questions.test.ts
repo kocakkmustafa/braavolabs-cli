@@ -114,6 +114,22 @@ describe("before a yes acts, what it was for is looked at again", () => {
     expect(waiting()).toEqual([]); // not asked again without end
   });
 
+  it("a yes is for both places that a name with .. behind a link can mean", async () => {
+    const { workdir, agent, center, waiting } = setup();
+    for (const at of ["one/in", "two/in"]) mkdirSync(join(workdir, at), { recursive: true });
+    symlinkSync("one/in", join(workdir, "link"));
+    const request = { ...EDIT, tool: "read", paths: ["link/../notes.md"] };
+    const kept = center.ask(agent, null, request);
+    expect(center.decide(waiting()[0], "allow")).toBe(true);
+    expect(await kept).toMatchObject({ decision: "allow" });
+    void center.ask(agent, null, { ...request, id: "c2" });
+    const [first] = waiting();
+    rmSync(join(workdir, "link"));
+    symlinkSync("two/in", join(workdir, "link"));
+    expect(center.decide(first, "allow")).toBe(false);
+    expect(center.renewedAs(first)).toBe(waiting()[0]);
+  });
+
   it("a yes does not act when the place cannot be found any more", async () => {
     const { workdir, agent, center, waiting } = setup();
     symlinkSync("notes.md", join(workdir, "link.md"));

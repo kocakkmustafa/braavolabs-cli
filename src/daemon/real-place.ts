@@ -34,7 +34,11 @@ function look(at: string, budget: PlaceBudget): string | boolean | null {
  * undefined: not known. It leads in a circle, is too long, cannot be looked at, or the budget is used up. Such a place is in no folder, and no yes is for it.
  */
 export function realPlace(p: string, budget = placeBudget()): string | undefined {
-  const path = resolve(p);
+  return walk(resolve(p), budget) ?? undefined;
+}
+
+/** The way of an absolute path as it is written. null: the system finds nothing there, because the way goes up from what is not there. */
+function walk(path: string, budget: PlaceBudget): string | null | undefined {
   let at = parse(path).root, links = 0, length = path.length;
   if (length > MAX_WAY) return undefined;
   const todo = path.slice(at.length).split(sep).reverse(); // the next part is the last one
@@ -46,7 +50,7 @@ export function realPlace(p: string, budget = placeBudget()): string | undefined
     const next = at.endsWith(sep) ? at + part : at + sep + part; // each part is plain: nothing to normalize
     if (budget.work <= 0) return undefined;
     const found = look(next, budget);
-    if (found === false) return todo.includes("..") ? undefined : join(next, ...todo.reverse()); // nothing leads up from what is not there
+    if (found === false) return todo.includes("..") ? null : join(next, ...todo.reverse()); // nothing leads up from what is not there
     if (found === true) { at = next; continue; }
     if (found === null) return undefined;
     length += found.length + 1;
@@ -59,14 +63,28 @@ export function realPlace(p: string, budget = placeBudget()): string | undefined
   return at;
 }
 
+/**
+ * Where a name leads that was given for the working folder. Behind a link `..` has two meanings: the system goes up from where the link leads,
+ * a program that tidies the name first goes up from the link. Which one the agent's program does is not known, so both places count.
+ * undefined: one of them is not known.
+ */
+export function leadsTo(workdir: string, p: string, budget = placeBudget()): string[] | undefined {
+  const tidied = realPlace(resolve(workdir, p), budget);
+  if (tidied === undefined) return undefined;
+  if (sep !== "/" || !p.split("/").includes("..")) return [tidied]; // Windows itself tidies a name first
+  const written = walk(isAbsolute(p) ? p : `${resolve(workdir)}/${p}`, budget);
+  if (written === undefined) return undefined;
+  return written === null || written === tidied ? [tidied] : [tidied, written];
+}
+
 /** Inside the working folder after symlinks are followed (a link inside pointing outside is outside, and so is a place that is not known). */
 export function insideFolder(workdir: string, p: string, budget = placeBudget()): boolean {
-  const root = realPlace(workdir, budget), at = realPlace(resolve(workdir, p), budget);
-  return root !== undefined && at !== undefined && within(root, at);
+  const root = realPlace(workdir, budget), places = leadsTo(workdir, p, budget);
+  return root !== undefined && places !== undefined && places.every(at => within(root, at));
 }
 
 /** The same for two real places. */
 export function within(root: string, at: string): boolean {
   const r = relative(root, at);
-  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
+  return r === "" || (!/^\.\.([/\\]|$)/.test(r) && !isAbsolute(r));
 }

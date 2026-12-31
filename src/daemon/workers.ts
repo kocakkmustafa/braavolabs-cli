@@ -1,6 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
 import type { AgentRow, DaemonStore, TaskRow } from "./store";
 import { budgetBlock } from "./budget";
 import { verifyManagedDecision, type ManagedMode, type ManagedQuestion } from "./managed-decision";
@@ -8,7 +7,7 @@ import { builtinPin } from "./skill-market";
 import { acpLaunchGate } from "../core/subscription-policy";
 import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
-import { placeBudget, realPlace } from "./real-place";
+import { placeBudget, leadsTo } from "./real-place";
 import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import { PROGRAM_ENDED } from "./runs";
@@ -270,17 +269,17 @@ const CHANGES_FILES = new Set(["edit", "delete", "move"]);
 /**
  * What a yes would be for: the employee (company, program, folder, rule, paused or not) and where each named path
  * really leads; for a change also the state of the file it names. null: nothing
- * a yes could be for, because the employee is gone or a place is not known (`realPlace`): its name alone says nothing about where it leads.
+ * a yes could be for, because the employee is gone or a place is not known (`leadsTo`): its name alone says nothing about where it leads.
  */
 function whatItIsFor(agent: AgentRow | undefined, req: PermissionRequest, workdir: string | null): string | null {
   if (!agent) return null;
   const budget = placeBudget();
   const places = req.paths.map(p => {
     if (typeof p !== "string") return ["unreadable"];
-    const real = realPlace(resolvePath(workdir ?? ".", p), budget);
-    if (real === undefined) return undefined;
-    if (!CHANGES_FILES.has(req.tool)) return [real];
-    try { const s = statSync(real); return [real, s.isFile() ? `${s.ino}:${s.size}:${s.mtimeMs}` : "folder"]; } catch { return [real, "none"]; }
+    return leadsTo(workdir ?? ".", p, budget)?.flatMap(real => {
+      if (!CHANGES_FILES.has(req.tool)) return [real];
+      try { const s = statSync(real); return [real, s.isFile() ? `${s.ino}:${s.size}:${s.mtimeMs}` : "folder"]; } catch { return [real, "none"]; }
+    });
   });
   if (places.includes(undefined)) return null;
   return JSON.stringify([agent.company_id, agent.engine, agent.workdir, agent.approval_policy, agent.status === "paused", places]);

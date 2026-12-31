@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
-import { placeBudget, realPlace } from "../real-place";
+import { leadsTo, placeBudget, realPlace } from "../real-place";
 import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
 import { ApprovalCenter, effectivePolicy, runWorkerTask, type WorkerDeps } from "../workers";
@@ -137,6 +137,30 @@ describe("approval policy (3.1)", () => {
     expect(realPlace(join(work, "note"))).toBe(join(other, "note.txt"));
     expect(insideFolder(work, "note")).toBe(false);
     expect(policyDecision("ask", "read", ["note"], work)).toBe("ask");
+  });
+
+  it("a name with .. behind a link counts for both places it can mean", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-both-"))), other = realpathSync(mkdtempSync(join(tmpdir(), "braavo-aside-")));
+    for (const dir of [join(other, "sub"), join(work, "src/lib"), join(work, ".github/workflows"), join(work, "..notes")]) mkdirSync(dir, { recursive: true });
+    symlinkSync(join(other, "sub"), join(work, "sub"));
+    symlinkSync("src/lib", join(work, "lib"));
+    symlinkSync(".github/workflows", join(work, "flows"));
+    symlinkSync("round", join(work, "round"));
+    for (const name of ["sub/../note.txt", join(work, "sub") + "/../note.txt"]) {
+      expect(leadsTo(work, name)).toEqual([join(work, "note.txt"), join(other, "note.txt")]);
+      expect(insideFolder(work, name)).toBe(false);
+      for (const [policy, kind, verdict] of [["ask", "read", "ask"], ["edits", "edit", "ask"], ["readonly", "read", "reject"]] as const) expect(policyDecision(policy, kind, [name], work), policy).toBe(verdict);
+    }
+    expect(leadsTo(work, "lib/../a.ts")).toEqual([join(work, "a.ts"), join(work, "src/a.ts")]); // both inside
+    expect(policyDecision("edits", "edit", ["lib/../a.ts"], work)).toBe("allow");
+    expect(policyDecision("edits", "edit", ["flows/../ci.txt"], work)).toBe("ask"); // one of the two is a CI folder
+    expect(policyDecision("ask", "read", ["round/../a.ts"], work)).toBe("reject"); // one of the two is not known
+    for (const name of ["src/../a.ts", "src/lib/../../a.ts", "missing/../a.ts", "a.ts", "./src//../a.ts"]) { // no link before the .., or nothing there: one place
+      expect(leadsTo(work, name), name).toEqual([join(work, "a.ts")]);
+      expect(policyDecision("edits", "edit", [name], work), name).toBe("allow");
+    }
+    expect(insideFolder(work, "..notes/a.md")).toBe(true); // only a name that begins with two dots
+    expect(insideFolder(work, "../a.md")).toBe(false);
   });
 
   it("a place that cannot be looked at is not known, and neither is a way up from what is not there", () => {
