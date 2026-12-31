@@ -1,6 +1,6 @@
 import { type Dirent, lstatSync, readdirSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { placeBudget, leadsTo, realPlace, within } from "./real-place";
+import { join } from "node:path";
+import { asWritten, placeBudget, leadsTo, realPlace, within } from "./real-place";
 
 /**
  * What one request may cost, all its patterns and places together: names read, steps taken, and time. Past it the search
@@ -125,7 +125,7 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
 /** Is there a file or folder with exactly this name? A place with a wildcard in it that is not there may be a pattern. */
 export function isThere(workdir: string, place: string): boolean {
   try {
-    statSync(resolve(workdir, place));
+    statSync(asWritten(workdir, place)); // a tool that writes a pattern out does it before it goes up with `..`
     return true;
   } catch {
     return false;

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
@@ -146,7 +146,9 @@ describe("approval policy (3.1)", () => {
     symlinkSync("src/lib", join(work, "lib"));
     symlinkSync(".github/workflows", join(work, "flows"));
     symlinkSync("round", join(work, "round"));
-    for (const name of ["sub/../note.txt", join(work, "sub") + "/../note.txt"]) {
+    symlinkSync("missing/../src", join(work, "lost"));
+    symlinkSync("src/lib", join(work, ".husky"));
+    for (const name of ["sub/../note.txt", join(work, "sub") + "/../note.txt", "new/../sub/../note.txt", "new/deep/../../sub/../note.txt", "src/new/.././../sub/../note.txt"]) { // a folder that is not there yet may be made first
       expect(leadsTo(work, name)).toEqual([join(work, "note.txt"), join(other, "note.txt")]);
       expect(insideFolder(work, name)).toBe(false);
       for (const [policy, kind, verdict] of [["ask", "read", "ask"], ["edits", "edit", "ask"], ["readonly", "read", "reject"]] as const) expect(policyDecision(policy, kind, [name], work), policy).toBe(verdict);
@@ -154,14 +156,46 @@ describe("approval policy (3.1)", () => {
     expect(leadsTo(work, "lib/../a.ts")).toEqual([join(work, "a.ts"), join(work, "src/a.ts")]); // both inside
     expect(policyDecision("edits", "edit", ["lib/../a.ts"], work)).toBe("allow");
     expect(policyDecision("edits", "edit", ["flows/../ci.txt"], work)).toBe("ask"); // one of the two is a CI folder
-    expect(policyDecision("ask", "read", ["round/../a.ts"], work)).toBe("reject"); // one of the two is not known
-    for (const name of ["src/../a.ts", "src/lib/../../a.ts", "missing/../a.ts", "a.ts", "./src//../a.ts"]) { // no link before the .., or nothing there: one place
+    expect(policyDecision("edits", "edit", [".husky/a.txt"], work)).toBe("ask"); // the name is protected, wherever it leads
+    for (const name of ["round/../a.ts", "new/../round/../a.ts", "lost/../a.ts"]) expect(policyDecision("ask", "read", [name], work), name).toBe("reject"); // one of the two is not known
+    for (const name of ["src/../a.ts", "src/lib/../../a.ts", "missing/../a.ts", "missing/deep/../../a.ts", "a.ts", "./src//../a.ts"]) { // no link before the .., or nothing there: one place
       expect(leadsTo(work, name), name).toEqual([join(work, "a.ts")]);
       expect(policyDecision("edits", "edit", [name], work), name).toBe("allow");
     }
     expect(insideFolder(work, "..notes/a.md")).toBe(true); // only a name that begins with two dots
     expect(insideFolder(work, "../a.md")).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")("names every place where a program really makes the file, also when it makes missing folders first", () => {
+    let seed = 7, away = 0, unknown = 0, made = 0;
+    const pick = <T,>(from: T[]): T => { seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff; return from[(seed >> 8) % from.length]!; };
+    const parts = (count: number, from: string[]) => Array.from({ length: count }, () => pick(from)).join("/");
+    const quiet = (act: () => void) => { try { act(); return true; } catch { return false; } };
+    for (let round = 0; round < 120; round++) {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), "braavo-any-")));
+      const top = join(base, "d/".repeat(60)), work = join(top, "w"); // so deep that no name and no row of these links leads up out of it
+      const folders = ["w", ...Array.from({ length: 6 }, () => `${pick(["", "w/"])}${parts(pick([1, 2, 3]), ["a", "b", "c"])}`)];
+      for (const name of folders) mkdirSync(join(top, name), { recursive: true });
+      for (let i = 0; i < 8; i++) quiet(() => symlinkSync(parts(pick([1, 2, 3, 4]), ["..", "..", "a", "b", "c", "l0", "l1", "l2", "gone"]), join(top, pick(folders), pick(["l0", "l1", "l2", "l3"]))));
+      for (let i = 0; i < 15; i++) {
+        const name = `${pick(["", `new${i}/../`, `a/new${i}/../`])}${parts(pick([1, 2, 3, 4]), ["..", "..", "a", "b", "l0", "l1", "l2", "l3", `new${i}`])}/f${i}`;
+        const places = leadsTo(work, name);
+        if (!places) unknown++;
+        for (const way of [`${work}/${name}`, join(work, name)]) { // as written, and tidied first
+          if (!quiet(() => { mkdirSync(way.slice(0, way.lastIndexOf("/")), { recursive: true }); writeFileSync(way, "x"); })) continue;
+          made++;
+          const at = realpathSync.native(way);
+          expect(at.startsWith(`${base}/`)).toBe(true);
+          if (places) expect(places, `round ${round}: ${name}`).toContain(at);
+          if (!at.startsWith(`${work}/`)) { away++; expect(insideFolder(work, name), name).toBe(false); }
+        }
+      }
+      rmSync(base, { recursive: true, force: true });
+    }
+    expect(made).toBeGreaterThan(1_000);
+    expect(away).toBeGreaterThan(300);
+    expect(unknown).toBeLessThan(600);
+  }, 30_000);
 
   it("a place that cannot be looked at is not known, and neither is a way up from what is not there", () => {
     const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-far-"))), other = realpathSync(mkdtempSync(join(tmpdir(), "braavo-else-")));

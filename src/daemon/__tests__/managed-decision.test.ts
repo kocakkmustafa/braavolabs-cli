@@ -554,11 +554,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   it("asks for a place with a wildcard unless it is there under that name", async () => {
     const cwd = linked();
     mkdirSync(join(cwd, "src", "[id]"));
-    for (const path of ["lin?/secret.txt", "[l]ink/secret.txt", "l*k/secret.txt", "{link,x}/secret.txt"]) {
+    writeFileSync(join(cwd, "secret.txt"), "x"); // what stands there under the tidied name does not count
+    for (const path of ["l*k/../secret.txt", "l*k/../src/a.ts", "lin?/secret.txt", "[l]ink/secret.txt", "l*k/secret.txt", "{link,x}/secret.txt"]) {
       expect(await play({ ask: { ...read, locations: [{ path }] } }, true, cwd), path).toMatchObject({ asked: 1 });
       expect(await play({ ask: { ...read, rawInput: { path } } }, true, cwd), path).toMatchObject({ asked: 1 });
     }
     expect(await play({ ask: { ...read, locations: [{ path: "src/[id]" }], rawInput: { path: "src/[id]" } } }, true, cwd)).toMatchObject({ asked: 0, outcome: "yes" });
+    expect(await play({ ask: { ...read, locations: [{ path: "src/[id]/../a.ts" }] } }, true, cwd)).toMatchObject({ asked: 0, outcome: "yes" });
   }, 60_000);
 
   it("asks for a search that leaves the folder through a link, however its parts were sent", async () => {
