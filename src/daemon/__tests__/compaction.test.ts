@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
@@ -8,7 +8,7 @@ import { ChatService } from "../chat";
 import { runRoutine } from "../runner";
 import { RunRegistry, stopEverything } from "../runs";
 import {
-  compactIfNeeded, consolidateMemory, CONSOLIDATE_RRULE, ensureConsolidationRoutine, historyFor, JOURNAL_MAX_BYTES, journalEntries, unsummarised,
+  compactIfNeeded, consolidateMemory, CONSOLIDATE_RRULE, ensureConsolidationRoutine, historyFor, JOURNAL_MAX_BYTES, journalEntries, SUMMARY_INPUT_MAX, unsummarised,
 } from "../compaction";
 
 const KEY = "gsk_test_0123456789abcdef";
@@ -259,6 +259,123 @@ describe("nightly memory consolidation (4.4)", () => {
       expect(await t.run(4)).toEqual({ report: { agents: 0, archived: 0, summarized: 0, waiting: 1 }, calls: 0, untouched: true });
       const december = await consolidateMemory(t.store, t.memory, t.co.id, { now: () => "2026-12-01T03:30:00.000Z" });
       expect(december).toEqual({ agents: 1, archived: 8, summarized: 0 });
+    });
+
+    describe("what is written while the model is asked", () => {
+      const DAY = "2026-11-03";
+      const NEW = `\n## ${DAY} 03:30 UTC · Task 21\n\nDid thing 21.\n`;
+      const count = (text: string | null, part: string) => (text ?? "").split(part).length - 1;
+      /** One night in which `meanwhile` happens while the model works on its answer. */
+      async function during(notes: string, meanwhile: (s: ReturnType<typeof nights>) => void) {
+        const t = nights(notes);
+        t.summarize.mockImplementationOnce(async () => { meanwhile(t); return "- Shipped 8 posts"; });
+        const { report } = await t.run(3);
+        return { ...t, report, journal: () => t.memory.read(t.co.id, NOTES), archived: () => archive(t.memory, t.co) };
+      }
+
+      it("an entry added to the journal stays in it, once, below the others", async () => {
+        const t = await during(journal(20), s => s.memory.append(s.co.id, NOTES, NEW, "test", "agent"));
+        expect(t.report).toEqual({ agents: 1, archived: 8, summarized: 1 });
+        expect(journalEntries(t.journal()!).entries.map(e => e.split("\n")[0])).toEqual([
+          "## Consolidated through 2026-11-03",
+          ...journalEntries(journal(20)).entries.slice(8).map(e => e.split("\n")[0]),
+          `## ${DAY} 03:30 UTC · Task 21`,
+        ]);
+        expect(count(t.journal(), "Did thing 21.")).toBe(1);
+        expect(count(t.archived(), "Did thing 21.")).toBe(0);
+        expect(count(t.archived(), "Did thing 8.")).toBe(1);
+        // The next night takes the oldest one out, as after any new entry.
+        expect(await t.run(4)).toMatchObject({ report: { agents: 1, archived: 1, summarized: 1 }, calls: 1 });
+        expect(count(t.journal(), "Did thing 21.")).toBe(1);
+        expect(count(t.archived(), "Did thing 9.")).toBe(1);
+      });
+
+      it("the same when the model gives no answer", async () => {
+        const t = await during(journal(20), s => { s.memory.append(s.co.id, NOTES, NEW, "test", "agent"); throw new Error("no answer"); });
+        expect(t.report).toEqual({ agents: 1, archived: 8, summarized: 0 });
+        expect(count(t.journal(), "Did thing 21.")).toBe(1);
+      });
+
+      it("the same through the nightly routine and the journal of a finished task", async () => {
+        const { store, memory, co, writer } = setup();
+        memory.write(co.id, NOTES, journal(20));
+        const id = ensureConsolidationRoutine(store, co.id)!;
+        const fetchImpl = vi.fn(async () => { memory.journal(writer.id, "Task 21", "Did thing 21.", night(3)); return sse("- Shipped 8 posts"); });
+        expect(await runRoutine(store, id, { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, memory })).toEqual({ outcome: "consolidated", note: "1 journals, 8 entries archived, 1 summarised" });
+        expect(count(memory.read(co.id, NOTES), "Did thing 21.")).toBe(1);
+      });
+
+      it("the user's own changes above the entries and in an entry that stays are kept", async () => {
+        const t = await during(`# Writer\n\nKeep it short.\n\n${journal(20)}`, s =>
+          s.memory.write(s.co.id, NOTES, s.memory.read(s.co.id, NOTES)!.replace("Keep it short.", "Keep it calm.").replace("Did thing 15.", "Did thing 15, twice.")));
+        expect(t.report).toEqual({ agents: 1, archived: 8, summarized: 1 });
+        expect(t.journal()!.startsWith("# Writer\n\nKeep it calm.\n\n## Consolidated through 2026-11-03\n")).toBe(true);
+        expect(t.journal()).toContain("Did thing 15, twice.");
+      });
+
+      it("two entries with the same words are two entries: one leaves, one stays", async () => {
+        const same = "## Check\n\nAll fine.";
+        const t = await during(`${same}\n\n${journal(11)}\n\n${same}`, s => s.memory.append(s.co.id, NOTES, NEW, "test", "agent"));
+        expect(t.report).toMatchObject({ archived: 1 });
+        expect(count(t.journal(), "All fine.")).toBe(1);
+        expect(journalEntries(t.journal()!).entries.at(-2)).toBe(same);
+        expect(count(t.archived(), "All fine.")).toBe(1);
+      });
+
+      it("an entry that was about to leave is changed or gone: nothing is written that night, the next one does it all", async () => {
+        const edited = await during(journal(20), s => s.memory.write(s.co.id, NOTES, s.memory.read(s.co.id, NOTES)!.replace("Did thing 3.", "Did thing 3, corrected.")));
+        expect(edited.report).toEqual({ agents: 0, archived: 0, summarized: 0, changed: 1 });
+        expect(edited.journal()).toBe(`${journal(20).replace("Did thing 3.", "Did thing 3, corrected.")}\n`);
+        expect(edited.archived()).toBeNull();
+        expect(await edited.run(4)).toMatchObject({ report: { agents: 1, archived: 8, summarized: 1 } });
+        expect(count(edited.archived(), "Did thing 3, corrected.")).toBe(1);
+
+        const gone = await during(journal(20), s => rmSync(join(s.memory.root, s.co.id, NOTES)));
+        expect(gone.report).toEqual({ agents: 0, archived: 0, summarized: 0, changed: 1 });
+        expect([gone.journal(), gone.archived()]).toEqual([null, null]);
+      });
+
+      it("a second run that finished first: the entries go into the archive once", async () => {
+        const t = nights(journal(20));
+        t.summarize.mockImplementationOnce(async () => {
+          expect((await consolidateMemory(t.store, t.memory, t.co.id, { now: () => night(3) })).archived).toBe(8);
+          return "- Shipped 8 posts";
+        });
+        expect((await t.run(3)).report).toEqual({ agents: 0, archived: 0, summarized: 0, changed: 1 });
+        expect(count(archive(t.memory, t.co), "Did thing 3.")).toBe(1);
+        expect(count(t.memory.read(t.co.id, NOTES), "Did thing 15.")).toBe(1);
+      });
+
+      it("the routine's note says that a journal changed meanwhile", async () => {
+        const { store, memory, co } = setup();
+        memory.write(co.id, NOTES, journal(20));
+        const id = ensureConsolidationRoutine(store, co.id)!;
+        const fetchImpl = vi.fn(async () => { memory.write(co.id, NOTES, "# Started anew"); return sse("- Shipped 8 posts"); });
+        expect(await runRoutine(store, id, { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, memory })).toEqual({ outcome: "no-change", note: "0 journals, 0 entries archived, 0 summarised, 1 left for the next night (changed meanwhile)" });
+        expect(memory.read(co.id, NOTES)).toBe("# Started anew\n");
+      });
+    });
+
+    it("after a very long night the earlier summary still reaches the model, with the newest entries that fit", async () => {
+      const { store, memory, co } = setup();
+      const long = Array.from({ length: 40 }, (_, i) => `## Entry ${i + 1}\n\n${"x".repeat(3_000)}`).join("\n\n");
+      memory.write(co.id, NOTES, `## Consolidated through 2026-11-01\n\n- Prices agreed\n\n${long}`);
+      const id = ensureConsolidationRoutine(store, co.id)!;
+      const asked: string[] = [];
+      const fetchImpl = vi.fn(async (_u: unknown, init?: { body?: string }) => { asked.push(JSON.parse(init!.body!).messages.at(-1).content); return sse("- Shipped 8 posts"); });
+      expect(await runRoutine(store, id, { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, memory })).toMatchObject({ note: "1 journals, 33 entries archived, 1 summarised" });
+      expect(asked[0].startsWith("## Consolidated through 2026-11-01\n\n- Prices agreed\n\n## Entry ")).toBe(true);
+      expect(asked[0].length).toBeLessThanOrEqual(SUMMARY_INPUT_MAX);
+      expect(asked[0].match(/## Entry \d+/g)!.at(-1)).toBe("## Entry 33");
+      expect(asked[0].match(/## Entry \d+/g)!.length).toBe(19);
+      const month = memory.list(co.id).find(d => d.path.includes("/archive/"))!.path;
+      expect(memory.read(co.id, month)!.match(/## Entry \d+/g)).toHaveLength(33); // the archive has them all
+    });
+
+    it("a leaving entry that is too long by itself is still given to the model", async () => {
+      const t = nights(`## Entry 1\n\n${"x".repeat(SUMMARY_INPUT_MAX)}\n\n${journal(12)}`);
+      expect((await t.run(3)).calls).toBe(1);
+      expect(t.summarize.mock.calls[0][1]).toContain("## Entry 1");
     });
 
     it("the nightly routine calls the provider once for new entries and not again the night after", async () => {
