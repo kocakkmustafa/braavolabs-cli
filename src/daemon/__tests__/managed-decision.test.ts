@@ -181,7 +181,7 @@ describe("the agent's side", () => {
     "managed %s: an allow from %s ends as %s", async (managed, source, decision, recorded) => {
       const { agent } = setup();
       const events: WorkerEvent[] = [];
-      await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: agent.workdir!, prompt: "p", policy: "ask", managed,
+      await runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: agent.workdir!, prompt: "p", policy: "ask", managed,
         onEvent: e => events.push(e), ask: async () => ({ decision: "allow", by: "user", source }), timeoutMs: 10_000 });
       expect(events.find(e => e.kind === "permission" && e.tool === "edit")).toMatchObject({ decision, source: recorded });
       expect(events.some(e => e.kind === "diff")).toBe(decision === "allow");
@@ -262,7 +262,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 });`;
   const turn = async (toolCall: object, managed: boolean, policy: "ask" | "readonly" = "ask", before?: object) => {
     const asked: Array<string | undefined> = [], events: WorkerEvent[] = [];
-    await runWorkerTurn({ command: process.execPath, args: ["-e", ONE, scriptFile(toolCall, before ?? null)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy, managed,
+    await runWorkerTurn({ engine: "gemini", command: process.execPath, args: ["-e", ONE, scriptFile(toolCall, before ?? null)], cwd: mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), prompt: "p", policy, managed,
       onEvent: e => events.push(e), ask: async (_req, _command, whole) => { asked.push(whole); return { decision: "reject", by: "user", source: "local" }; }, timeoutMs: 10_000 }).catch(() => undefined);
     const event = events.find(e => e.kind === "permission");
     return { asked, decision: event?.kind === "permission" ? event.decision : undefined };
@@ -320,7 +320,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     let asked = 0;
     const voided: string[] = [];
     let close: (() => void) | undefined;
-    const result = await runWorkerTurn({ command: process.execPath, args: ["-e", PLAY, scriptFile(script)], cwd, prompt: "p", policy: "ask", managed,
+    const result = await runWorkerTurn({ engine: "gemini", command: process.execPath, args: ["-e", PLAY, scriptFile(script)], cwd, prompt: "p", policy: "ask", managed,
       onEvent: () => {}, onQuestionVoid: id => { voided.push(id); close?.(); },
       // The organization says yes after a while, unless the question is closed before.
       ask: (_req, _command, whole) => new Promise(resolve => {

@@ -13,7 +13,7 @@ import { CompanyMemory } from "../memory";
 
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
 const closers: Array<() => Promise<void> | void> = [];
-afterEach(async () => { while (closers.length) await closers.pop()!(); delete process.env.FAKE_ACP_SCENARIO; });
+afterEach(async () => { while (closers.length) await closers.pop()!(); delete process.env.GEMINI_CLI_FAKE_ACP_SCENARIO; });
 
 function setup(policy = "edits") {
   const store = new DaemonStore(":memory:");
@@ -224,27 +224,27 @@ describe("CLI employee tasks over ACP", () => {
     expect((await runTask(store, t1.id, { keys: { get: () => undefined }, worker: deps(store, { turn }) })).note).toMatch(/budget used/);
     expect(turn).not.toHaveBeenCalled();
     store.updateAgent(worker.id, { budgetUsdMonthly: null });
-    process.env.FAKE_ACP_SCENARIO = "crash";
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "crash";
     const crashed = await runTask(store, t1.id, { keys: { get: () => undefined }, worker: deps(store) });
     expect(crashed.outcome).toBe("failed");
     expect(store.getTask(t1.id)).toMatchObject({ status: "FAILED", note: expect.stringMatching(/exited \(3\).*prompt received/) });
   });
 
   it.each(["allow", "reject"] as const)("isolates a one-shot %s from foreign sessions and replays", async decision => {
-    process.env.FAKE_ACP_SCENARIO = "scope";
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "scope";
     const { workdir } = setup();
     const ask = vi.fn(async () => ({ decision, by: "user" as const, source: "local" }));
-    const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir,
+    const result = await runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: workdir,
       prompt: "hi", policy: "ask", onEvent: () => {}, ask, timeoutMs: 5000 });
     expect(result.text).toBe(`cancelled,${decision === "allow" ? "yes" : "no"},cancelled,cancelled`);
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
   it("withholds a deferred allow after a foreign RPC id collision", async () => {
-    process.env.FAKE_ACP_SCENARIO = "collision";
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "collision";
     const closed: string[] = [];
     const { workdir } = setup();
-    const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir,
+    const result = await runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: workdir,
       prompt: "hi", policy: "ask", onEvent: () => {}, timeoutMs: 5000, onQuestionVoid: id => { closed.push(id); },
       ask: () => new Promise(resolve => setTimeout(() => resolve({ decision: "allow", by: "user", source: "local" }), 60)) });
     expect(result.text).toBe("cancelled,cancelled");
@@ -252,7 +252,7 @@ describe("CLI employee tasks over ACP", () => {
   });
 
   it("closes an unanswered question, as nobody's decision, when its agent disconnects", async () => {
-    process.env.FAKE_ACP_SCENARIO = "disconnect";
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "disconnect";
     const { store, co, worker } = setup();
     const task = store.createTask({ companyId: co.id, title: "Disconnect", assigneeAgentId: worker.id, createdBy: "user" });
     const d = deps(store);
@@ -268,11 +268,11 @@ describe("CLI employee tasks over ACP", () => {
     const realSetTimeout = globalThis.setTimeout;
     const dir = mkdtempSync(join(tmpdir(), "braavo-w3-"));
     const promptFile = join(dir, "prompt-seen");
-    process.env.FAKE_ACP_SCENARIO = "silent";
-    process.env.FAKE_ACP_PROMPTFILE = promptFile;
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "silent";
+    process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE = promptFile;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "hi", policy: "ask", onEvent: () => {}, ask: async () => ({ decision: "reject", by: "timeout" }), timeoutMs: 300 });
+      const turn = runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: dir, prompt: "hi", policy: "ask", onEvent: () => {}, ask: async () => ({ decision: "reject", by: "timeout" }), timeoutMs: 300 });
       const sleep = (ms: number) => new Promise<void>(res => realSetTimeout(res, ms));
       const guard = sleep(15_000).then(() => { throw new Error("silent agent was not cancelled by the time limit"); });
       const waitForPrompt = async () => { while (!existsSync(promptFile)) await sleep(10); };
@@ -284,14 +284,14 @@ describe("CLI employee tasks over ACP", () => {
       expect(r.error).toMatch(/exited/);
     } finally {
       vi.useRealTimers();
-      delete process.env.FAKE_ACP_PROMPTFILE;
+      delete process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE;
     }
   });
 
   it("leaves authentication to the external CLI even with legacy adapter settings", async () => {
-    process.env.FAKE_ACP_SCENARIO = "auth";
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "auth";
     const dir = mkdtempSync(join(tmpdir(), "braavo-w4-"));
-    const base = { command: process.execPath, args: [FAKE], cwd: dir, prompt: "hi", policy: "edits" as const, onEvent: () => {}, ask: async () => ({ decision: "reject" as const, by: "timeout" as const }), timeoutMs: 5_000 };
+    const base = { engine: "gemini" as const, command: process.execPath, args: [FAKE], cwd: dir, prompt: "hi", policy: "edits" as const, onEvent: () => {}, ask: async () => ({ decision: "reject" as const, by: "timeout" as const }), timeoutMs: 5_000 };
     const file = join(dir, "adapters.json");
     const legacy = { command: process.execPath, args: [FAKE], authMethod: "oauth-personal" };
     writeFileSync(file, JSON.stringify({ gemini: legacy }));
@@ -329,7 +329,7 @@ describe("CLI employee tasks over ACP", () => {
     const f = fake();
     const events: any[] = [];
     const dir = mkdtempSync(join(tmpdir(), "braavo-flood-"));
-    await run({ command: "x", args: [], cwd: dir, prompt: "p", policy: "edits", onEvent: e => events.push(e), ask: async () => ({ decision: "allow", by: "user", source: "local" }), spawnImpl: () => f.child as never });
+    await run({ engine: "gemini", command: "x", args: [], cwd: dir, prompt: "p", policy: "edits", onEvent: e => events.push(e), ask: async () => ({ decision: "allow", by: "user", source: "local" }), spawnImpl: () => f.child as never });
     expect(f.replies.find(r => r.id === 900).result).toEqual({ outcome: { outcome: "cancelled" } });
     const perms = events.filter(e => e.kind === "permission");
     expect(perms[0]).toMatchObject({ decision: "reject", by: "policy" });

@@ -49,7 +49,7 @@ describe("a question waits", () => {
   it("the turn's time limit does not end the agent while a person reads", async () => {
     let asked = 0;
     const result = await runWorkerTurn({
-      command: process.execPath, args: [FAKE], cwd: folder(), prompt: "x", policy: "ask", timeoutMs: 4_000, onEvent: () => {},
+      engine: "gemini", command: process.execPath, args: [FAKE], cwd: folder(), prompt: "x", policy: "ask", timeoutMs: 4_000, onEvent: () => {},
       ask: async () => { asked += 1; if (asked === 1) await new Promise(r => setTimeout(r, 6_000)); return { decision: "reject", by: "user", source: "local" }; },
     });
     expect(asked).toBeGreaterThan(1); // it went on after the long first answer

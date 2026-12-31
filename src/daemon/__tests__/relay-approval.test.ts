@@ -359,7 +359,7 @@ describe("end to end over ACP: only the right answer lets the employee act", () 
   }
 
   it("the destructive edit/command and a read outside the folder are refused from the phone, the user approves the edit locally, the phone approves a path-less fetch", async () => {
-    process.env.FAKE_ACP_SCENARIO = "fetch"; // the fake agent also asks for a fetch at the end
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "fetch"; // the fake agent also asks for a fetch at the end
     const { store, bridge, center, relay, deps, task } = e2e("ask");
     const results: Record<string, string> = {};
     center.observe({
