@@ -38,12 +38,30 @@ Not passed to Gemini CLI: `GOOGLE_GENAI_USE_GCA` and `GOOGLE_CLOUD_ACCESS_TOKEN`
 
 ## An employee needs another variable
 
-Give it to the program itself, in its own settings: Claude Code reads the `env` block of `~/.claude/settings.json` (it ignores a few names there; they are named in its documentation), Gemini CLI reads `~/.gemini/.env`. That also holds for a variable that a command or an MCP server of the employee needs, for example `SSH_AUTH_SOCK` or a package registry token, for the variables of a sign-in helper that Claude Code's settings name (`apiKeyHelper`, `awsAuthRefresh`), and for `AWS_*` names when Google credentials are federated from AWS.
+Give it to the program itself, in its own settings in your home folder. The daemon's environment does not help here: a name that is not on this page stays with the daemon.
+
+| Who needs it | Claude Code | Gemini CLI |
+|---|---|---|
+| A command the employee runs (for example `SSH_AUTH_SOCK`, `GITHUB_TOKEN`), or the program itself | `env` in `~/.claude/settings.json` | `~/.gemini/.env`, under the two conditions below |
+| An MCP server | `env` of that server in `~/.claude.json`, which `claude mcp add <name> -s user -e NAME=value -- <command>` writes. Write the value itself: with the Claude Code that the adapter brings along, `env` in `settings.json` does not reach an MCP server and does not fill a `${NAME}` (2.1.358, chosen with `CLAUDE_CODE_EXECUTABLE`, does both) | `env` of that server in `~/.gemini/settings.json`: the value itself, or `${NAME}`, which is filled from `~/.gemini/.env`. Names such as `GITHUB_TOKEN` reach an MCP server only this way |
+
+Gemini CLI has two conditions:
+
+1. **The employee's folder is trusted.** That is not so by default; without it Gemini CLI skips `~/.gemini/.env` and starts no MCP server, and says nothing about it. Start `gemini` once in that folder and choose "Trust folder" (kept in `~/.gemini/trustedFolders.json`), or set `GEMINI_CLI_TRUST_WORKSPACE=true` in the daemon's environment, which trusts the folder of every Gemini employee. Trust also lets the folder's own settings, commands, hooks and MCP servers load: give it only to a folder whose content you know.
+2. **No other `.env` is nearer.** Gemini CLI reads one file only: the first `.gemini/.env` or `.env` it finds from the working folder upwards, and `~/.gemini/.env` last. If the project has a `.env` of its own, set `"advanced": { "ignoreLocalEnv": true }` in `~/.gemini/settings.json`; a `.gemini/.env` in the project still comes first.
+
+More about Claude Code:
+
+- A variable that the command in `awsAuthRefresh` needs: `env` in `settings.json`. `apiKeyHelper` does not sign an employee in: an employee starts only with `ANTHROPIC_API_KEY` or a cloud flag, and that is what Claude Code then uses.
+- `AWS_*` names when Google credentials are federated from AWS: `env` in `settings.json`.
+- Some names are ignored in `settings.json` ([list](https://code.claude.com/docs/en/settings-reference#variables-claude-code-ignores-in-env)). `CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK` does not work there either; set it in the daemon's environment, it goes along.
+
+Every way in this section was tried on 2026-12-31 on Linux with the real programs and invented values: `@zed-industries/claude-code-acp` 0.16.2 (with its own Claude Code and with 2.1.358) and `@google/gemini-cli` 0.74.1, started by the launch in `src/daemon/acp.ts`. macOS and Windows were not tried.
 
 ## Sources
 
 - Claude Code: https://code.claude.com/docs/en/env-vars, /network-config, /authentication, /amazon-bedrock, /google-vertex-ai, /microsoft-foundry, /claude-platform-on-aws; https://platform.claude.com/docs/en/manage-claude/wif-reference; the package `@zed-industries/claude-code-acp` 0.16.2 (`CLAUDE_CODE_EXECUTABLE`, `CLAUDE_CONFIG_DIR`, `MAX_THINKING_TOKENS`).
-- Gemini CLI: `docs/reference/configuration.md`, `docs/get-started/authentication.mdx`, `docs/resources/troubleshooting.md`, `docs/cli/sandbox.md` in https://github.com/google-gemini/gemini-cli.
+- Gemini CLI: `docs/reference/configuration.md`, `docs/get-started/authentication.mdx`, `docs/resources/troubleshooting.md`, `docs/cli/sandbox.md`, `docs/cli/trusted-folders.md` in https://github.com/google-gemini/gemini-cli.
 - Codex: `codex-rs/login/src/auth/manager.rs`, `codex-rs/utils/home-dir/src/lib.rs`, `codex-rs/http-client/src/custom_ca.rs`, `codex-rs/model-provider-info/src/lib.rs` in https://github.com/openai/codex.
 - Cloud credentials: the published packages of the official libraries: the credential providers of https://github.com/aws/aws-sdk-js-v3 (with `@smithy/credential-provider-imds`), `google-auth-library` and `gcp-metadata`, `@azure/identity` and `@azure/msal-node`; and the names that Claude Code 2.1.358, `@anthropic-ai/claude-agent-sdk` and `@google/gemini-cli` 0.74.1 themselves read.
 - System names: `DEFAULT_INHERITED_ENV_VARS` in `src/client/stdio.ts` of https://github.com/modelcontextprotocol/typescript-sdk (v1.x), extended by the folders and names Windows sets for every process; Node.js 24 `cli.md` and `child_process.md` (certificates, proxy, names without case on Windows); the XDG Base Directory specification.
