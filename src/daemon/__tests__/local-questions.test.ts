@@ -114,6 +114,41 @@ describe("before a yes acts, what it was for is looked at again", () => {
     expect(waiting()).toEqual([]); // not asked again without end
   });
 
+  it("a yes is for both places that a name with .. behind a link can mean", async () => {
+    const { workdir, agent, center, waiting } = setup();
+    for (const at of ["one/in", "two/in"]) mkdirSync(join(workdir, at), { recursive: true });
+    symlinkSync("one/in", join(workdir, "link"));
+    const request = { ...EDIT, tool: "read", paths: ["link/../notes.md"] };
+    const kept = center.ask(agent, null, request);
+    expect(center.decide(waiting()[0], "allow")).toBe(true);
+    expect(await kept).toMatchObject({ decision: "allow" });
+    void center.ask(agent, null, { ...request, id: "c2" });
+    const [first] = waiting();
+    rmSync(join(workdir, "link"));
+    symlinkSync("two/in", join(workdir, "link"));
+    expect(center.decide(first, "allow")).toBe(false);
+    expect(center.renewedAs(first)).toBe(waiting()[0]);
+  });
+
+  it("a question is for the folder the employee really works in, also when the link to it is turned meanwhile", async () => {
+    const { store, hire, center, waiting } = setup();
+    const home = folder(), link = join(home, "current");
+    for (const at of ["one", "two"]) { mkdirSync(join(home, at)); writeFileSync(join(home, at, "notes.md"), at); }
+    symlinkSync("one", link);
+    const agent = hire("Linked", link), seen: unknown[] = [];
+    center.observe({ onRequest: info => { seen.push([info.workdir, center.sourceVerified(info)]); } });
+    const answer = center.ask(agent, null, EDIT);
+    rmSync(link);
+    symlinkSync("two", link);
+    writeFileSync(join(home, "one", "notes.md"), "somebody else wrote here");
+    const [first] = waiting();
+    expect(center.decide(first, "allow")).toBe(false); // the file in the first folder changed: asked again, for the same folder
+    expect(center.decide(waiting()[0], "allow")).toBe(true);
+    expect(await answer).toMatchObject({ decision: "allow" });
+    expect(seen).toEqual([[join(home, "one"), true], [join(home, "one"), false]]); // once the link is turned, a phone cannot say yes
+    expect(store.getAgent(agent.id)!.workdir).toBe(link); // what the person typed stays
+  });
+
   it("a yes does not act when the place cannot be found any more", async () => {
     const { workdir, agent, center, waiting } = setup();
     symlinkSync("notes.md", join(workdir, "link.md"));
@@ -222,6 +257,33 @@ describe("the daemon goes on while a question waits", () => {
     await daemon.close();
   });
 
+  it("an employee waits for the folder also when its name goes through a link and ..", async () => {
+    const top = folder(), away = folder();
+    for (const dir of [join(away, "in"), join(away, "proj"), join(top, "proj")]) mkdirSync(dir);
+    symlinkSync(join(away, "in"), join(top, "link"));
+    symlinkSync("proj", join(top, "turned"));
+    for (const [one, two] of [[join(top, "turned"), join(top, "proj")], [`${top}/link/../proj`, `${top}/link/../proj`], [`${top}/link/../proj`, join(away, "proj")], [join(top, "proj"), `${top}/link/../proj`]]) {
+      const s = setup();
+      const asking = s.hire("First", one!), same = s.hire("Second", two!), other = s.hire("Other folder", folder());
+      const { daemon, started, run, task } = await daemonWith(s);
+      task("ask first", asking.id);
+      const first = daemon.runTasks();
+      await vi.waitFor(() => expect(s.waiting()).toHaveLength(1));
+      rmSync(join(top, "turned")); // the asking employee stays where it started
+      symlinkSync("link", join(top, "turned"));
+      const blocked = task("same folder", same.id);
+      task("other folder", other.id);
+      expect(await daemon.runTasks()).toMatchObject({ outcome: "done" });
+      expect(await daemon.runTasks(), `${one} ${two}`).toBeNull();
+      expect(started).toEqual(["ask first", "other folder"]);
+      expect((await run(blocked.id)).status).toBe(409);
+      expect(s.center.decide(s.waiting()[0], "allow")).toBe(true);
+      expect(await first).toMatchObject({ outcome: "done" });
+      expect(await daemon.runTasks()).toMatchObject({ taskId: blocked.id, outcome: "done" });
+      await daemon.close();
+    }
+  });
+
   it("the daemon can end while a question waits, also with a caller on the line", async () => {
     const s = setup();
     const { daemon, run, task } = await daemonWith(s);
@@ -242,6 +304,23 @@ describe("the daemon goes on while a question waits", () => {
       adapters: DEFAULT_ADAPTERS, turn: async (t: WorkerTurn) => { await then(t, t.ask(EDIT)); return { stopReason: t.signal?.aborted ? "stopped" : "end_turn", text: "ok" }; },
     } as never);
   };
+
+  it("asks for the folder the program was started in, also when the link to it was turned before the question", async () => {
+    const s = setup(), home = folder(), link = join(home, "current"), seen: Array<string | null> = [];
+    for (const at of ["one", "two"]) mkdirSync(join(home, at));
+    symlinkSync("one", link);
+    s.center.observe({ onRequest: info => { seen.push(info.workdir); s.center.decide(info.id, "allow"); } });
+    const task = s.store.createTask({ companyId: s.co.id, title: "x", assigneeAgentId: s.hire("Linked", link).id, createdBy: "user" });
+    const turn = async (t: WorkerTurn) => {
+      expect(t.cwd).toBe(link);
+      rmSync(link);
+      symlinkSync("two", link);
+      expect(await t.ask(EDIT, undefined, undefined, join(home, "one"))).toMatchObject({ decision: "allow" });
+      return { stopReason: "end_turn", text: "ok" };
+    };
+    expect(await runWorkerTask(s.store, task, s.store.getAgent(task.assignee_agent_id!)!, { keys: { get: () => undefined }, approvals: s.center, env: { GEMINI_API_KEY: randomUUID(), GOOGLE_GENAI_USE_VERTEXAI: "0" }, adapters: DEFAULT_ADAPTERS, turn } as never)).toMatchObject({ outcome: "done" });
+    expect(seen).toEqual([join(home, "one")]);
+  });
 
   it("a task that waited when the program closed says so; one a person stopped says that", async () => {
     const s = setup();
