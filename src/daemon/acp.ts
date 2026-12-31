@@ -262,10 +262,11 @@ function endedOrChanged(update: any, asked: any): boolean {
     .some(([now, was]) => now !== "" && was !== "" && !isEmpty(now) && !isEmpty(was) && !isDeepStrictEqual(now, was));
 }
 
+export type Hide = <T>(value: T) => T;
 /** Takes the secrets of a run out of whatever is shown or stored (key-vault.ts). */
 export interface Hiding {
   /** The value with each secret replaced, at any depth. Before a text is cut: half a secret is not recognised any more. */
-  hide<T>(value: T): T;
+  hide: Hide;
   holds(value: unknown): boolean;
   /** For one text that arrives in pieces. */
   pieces(): { next(piece: string): string; end(): string };
@@ -360,6 +361,8 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   const clock = workingTime(t.timeoutMs ?? 30 * 60_000);
   const { hide, holds, pieces } = t.hiding ?? NOTHING_TO_HIDE;
   const spoken = pieces(), complained = pieces();
+  /** One text of the program. Anything else in its place says nothing, however it is built. */
+  const heard = (value: unknown, most: number) => (typeof value === "string" ? clip(hide(value), most) : "");
   let stderr = "";
   /** The whole answer, with an end that still waited for another piece. */
   const spokenText = () => {
@@ -504,7 +507,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       if (!p) return;
       closePrompt(); // Close synchronously, including later lines in the same chunk.
       pending.delete(msg.id);
-      if (msg.error) p.reject(new AcpError(clip(hide(msg.error.message), 300) || "agent error"));
+      if (msg.error) p.reject(new AcpError(heard(msg.error.message, 300) || "agent error"));
       else p.resolve(msg.result);
       return;
     }
@@ -600,7 +603,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     promptOpen = true;
     const result = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: t.prompt }] });
     if (timedOut) throw new AcpError("agent timed out");
-    return { stopReason: stopped ? "stopped" : clip(hide(result?.stopReason), 40) || "end_turn", text: spokenText() };
+    return { stopReason: stopped ? "stopped" : heard(result?.stopReason, 40) || "end_turn", text: spokenText() };
   } catch (error) {
     if (stopped) return { stopReason: "stopped", text: spokenText() };
     return { stopReason: "error", text: spokenText(), error: hide(error instanceof Error ? error.message : String(error)).slice(0, 400) };

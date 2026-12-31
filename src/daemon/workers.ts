@@ -10,11 +10,13 @@ import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
 import { keyVaultOn, planKeyVault, type KeyVault } from "./key-vault";
 import { placeBudget, realPlace } from "./real-place";
-import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
+import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type Hide, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import { PROGRAM_ENDED } from "./runs";
 import { USER_STOP_NOTE } from "./goal-spend";
 import type { RunnerDeps } from "./runner";
+import type { CompanyMemory } from "./memory";
+import type { SkillRegistry } from "./skills";
 
 /** One approval request as the observers (phone relay, receipts) see it. */
 export interface ApprovalInfo {
@@ -311,8 +313,8 @@ export function effectivePolicy(origin: string | null | undefined, policy: strin
 export interface WorkerDeps extends RunnerDeps {
   adapters: Record<WorkerEngine, import("./acp").Adapter>;
   approvals: ApprovalCenter;
-  /** Memory snapshot and skills, as the native runner gives them (optional). */
-  context?: (agent: AgentRow, task: TaskRow) => Promise<string> | string;
+  /** Memory snapshot and skills, as the native runner gives them (optional). What it shortens goes through `hide` first. */
+  context?: (agent: AgentRow, task: TaskRow, hide: Hide) => Promise<string> | string;
   turn?: typeof runWorkerTurn;
   timeoutMs?: number;
   /** Escalation timing after a Stop (tests shorten it); see `WorkerTurn.stopGraceMs`. */
@@ -323,6 +325,10 @@ export interface WorkerDeps extends RunnerDeps {
   /** MAL-10: the launchers the subscription verdicts were read for (default DEFAULT_ADAPTERS; tests inject a fake). */
   verifiedAdapters?: Record<WorkerEngine, import("./acp").Adapter>;
 }
+
+/** The context of a CLI employee: the memory snapshot, then the instructions of its skills. */
+export const workerContext = (store: DaemonStore, memory: Pick<CompanyMemory, "snapshot">, skills: Pick<SkillRegistry, "promptFor">): NonNullable<WorkerDeps["context"]> =>
+  (agent, _task, hide) => [memory.snapshot(agent.id, hide), skills.promptFor(store.agentSkills(agent.id), hide)].filter(Boolean).join("\n\n");
 
 const MAX_RESULT = 20_000;
 
@@ -345,8 +351,13 @@ export async function runWorkerTask(store: DaemonStore, asGiven: TaskRow, agent:
 
   // The one door of this run: what it stores, remembers, announces or gives to the program goes through `hide` first and is
   // cut afterwards. The person's own text stays as they wrote it in one place, the task itself.
-  const hide = plan?.hiding.hide ?? (<T>(value: T): T => value);
-  const task = hide(asGiven);
+  const hide: Hide = plan?.hiding.hide ?? (value => value);
+  /** A text that may have been shortened when it was stored. */
+  const ended = (text: string) => {
+    const pieces = plan?.hiding.pieces();
+    return pieces ? pieces.next(text) + pieces.end() : text;
+  };
+  const task = hide({ ...asGiven, title: ended(asGiven.title), body: ended(asGiven.body) });
   const save = (patch: Parameters<DaemonStore["updateTask"]>[1]) => store.updateTask(task.id, hide(patch));
   const activity = (verb: string, summary: string) => store.activity({ companyId: task.company_id, actor: agent.id, verb, objectType: "task", objectId: task.id, summary: hide(summary).slice(0, 200) });
 
@@ -366,7 +377,7 @@ export async function runWorkerTask(store: DaemonStore, asGiven: TaskRow, agent:
   const adapter = deps.adapters[agent.engine];
   let prompt = task.body ? `${task.title}\n\n${task.body}` : task.title;
   try {
-    const context = (await deps.context?.(agent, task))?.trim();
+    const context = (await deps.context?.(agent, task, hide))?.trim();
     if (context) prompt = `${context}\n\n---\n\nTask: ${prompt}`;
   } catch { /* context is optional */ }
   // BRA-262: only a task that would auto-edit needs the check. If it cannot be made, the answer is "not trusted".
@@ -383,9 +394,9 @@ export async function runWorkerTask(store: DaemonStore, asGiven: TaskRow, agent:
   let vault: KeyVault | undefined;
   const closeVault = () => vault?.close(); // a Stop ends the calls that run, not only the program
   const record = (event: WorkerEvent) => {
+    // Message chunks are joined into one "message" event at the end, and hidden there; the rest are kept as they come.
+    if (event.kind === "message") { message += event.text; return; }
     const e = hide(event);
-    // Message chunks are joined into one "message" event at the end; the rest are kept as they come.
-    if (e.kind === "message") { message += e.text; return; }
     store.addTaskEvent(task.id, e.kind, e);
     deps.onEvent?.(task.id, e);
   };

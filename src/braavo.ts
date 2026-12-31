@@ -3584,7 +3584,7 @@ async function main(): Promise<void> {
         const { loadPriceOverrides } = await import("./daemon/pricing");
         store.priceOverrides = loadPriceOverrides(`${CONFIG_DIR}/prices.json`);
                 // Plan 3.1: CLI employees (the user's own Claude Code / Codex / Gemini CLI over ACP) and their approval queue.
-        const { ApprovalCenter } = await import("./daemon/workers");
+        const { ApprovalCenter, workerContext } = await import("./daemon/workers");
         const { loadAdapters } = await import("./daemon/acp");
         // RelayApprovals owns the phone notice. Mirroring the local notification
         // here would send the raw title before the approval privacy checks.
@@ -3597,7 +3597,7 @@ async function main(): Promise<void> {
         const approvals = new ApprovalCenter(store, { managed, registryKey, notify: notifyLocal, onRequest: (approvalId, companyId) => daemon?.emit({ type: "approval.requested", approvalId, companyId }) });
         const worker = {
           keys, notify, memory, approvals, runs, adapters: loadAdapters(`${CONFIG_DIR}/adapters.json`),
-          context: (agent: { id: string }) => [memory.snapshot(agent.id), skills.promptFor(store.agentSkills(agent.id))].filter(Boolean).join("\n\n"),
+          context: workerContext(store, memory, skills),
           onEvent: (taskId: string, e: { kind: string }) => daemon?.emit({ type: "task.event", taskId, kind: e.kind }),
         };
         // Plan 4.5: goals run through the manager's ledger; steps go through the same task runner.

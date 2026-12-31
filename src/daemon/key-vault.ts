@@ -111,16 +111,40 @@ const NOT_PASSED = new Set([
 ]);
 const LOCAL = "127.0.0.1";
 const HIDDEN = "[redacted]";
-/** Shorter is no key, and taking it out of a text would take ordinary words with it. */
-const SHORTEST = 8;
-/** What a header can carry. */
-const KEY = new RegExp(`^[\\x21-\\x7e]{${SHORTEST},}$`);
+/**
+ * What can be hidden: signs a header can carry, and nothing that could stand in a text as an ordinary word. A shorter or
+ * plainer one would be taken out of code, names and paths as well, so nothing starts with it.
+ */
+const LONG = 16;
+const isKey = (text: string) =>
+  text.length >= LONG && /^[\x21-\x7e]+$/.test(text) && (/\d/.test(text) || (/[a-z]/.test(text) && /[A-Z]/.test(text)));
+/** At the end of a text already this much of a key's beginning is one that was cut. */
+const CUT = 8;
 
-/** Puts `[redacted]` in the place of each secret. */
+/** Puts `[redacted]` in the place of each whole secret. */
 const taker = (secrets: Iterable<string>) => {
   const longestFirst = [...new Set(secrets)].sort((a, b) => b.length - a.length);
   return (text: string) => longestFirst.reduce((rest, secret) => rest.split(secret).join(HIDDEN), text);
 };
+
+/** And in the place of what a cut somewhere else left of one: a long beginning, or a long end. */
+function takeRest(secrets: readonly string[], whole: string): string {
+  let text = whole;
+  for (const secret of secrets) {
+    const [first, last] = [secret.slice(0, LONG), secret.slice(-LONG)];
+    for (let at = text.indexOf(first); at >= 0; at = text.indexOf(first, at)) {
+      let end = at + LONG;
+      while (end < text.length && text[end] === secret[end - at]) end++;
+      text = text.slice(0, at) + HIDDEN + text.slice(end);
+    }
+    for (let at = text.indexOf(last); at >= 0; at = text.indexOf(last, at)) {
+      const end = at + LONG;
+      while (at > 0 && text[at - 1] === secret[secret.length - (end - at) - 1]) at--;
+      text = text.slice(0, at) + HIDDEN + text.slice(end);
+    }
+  }
+  return text;
+}
 
 /**
  * The same for a text that arrives in pieces: an end that may be the beginning of a secret waits for the next piece. When
@@ -137,10 +161,10 @@ function inPieces(secrets: readonly string[]): ReturnType<Hiding["pieces"]> {
         for (let n = Math.min(secret.length - 1, text.length); n > keep; n--)
           if (text.endsWith(secret.slice(0, n))) keep = n;
       held = text.slice(text.length - keep);
-      return text.slice(0, text.length - keep);
+      return takeRest(secrets, text.slice(0, text.length - keep));
     },
     end() {
-      const rest = held.length < SHORTEST ? held : HIDDEN;
+      const rest = held.length < CUT ? held : HIDDEN;
       held = "";
       return rest;
     },
@@ -201,8 +225,8 @@ export function planKeyVault(
     route.otherWays.flags.find((name) => isOn(given[name])) ?? route.otherWays.names.find((name) => given[name]);
   if (other) return refuse(otherWay(other));
   const keys = route.keys.filter((name) => given[name]);
-  const bad = keys.find((name) => !KEY.test(given[name]));
-  if (bad) return refuse(t("The key vault cannot use the key in {0}: it does not look like an API key.", bad));
+  const bad = keys.find((name) => !isKey(given[name]));
+  if (bad) return refuse(noKey(bad));
   const service = serviceAddress(given[route.address] ?? route.home);
   if (!service)
     return refuse(
@@ -212,7 +236,9 @@ export function planKeyVault(
       ),
     );
   const own = ownHeaders(given[route.headers.name], route.headers.between);
-  const secrets = [...new Set([...keys.map((name) => given[name]), ...own.flatMap(credentialIn)])];
+  const more = own.filter(isCredential).map((header) => header.value.split(/[\s;]+/).filter(isKey));
+  if (more.some((found) => !found.length)) return refuse(noKey(route.headers.name));
+  const secrets = [...new Set([...keys.map((name) => given[name]), ...more.flat()])];
   return {
     ok: true,
     env,
@@ -228,8 +254,16 @@ const otherWay = (name: string) =>
     name,
   );
 
+const noKey = (name: string) =>
+  t(
+    "The key vault cannot use the key in {0}. It needs at least {1} characters, with digits or with capital and small letters, and no spaces: a shorter or plainer one cannot be told from ordinary words.",
+    name,
+    LONG,
+  );
+
 function hidingOf(secrets: readonly string[]): Hiding {
-  const take = taker(secrets);
+  const whole = taker(secrets);
+  const take = (text: string) => takeRest(secrets, whole(text));
   const hide = <T>(value: T): T => hideIn(value, take) as T;
   return { hide, holds: (value) => !isDeepStrictEqual(hide(value), value), pieces: () => inPieces(secrets) };
 }
@@ -260,7 +294,7 @@ async function openVault(
     key: given[name],
     placeholder: `braavo-placeholder-${randomBytes(24).toString("hex")}`,
   }));
-  const take = taker(secrets);
+  const { hide } = hidingOf(secrets);
 
   const secure = service.protocol === "https:";
   // Node.js 24.5: the proxy of the person's environment, as the program itself would use it. It only passes an encrypted
@@ -323,7 +357,7 @@ async function openVault(
           return refuse(502, "The model service sent an answer that cannot be read.");
         }
         const back = passed(answer, (name) => name !== "content-length");
-        for (const [name, value] of Object.entries(back)) back[name] = take(value);
+        for (const [name, value] of Object.entries(back)) back[name] = hide(value);
         res.writeHead(answer.statusCode ?? 502, back);
         res.flushHeaders();
         pipeline(answer, takeOut(secrets), res, () => {});
@@ -424,10 +458,18 @@ function ownHeaders(text: string | undefined, between: RegExp): Array<{ name: st
   });
 }
 
-/** The part of such a header that must not be seen, when its name says that it is a credential. */
-function credentialIn({ name, value }: { name: string; value: string }): string[] {
-  const secret = value.split(/\s+/).at(-1) ?? "";
-  return /auth|key|token|secret|password|credential|cookie/.test(name) && KEY.test(secret) ? [secret] : [];
+/** Does its name say that such a header is a credential? `x-portkey-provider`, `x-auth-type` and `x-key-id` are settings. */
+function isCredential({ name, value }: { name: string; value: string }): boolean {
+  const words = name.split(/[^a-z0-9]+/).filter(Boolean);
+  return (
+    words.some((word) =>
+      /^(?:authorization|auth|(?:api|access|auth|secret)?(?:key|token)|jwt|secret|password|passphrase|credentials?|cookie)$/.test(
+        word,
+      ),
+    ) &&
+    !/^(?:type|mode|scheme|provider|config|name|id|version|region|host|url|limit)$/.test(words.at(-1) ?? "") &&
+    !/^(?:\d+|true|false|yes|no|on|off)$/i.test(value)
+  );
 }
 
 function hideIn(value: unknown, take: (text: string) => string): unknown {

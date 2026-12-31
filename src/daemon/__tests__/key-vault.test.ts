@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, request, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,14 +7,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ADAPTERS, type WorkerEngine } from "../acp";
 import { type KeyVault, planKeyVault } from "../key-vault";
 import { renderPlist, serviceSwitches } from "../launchd";
+import { CompanyMemory } from "../memory";
 import { RunRegistry } from "../runs";
+import { SKILL_BODY_MAX, SkillRegistry } from "../skills";
 import { DaemonStore } from "../store";
-import { ApprovalCenter, runWorkerTask, type WorkerDeps } from "../workers";
+import { ApprovalCenter, runWorkerTask, type WorkerDeps, workerContext } from "../workers";
 
 /** Made-up values, unlike the keys of any provider. */
-const KEY = "made-up-value-of-the-person";
-const SECOND = "another-made-up-value";
-const SAVED = "made-up-value-from-the-store";
+const KEY = "made-up-value-7-of-the-person";
+const SECOND = "another-made-up-value-7";
+const SAVED = "made-up-value-9-from-the-store";
 
 const closers: Array<() => unknown> = [];
 afterEach(async () => {
@@ -189,6 +191,35 @@ describe("the way of a model call", () => {
     expect(model.seen[0].headers).not.toHaveProperty("cookie");
   });
 
+  it("a setting of a gateway is no key: its value stays where it is", async () => {
+    const model = await service((res) => res.end(`from anthropic import Anthropic # ${SECOND}`));
+    const given = {
+      ANTHROPIC_API_KEY: KEY,
+      ANTHROPIC_BASE_URL: model.url,
+      ANTHROPIC_CUSTOM_HEADERS: [
+        "x-portkey-provider: anthropic",
+        "x-auth-type: made-up-type-12345",
+        "x-key-required: true",
+        "x-author: made-up-author-12345",
+        `x-portkey-api-key: ${SECOND}`,
+        `cookie: a=b; ${SAVED}`,
+      ].join("\n"),
+      PATH: "/made-up/node_modules/@anthropic-ai/bin",
+      ANTHROPIC_MODEL: "@anthropic-prod/m",
+    };
+    const plan = planKeyVault("claude-code", given, () => undefined, "linux");
+    if (!plan.ok) throw new Error(plan.message);
+    const vault = await plan.open();
+    closers.push(() => vault.close());
+    const { env } = vault;
+    expect(env).toMatchObject({ PATH: given.PATH, ANTHROPIC_MODEL: given.ANTHROPIC_MODEL });
+    const answer = await call(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": env.ANTHROPIC_API_KEY });
+    expect(answer.text).toBe("from anthropic import Anthropic # [redacted]");
+    expect(model.seen[0].headers).toMatchObject({ "x-portkey-provider": "anthropic", "x-portkey-api-key": SECOND });
+    const plain = "anthropic made-up-type-12345 true made-up-author-12345 a=b";
+    expect(plan.hiding.hide(`${plain} ${SECOND} ${SAVED}`)).toBe(`${plain} [redacted] [redacted]`);
+  });
+
   it("gemini: the key goes into the header the program used", async () => {
     const model = await service();
     const { env } = await open("gemini", { GEMINI_API_KEY: KEY, GOOGLE_GEMINI_BASE_URL: model.url });
@@ -332,6 +363,30 @@ describe("the way of a model call", () => {
   });
 });
 
+describe("what is hidden", () => {
+  const plan = planKeyVault("claude-code", { ANTHROPIC_API_KEY: KEY }, () => undefined, "linux");
+  const { hide, holds, pieces } = plan.ok ? plan.hiding : ({} as never);
+
+  it("the key, and a long beginning or end that a cut left of it", () => {
+    for (const part of [KEY, KEY.slice(0, 16), KEY.slice(0, -1), KEY.slice(-16), KEY.slice(1)])
+      expect(hide(`a ${part}… ${part}`)).toBe("a [redacted]… [redacted]");
+    expect(holds({ command: ["say", KEY.slice(0, 20)] })).toBe(true);
+  });
+
+  it("a short beginning only at the end of a text, and no ordinary word", () => {
+    const ended = (text: string) => {
+      const whole = pieces();
+      return whole.next(text) + whole.end();
+    };
+    expect(ended(`a ${KEY.slice(0, 9)}`)).toBe("a [redacted]");
+    expect(ended(`${KEY.slice(0, 20)}… and ${KEY.slice(3)}.`)).toBe("[redacted]… and [redacted].");
+    const plain = "a made-up value, made-up- and the person made";
+    expect(ended(plain)).toBe(plain);
+    expect(hide(plain)).toBe(plain);
+    expect(holds(plain)).toBe(false);
+  });
+});
+
 describe("what the vault takes", () => {
   const plan = (engine: WorkerEngine, env: Record<string, string>, saved?: string) =>
     planKeyVault(engine, env, () => saved, "linux");
@@ -358,7 +413,15 @@ describe("what the vault takes", () => {
     ["claude-code", { ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_CLIENT_CERT: "/made-up.pem" }, "CLAUDE_CODE_CLIENT_CERT"],
     ["gemini", { GOOGLE_API_KEY: KEY, GOOGLE_GENAI_USE_VERTEXAI: "true" }, "GOOGLE_GENAI_USE_VERTEXAI"],
     ["codex", { OPENAI_API_KEY: KEY }, "codex"],
-    ["claude-code", { ANTHROPIC_API_KEY: "short" }, "ANTHROPIC_API_KEY"],
+    ["claude-code", { ANTHROPIC_API_KEY: "made-up-value-1" }, "ANTHROPIC_API_KEY"],
+    // It could stand in a path, a name or the code of an answer: hidden there, it would break them.
+    ["claude-code", { ANTHROPIC_AUTH_TOKEN: "lmstudio" }, "ANTHROPIC_AUTH_TOKEN"],
+    ["claude-code", { ANTHROPIC_API_KEY: "sk-no-key-required" }, "ANTHROPIC_API_KEY"],
+    [
+      "claude-code",
+      { ANTHROPIC_API_KEY: KEY, ANTHROPIC_CUSTOM_HEADERS: "X-Gateway-Key: gateway" },
+      "ANTHROPIC_CUSTOM_HEADERS",
+    ],
     ["claude-code", { ANTHROPIC_API_KEY: "made up\r\nx: y" }, "ANTHROPIC_API_KEY"],
     ["claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: "http://gateway.invalid" }, "ANTHROPIC_BASE_URL"],
     ["claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: "made-up" }, "ANTHROPIC_BASE_URL"],
@@ -404,6 +467,14 @@ async function long(id) {
   else send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
 }
 async function work(id, prompt) {
+  // No text where one belongs, and too deep to walk through.
+  const deep = "[".repeat(100000) + "]".repeat(100000);
+  if (cuts === "deep-error") return process.stdout.write('{"jsonrpc":"2.0","id":' + id + ',"error":{"code":1,"message":' + deep + '}}\\n');
+  if (cuts === "deep-reason") {
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+    process.stdout.write('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":' + deep + '}}\\n');
+    return process.stdout.write('{"jsonrpc":"2.0","id":' + id + ',"result":{"stopReason":' + deep + '}}\\n');
+  }
   if (cuts === "word") return process.stderr.write("it was " + readFileSync("found.txt", "utf8").slice(0, 3), () => process.exit(1));
   if (cuts === "reason") return send({ jsonrpc: "2.0", id, result: { stopReason: "y".repeat(28) + readFileSync("found.txt", "utf8") } });
   if (cuts) return long(id);
@@ -437,7 +508,13 @@ process.stdin.on("end", () => process.exit(0));
 `;
 
 describe("a task of an employee with the key vault on", () => {
-  function company(env: Record<string, string>, saved?: string, over: Partial<WorkerDeps> = {}, title = "Look") {
+  function company(
+    env: Record<string, string>,
+    saved?: string,
+    over: Partial<WorkerDeps> = {},
+    title = "Look",
+    body = `The key is ${KEY}`,
+  ) {
     const store = new DaemonStore(":memory:");
     closers.push(() => store.close());
     const workdir = mkdtempSync(join(tmpdir(), "braavo-vault-"));
@@ -458,7 +535,7 @@ describe("a task of an employee with the key vault on", () => {
     const task = store.createTask({
       companyId: co.id,
       title,
-      body: `The key is ${KEY}`,
+      body,
       assigneeAgentId: agent.id,
       createdBy: "user",
     });
@@ -496,6 +573,7 @@ describe("a task of an employee with the key vault on", () => {
     return {
       store,
       task,
+      agent,
       asked,
       said,
       kept,
@@ -615,6 +693,49 @@ describe("a task of an employee with the key vault on", () => {
       note: expect.stringMatching(/^could not start \/y+\/y+/),
     });
     expectNoPiece(c.kept());
+  });
+
+  it("an answer that is no text ends this task and nothing else", async () => {
+    const on = { BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY };
+    expect(await company({ ...on, CLAUDE_CODE_MADE_UP_CUTS: "deep-error" }).run()).toEqual({
+      outcome: "failed",
+      note: "agent error",
+    });
+    expect(await company({ ...on, CLAUDE_CODE_MADE_UP_CUTS: "deep-reason" }).run()).toEqual({ outcome: "done" });
+  });
+
+  it("no text on its way to the employee is cut in the middle of the key", async () => {
+    let prompt = "";
+    const turn: WorkerDeps["turn"] = async (given) => {
+      prompt = given.prompt;
+      return { stopReason: "end_turn", text: "ok" };
+    };
+    // Stored short, as a trigger, a goal or the panel does it: the end of the key's beginning, and the end of a key.
+    const body = `${KEY.slice(12)} and\n${KEY.slice(0, 16)}\n\nmore ${KEY.slice(0, 9)}`;
+    const c = company(
+      { BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY },
+      undefined,
+      { turn },
+      `Use ${KEY.slice(0, 12)}`,
+      body,
+    );
+    const home = mkdtempSync(join(tmpdir(), "braavo-vault-memory-"));
+    const memory = new CompanyMemory(join(home, "company"), c.store);
+    const skills = new SkillRegistry(join(home, "skills"), join(home, "skills.json"));
+    const at = (most: number) => `${"y".repeat(most - 12)}${KEY}${"z".repeat(50)}`;
+    for (const path of ["company.md", memory.agentPaths(c.store.getAgent(c.agent.id)!).department])
+      memory.write(c.store.getTask(c.task.id)!.company_id, path, at(2_500), "user", "user");
+    mkdirSync(join(home, "skills", "made-it"), { recursive: true });
+    writeFileSync(
+      join(home, "skills", "made-it", "SKILL.md"),
+      `---\nname: made-it\ndescription: ${at(1_024)}\n---\n${at(SKILL_BODY_MAX)}`,
+    );
+    c.store.setAgentSkills(c.agent.id, ["made-it"]);
+    c.deps.context = workerContext(c.store, memory, skills);
+    expect(await c.run()).toEqual({ outcome: "done" });
+    expect(prompt.match(/y+\[redact/g)).toHaveLength(4);
+    expect(prompt).toContain("Task: Use [redacted]\n\n[redacted] and\n[redacted]\n\nmore [redacted]");
+    expectNoPiece(prompt);
   });
 
   it("a call is judged by the place it names, not by what is shown of it", async () => {
