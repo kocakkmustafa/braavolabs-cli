@@ -113,18 +113,19 @@ describe("in every language", () => {
     expect(lines.length).toBeLessThan(30);
     expect(lines.at(-1)).toContain("4981");
   });
-  it("an option is never parted from its value, and nothing is lost, at any width", async () => {
-    for (const locale of LOCALES as readonly Locale[]) {
-      setLocale(locale);
-      for (const [q, value] of [[quote(), "1.500000"], [unverified, "unknown"], [unbounded, "unknown-unbounded"]] as const) {
-        const said = ((await ask(q, undefined)).end as Error).message;
-        for (let width = 34; width <= 200; width++) {
-          const shown = wrapWords(said, width);
-          expect(plain(shown).split("\n").some(line => line.includes(`--approve-cost ${value}`)), `${locale} ${width} ${value}`).toBe(true);
-          expect(shown.replace(/\s/g, "")).toBe(said.replace(/\s/g, ""));
-        }
+  // One case per language: together they take most of a case's time limit on a busy machine.
+  it.each(LOCALES as readonly Locale[])("%s: an option is never parted from its value, and nothing is lost, at any width", async locale => {
+    setLocale(locale);
+    for (const [q, value] of [[quote(), "1.500000"], [unverified, "unknown"], [unbounded, "unknown-unbounded"]] as const) {
+      const said = ((await ask(q, undefined)).end as Error).message;
+      for (let width = 34; width <= 200; width++) {
+        const shown = wrapWords(said, width);
+        expect(plain(shown).split("\n").some(line => line.includes(`--approve-cost ${value}`)), `${locale} ${width} ${value}`).toBe(true);
+        expect(shown.replace(/\s/g, "")).toBe(said.replace(/\s/g, ""));
       }
     }
+  });
+  it("spaces between words stay when the text fits", () => {
     expect(wrapWords("a  b --yes  c", 60)).toBe("a  b --yes  c");
   });
   it("the question follows the width of its own stream, not that of the offer", async () => {
