@@ -221,6 +221,23 @@ describe("on the phone", () => {
     expect(waiting()).toEqual([]);
     expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "unknown" });
   });
+
+  it("a phone yes for a place that can no longer be found is answered with that one line", async () => {
+    const { workdir, agent, center, waiting } = setup();
+    const { said, relay } = phone(center);
+    const answer = center.ask(agent, null, { ...EDIT, title: "Read notes.md", tool: "read" });
+    const [id] = waiting();
+    // The place is lost after the phone's request was checked, while the yes is being taken.
+    const decide = center.decide.bind(center);
+    center.decide = (...args: Parameters<typeof decide>) => {
+      rmSync(join(workdir, "notes.md"));
+      symlinkSync("notes.md", join(workdir, "notes.md"));
+      return decide(...args);
+    };
+    expect(await relay.remote(id, "allow")).toBe("not-waiting");
+    expect(await answer).toMatchObject({ decision: "reject" });
+    expect(said.lines).toEqual(["The computer ended the question; nobody decided: Read notes.md"]);
+  });
 });
 
 describe("the daemon goes on while a question waits", () => {

@@ -206,6 +206,7 @@ export class RelayApprovals {
     let decided = false;
     try { decided = this.approvals.decide(actionId, decision, `phone:${sessionId.slice(0, 8)}`); } catch { decided = this.approvals.status(actionId) === (decision === "allow" ? "allowed" : "rejected"); } // BRA-350: never a throw back to the phone command
     if (!decided && this.approvals.renewedAs(actionId)) return "changed"; // told by `onSettled`; the new question is already on its way
+    if (!decided && !this.mirrored.has(actionId)) return "not-waiting"; // it closed while this yes was taken, and `onSettled` has told the phone
     if (!decided) {
       this.mirrored.delete(actionId);
       this.audit(t("Approval refused: this request is not waiting ({0}).", row ?? "?"));
