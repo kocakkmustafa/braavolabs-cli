@@ -4,7 +4,7 @@ import { isManagedAuthority } from "./managed-decision";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isProtectedIn } from "./protected-paths";
-import { insideFolder, placeBudget, leadsTo, realPlace, within, type PlaceBudget } from "./real-place";
+import { insideFolder, placeBudget, leadsTo, startsIn, within, type PlaceBudget } from "./real-place";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
 import { readBudget, spellsParent } from "./search-parent";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
@@ -69,12 +69,13 @@ const EDIT_KINDS = new Set(["edit", "move"]);
  * - edits: reads and edits inside the working folder run; commands, deletes, fetches wait.
  * A path outside the working folder (symlinks followed), or no reported path at all, is never
  * auto-allowed. A path that leads nowhere known (a circle of links, more than one request may look at) is refused.
+ * `typed`: the working folder as the person gave it, when `workdir` is the place it leads to.
  */
-export function policyDecision(policy: ApprovalPolicy, kind: string | undefined, paths: string[], workdir: string): "allow" | "reject" | "ask" {
+export function policyDecision(policy: ApprovalPolicy, kind: string | undefined, paths: string[], workdir: string, typed = workdir): "allow" | "reject" | "ask" {
   const k = kind ?? "other";
   if (k === "think") return "allow";
   // A read or edit with no reported path could touch anything: never auto-allowed.
-  const budget = placeBudget(), root = realPlace(workdir, budget);
+  const budget = placeBudget(), root = startsIn(workdir, budget);
   const known = paths.map(p => leadsTo(workdir, p, budget));
   // A yes could not be held to a place that is not known: nobody is asked for one (`whatItIsFor`).
   if (known.includes(undefined)) return "reject";
@@ -83,7 +84,7 @@ export function policyDecision(policy: ApprovalPolicy, kind: string | undefined,
   if (READ_KINDS.has(k) && inside) return "allow";
   if (policy === "readonly") return "reject";
   // Git internals, CI files and package manifests are never auto-allowed, even by "edits".
-  if (policy === "edits" && EDIT_KINDS.has(k) && inside && !paths.some(p => isProtectedIn(workdir, p)) && !places.some(at => isProtectedIn(root!, at))) return "allow";
+  if (policy === "edits" && EDIT_KINDS.has(k) && inside && !paths.some(p => isProtectedIn(workdir, p) || isProtectedIn(typed, p)) && !places.some(at => isProtectedIn(root!, at))) return "allow";
   return "ask";
 }
 
@@ -270,8 +271,8 @@ export interface WorkerTurn {
   cwd: string;
   prompt: string;
   onEvent(e: WorkerEvent): void;
-  /** The policy already said "ask": resolves with the person's decision, whenever it comes. The time limit of the turn stands still meanwhile. */
-  ask(req: PermissionRequest, localCommand?: PendingCommand, wholeRequest?: string): Promise<AskAnswer>;
+  /** The policy already said "ask": resolves with the person's decision, whenever it comes. The time limit of the turn stands still meanwhile. `folder`: where the agent really works. */
+  ask(req: PermissionRequest, localCommand?: PendingCommand, wholeRequest?: string, folder?: string): Promise<AskAnswer>;
   onPromptClosed?(): void;
   /** The agent ended or changed a call whose question is open: nobody may answer it any more. */
   onQuestionVoid?(callId: string): void;
@@ -318,10 +319,13 @@ function workingTime(limitMs: number) {
 /** One prompt to a fresh agent process; resolves after the agent's prompt response (or a failure). */
 export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   if (!existsSync(t.cwd)) throw new AcpError(`working folder not found: ${t.cwd}`);
+  // Found once: the agent is started there, and every name it gives is judged from there, also when a link on the way is turned meanwhile.
+  const cwd = startsIn(t.cwd);
+  if (cwd === undefined) throw new AcpError(`working folder not found: ${t.cwd}`);
   if (t.signal?.aborted) return { stopReason: "stopped", text: "" }; // Stopped before it began: no process is started
   // Own process group (POSIX), so stopping the agent also stops the processes it started.
   const group = process.platform !== "win32";
-  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: workerEnv(t.engine), detached: group })))(t.command, t.args, t.cwd);
+  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: workerEnv(t.engine), detached: group })))(t.command, t.args, cwd);
   const killTree = (signal: NodeJS.Signals) => {
     try { if (group && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
   };
@@ -430,7 +434,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     const options: Array<{ optionId: string; kind: string }> = Array.isArray(params?.options) ? params.options : [];
     const pick = (kinds: string[]) => kinds.map(k => options.find(o => o.kind === k)).find(Boolean);
     if (!promptOpen) return cancelled; // Stop: nothing new is asked or allowed
-    let verdict = policyDecision(t.policy, req.tool, req.paths, t.cwd);
+    let verdict = policyDecision(t.policy, req.tool, req.paths, cwd, t.cwd);
     // ENT-11: the kind is the agent's own label. On a managed computer a request that carries more than its label says
     // does not run on the label, and an administrator reads and signs the request exactly as it was sent, never a cut one.
     // With it: what the agent said about this call before, and the option that a yes picks.
@@ -444,11 +448,11 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     const budget = { ...readBudget(), ...placeBudget() };
     const once = pick(["allow_once"]) as { optionId: string; name?: unknown } | undefined;
     // An option that calls itself lasting is no one-time grant, whatever its kind says: a person reads it.
-    if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd, budget)) || searchLeavesFolder([...before, tc], t.cwd, budget))) verdict = t.policy === "readonly" ? "reject" : "ask";
+    if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, cwd, budget)) || searchLeavesFolder([...before, tc], cwd, budget))) verdict = t.policy === "readonly" ? "reject" : "ask";
     if (t.managed && verdict === "ask" && !once) verdict = "reject"; // A yes could pick nothing: nobody is asked for one.
     if (t.managed || verdict === "ask") open.set(tc.toolCallId, { request: id, shown: t.managed ? [...before, tc] : [tc] });
     const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
-      verdict === "ask" ? await clock.standStill(() => t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined, wholeRequest)) : { decision: verdict, by: "policy" as const };
+      verdict === "ask" ? await clock.standStill(() => t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined, wholeRequest, cwd)) : { decision: verdict, by: "policy" as const };
     let { decision, by } = answer;
     // ENT-11: the event names who decided. A person's answer counts only with a verified source.
     let source: DecisionSource = by === "policy" || by === "timeout" || by === "stop" ? by
@@ -560,7 +564,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     await request("initialize", { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     if (stopped) return { stopReason: "stopped", text: text.trim() };
     // Authentication belongs to the external program. Never negotiate a plan or retry with cached credentials.
-    const session = await request("session/new", { cwd: t.cwd, mcpServers: [] });
+    const session = await request("session/new", { cwd, mcpServers: [] });
     // A Stop that arrived while `initialize` / `session/new` was in flight must not continue into the prompt.
     if (stopped) return { stopReason: "stopped", text: text.trim() };
     sessionId = typeof session?.sessionId === "string" && session.sessionId.trim() ? session.sessionId : "";

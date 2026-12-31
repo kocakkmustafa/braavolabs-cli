@@ -1,6 +1,6 @@
 import { type Dirent, lstatSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { asWritten, placeBudget, leadsTo, realPlace, within } from "./real-place";
+import { asWritten, placeBudget, leadsTo, realPlace, startsIn, within } from "./real-place";
 
 /**
  * What one request may cost, all its patterns and places together: names read, steps taken, and time. Past it the search
@@ -64,7 +64,7 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
   /** What each part can stand for, written out once. */
   const known = new Map<number, string[]>();
   const spelled = (i: number) => known.get(i) ?? (known.set(i, spellings(parts[i] ?? "")).get(i) as string[]);
-  const root = realPlace(workdir, budget.places) ?? "";
+  const root = startsIn(workdir, budget.places) ?? "";
   if (!root || !isThere(root, ".")) return true;
   const seen = new Set<string>();
 

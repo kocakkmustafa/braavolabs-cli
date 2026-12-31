@@ -50,6 +50,8 @@ development history remains grouped by date.
   places of a request. A request that goes past it, or names a place that cannot be found (links in a circle, a way longer
   than the system takes), is refused. A search on a managed computer is judged by the same rule, and a name with `..` behind a
   link counts for both places it can mean: where the system goes and where a program goes that tidies the name first.
+  The folder an employee really works in is found once, when its program starts, and every name is judged from there. A question
+  names that folder; when a link to it is turned while the question waits, only this computer can say yes.
   `braavo code --draft-review` also holds back a draft with a short password or one without a digit: a value after a name such as `password:` or `DB_PASSWORD=` that stands alone in
   its line, in quotes or in a setting, or that holds a digit or a sign. It lets through words of letters in the middle of a
   sentence, a value under 4 characters (6 for a key, secret or token), sizes, placeholders, describing words (`required`) and

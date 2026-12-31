@@ -157,7 +157,7 @@ export class Daemon {
     // A question has no time limit, so its task gives the one place back while a person reads.
     o.approvals?.observe({ onRequest: info => {
       const taskId = o.store.getApproval(info.id)?.task_id;
-      if (taskId && this.place?.taskId === taskId) { this.aside.set(taskId, { agent: info.agentId, folder: this.place.folder }); this.place = null; }
+      if (taskId && this.place?.taskId === taskId) { this.aside.set(taskId, { agent: info.agentId, folder: info.workdir ?? undefined }); this.place = null; }
     } });
   }
 
@@ -239,16 +239,15 @@ export class Daemon {
   }
 
   /** The one place: tasks run one after another. A task that waits for a person's answer gives it back and stands aside. */
-  private place: { taskId?: string; folder?: string } | null = null;
+  private place: { taskId?: string } | null = null;
   /** Task → employee and the folder it started in (the setting may change meanwhile), from its first question to its end. No other task starts there. */
   private readonly aside = new Map<string, { agent: string; folder?: string }>();
   private readonly working = new Map<string, Promise<unknown>>();
   private readonly ended = new Set<string>();
   private ending = false;
 
-  private async runInPlace(place: { taskId?: string; folder?: string }, taskId: string) {
+  private async runInPlace(place: { taskId?: string }, taskId: string) {
     place.taskId = taskId;
-    place.folder = this.o.store.getAgent(this.o.store.getTask(taskId)?.assignee_agent_id ?? "")?.workdir ?? undefined;
     const run = this.o.runTask!(taskId);
     this.working.set(taskId, run);
     try { return await run; } finally { this.working.delete(taskId); this.aside.delete(taskId); }

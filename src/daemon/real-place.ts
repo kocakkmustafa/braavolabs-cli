@@ -70,25 +70,32 @@ function walk(path: string, budget: PlaceBudget): string | undefined {
 }
 
 /** The name as it was given, from the top on, with every `..` still in it. */
-export const asWritten = (workdir: string, p: string) => (isAbsolute(p) ? p : `${resolve(workdir)}${sep}${p}`);
+export const asWritten = (workdir: string, p: string) => (isAbsolute(p) ? p : `${isAbsolute(workdir) ? workdir : resolve(workdir)}${sep}${p}`);
+
+/** The folder a program really is in when it is started in this one: the system goes there by the folder as it is written. undefined: not known. */
+export function startsIn(workdir: string, budget = placeBudget()): string | undefined {
+  return sep === "/" ? walk(asWritten(workdir, "."), budget) : realPlace(workdir, budget);
+}
 
 /**
- * Where a name leads that was given for the working folder. Behind a link `..` has two meanings: the system goes up from where the link leads,
+ * Where a name leads that was given for the working folder, from where the program started there really is. Behind a link `..` has two meanings: the system goes up from where the link leads,
  * a program that tidies the name first goes up from the link. Which one the agent's program does is not known, so both places count.
  * undefined: one of them is not known.
  */
 export function leadsTo(workdir: string, p: string, budget = placeBudget()): string[] | undefined {
-  const tidied = realPlace(resolve(workdir, p), budget);
+  const from = startsIn(workdir, budget);
+  if (from === undefined) return undefined;
+  const tidied = realPlace(resolve(from, p), budget);
   if (tidied === undefined) return undefined;
   if (sep !== "/" || !p.split("/").includes("..")) return [tidied]; // Windows itself tidies a name first
-  const written = walk(asWritten(workdir, p), budget);
+  const written = walk(asWritten(from, p), budget);
   if (written === undefined) return undefined;
   return written === tidied ? [tidied] : [tidied, written];
 }
 
 /** Inside the working folder after symlinks are followed (a link inside pointing outside is outside, and so is a place that is not known). */
 export function insideFolder(workdir: string, p: string, budget = placeBudget()): boolean {
-  const root = realPlace(workdir, budget), places = leadsTo(workdir, p, budget);
+  const root = startsIn(workdir, budget), places = leadsTo(workdir, p, budget);
   return root !== undefined && places !== undefined && places.every(at => within(root, at));
 }
 

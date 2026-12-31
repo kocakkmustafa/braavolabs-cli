@@ -7,7 +7,7 @@ import { builtinPin } from "./skill-market";
 import { acpLaunchGate } from "../core/subscription-policy";
 import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
-import { placeBudget, leadsTo } from "./real-place";
+import { leadsTo, placeBudget, startsIn } from "./real-place";
 import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import { PROGRAM_ENDED } from "./runs";
@@ -105,7 +105,7 @@ export class ApprovalCenter {
       const wf = (s: string) => (s as string & { toWellFormed(): string }).toWellFormed();
       if (row.tool !== wf(info.tool.slice(0, 40)) || row.title !== wf(info.title.slice(0, 300)) || row.paths !== JSON.stringify(info.paths.slice(0, 20))) return false;
       // Display and classification inputs must also be the stored ones (folder from the agent row, summary from the row).
-      if (info.agentName !== agent.name || info.workdir !== agent.workdir) return false;
+      if (info.agentName !== agent.name || info.workdir !== realFolder(agent.workdir)) return false;
       if ((info.summary ? JSON.stringify(info.summary) : null) !== row.summary) return false;
       return !!row.action_hash && row.action_hash === info.actionHash;
     } catch { return false; }
@@ -136,7 +136,7 @@ export class ApprovalCenter {
   ask(agent: AgentRow, taskId: string | null, req: PermissionRequest, localCommand?: PendingCommand, wholeRequest?: string): Promise<AskAnswer> {
     let resolve!: (a: AskAnswer) => void;
     const answer = new Promise<AskAnswer>(r => { resolve = r; });
-    this.open(agent, taskId, req, localCommand, wholeRequest, resolve);
+    this.open({ ...agent, workdir: realFolder(agent.workdir) }, taskId, req, localCommand, wholeRequest, resolve);
     return answer;
   }
 
@@ -263,6 +263,9 @@ export class ApprovalCenter {
   }
 }
 
+/** Where an employee with this folder works. One that is not known stays as it is: `whatItIsFor` finds no place in it. */
+const realFolder = (workdir: string | null) => workdir && (startsIn(workdir) ?? workdir);
+
 /** Kinds that change the files they name: there, a file that somebody else changed meanwhile is another thing. */
 const CHANGES_FILES = new Set(["edit", "delete", "move"]);
 
@@ -380,7 +383,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
       policy, managed: deps.approvals.managed,
       onPromptClosed: () => { deps.approvals.cancelAll(task.id, closedBy()); },
       onQuestionVoid: callId => { deps.approvals.cancelAll(task.id, "agent", callId); },
-      ask: (req, command, wholeRequest) => deps.approvals.ask(agent, task.id, req, command, wholeRequest),
+      ask: (req, command, wholeRequest, folder) => deps.approvals.ask(folder ? { ...agent, workdir: folder } : agent, task.id, req, command, wholeRequest),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,
     } satisfies WorkerTurn);
