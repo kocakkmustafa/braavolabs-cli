@@ -17,13 +17,16 @@ import { firstFireAt } from "./scheduler";
  * journal entries of every agent into monthly archive notes, and — when the routine's
  * agent has a usable model within budget — writes a short summary of them at the top of
  * the journal. Without a model it only archives (the user's model-free setup works). That summary is not a
- * journal entry: a night without a new entry archives nothing and asks no model.
+ * journal entry: a night without a new entry archives nothing and asks no model. What is written into the
+ * journal while the model works stays in it.
  */
 
 export const COMPACT_AT_TOKENS = 24_000;
 export const KEEP_RECENT_MESSAGES = 8;
 export const JOURNAL_KEEP_ENTRIES = 12;
 export const JOURNAL_MAX_BYTES = 24_000;
+/** The most characters one nightly summary is made from. */
+export const SUMMARY_INPUT_MAX = 60_000;
 
 /** A rough, provider-neutral estimate (≈4 characters per token) — enough to decide when to fold. */
 export const estimateTokens = (text: string) => Math.ceil(text.length / 4);
@@ -115,6 +118,9 @@ export function journalEntries(text: string): { head: string; entries: string[] 
 /** The section this consolidation writes itself; everything else under a "## " heading is an entry. */
 const OWN_SUMMARY = /^## Consolidated through \d{4}-\d{2}-\d{2}(?=\s|$)/;
 
+/** The line it writes above the entries; only the newest one stays. */
+const OWN_POINTER = /^_Older entries: archive\/\d{4}-\d{2}\.md_\n*/gm;
+
 /** How many of the newest entries stay: within both limits, but never none. */
 function keepCount(entries: string[]): number {
   let keep = Math.min(JOURNAL_KEEP_ENTRIES, entries.length);
@@ -122,8 +128,30 @@ function keepCount(entries: string[]): number {
   return keep;
 }
 
-/** `waiting`: journals whose older entries do not fit into this month's archive any more; they go into the next month's. */
-export interface ConsolidateReport { agents: number; archived: number; summarized: number; waiting?: number }
+/** What the model reads: the earlier summary and the newest leaving entries that fit beside it. The archive gets them all. */
+function summaryInput(earlier: string[], leaving: string[]): string {
+  let from = 0;
+  let size = [...earlier, ...leaving].join("\n\n").length;
+  while (size > SUMMARY_INPUT_MAX && from < leaving.length - 1) size -= leaving[from++].length + 2;
+  return [...earlier, ...leaving.slice(from)].join("\n\n");
+}
+
+/** `sections` without `leaving` (each taken out once, by its exact text), or null when one of them is not there any more. */
+function without(sections: string[], leaving: string[]): string[] | null {
+  const rest = [...sections];
+  for (const section of leaving) {
+    const at = rest.indexOf(section);
+    if (at < 0) return null;
+    rest.splice(at, 1);
+  }
+  return rest;
+}
+
+/**
+ * `waiting`: journals whose older entries do not fit into this month's archive any more; they go into the next month's.
+ * `changed`: journals in which an entry that was about to leave was changed or removed while the model worked; left for the next night.
+ */
+export interface ConsolidateReport { agents: number; archived: number; summarized: number; waiting?: number; changed?: number }
 
 /**
  * Archive old journal entries of every agent; summarise them when `summarize` is given.
@@ -140,13 +168,14 @@ export async function consolidateMemory(
     const { notes } = memory.agentPaths(agent);
     const text = memory.read(companyId, notes);
     if (!text) continue;
-    const { head, entries: sections } = journalEntries(text);
+    const { entries: sections } = journalEntries(text);
     const entries = sections.filter(s => !OWN_SUMMARY.test(s));
     const due = entries.length - keepCount(entries);
     if (due === 0) continue;
-    const recent = entries.slice(due);
     // The earlier summary goes along with the entries that leave: into the new summary and into the archive.
-    const older = [...sections.filter(s => OWN_SUMMARY.test(s)), ...entries.slice(0, due)].join("\n\n");
+    const earlier = sections.filter(s => OWN_SUMMARY.test(s));
+    const leaving = entries.slice(0, due);
+    const older = [...earlier, ...leaving].join("\n\n");
     const archivePath = notes.replace(/notes\.md$/, `archive/${now.slice(0, 7)}.md`);
     const added = `\n${older}\n`;
     const archive = memory.read(companyId, archivePath);
@@ -155,16 +184,21 @@ export async function consolidateMemory(
     // The summary is asked BEFORE anything is written: a Stop that cancels it leaves the journal and the archive exactly as they were, so the next run does the whole job.
     let summary = "";
     if (o.summarize) {
-      try { summary = (await o.summarize(agent, older)).trim().slice(0, 4_000).replace(/^## /gm, "### "); } catch { summary = ""; }
+      try { summary = (await o.summarize(agent, summaryInput(earlier, leaving))).trim().slice(0, 4_000).replace(/^## /gm, "### "); } catch { summary = ""; }
       if (o.signal?.aborted) break;
     }
+    // Agents go on writing while the model works, so the journal is read again: only what was archived leaves it, everything else stays as it is now.
+    const { head: above, entries: current } = journalEntries(memory.read(companyId, notes) ?? "");
+    const head = above.replace(OWN_POINTER, "").trim();
+    const rest = without(current, [...earlier, ...leaving]);
+    if (!rest) { report.changed = (report.changed ?? 0) + 1; continue; }
     memory.append(companyId, archivePath, added, "consolidation", "agent");
     const preamble = [
       head && !/^## Consolidated/m.test(head) ? head : "",
       summary ? `## Consolidated through ${now.slice(0, 10)}\n\n${summary}` : "",
       `_Older entries: ${archivePath.split("/").slice(-2).join("/")}_`,
     ].filter(Boolean).join("\n\n");
-    memory.write(companyId, notes, `${preamble}\n\n${recent.join("\n\n")}\n`, "consolidation", "agent");
+    memory.write(companyId, notes, `${preamble}\n\n${rest.join("\n\n")}\n`, "consolidation", "agent");
     report.agents += 1; report.archived += due; if (summary) report.summarized += 1;
   }
   return report;
