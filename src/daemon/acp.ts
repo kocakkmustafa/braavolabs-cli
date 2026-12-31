@@ -10,7 +10,7 @@ import { readBudget, spellsParent } from "./search-parent";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
 import { workerEnv } from "./worker-env";
 
-export { insideFolder, realLocation } from "./real-place";
+export { insideFolder } from "./real-place";
 
 /**
  * CLI employees (plan 3.1): the user's own Claude Code, Codex or Gemini CLI as an agent
@@ -68,7 +68,7 @@ const EDIT_KINDS = new Set(["edit", "move"]);
  * - ask (default): reads run; edits, commands, deletes, fetches wait for the user.
  * - edits: reads and edits inside the working folder run; commands, deletes, fetches wait.
  * A path outside the working folder (symlinks followed), or no reported path at all, is never
- * auto-allowed.
+ * auto-allowed. A path that leads nowhere known (a circle of links, more than one request may look at) is refused.
  */
 export function policyDecision(policy: ApprovalPolicy, kind: string | undefined, paths: string[], workdir: string): "allow" | "reject" | "ask" {
   const k = kind ?? "other";
@@ -76,7 +76,9 @@ export function policyDecision(policy: ApprovalPolicy, kind: string | undefined,
   // A read or edit with no reported path could touch anything: never auto-allowed.
   const budget = placeBudget(), root = realPlace(workdir, budget);
   const places = paths.map(p => realPlace(resolve(workdir, p), budget));
-  const inside = paths.length > 0 && places.every(at => root !== undefined && at !== undefined && within(root, at));
+  // A yes could not be held to a place that is not known: nobody is asked for one (`whatItIsFor`).
+  if (places.includes(undefined)) return "reject";
+  const inside = paths.length > 0 && places.every(at => root !== undefined && within(root, at!));
   if (READ_KINDS.has(k) && inside) return "allow";
   if (policy === "readonly") return "reject";
   // Git internals, CI files and package manifests are never auto-allowed, even by "edits".

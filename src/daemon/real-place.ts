@@ -12,17 +12,18 @@ const MAX_WAY = 8_192;
 export const placeBudget = (work = 200_000) => ({ work, seen: new Map<string, string | boolean | null>() });
 export type PlaceBudget = ReturnType<typeof placeBudget>;
 
-/** On the disk: the text of a link (null: it cannot be read), true for anything else, false when it is not there or cannot be looked at. */
+/** On the disk: the text of a link, true for anything else, false when it is not there, null when that cannot be told (a way too long, no right to look). */
 function look(at: string, budget: PlaceBudget): string | boolean | null {
   const known = budget.seen.get(at);
   budget.work -= 1 + (at.length >> (known === undefined ? 5 : 8));
   if (known !== undefined) return known;
-  let found: string | boolean | null = false;
-  try {
-    const stat = lstatSync(at, { throwIfNoEntry: false });
-    found = stat?.isSymbolicLink() ? null : !!stat;
-    if (found === null) found = readlinkSync(at);
-  } catch { /* stays what it was */ }
+  let found: string | boolean | null;
+  try { found = !lstatSync(at).isSymbolicLink() || readlinkSync(at); }
+  catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "";
+    // Every system takes a way of 1,023 bytes: too long is then the name itself, and nothing can have such a name.
+    found = ["ENOENT", "ENOTDIR"].includes(code) || (code === "ENAMETOOLONG" && Buffer.byteLength(at) < 1_024) ? false : null;
+  }
   budget.seen.set(at, found);
   return found;
 }
@@ -30,7 +31,7 @@ function look(at: string, budget: PlaceBudget): string | boolean | null {
 /**
  * Where a path really is, also one that does not exist yet (a new file): part by part from the top, each link followed where it stands,
  * the way the system does it. From the first part that is not there on, the rest is taken as written: a new file would be made there.
- * undefined: not known. It leads in a circle, is too long, or the budget is used up; whoever asks takes it for a place outside.
+ * undefined: not known. It leads in a circle, is too long, cannot be looked at, or the budget is used up. Such a place is in no folder, and no yes is for it.
  */
 export function realPlace(p: string, budget = placeBudget()): string | undefined {
   const path = resolve(p);
@@ -45,7 +46,7 @@ export function realPlace(p: string, budget = placeBudget()): string | undefined
     const next = at.endsWith(sep) ? at + part : at + sep + part; // each part is plain: nothing to normalize
     if (budget.work <= 0) return undefined;
     const found = look(next, budget);
-    if (found === false) return join(next, ...todo.reverse());
+    if (found === false) return todo.includes("..") ? undefined : join(next, ...todo.reverse()); // nothing leads up from what is not there
     if (found === true) { at = next; continue; }
     if (found === null) return undefined;
     length += found.length + 1;
@@ -57,9 +58,6 @@ export function realPlace(p: string, budget = placeBudget()): string | undefined
   }
   return at;
 }
-
-/** For a path that leads nowhere known the root of the disk stands: no folder of an employee holds it. */
-export const realLocation = (p: string): string => realPlace(p) ?? parse(resolve(p)).root;
 
 /** Inside the working folder after symlinks are followed (a link inside pointing outside is outside, and so is a place that is not known). */
 export function insideFolder(workdir: string, p: string, budget = placeBudget()): boolean {

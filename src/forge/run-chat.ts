@@ -31,7 +31,7 @@ const WHICH_ONE = /^(?:access|refresh|session|personal|temporary|static|public|p
 /** `256-bit`, `15min`, `8-64`, `>=12`, `100%`: a number, alone or with one of these units, and nothing else. */
 const SIZE = /^[<>=≤≥~]{0,2}(\d{1,9})(?:-\d{1,3})?\+?(?:-?(?:bits?|bytes?|[kmg]i?b|k|ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|months?|y|years?|chars?|characters?|letters?|digits?|words?|times|x|%))?$/i;
 /** `$NAME`, `$dbPassword`, `{{name}}`, `<name>`, `%NAME%`, `your-key-here`, `***`: a place for a value. */
-const STANDS_FOR = /^(?:\$[{(]|\$[A-Z_][A-Z0-9_]*$|\$[A-Za-z_]*(?:[Kk]ey|[Ss]ecret|[Tt]oken|[Pp]assword|[Pp]asswd|[Pp]ass|[Pp]wd)$|\{|[Yy](?:our|OUR)[-_][A-Za-z_-]+$|<[A-Za-z_-]+>?$|\[[A-Za-z_-]+\]?$|%\w+%$|%s$|[*•.xX_-]+$)/;
+const STANDS_FOR = /^(?:\{\{[ \w.-]*\}\}$|\$[{(]|\$[A-Z_][A-Z0-9_]*$|\$[A-Za-z_]*(?:[Kk]ey|[Ss]ecret|[Tt]oken|[Pp]assword|[Pp]asswd|[Pp]ass|[Pp]wd)$|\{|[Yy](?:our|OUR)[-_][A-Za-z_-]+$|<[A-Za-z_-]+>?$|\[[A-Za-z_-]+\]?$|%\w+%$|%s$|[*•.xX_-]+$)/;
 /** `clientSecret`, `API_KEY`, `db.password`: ends in such a name itself, so it names where the value stands. */
 const NAMES_ONE = /^(?:[A-Za-z_]\w*\??\.)*(?:(?:[A-Za-z_]\w*)?(?:Key|Secret|Token|Password)|(?:[A-Za-z_]\w*_)?(?:key|secret|token|password|KEY|SECRET|TOKEN|PASSWORD))$/;
 /** `process.env.DB2`, `req.body.pass`: read from a place that programs read from. */
@@ -65,7 +65,7 @@ const namesValue = (line: string) => [...line.matchAll(NAMED_VALUE)].some(found 
   const last = ending.replace(/([a-z])([A-Z])/g, "$1_$2").split(/[_-]/).filter(Boolean).at(-1) ?? "";
   if (!NAME_GOES_ON.test(ending) || NAMES_OTHER.test(last)) return false;
   const value = quoted ?? (quote ? found[10]! : found[10]!.replace(/[.;!?]{1,3}$/, "")).replace(/^\*{1,2}(?=[^*])|\b\*{1,2}$/g, "");
-  if (value.length < (/^pass/i.test(name) ? 4 : 6) || value.split(/\s+/).every(word => isPlain(word, name))) return false;
+  if (value.length < (/^pass/i.test(name) ? 4 : 6) || STANDS_FOR.test(value) || value.split(/\s+/).every(word => isPlain(word, name))) return false;
   const after = line.slice(found.index! + whole.length, found.index! + whole.length + 60);
   if (!quote && (CODE_LINE.test(line) || CONDITION.test(line.slice(0, found.index)) || (after.startsWith("(") && !/\d/.test(value)))) return false;
   return /[\d@#$%^&*!?~]/.test(value) || quote || gap === "=" || STANDS_ALONE.test(after);
