@@ -14,8 +14,9 @@ alone.
 **Council** — multi-model orchestration & BYOK keys
 - Compare models side-by-side (`ask`), route cheapest-capable-first (`cascade`)
 - View cost & token savings over time (`savings`)
-- Store local provider API keys (macOS Keychain / chmod-600 file) — keys never leave your machine
-- **Serverless modes (Lane-A):** `local` (keyless, offline, straight to Ollama) and
+- Store local provider API keys (macOS Keychain / chmod-600 file) — keys are stored on your machine and are not sent to
+  the Braavolabs server; each call that uses a key sends it to that key's provider
+- **Serverless modes (Lane-A):** `local` (keyless, straight to Ollama; see [local](#local) for where the prompt goes) and
   `direct` (BYOK, one-shot completion straight to a provider) — no Braavolabs server involved
 - **Safe-spawn (Lane-B):** `spawn` runs the official `claude` CLI on your own sign-in, or `codex` on your own API key,
   as an opaque child process — no vendor OAuth, output never parsed, token files never touched.
@@ -385,13 +386,15 @@ files. Keep secrets out of prompts, project files, task definitions and hooks.
 
 **Other platforms:** Keys are stored in `~/.braavo/keys.json` with permissions `chmod 600` (owner read/write only). You'll see a warning that they're not in the OS keychain.
 
-**Important:** Keys are never sent to the Braavolabs server. They're stored and used locally only — for Lane-A direct-provider integrations or local model inference.
+**Important:** Keys added with `braavo keys` are stored on your machine and are not sent to the Braavolabs server. Each call that uses a key sends it to that key's provider.
 
 When you run `braavo keys list`, only a masked fingerprint (first-4 and last-4 characters) is displayed. The full secret is never echoed.
 
 ### local
 
-Serverless, keyless, offline: send a question directly to a local [Ollama](https://ollama.com) daemon. No login, no BYOK key, no network call beyond `localhost`.
+Serverless and keyless: send a question directly to an [Ollama](https://ollama.com) daemon. No login, no BYOK key.
+
+By default the call goes only to `localhost`. If you set `--host` or `OLLAMA_HOST`, it goes to that address. An Ollama [cloud model](https://docs.ollama.com/cloud) runs on Ollama's servers even when the address is `localhost`, so choose a model that runs locally to keep the prompt on this computer.
 
 ```bash
 braavo local "Explain OAuth 2.0"
