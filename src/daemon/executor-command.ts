@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import { realPath } from "./real-place";
 import { endAllAccess } from "./gateway-store";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Config } from "../forge/config";
@@ -239,7 +239,7 @@ export async function localCompletion(o: {
     tenantId: actor.tenantId, account: actor.userId, run: o.id,
     // Two computers or folders may use the same session id: each is its own attempt.
     // The real folder, as codeSession binds it: a link to it is not another attempt.
-    attempt: textDigest(JSON.stringify([signer.computerId, realpathSync(o.root)])),
+    attempt: textDigest(JSON.stringify([signer.computerId, realPath(o.root)])),
     signer, env: o.env, workHash: () => closureDigest(o.folder, o.id), request: apiCompletionRequest(o.cfg, o.fetchImpl),
   });
 }

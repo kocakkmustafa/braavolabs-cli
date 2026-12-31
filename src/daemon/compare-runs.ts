@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { realPath } from "./real-place";
 import { insideRoot } from "./coder";
 import { accountRun, compareAccounts } from "./run-accounting";
 import { rootIdentity, textDigest } from "./turn-rewind";
@@ -13,7 +14,7 @@ const separate = (a: string, b: string) => {
 
 function readText(path: string, max: number) {
   const stat = lstatSync(path);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > max || realpathSync(path) !== path) refuse();
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > max || realPath(path) !== path) refuse();
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const opened = fstatSync(fd);
@@ -79,9 +80,9 @@ function inspect(folder: string, id: string, root: string) {
 export function compareRuns(dir: string, a: string, leftDir: string, b: string, rightDir: string,
     accounting?: { left: unknown; right: unknown; proven?: boolean }) {
   if (![a, b].every(id => /^[a-zA-Z0-9_-]{1,80}$/.test(id)) || a === b || !leftDir.trim() || !rightDir.trim()) refuse();
-  const folder = realpathSync(dir);
-  const left = realpathSync(leftDir);
-  const right = realpathSync(rightDir);
+  const folder = realPath(dir);
+  const left = realPath(leftDir);
+  const right = realPath(rightDir);
   if (!lstatSync(dir).isDirectory() || !separate(left, right) || !separate(right, left) ||
       !separate(left, folder) || !separate(right, folder) || !separate(folder, left) || !separate(folder, right) || rootIdentity(left) === rootIdentity(right)) refuse();
   const first = inspect(folder, a, left);

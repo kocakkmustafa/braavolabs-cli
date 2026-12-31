@@ -1,5 +1,6 @@
+import { realPath } from "./real-place";
 import { RunEvidence, type LocalReport } from "./run-evidence";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { modelTextMaskingEnabled } from "../core/model-text";
@@ -106,7 +107,7 @@ const MAX_INSTRUCTIONS = 20_000;
 /** Resolve a model-supplied path inside root; refuses escapes, symlinks out of root and .git. */
 export function insideRoot(root: string, p: unknown): string {
   if (typeof p !== "string" || !p.trim() || p.includes("\0")) throw new Error("path is required");
-  const realRoot = realpathSync(root);
+  const realRoot = realPath(root);
   const abs = resolve(realRoot, p);
   const rel = relative(realRoot, abs);
   if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) || resolve(realRoot, rel) !== abs) throw new Error(`path is outside the project: ${p}`);
@@ -130,7 +131,7 @@ export function insideRoot(root: string, p: unknown): string {
 const identityText = (value: string) => value;
 export function projectInstructions(root: string, mask = identityText): string {
   const found: string[] = [];
-  let dir = realpathSync(root);
+  let dir = realPath(root);
   for (let i = 0; i < 12; i++) {
     for (const name of ["AGENTS.md", "CLAUDE.md"]) {
       const file = join(dir, name);
@@ -186,11 +187,11 @@ export function unifiedDiff(path: string, before: string | null, after: string):
 /** Check the complete session before restoring anything. Older checkpoints
  * lack identity and digest fields and retain their original undo semantics. */
 export function undoSession(dir: string, sessionId?: string, workspace?: string, reply?: string): string[] {
-  const selected = workspace === undefined ? undefined : realpathSync(workspace);
+  const selected = workspace === undefined ? undefined : realPath(workspace);
   const assertFile = (path: string) => {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1 || !lstatSync(dir).isDirectory() ||
-        realpathSync(path) !== join(realpathSync(dir), basename(path))) throw new Error("Unsafe undo checkpoint.");
+        realPath(path) !== join(realPath(dir), basename(path))) throw new Error("Unsafe undo checkpoint.");
   };
   if (existsSync(join(dir, "last"))) assertFile(join(dir, "last"));
   const id = sessionId ?? (existsSync(join(dir, "last")) ? readFileSync(join(dir, "last"), "utf8").trim() : "");
@@ -219,7 +220,7 @@ export function undoSession(dir: string, sessionId?: string, workspace?: string,
   }
   reviewRestore(workspaceRoot, id + "/" + textDigest(log), [...pending.values()], reply);
   pin();
-  if (selected && realpathSync(workspace!) !== selected) throw new Error("Worktree changed before undo.");
+  if (selected && realPath(workspace!) !== selected) throw new Error("Worktree changed before undo.");
   const restored = new Set<string>();
   for (const [abs, e] of pending) {
     if (e.current !== e.before) replace(abs, e.current, e.before);
@@ -279,7 +280,7 @@ export async function runHookNet(command: string, root: string, file: string, pl
     return runHook(command, root, file, platform, has);
   }
   if (!sandboxArgv(root, command, platform, homedir(), has)) return { ok: false, output: "no OS sandbox available; hook not run" };
-  const checkRoot = pinDirectory(realpathSync(root));
+  const checkRoot = pinDirectory(realPath(root));
   const proxy = await startHookProxy(net);
   try {
     checkRoot();
@@ -400,13 +401,13 @@ function linkedSecretTargets(home: string): string[] {
   for (const p of SECRET_PATHS) {
     const listed = join(home, p);
     let real: string;
-    try { real = realpathSync(listed); } catch { continue; }
+    try { real = realPath(listed); } catch { continue; }
     if (real !== listed) out.add(real);
   }
   return [...out];
 }
 
-function safeRealpath(p: string): string { try { return realpathSync(p); } catch { return p; } }
+function safeRealpath(p: string): string { try { return realPath(p); } catch { return p; } }
 
 function runSandboxed(argv: string[], root: string, home: string, timeoutMs: number, evidence?: RunEvidence, mask = identityText): string {
   // Only what a build needs: no API keys or tokens from the parent environment.
@@ -560,7 +561,7 @@ export async function runCoder(o: CoderOptions): Promise<{ changes: FileChange[]
   if (publish && o.plan !== true) throw new Error("Review drafts require read-only plan mode");
   let ended = false;
   try {
-    const root = realpathSync(o.root);
+    const root = realPath(o.root);
     if (o.onEvidence) evidence = new RunEvidence(root);
     const result = await codeLoop(o, root, evidence);
     ended = !o.signal?.aborted;

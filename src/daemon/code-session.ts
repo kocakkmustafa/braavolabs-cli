@@ -1,7 +1,8 @@
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { realPath } from "./real-place";
 import { insideRoot, type FileChange } from "./coder";
 import { currentText, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
 
@@ -55,7 +56,7 @@ function diagnose(path: string, binding: string): SessionLocked {
 export function codeSession(folder: string, project: string, id: string, task: string, model: string, resume: boolean,
   authority?: CompletionAuthority) {
   const key = authority && completionKey(authority);
-  const root = realpathSync(project);
+  const root = realPath(project);
   const checkRoot = pinDirectory(root);
   const outside = (a: string, b: string) => {
     const rel = relative(a, b);
@@ -63,7 +64,7 @@ export function codeSession(folder: string, project: string, id: string, task: s
   };
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || !outside(root, folder) || !outside(folder, root)) refuse();
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const base = realpathSync(folder);
+  const base = realPath(folder);
   if (!outside(root, base) || !outside(base, root) || !lstatSync(folder).isDirectory()) refuse();
   const dir = join(base, "code-" + textDigest(id));
   if (!resume) mkdirSync(dir, { mode: 0o700 });
@@ -81,7 +82,7 @@ export function codeSession(folder: string, project: string, id: string, task: s
   }
   const owned = () => {
     checkDir();
-    if (realpathSync(folder) !== base) refuse();
+    if (realPath(folder) !== base) refuse();
     if (snapshot(busy)?.text !== owner) refuse();
   };
   const release = () => { owned(); unlinkSync(busy); };
@@ -93,7 +94,7 @@ export function codeSession(folder: string, project: string, id: string, task: s
     const current = snapshot(state);
     if (current?.identity !== original?.identity || current?.text !== original?.text) refuse();
     checkRoot();
-    if (realpathSync(project) !== root) refuse();
+    if (realPath(project) !== root) refuse();
     for (const [path, hash] of files) {
       const text = currentText(insideRoot(root, path));
       if (text === null || textDigest(text) !== hash) refuse();

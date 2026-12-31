@@ -1,10 +1,11 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync } from "node:fs";
+import { realPath } from "./real-place";
 import { projectText } from "./project-formats";
 
 import { permissionReport } from "../permission-contract";
 
 function read(root: string, file: string) {
-  const text = lstatSync(root).isDirectory() && projectText(realpathSync(root), [], file);
+  const text = lstatSync(root).isDirectory() && projectText(realPath(root), [], file);
   if (!text) throw new Error("Invalid permission manifest");
   return text;
 }

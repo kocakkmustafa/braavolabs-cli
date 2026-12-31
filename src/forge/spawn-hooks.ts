@@ -13,9 +13,10 @@
  * atomic and keeps the file's mode. Uninstall removes only the entries this installer wrote. The read-modify-write
  * is not locked against another program editing the file at the same moment.
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { realPath } from "../daemon/real-place";
 import { t } from "./locale";
 import "./spawn-locale";
 import { controlRequest, RUN_ID_RE, type RunsCommandIo } from "./spawn-turns";
@@ -53,7 +54,7 @@ const hasOurs = (data: Json) => entries(data).some((e) => isObj(e) && Array.isAr
 function write(path: string, data: Json) {
   // a link is written THROUGH: renaming over it would replace the user's link with a plain file
   let target = path;
-  try { if (lstatSync(path).isSymbolicLink()) target = realpathSync(path); } catch { /* new file */ }
+  try { if (lstatSync(path).isSymbolicLink()) target = realPath(path); } catch { /* new file */ }
   mkdirSync(dirname(target), { recursive: true });
   let mode = 0o600;
   try { mode = statSync(target).mode & 0o777; } catch { /* new file */ }

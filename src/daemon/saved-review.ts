@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, realpathSync,
+import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
   renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { realPath } from "./real-place";
 import { reviewRestore } from "./restore-review";
 import { insideRoot, type FileChange } from "./coder";
 import { currentText, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
@@ -77,15 +78,15 @@ function swap(temp: string, path: string, before: string | null, after: string |
 // commits the intent before changing bytes and the dialogue after the swap.
 export function savedReview(config: string, project: string, id: string, create: boolean, model?: string) {
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || (create && !model)) conflict();
-  const root = realpathSync(project);
+  const root = realPath(project);
   const checkRoot = pinDirectory(root);
   const folder = join(config, "reviews");
   const outside = (a: string, b: string) => relative(a, b).startsWith(".." + sep);
   if (!outside(root, folder) || !outside(config, root)) conflict();
   if (lstatSync(config, { throwIfNoEntry: false }) && !lstatSync(config).isDirectory()) conflict();
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const dir = realpathSync(folder);
-  if (!outside(root, dir) || !outside(realpathSync(config), root) || !lstatSync(folder).isDirectory()) conflict();
+  const dir = realPath(folder);
+  if (!outside(root, dir) || !outside(realPath(config), root) || !lstatSync(folder).isDirectory()) conflict();
   if (lstatSync(dir).mode & 0o077) conflict();
   const pin = pinDirectory(dir);
   const scope = textDigest(id);
@@ -96,7 +97,7 @@ export function savedReview(config: string, project: string, id: string, create:
     catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; }
     const identity = () => {
       const s = lstatSync(path, { bigint: true });
-      if (!s.isFile() || s.nlink !== 1n || realpathSync(path) !== path || (s.mode & 0o077n)) conflict();
+      if (!s.isFile() || s.nlink !== 1n || realPath(path) !== path || (s.mode & 0o077n)) conflict();
       return s.dev + "/" + s.ino;
     };
     const first = identity();
@@ -114,7 +115,7 @@ export function savedReview(config: string, project: string, id: string, create:
       CREATE TABLE IF NOT EXISTS reviews(scope TEXT PRIMARY KEY, data TEXT NOT NULL, checksum TEXT NOT NULL) STRICT`);
     const load = () => {
       checkRoot(); pin(); lock.check(); storage.check();
-      if (realpathSync(project) !== root || realpathSync(folder) !== dir) conflict();
+      if (realPath(project) !== root || realPath(folder) !== dir) conflict();
       return sql.prepare("SELECT data,checksum FROM reviews WHERE scope=?").get(scope) as
         { data: string; checksum: string } | undefined;
     };
@@ -167,7 +168,7 @@ export function savedReview(config: string, project: string, id: string, create:
       if (!p) return check();
       guard();
       const path = join(root, p.path);
-      if (relative(root, path) !== p.path || realpathSync(dirname(path)) !== dirname(path)) conflict();
+      if (relative(root, path) !== p.path || realPath(dirname(path)) !== dirname(path)) conflict();
       const temp = stage(p.next.revision);
       const leftover = lstatSync(temp, { throwIfNoEntry: false, bigint: true });
       if (leftover) {

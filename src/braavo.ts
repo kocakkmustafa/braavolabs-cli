@@ -3857,8 +3857,8 @@ async function main(): Promise<void> {
           emit(flags, { removed }, () => (removed ? t("Daemon LaunchAgent removed.") : t("Daemon LaunchAgent is not installed.")));
           return;
         }
-        const { realpathSync } = await import("node:fs");
-        const target = { node: launchd.stableNodePath(process.execPath), script: realpathSync(process.argv[1]), log: paths.log, relay: has(flags, "relay"), ...launchd.serviceSwitches() };
+        const { realPath } = await import("./daemon/real-place");
+        const target = { node: launchd.stableNodePath(process.execPath), script: realPath(process.argv[1]), log: paths.log, relay: has(flags, "relay"), ...launchd.serviceSwitches() };
         if (has(flags, "dry-run")) {
           const plan = launchd.planInstall(target);
           emit(flags, plan, () => `${plan.path}\n\n${plan.plist}`);

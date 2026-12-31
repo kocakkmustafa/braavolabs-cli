@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { realPath } from "./real-place";
 import { projectText } from "./project-formats";
 
 export interface Preset { model: string; effort?: string }
@@ -43,7 +44,7 @@ export function importSettings(directory: string, source: string): Preset | unde
     ["cursor", "cli-config.json"], ["opencode", "opencode.json"]]).get(source);
   if (!file) return;
   try {
-    const text = projectText(realpathSync(directory), [], file);
+    const text = projectText(realPath(directory), [], file);
     if (!text) return;
     if (source === "codex") return codex(text);
     const raw = JSON.parse(text);
@@ -69,7 +70,7 @@ export function loadPreset(root: string, id: string): Preset | undefined {
   if (!/^[a-f0-9]{32}$/.test(id)) return;
   try {
     if (!lstatSync(root).isDirectory()) return;
-    const text = projectText(realpathSync(root), ["presets"], id + ".json");
+    const text = projectText(realPath(root), ["presets"], id + ".json");
     if (!text) return;
     const raw = JSON.parse(text);
     const preset = normalize(raw.model, raw.effort, [...models, ...savedBefore]);
@@ -83,7 +84,7 @@ export function savePreset(root: string, input: Preset): string {
   const id = identity(preset);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   if (!lstatSync(root).isDirectory()) throw new Error("invalid settings directory");
-  const dir = join(realpathSync(root), "presets");
+  const dir = join(realPath(root), "presets");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw new Error("invalid preset directory");
   if (!loadPreset(root, id)) {

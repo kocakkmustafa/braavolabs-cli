@@ -1,5 +1,6 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { realPath } from "./real-place";
 import { apiFetch, type RawResult } from "../forge/client";
 import type { Config } from "../forge/config";
 import type { CompletionAuthority } from "./code-completion";
@@ -91,5 +92,5 @@ export function apiCompletionRequest(cfg: Config, fetchImpl?: Parameters<typeof 
 // The work hash the server binds: sha256 of the durable closure record that
 // codeSession(folder, ..., id, ...).finish(true) wrote before it notifies.
 export function closureDigest(folder: string, id: string): string {
-  return textDigest(readFileSync(join(realpathSync(folder), "code-" + textDigest(id), "state"), "utf8"));
+  return textDigest(readFileSync(join(realPath(folder), "code-" + textDigest(id), "state"), "utf8"));
 }

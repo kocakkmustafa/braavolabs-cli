@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { realPath } from "./real-place";
 import { pinDirectory } from "./turn-rewind";
 
 export function pullKey(pull: string) {
@@ -21,7 +22,7 @@ function create(path: string) {
 
 function identity(path: string) {
   const stat = lstatSync(path, { bigint: true });
-  if (!stat.isFile() || stat.nlink !== 1n || realpathSync(path) !== path) throw new Error("Unsafe repair state");
+  if (!stat.isFile() || stat.nlink !== 1n || realPath(path) !== path) throw new Error("Unsafe repair state");
   return stat.dev + "/" + stat.ino;
 }
 
@@ -31,7 +32,7 @@ function identity(path: string) {
 export function repairStore(folder: string, root: string, pull: string) {
   const scope = digest(pullKey(pull));
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const dir = realpathSync(folder);
+  const dir = realPath(folder);
   const rel = relative(root, dir);
   if (rel !== ".." && !rel.startsWith(".." + sep)) throw new Error("Repair state must be outside the checkout");
   const checkDir = pinDirectory(dir);

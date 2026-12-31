@@ -1,3 +1,4 @@
+import { realPath } from "./real-place";
 import { repairStore } from "./repair-state";
 import { BudgetUnknownSpend, checkCompanyBudget, checkSpendPolicy, settledCost, turnHold, type CompanyBudget, type RepairRequest, type RepairSpendPolicy, type SpendStop } from "./repair-spend";
 import { repairLedger } from "./repair-ledger";
@@ -6,7 +7,6 @@ import type { StreamEvent } from "../core/providers";
 import { runCoder, type CoderOptions, type FileChange } from "./coder";
 import { pinDirectory } from "./turn-rewind";
 import { waitWithAbort } from "../forge/request-scope";
-import { realpathSync } from "node:fs";
 
 export interface PullSnapshot {
   pull: string;
@@ -76,10 +76,10 @@ export function repairSession({ root, checkpointDir, sandbox, pull, read, subscr
   if (spend.route === "platform") return async (_script?: readonly (readonly StreamEvent[])[]) =>
     ({ reason: "platform_spend_off", rounds: 0, turns: 0, verification: "unverified" as const });
   if (spend.route === "customer" && (!spendDir || companyBudget === undefined)) throw new Error("Invalid repair scope");
-  root = realpathSync(root);
+  root = realPath(root);
   const checkRoot = pinDirectory(root);
   const acquire = repairStore(checkpointDir, root, pull);
-  checkpointDir = realpathSync(checkpointDir);
+  checkpointDir = realPath(checkpointDir);
   const ledger = spend.route === "customer" ? repairLedger(spendDir!, root, pull) : undefined;
   let rounds = 0;
   let turns = 0;

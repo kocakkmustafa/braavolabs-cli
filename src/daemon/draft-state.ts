@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, realpathSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { realPath } from "./real-place";
 import { pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
 import type { DraftKind } from "./review-draft";
 
@@ -26,11 +27,11 @@ export async function draftInput(input: AsyncIterable<Buffer>) {
 // Each transition is one committed statement. Never hold a lock over inference.
 export function draftState(config: string, project: string, name: string) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) refuse();
-  const root = realpathSync(project);
+  const root = realPath(project);
   const scope = textDigest(JSON.stringify([root, name]));
   const identity = rootIdentity(root);
   mkdirSync(config, { recursive: true, mode: 0o700 });
-  const dir = realpathSync(config);
+  const dir = realPath(config);
   const outside = (a: string, b: string) => relative(a, b).startsWith(".." + sep) || relative(a, b) === "..";
   if (!outside(root, dir) || !outside(dir, root) || !lstatSync(config).isDirectory()) refuse();
   const pin = pinDirectory(dir);
@@ -39,9 +40,9 @@ export function draftState(config: string, project: string, name: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   const check = () => {
     pin();
-    if (realpathSync(config) !== dir || realpathSync(project) !== root || rootIdentity(root) !== identity) refuse();
+    if (realPath(config) !== dir || realPath(project) !== root || rootIdentity(root) !== identity) refuse();
     const stat = lstatSync(path, { bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || realpathSync(path) !== path || (stat.mode & 0o077n)) refuse();
+    if (!stat.isFile() || stat.nlink !== 1n || realPath(path) !== path || (stat.mode & 0o077n)) refuse();
     return stat.dev + "/" + stat.ino;
   };
   const original = check();

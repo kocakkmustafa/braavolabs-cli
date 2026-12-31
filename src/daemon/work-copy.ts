@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { realPath } from "./real-place";
 import { checkout, git } from "./repair-git";
 
 /**
@@ -52,7 +53,7 @@ const must = async (cwd: string, args: string[]) => {
   if (code !== 0) throw new Error(`git ${args[0]} failed`);
   return out;
 };
-const realPath = (path: string) => { try { return realpathSync(path); } catch { return null; } };
+const placeOrNull = (path: string) => { try { return realPath(path); } catch { return null; } };
 const parts = (out: string, by = "\0") => out.split(by).filter(Boolean);
 
 function save(folder: string, copy: WorkCopy) {
@@ -68,7 +69,7 @@ export async function createWorkCopy(copies: string, dir: string, session: strin
   const at = await checkout(dir);
   if (!at) throw new WorkCopyRefused("no_checkout");
   mkdirSync(copies, { recursive: true, mode: 0o700 });
-  const folder = realpathSync(copies);
+  const folder = realPath(copies);
   if (within(at.root, folder)) throw new WorkCopyRefused("inside");
   const from = base ?? at.head;
   // git never removes a worktree with submodules by itself, and the copy would hold them empty.
@@ -76,7 +77,7 @@ export async function createWorkCopy(copies: string, dir: string, session: strin
   const id = randomBytes(4).toString("hex");
   const name = basename(at.root) || "project";
   mkdirSync(join(folder, id), { mode: 0o700 });
-  const copy: WorkCopy = { version: 1, id, name, root: join(folder, id, name), project: realpathSync(dir), base: from, session,
+  const copy: WorkCopy = { version: 1, id, name, root: join(folder, id, name), project: realPath(dir), base: from, session,
     started: new Date().toISOString(), pid: process.pid, host: hostname() };
   save(folder, copy);
   // Not stopped by Ctrl-C: a copy cut in the middle could not be told from one with work in it.
@@ -86,7 +87,7 @@ export async function createWorkCopy(copies: string, dir: string, session: strin
     save(folder, copy);
     const root = join(copy.root, relative(at.root, copy.project));
     // A link in the commit can lead out of the copy from any part of the way, not only from the last.
-    if (realPath(root) === root && lstatSync(root).isDirectory()) return { copy, root, uncommitted: !at.clean };
+    if (placeOrNull(root) === root && lstatSync(root).isDirectory()) return { copy, root, uncommitted: !at.clean };
     await settleWorkCopy(copies, copy);
     throw new WorkCopyRefused("not_in_commit");
   }
@@ -107,7 +108,7 @@ function read(folder: string, id: string): WorkCopy | null {
 /** All copies with a readable record, oldest first. */
 export function workCopies(copies: string): WorkCopy[] {
   if (!existsSync(copies)) return [];
-  const folder = realpathSync(copies);
+  const folder = realPath(copies);
   return readdirSync(folder).filter(id => ID.test(id)).map(id => read(folder, id)).filter(copy => copy !== null)
     .sort((a, b) => a.started.localeCompare(b.started));
 }
@@ -155,8 +156,8 @@ export async function inspectWorkCopy(copy: WorkCopy, own = false): Promise<Copy
       return commits ? { state: "unsaved", files: 0, ignored: 0, commits, open: false } : { state: "gone" };
     }
     // Without its own .git the folder would be read as part of whatever checkout lies around it.
-    const said = async (what: string) => realpathSync((await must(root, ["rev-parse", what])).replace(/\r?\n$/, ""));
-    if (!there.isDirectory() || await said("--show-toplevel") !== realpathSync(root) || await said("--absolute-git-dir") !== realpathSync(gitDir)) return { state: "unknown" };
+    const said = async (what: string) => realPath((await must(root, ["rev-parse", what])).replace(/\r?\n$/, ""));
+    if (!there.isDirectory() || await said("--show-toplevel") !== realPath(root) || await said("--absolute-git-dir") !== realPath(gitDir)) return { state: "unknown" };
     const changed = parts(await must(root, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"]));
     const ignored = changed.filter(entry => entry.startsWith("!!")).length;
     // A person can tell git not to look at a file: status then says nothing about it.
@@ -182,14 +183,14 @@ async function remove(copies: string, copy: WorkCopy, own: boolean): Promise<Cop
     if (code !== 0) return { state: "unknown" };
   }
   if (existsSync(copy.root)) return { state: "unknown" };
-  forget(realpathSync(copies), copy.id);
+  forget(realPath(copies), copy.id);
   return { state: "removed" };
 }
 
 /** The end of the session that made the copy: removed when nothing in it would be lost, else kept. */
 export async function settleWorkCopy(copies: string, copy: WorkCopy) {
   const end = await remove(copies, copy, true);
-  if (end.state !== "removed") save(realpathSync(copies), { ...copy, pid: 0 });
+  if (end.state !== "removed") save(realPath(copies), { ...copy, pid: 0 });
   return end;
 }
 

@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
+import { realPath } from "./real-place";
 import { parseRepo } from "./github";
 
 /**
@@ -66,7 +67,7 @@ export interface Checkout {
 /** Null when `dir` is not in a git checkout with a commit. */
 export async function checkout(dir: string, signal?: AbortSignal): Promise<Checkout | null> {
   try {
-    const root = realpathSync((await must(dir, ["rev-parse", "--show-toplevel"], signal)).trim());
+    const root = realPath((await must(dir, ["rev-parse", "--show-toplevel"], signal)).trim());
     const head = (await must(root, ["rev-parse", "--verify", "HEAD^{commit}"], signal)).trim();
     const branch = (await git(root, ["symbolic-ref", "--short", "-q", "HEAD"], signal)).out.trim() || null;
     const remotes = new Map<string, string>();
