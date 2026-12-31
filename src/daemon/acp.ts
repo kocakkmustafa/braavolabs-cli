@@ -23,7 +23,7 @@ export { insideFolder } from "./real-place";
  * panel, for as long as this process lives. The client offers no file-system or terminal
  * capabilities: the agent works with its own tools inside its folder, under its own
  * sign-in — the daemon never sees the vendor's credentials. Of the daemon's environment it gets
- * what it needs to run and to sign in (worker-env.ts).
+ * what it needs to run and to sign in (worker-env.ts); with the key vault a placeholder for the key (key-vault.ts).
  */
 
 export const WORKER_ENGINES = ["claude-code", "codex", "gemini"] as const;
@@ -116,17 +116,18 @@ export interface AskAnswer { decision: "allow" | "reject"; by: "user" | "timeout
 const MAX_EVENT_TEXT = 8_000;
 const clip = (s: unknown, n = MAX_EVENT_TEXT) => (typeof s === "string" ? s.slice(0, n) : "");
 
+const pathsOf = (u: any): string[] => (Array.isArray(u.locations) ? u.locations.map((l: any) => clip(l?.path, 500)).filter(Boolean) : []);
+
 /** One `session/update` → zero or more events (message chunks are merged by the caller). */
 export function toEvents(update: any): WorkerEvent[] {
   if (!update || typeof update !== "object") return [];
   const out: WorkerEvent[] = [];
-  const paths = (u: any) => (Array.isArray(u.locations) ? u.locations.map((l: any) => clip(l?.path, 500)).filter(Boolean) : []);
   switch (update.sessionUpdate) {
     case "agent_message_chunk":
       if (update.content?.type === "text") out.push({ kind: "message", text: clip(update.content.text) });
       break;
     case "tool_call":
-      out.push({ kind: "tool_call", id: clip(update.toolCallId, 200), title: clip(update.title, 300), tool: clip(update.kind, 40) || "other", status: clip(update.status, 40) || "pending", paths: paths(update) });
+      out.push({ kind: "tool_call", id: clip(update.toolCallId, 200), title: clip(update.title, 300), tool: clip(update.kind, 40) || "other", status: clip(update.status, 40) || "pending", paths: pathsOf(update) });
       break;
     case "tool_call_update": {
       const id = clip(update.toolCallId, 200);
@@ -261,9 +262,24 @@ function endedOrChanged(update: any, asked: any): boolean {
     .some(([now, was]) => now !== "" && was !== "" && !isEmpty(now) && !isEmpty(was) && !isDeepStrictEqual(now, was));
 }
 
+export type Hide = <T>(value: T) => T;
+/** Takes the secrets of a run out of whatever is shown or stored (key-vault.ts). */
+export interface Hiding {
+  /** The value with each secret replaced, at any depth. Before a text is cut: half a secret is not recognised any more. */
+  hide: Hide;
+  holds(value: unknown): boolean;
+  /** For one text that arrives in pieces. */
+  pieces(): { next(piece: string): string; end(): string };
+}
+const NOTHING_TO_HIDE: Hiding = { hide: value => value, holds: () => false, pieces: () => ({ next: piece => piece, end: () => "" }) };
+
 export interface WorkerTurn {
   /** Which program this is: it decides what the program gets of the daemon's environment (worker-env.ts). */
   engine: WorkerEngine;
+  /** The program's environment when the key vault made it (key-vault.ts); else its part of the daemon's own. */
+  env?: Record<string, string>;
+  /** With the key vault on: applied to all that the program says, before anything of it is cut, shown or answered. */
+  hiding?: Hiding;
   command: string;
   args: string[];
   cwd: string;
@@ -320,7 +336,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   if (t.signal?.aborted) return { stopReason: "stopped", text: "" }; // Stopped before it began: no process is started
   // Own process group (POSIX), so stopping the agent also stops the processes it started.
   const group = process.platform !== "win32";
-  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: workerEnv(t.engine), detached: group })))(t.command, t.args, t.cwd);
+  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: t.env ?? workerEnv(t.engine), detached: group })))(t.command, t.args, t.cwd);
   const killTree = (signal: NodeJS.Signals) => {
     try { if (group && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
   };
@@ -343,7 +359,17 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   const cancelled = { outcome: { outcome: "cancelled" } };
   let asked = 0;
   const clock = workingTime(t.timeoutMs ?? 30 * 60_000);
+  const { hide, holds, pieces } = t.hiding ?? NOTHING_TO_HIDE;
+  const spoken = pieces(), complained = pieces();
+  /** One text of the program. Anything else in its place says nothing, however it is built. */
+  const heard = (value: unknown, most: number) => (typeof value === "string" ? clip(hide(value), most) : "");
   let stderr = "";
+  /** The whole answer, with an end that still waited for another piece. */
+  const spokenText = () => {
+    const rest = spoken.end();
+    if (rest) { text += rest; t.onEvent({ kind: "message", text: rest }); }
+    return text.trim();
+  };
   const turnLog = new TurnLog(); // BRA-236: counts and paths of what the agent reported this turn, for the approval card
   const send = (m: object) => { try { child.stdin.write(`${JSON.stringify(m)}\n`); } catch { /* process gone */ } };
   const request = (method: string, params: unknown) => new Promise<any>((res, rej) => {
@@ -424,12 +450,13 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (!Array.isArray(params.options) || params.options.some((o: any) =>
         typeof o?.optionId !== "string" || !o.optionId.trim()) ||
         new Set(params.options.map((o: any) => o.optionId)).size !== params.options.length) return cancelled;
-    const req: PermissionRequest = { id: clip(tc.toolCallId, 200), title: clip(tc.title, 300) || clip(tc.kind, 40) || "tool", tool: clip(tc.kind, 40) || "other", paths: (Array.isArray(tc.locations) ? tc.locations : []).map((l: any) => clip(l?.path, 500)).filter(Boolean) };
-    try { req.summary = turnLog.summaryFor(tc); } catch { /* a summary is only information: the question is asked without it */ }
+    const seen = hide(tc); // for everything a person reads; what it leads to is judged by the call itself
+    const req: PermissionRequest = { id: clip(seen.toolCallId, 200), title: clip(seen.title, 300) || clip(seen.kind, 40) || "tool", tool: clip(seen.kind, 40) || "other", paths: pathsOf(seen) };
+    try { req.summary = turnLog.summaryFor(seen); } catch { /* a summary is only information: the question is asked without it */ }
     const options: Array<{ optionId: string; kind: string }> = Array.isArray(params?.options) ? params.options : [];
     const pick = (kinds: string[]) => kinds.map(k => options.find(o => o.kind === k)).find(Boolean);
     if (!promptOpen) return cancelled; // Stop: nothing new is asked or allowed
-    let verdict = policyDecision(t.policy, req.tool, req.paths, t.cwd);
+    let verdict = policyDecision(t.policy, req.tool, pathsOf(tc), t.cwd);
     // ENT-11: the kind is the agent's own label. On a managed computer a request that carries more than its label says
     // does not run on the label, and an administrator reads and signs the request exactly as it was sent, never a cut one.
     // With it: what the agent said about this call before, and the option that a yes picks.
@@ -445,6 +472,8 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     // An option that calls itself lasting is no one-time grant, whatever its kind says: a person reads it.
     if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd, budget)) || searchLeavesFolder([...before, tc], t.cwd))) verdict = t.policy === "readonly" ? "reject" : "ask";
     if (t.managed && verdict === "ask" && !once) verdict = "reject"; // A yes could pick nothing: nobody is asked for one.
+    // A question that holds a secret is neither shown nor answered with yes: the program has no use for the value.
+    if (verdict === "ask" && holds([params, before, beside])) verdict = "reject";
     if (t.managed || verdict === "ask") open.set(tc.toolCallId, { request: id, shown: t.managed ? [...before, tc] : [tc] });
     const answer: AskAnswer | { decision: "allow" | "reject"; by: "policy"; source?: undefined; approvalId?: undefined } =
       verdict === "ask" ? await clock.standStill(() => t.ask(req, tc.kind === "execute" ? requestedCommand(tc.rawInput?.command) : undefined, wholeRequest)) : { decision: verdict, by: "policy" as const };
@@ -478,7 +507,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       if (!p) return;
       closePrompt(); // Close synchronously, including later lines in the same chunk.
       pending.delete(msg.id);
-      if (msg.error) p.reject(new AcpError(clip(msg.error.message, 300) || "agent error"));
+      if (msg.error) p.reject(new AcpError(heard(msg.error.message, 300) || "agent error"));
       else p.resolve(msg.result);
       return;
     }
@@ -486,8 +515,14 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       remember(msg.params?.update, t.managed ? besideCall(msg, ["sessionId", "update"], false) : undefined); // Also what comes before the prompt or under another session.
       if (!promptOpen || msg.params?.sessionId !== sessionId) return;
       if (!t.managed) followQuestion(msg.params?.update);
-      turnLog.observe(msg.params?.update); // never throws; reads the RAW update (an event keeps only 8000 characters)
-      for (const e of toEvents(msg.params?.update)) {
+      let update = msg.params?.update;
+      try {
+        // A message comes in pieces, and a piece may end in the middle of a secret.
+        if (update?.sessionUpdate === "agent_message_chunk" && typeof update.content?.text === "string") update = { ...update, content: { ...update.content, text: spoken.next(update.content.text) } };
+        update = hide(update);
+      } catch { return; } // too deep to read
+      turnLog.observe(update); // never throws; reads the WHOLE update (an event keeps only 8000 characters)
+      for (const e of toEvents(update)) {
         if (e.kind === "message") text += e.text;
         t.onEvent(e);
       }
@@ -527,13 +562,13 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     if (buffer.length > 4 * 1024 * 1024) { buffer = ""; lostTrack(); } // matters only on a managed computer
   });
   child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (c: string) => { stderr = (stderr + c).slice(-2_000); });
+  child.stderr.on("data", (c: string) => { stderr = (stderr + complained.next(c)).slice(-2_000); });
   child.stdin.on("error", closePrompt);
   child.stdout.on("end", closePrompt);
   child.on("exit", closePrompt);
   const exited = new Promise<number | null>(res => child.on("close", code => res(code)));
   child.on("error", err => { closePrompt(); for (const p of pending.values()) p.reject(new AcpError(`could not start ${t.command}: ${err.message}`)); pending.clear(); });
-  void exited.then(code => { for (const p of pending.values()) p.reject(new AcpError(`${t.command} exited (${code ?? "signal"})${stderr ? `: ${stderr.trim().split("\n").pop()?.slice(0, 200)}` : ""}`)); pending.clear(); });
+  void exited.then(code => { stderr += complained.end(); for (const p of pending.values()) p.reject(new AcpError(`${t.command} exited (${code ?? "signal"})${stderr ? `: ${stderr.trim().split("\n").pop()?.slice(0, 200)}` : ""}`)); pending.clear(); });
 
   // The time limit: ask politely, then SIGTERM, then SIGKILL of the whole group (an agent that ignores SIGTERM cannot hang the turn).
   const stop = () => {
@@ -557,21 +592,21 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   t.signal?.addEventListener("abort", hardStop, { once: true });
   try {
     await request("initialize", { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
-    if (stopped) return { stopReason: "stopped", text: text.trim() };
+    if (stopped) return { stopReason: "stopped", text: spokenText() };
     // Authentication belongs to the external program. Never negotiate a plan or retry with cached credentials.
     const session = await request("session/new", { cwd: t.cwd, mcpServers: [] });
     // A Stop that arrived while `initialize` / `session/new` was in flight must not continue into the prompt.
-    if (stopped) return { stopReason: "stopped", text: text.trim() };
+    if (stopped) return { stopReason: "stopped", text: spokenText() };
     sessionId = typeof session?.sessionId === "string" && session.sessionId.trim() ? session.sessionId : "";
     if (!sessionId) throw new AcpError("the agent did not open a session");
     if (timedOut) throw new AcpError("agent timed out");
     promptOpen = true;
     const result = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: t.prompt }] });
     if (timedOut) throw new AcpError("agent timed out");
-    return { stopReason: stopped ? "stopped" : clip(result?.stopReason, 40) || "end_turn", text: text.trim() };
+    return { stopReason: stopped ? "stopped" : heard(result?.stopReason, 40) || "end_turn", text: spokenText() };
   } catch (error) {
-    if (stopped) return { stopReason: "stopped", text: text.trim() };
-    return { stopReason: "error", text: text.trim(), error: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
+    if (stopped) return { stopReason: "stopped", text: spokenText() };
+    return { stopReason: "error", text: spokenText(), error: hide(error instanceof Error ? error.message : String(error)).slice(0, 400) };
   } finally {
     closePrompt();
     clock.end();

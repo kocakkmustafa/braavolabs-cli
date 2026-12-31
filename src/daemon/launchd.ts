@@ -45,12 +45,12 @@ export function plistPath(home: string): string {
 }
 
 /** The switches an install keeps: `sealed` and `receipts` count only with the relay. */
-export interface ServiceSwitches { sealed?: boolean; receipts?: boolean; masking?: boolean; localAddress?: boolean; skillStore?: boolean; usageReports?: boolean; spendHolds?: boolean; callerIdentity?: boolean }
+export interface ServiceSwitches { sealed?: boolean; receipts?: boolean; masking?: boolean; localAddress?: boolean; skillStore?: boolean; keyVault?: boolean; usageReports?: boolean; spendHolds?: boolean; callerIdentity?: boolean }
 
 /** What is switched on where `braavo daemon install` runs. Only on or off is kept, never a value. */
 export const serviceSwitches = (env: NodeJS.ProcessEnv = process.env): Required<ServiceSwitches> => ({
   sealed: env.BRAAVO_SEALED_RELAY === "1", receipts: env.BRAAVO_RELAY_RECEIPTS === "1", masking: env.BRAAVO_MODEL_TEXT_MASKING === "1",
-  localAddress: env.BRAAVO_LOCAL_ADDRESS === "1", skillStore: env.BRAAVO_SKILL_STORE === "1",
+  localAddress: env.BRAAVO_LOCAL_ADDRESS === "1", skillStore: env.BRAAVO_SKILL_STORE === "1", keyVault: env.BRAAVO_KEY_VAULT === "1",
   usageReports: env.BRAAVO_USAGE_REPORTS === "1", spendHolds: env.BRAAVO_SPEND_HOLDS === "1", callerIdentity: env.BRAAVO_CALLER_IDENTITY === "1",
 });
 
@@ -59,7 +59,7 @@ type Target = { node: string; script: string; log: string; relay?: boolean } & S
 /** The LaunchAgent: run in the foreground, restart only after a crash, log to the daemon log. */
 export function renderPlist(o: Target): string {
   // launchd does not pass the shell's environment on: what protects the person's text must not get lost by an install.
-  const env = [...(o.relay && o.sealed ? ["BRAAVO_SEALED_RELAY"] : []), ...(o.relay && o.receipts ? ["BRAAVO_RELAY_RECEIPTS"] : []), ...(o.masking ? ["BRAAVO_MODEL_TEXT_MASKING"] : []), ...(o.localAddress ? ["BRAAVO_LOCAL_ADDRESS"] : []), ...(o.skillStore ? ["BRAAVO_SKILL_STORE"] : []),
+  const env = [...(o.relay && o.sealed ? ["BRAAVO_SEALED_RELAY"] : []), ...(o.relay && o.receipts ? ["BRAAVO_RELAY_RECEIPTS"] : []), ...(o.masking ? ["BRAAVO_MODEL_TEXT_MASKING"] : []), ...(o.localAddress ? ["BRAAVO_LOCAL_ADDRESS"] : []), ...(o.skillStore ? ["BRAAVO_SKILL_STORE"] : []), ...(o.keyVault ? ["BRAAVO_KEY_VAULT"] : []),
     // Read by the daemon too: without them the service would report, reserve and sign unlike the terminal it was installed from.
     ...(o.usageReports ? ["BRAAVO_USAGE_REPORTS"] : []), ...(o.spendHolds ? ["BRAAVO_SPEND_HOLDS"] : []), ...(o.callerIdentity ? ["BRAAVO_CALLER_IDENTITY"] : [])];
   const args = [o.node, o.script, "daemon", "run", ...(o.relay ? ["--relay"] : [])].map(a => `    <string>${xml(a)}</string>`).join("\n");

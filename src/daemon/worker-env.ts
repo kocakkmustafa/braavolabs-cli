@@ -39,7 +39,7 @@ interface Needs {
 const CREDENTIAL = /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE|CREDENTIALS?)(?:_|$)/;
 const PLAIN = /^(?:\d+|true|false|yes|no|on|off)$/i;
 /** `CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK=1` only speaks about one: with the word inside the name, a switch or a number is a setting. */
-function soundsLikeCredential(name: string, value: string): boolean {
+export function soundsLikeCredential(name: string, value: string): boolean {
   return CREDENTIAL.test(name) && (CREDENTIAL.test(name.slice(name.lastIndexOf("_"))) || !PLAIN.test(value.trim()));
 }
 
@@ -105,7 +105,7 @@ const NEEDS: Readonly<Record<WorkerEngine, Needs>> = {
   },
 };
 
-const isOn = (v: string | undefined) => typeof v === "string" && /^(?:1|true|yes|on)$/i.test(v.trim());
+export const isOn = (v: string | undefined) => typeof v === "string" && /^(?:1|true|yes|on)$/i.test(v.trim());
 
 /** The part of `source` that the program of this engine gets. Every other variable stays with the daemon. */
 export function workerEnv(engine: WorkerEngine, source: Env = process.env, platform: NodeJS.Platform = process.platform): Record<string, string> {

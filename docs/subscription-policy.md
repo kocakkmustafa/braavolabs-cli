@@ -24,7 +24,7 @@ From the same Anthropic page: the binary must not be modified, its built-in sign
 ## How the gate works
 
 - `braavo spawn <vendor>` calls `subscriptionGate(surface, env)` and every CLI employee task calls `acpLaunchGate(engine, launcher, defaults, env)` before anything starts; a replaced launcher is refused. A background daemon reads its own environment, so a key set later in a shell needs a daemon restart. A refused surface without the customer's own key ends with a clear message pointing to `set <KEY>` or `braavo local`; for an employee task the task waits with that note and the agent is never started.
-- The own-key route is recognised by the key variable being set and non-empty in the environment the vendor program inherits. The value is never printed, logged or sent. A CLI employee gets these variables and the others it needs by name: `docs/worker-environment.md`.
+- The own-key route is recognised by the key variable being set and non-empty in the environment the vendor program inherits. The value is never printed, logged or sent. A CLI employee gets these variables and the others it needs by name: `docs/worker-environment.md`. With `BRAAVO_KEY_VAULT=1` it gets a placeholder and the daemon puts the key into its model calls: `docs/key-vault.md`.
 
 ## Sign-in surfaces (EK4-03)
 
