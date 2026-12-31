@@ -39,6 +39,11 @@ const BRACED = /\{\{[^{}]*\}\}|\$?\{[ \t]?(?:[\w.$:-]*|[A-Za-z_]+(?:\??\.[A-Za-z
  * one sentence mark or dots behind, and `/`, which begins a path.
  */
 const MARKED = /(?:^|\s)(?!(?:\$\$?|#|%)\{)[-_@:!#$%^&*?~=+.,;]+\{|\}(?!(?:[,;:!?]|\.+)(?:\s|$))[-_@:!#$%^&*?~=+.,;]+(?=\s|$)/;
+/** A braced word standing apart, with what is stuck to it (`**{token}**`, `=${password}`), before one sentence mark at most. */
+const DRESSED = /(?<=^|\s)(\*\*|[@=])?(?:\$?\{\{[ \t]?([\w.]+)[ \t]?\}\}|\$?\{[ \t]?([\w.]+)[ \t]?\})(\*\*|%)?(?=(?:[,;:!?]|\.+)?(?:\s|$))/g;
+/** Bold, `@` or `=` in front and `%` behind leave a place a place only when its word itself names a secret (NAMES_ONE). */
+const undressed = (value: string) => value.replace(DRESSED, (all, front = "", double, single, back = "") =>
+  ["** **", "@ ", "= ", " %"].includes(front + " " + back) && NAMES_ONE.test(double ?? single) ? " " : all);
 /** Nothing but signs: what may stand between such places (`{user}@{host}`). */
 const SIGNS = /^[^\p{L}\p{N}]*$/u;
 /** The signs that join such a place to what stands beside it, without and with the `/` that also begins a path. */
@@ -78,7 +83,7 @@ const namesValue = (line: string) => [...line.matchAll(NAMED_VALUE)].some(found 
   const value = quoted ?? (quote ? found[10]! : found[10]!.replace(/[.;!?]{1,3}$/, "")).replace(/^\*{1,2}(?=[^*])|\b\*{1,2}$/g, "");
   const rest = quoted === undefined ? value : value.replace(BRACED, " "), cut = rest !== value;
   if (value.length < (/^pass/i.test(name) ? 4 : 6) || STANDS_FOR.test(value) ||
-    !(cut && MARKED.test(value)) && rest.split(/\s+/).every(word => (cut ? [word, word.replace(JOINED, ""), word.replace(JOINED_OR_WAY, "")] : [word])
+    !(cut && MARKED.test(undressed(value))) && rest.split(/\s+/).every(word => (cut ? [word, word.replace(JOINED, ""), word.replace(JOINED_OR_WAY, "")] : [word])
       .some(part => (cut && SIGNS.test(part)) || isPlain(part, name, quoted !== undefined)))) return false;
   const after = line.slice(found.index! + whole.length, found.index! + whole.length + 60);
   if (!quote && (CODE_LINE.test(line) || CONDITION.test(line.slice(0, found.index)) || (after.startsWith("(") && !/\d/.test(value)))) return false;

@@ -390,6 +390,31 @@ it("also stops a short value and one without a digit, and lets a plan describe t
       expect(draftHoldsSecret(line), line).toBe(true);
     }
   }
+  // Bold, `@` or `=` in front and `%` behind: a place only around a word that itself names a secret.
+  const dress = [["**", "**"], ["@", ""], ["=", ""], ["=$", ""], ["", "%"]];
+  for (const name of ["password", "token", "api_key"]) {
+    for (const [front, back] of dress) {
+      for (const value of ["{password}", "{token}", "{ api_key }", "{DB_PASSWORD}", "{userToken}", "{user.password}", "{{client_secret}}"]) {
+        for (const [before, after] of [["", ""], ["Bearer ", ""], ["", "."], ["", " {name}"]]) {
+          const line = name + ': "' + before + front + value + back + after + '"';
+          expect(draftHoldsSecret(line), line).toBe(false);
+        }
+      }
+      for (const value of ["{kestane}", "{ kestane }", "{token.kestane}", "{monkey}", "{config['token']}", "{getToken()}"]) {
+        const line = name + ': "' + front + value + back + '"';
+        expect(draftHoldsSecret(line), line).toBe(true);
+      }
+      for (const value of [front + "{token}" + back + "kestane", "kestane" + front + "{token}" + back, front + "{token}" + back + " kestane"]) {
+        const line = name + ': "' + value + '"';
+        expect(draftHoldsSecret(line), line).toBe(true);
+      }
+    }
+    for (const value of ["*{token}*", "**{token}", "{token}**", "***{token}***", "**{token}%", "@{token}%", "={token}**", "@@{token}", "=={token}", "{token}%%", "%{token}%x",
+      "_{token}", "{token}_", "-{token}", "!{token}", "##{token}", "{token}#", "{token}!!", "{a}@{token}-"]) {
+      const line = name + ': "' + value + '"';
+      expect(draftHoldsSecret(line), line).toBe(true);
+    }
+  }
   for (const long of ["password: \"" + "{a}".repeat(10_000) + " x\"", "password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000), "password:" + "a,".repeat(16_000), "password:" + "a.".repeat(16_000), "password: " + "a_".repeat(16_000), "password(".repeat(3_500), "password: a|".repeat(2_600), "password: " + "a|".repeat(16_000), "password: " + "a | ".repeat(8_000), "password" + "?".repeat(32_000), "password: \"a".repeat(2_600), "password: " + "a;".repeat(16_000)]) draftHoldsSecret(long);
   expect(performance.now() - start).toBeLessThan(2_000);
 });

@@ -121,6 +121,7 @@ development history remains grouped by date.
   gate again; a restart does not. Cancelling a RUNNING task (`PATCH` status
   `CANCELLED`) now stops it instead of answering 409.
 - Draft check and phone answer: in quotes, a lookup or a call written as code (`{config['token']}`, `{getToken()}`, `{user?.token}`, `{token!r}`) counts as a place for a value, and a braced word with a sign stuck to its outer end (`_{word}`) counts as a value, except a template sign in front (`$`, `#`, `%`) or a sentence mark behind. A yes from the phone for a question that closes while it is being taken is answered with one line.
+- Draft check: in quotes, a braced word that names a secret (`{password}`, `{token}`, `{api_key}`) counts as a place for a value also as Markdown bold (`**{token}**`), with `@` or `=` in front (`@{password}`, `=${password}`) or with `%` behind (`{token}%`).
 - Phone approvals for CLI employees (`braavo daemon run --relay`, BRA-228, partial MOB-01).
   Pending approvals are shown on the phone and the phone's approve/reject settles
   only that request, once, on the same relay session; replayed, unknown or late
