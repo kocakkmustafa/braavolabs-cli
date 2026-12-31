@@ -360,10 +360,17 @@ it("also stops a short value and one without a digit, and lets a plan describe t
     "return { token: session2 }", "(password: required)", "login(email: string, password: string)", "Password: ask the owner of the server", "password: hashPassword(input)",
     'const password: string = ""', "password: string = undefined", 'if (password === "")', 'typeof password === "string"', "if (password === typed1) {", "} else if (token !== session2) {", 'token_type === "bearer1"', "password !== null",
     "password: read-only", "Password: one-time", "Token: access", "Token: short-lived", "Token: refresh, single-use", 'password: "8-64 characters"', "secret: AES-256", "Token: integer", "password: bytes", "token: ISO-8601", "API_KEY=your-key-here", 'password="{{ password }}"', 'token: "required string"']) expect(draftHoldsSecret(plain), plain).toBe(false);
-  for (const held of ['password: "{my cat Kestane"', "password: '{hunter2'", 'DB_PASSWORD="{is it 1234"', 'password: "{kestane badem}"', 'secret: "{open sesame"', "const password = `{kestane`", 'password: "{{my} cat Kestane"'])
-    expect(draftHoldsSecret(held), held).toBe(true);
-  for (const plain of ['password: "{name}"', 'password: "{ password }"', 'password: "{env:DB_PASSWORD}"', 'password: "{user}:{pass}"', 'password: "{{ .Values.password }}"', 'password: "{{ lookup(env) }}"', "password: {name}", "password: {value"])
-    expect(draftHoldsSecret(plain), plain).toBe(false);
+  // In quotes: places for a value, alone or with describing words, signs and paths, pass; a real value beside or behind a `{` does not.
+  const places = ["{token}", "{ token }", "{{token}}", "${TOKEN}", "<token>", "$TOKEN", "***", "[redacted]", "%TOKEN%"];
+  for (const place of places) for (const [open, close] of [["", ""], ['"', '"'], ["'", "'"], ["`", "`"], ['"Bearer ', '"']]) {
+    const line = "api_key: " + open + place + close;
+    expect(draftHoldsSecret(line), line).toBe(false);
+  }
+  for (const plain of ['Token: "Bearer {token}"', 'api_key: "Bearer {api_key}"', "token = `Bearer {access_token}`", 'password: "required {name}"', 'password: "{name} {surname}"',
+    'password: "{user}@{host}"', 'password: "{user}:{pass}"', 'secret: "{env}/db-password"', 'token: "{{ a }} {{ b }}"', 'password: "{env:DB_PASSWORD}"', 'password: "{{ .Values.password }}"',
+    'password: "{{ lookup(env) }}"', 'token: "{a}-<b>"', 'token: "{a}/$B"', 'token: "{a}:required"', 'token: "{a}@/var/run"', 'token: "<b>-{a}"', "password: {name}", "password: {value"]) expect(draftHoldsSecret(plain), plain).toBe(false);
+  for (const held of ['password: "{my cat Kestane"', "password: '{hunter2'", 'DB_PASSWORD="{is it 1234"', 'password: "{kestane badem}"', 'secret: "{open sesame"', "const password = `{kestane`",
+    'password: "{{my} cat Kestane"', 'password: "{name} Kestane"', 'password: "{name}hunter2"', 'api_key: "Bearer {token} hunter2abc"', 'password: "{name}-hunter2"', 'password: "{name}@kestane"', 'password: "hunter2-{name}"']) expect(draftHoldsSecret(held), held).toBe(true);
   for (const long of ["password: \"" + "{a}".repeat(10_000) + " x\"", "password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000), "password:" + "a,".repeat(16_000), "password:" + "a.".repeat(16_000), "password: " + "a_".repeat(16_000), "password(".repeat(3_500), "password: a|".repeat(2_600), "password: " + "a|".repeat(16_000), "password: " + "a | ".repeat(8_000), "password" + "?".repeat(32_000), "password: \"a".repeat(2_600), "password: " + "a;".repeat(16_000)]) draftHoldsSecret(long);
   expect(performance.now() - start).toBeLessThan(2_000);
 });
