@@ -215,7 +215,7 @@ it("the Stop for the whole computer names the saved half of a consolidation, and
 
   p.store.clearStopped();
   await p.daemon.tick();
-  expect(p.store.executions(p.rt.id)[0]).toMatchObject({ outcome: "consolidated", note: expect.stringMatching(/, 2 summarised$/) });
+  expect(p.store.executions(p.rt.id)[0]).toMatchObject({ outcome: "consolidated", note: "1 journals, 8 entries archived, 1 summarised" }); // only the journal the Stop had left
   expect(Date.parse(p.store.getRoutine(p.rt.id)!.next_fire_at!)).toBeGreaterThan(Date.now());
   expect(p.store.executions(p.rt.id)).toHaveLength(2);
 });

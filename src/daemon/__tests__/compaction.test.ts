@@ -3,12 +3,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
-import { CompanyMemory } from "../memory";
+import { CompanyMemory, NOTE_MAX } from "../memory";
 import { ChatService } from "../chat";
 import { runRoutine } from "../runner";
 import { RunRegistry, stopEverything } from "../runs";
 import {
-  compactIfNeeded, consolidateMemory, CONSOLIDATE_RRULE, ensureConsolidationRoutine, historyFor, journalEntries, unsummarised,
+  compactIfNeeded, consolidateMemory, CONSOLIDATE_RRULE, ensureConsolidationRoutine, historyFor, JOURNAL_MAX_BYTES, journalEntries, unsummarised,
 } from "../compaction";
 
 const KEY = "gsk_test_0123456789abcdef";
@@ -165,5 +165,118 @@ describe("nightly memory consolidation (4.4)", () => {
     const r = await runRoutine(store, id, { keys: { get: () => undefined }, memory });
     expect(r).toMatchObject({ outcome: "consolidated", note: expect.stringMatching(/1 journals, 3 entries archived, archived only/) });
     expect(memory.read(co.id, "agents/content-social/notes.md")).not.toContain("Consolidated through");
+  });
+
+  describe("the next nights", () => {
+    const NOTES = "agents/content-social/notes.md";
+    const night = (d: number) => `2026-11-${String(d).padStart(2, "0")}T03:30:00.000Z`;
+    const archive = (memory: CompanyMemory, co: { id: string }) => memory.read(co.id, "agents/content-social/archive/2026-11.md");
+    /** One night; the journal and the archive before it, the report and the number of model calls. */
+    function nights(notes: string, answer = "- Shipped 8 posts") {
+      const s = setup();
+      s.memory.write(s.co.id, NOTES, notes);
+      const summarize = vi.fn(async (_agent: unknown, _text: string) => answer);
+      const run = async (d: number, model = true) => {
+        const before = [s.memory.read(s.co.id, NOTES), archive(s.memory, s.co)];
+        const calls = summarize.mock.calls.length;
+        const report = await consolidateMemory(s.store, s.memory, s.co.id, { ...(model ? { summarize } : {}), now: () => night(d) });
+        const untouched = before[0] === s.memory.read(s.co.id, NOTES) && before[1] === archive(s.memory, s.co);
+        return { report, calls: summarize.mock.calls.length - calls, untouched };
+      };
+      return { ...s, summarize, run };
+    }
+    const QUIET = { report: { agents: 0, archived: 0, summarized: 0 }, calls: 0, untouched: true };
+
+    it("asks no model and writes nothing when no entry was added since the last consolidation", async () => {
+      const t = nights(journal(20));
+      expect((await t.run(3)).calls).toBe(1);
+      expect(await t.run(4)).toEqual(QUIET);
+      expect(await t.run(5)).toEqual(QUIET);
+    });
+
+    it("the same with the user's own text above the entries, and with a section added above the summary", async () => {
+      const t = nights(`# Writer\n\nKeep it short.\n\n${journal(20)}`);
+      expect((await t.run(3)).calls).toBe(1);
+      expect(t.memory.read(t.co.id, NOTES)!.startsWith("# Writer\n\nKeep it short.\n\n## Consolidated through 2026-11-03\n")).toBe(true);
+      expect(await t.run(4)).toEqual(QUIET);
+      const few = nights(`## House rules\n\nBe kind.\n\n## Consolidated through 2026-11-01\n\n- Old\n\n${journal(11)}`);
+      expect(await few.run(4)).toEqual(QUIET);
+    });
+
+    it("the same when the summary brings headings of its own", async () => {
+      const t = nights(journal(20), "## Done\n- Shipped 8 posts\n\n## Open\n- Pricing");
+      await t.run(3);
+      expect(t.memory.read(t.co.id, NOTES)).toContain("### Done\n- Shipped 8 posts\n\n### Open\n- Pricing");
+      expect(await t.run(4)).toEqual(QUIET);
+    });
+
+    it("a journal past the size limit is brought under it in one night", async () => {
+      const long = (n: number) => Array.from({ length: n }, (_, i) => `## Entry ${i + 1}\n\n${"ğ".repeat(1_500)}`).join("\n\n");
+      const t = nights(long(12));
+      expect(await t.run(3)).toMatchObject({ report: { agents: 1, archived: 5, summarized: 1 }, calls: 1 });
+      const kept = journalEntries(t.memory.read(t.co.id, NOTES)!).entries.slice(1);
+      expect(kept.map(e => e.split("\n")[0])).toEqual([6, 7, 8, 9, 10, 11, 12].map(i => `## Entry ${i}`));
+      expect(await t.run(4)).toEqual(QUIET);
+    });
+
+    it("a single long entry, or long text without entries, is left alone and no model is asked", async () => {
+      const long = "x".repeat(JOURNAL_MAX_BYTES + 1);
+      expect(await nights(`## Entry\n\n${long}`).run(3)).toEqual(QUIET);
+      expect(await nights(long).run(3)).toEqual(QUIET);
+      expect(await nights(`${long}\n\n${journal(2)}`).run(3)).toEqual(QUIET);
+    });
+
+    it("a new entry is consolidated as before: the earlier summary goes to the model and into the archive with it", async () => {
+      const t = nights(journal(20));
+      await t.run(3);
+      t.memory.append(t.co.id, NOTES, "\n## 2026-11-03 09:00 UTC · Task 21\n\nDid thing 21.\n", "test", "agent");
+      t.summarize.mockResolvedValueOnce("- Shipped 9 posts");
+      expect(await t.run(4)).toMatchObject({ report: { agents: 1, archived: 1, summarized: 1 }, calls: 1 });
+      const asked = t.summarize.mock.calls[1][1];
+      expect(asked).toMatch(/^## Consolidated through 2026-11-03\n\n- Shipped 8 posts/);
+      expect(asked).toContain("Did thing 9.");
+      expect(asked).not.toContain("Did thing 10.");
+      const notes = t.memory.read(t.co.id, NOTES)!;
+      expect(notes.startsWith("## Consolidated through 2026-11-04\n\n- Shipped 9 posts\n")).toBe(true);
+      expect(notes.match(/## Consolidated/g)).toHaveLength(1);
+      expect(notes).toContain("Did thing 21.");
+      expect(archive(t.memory, t.co)).toContain("- Shipped 8 posts");
+      expect(archive(t.memory, t.co)).toContain("Did thing 9.");
+      expect(await t.run(5)).toEqual(QUIET);
+    });
+
+    it("without a model the next night archives nothing either", async () => {
+      const t = nights(journal(20));
+      expect((await t.run(3, false)).report).toEqual({ agents: 1, archived: 8, summarized: 0 });
+      expect(await t.run(4, false)).toEqual(QUIET);
+    });
+
+    it("entries that do not fit into the month's archive wait for the next month: no model is asked, the other agents go on", async () => {
+      const t = nights(journal(20));
+      t.memory.write(t.co.id, "agents/content-social/archive/2026-11.md", "a".repeat(NOTE_MAX - 100), "test", "agent");
+      t.memory.write(t.co.id, "agents/ceo/notes.md", journal(20));
+      expect(await t.run(3)).toEqual({ report: { agents: 1, archived: 8, summarized: 1, waiting: 1 }, calls: 1, untouched: true });
+      expect(await t.run(4)).toEqual({ report: { agents: 0, archived: 0, summarized: 0, waiting: 1 }, calls: 0, untouched: true });
+      const december = await consolidateMemory(t.store, t.memory, t.co.id, { now: () => "2026-12-01T03:30:00.000Z" });
+      expect(december).toEqual({ agents: 1, archived: 8, summarized: 0 });
+    });
+
+    it("the nightly routine calls the provider once for new entries and not again the night after", async () => {
+      const { store, memory, co } = setup();
+      memory.write(co.id, NOTES, journal(20));
+      const id = ensureConsolidationRoutine(store, co.id)!;
+      const fetchImpl = vi.fn(async () => sse("- Shipped 8 posts"));
+      const deps = { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, memory };
+      expect(await runRoutine(store, id, deps)).toEqual({ outcome: "consolidated", note: "1 journals, 8 entries archived, 1 summarised" });
+      expect(await runRoutine(store, id, deps)).toEqual({ outcome: "no-change", note: "0 journals, 0 entries archived, 0 summarised" });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(store.db.prepare("SELECT COUNT(*) AS n FROM cost_event").get()).toEqual({ n: 1 });
+      for (const month of [0, 1].map(m => new Date(Date.now() + m * 86_400_000).toISOString().slice(0, 7))) {
+        memory.write(co.id, `agents/content-social/archive/${month}.md`, "a".repeat(NOTE_MAX - 10), "test", "agent"); // tomorrow's month too: the test may run at midnight
+      }
+      memory.append(co.id, NOTES, "\n## New\n\nDid thing 21.\n", "test", "agent");
+      expect(await runRoutine(store, id, deps)).toEqual({ outcome: "no-change", note: "0 journals, 0 entries archived, 0 summarised, 1 waiting (this month's archive is full)" });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
   });
 });
