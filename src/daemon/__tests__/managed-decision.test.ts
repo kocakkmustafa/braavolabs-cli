@@ -317,15 +317,16 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   const read = { toolCallId: "t1", kind: "read", title: "x", locations: [{ path: "a" }] };
   const deploy = { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run", rawInput: { command: "make deploy" } };
   const progress = (status: string) => ({ sessionUpdate: "tool_call_update", toolCallId: "t1", status });
-  const play = async (script: object, managed = true, cwd = mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), seen: Array<string | undefined> = [], more: { policy?: "ask" | "edits"; onEvent?: () => void; at?: string[]; folders?: Array<string | undefined> } = {}) => {
+  const play = async (script: object, managed = true, cwd = mkdtempSync(join(tmpdir(), "braavo-managed-turn-")), seen: Array<string | undefined> = [], more: { policy?: "ask" | "edits"; onEvent?: () => void; at?: string[]; folders?: Array<string | undefined>; named?: string[][] } = {}) => {
     let asked = 0;
     const voided: string[] = [];
     let close: (() => void) | undefined;
     const result = await runWorkerTurn({ engine: "gemini", command: process.execPath, args: ["-e", PLAY, scriptFile(script)], cwd, prompt: "p", policy: more.policy ?? "ask", managed,
       onEvent: () => more.onEvent?.(), onQuestionVoid: id => { voided.push(id); close?.(); },
       // The organization says yes after a while, unless the question is closed before.
-      ask: (_req, _command, whole, folder) => new Promise(resolve => {
+      ask: (req, _command, whole, folder) => new Promise(resolve => {
         asked++;
+        more.named?.push(req.paths);
         seen.push(whole);
         more.folders?.push(folder);
         const timer = setTimeout(() => resolve({ decision: "allow", by: "user", source: managed ? `org:${person}` : "local" }), 400);
@@ -558,6 +559,29 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     symlinkSync("data/app", join(home, "typed"));
     symlinkSync("src", join(home, "data/app/.husky"));
     for (const name of ["typed", "data/app"]) expect(await play({ ask: { ...read, kind: "edit", locations: [{ path: `${home}/${name}/.husky/a` }] } }, false, join(home, "typed"), undefined, { policy: "edits" }), name).toMatchObject({ asked: 1 });
+  }, 60_000);
+
+  it("judges a name to its last letter, and refuses one that is longer than a question shows", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "braavo-managed-long-"))), cwd = join(home, "work");
+    closers.push(() => rmSync(home, { recursive: true, force: true }));
+    for (const dir of ["work/.git", "work/src", "out"]) mkdirSync(join(home, dir), { recursive: true });
+    symlinkSync("../out", join(cwd, "way"));
+    /** A name of so many letters that means `end`. */
+    const long = (length: number, end: string) => { const fill = length - end.length; return `${"./".repeat(fill >> 1)}${fill % 2 ? "/" : ""}${end}`; };
+    const READ = [{ kind: "read" }, false, "ask"] as const, SIGNED = [{ kind: "read" }, true, "ask"] as const, EDIT = [{ kind: "edit" }, false, "edits"] as const;
+    const tries = [["way", READ, SIGNED, EDIT], ["way/secret.txt", READ, SIGNED, EDIT], ["src/../../out/x", READ, SIGNED, EDIT], ["src/../.git/config", EDIT]] as const;
+    await Promise.all(tries.flatMap(([end, ...ways]) => ways.map(async ([call, managed, policy]) => {
+      const turn = async (path: string) => {
+        const named: string[][] = [];
+        return { ...await play({ ask: { ...read, ...call, locations: [{ path }] } }, managed, cwd, undefined, { policy, named }), named };
+      };
+      const whole = long(500, end), inside = long(500, "src/a.ts"), label = `${call.kind} ${end}`;
+      expect([whole.length, long(501, end).length], label).toEqual([500, 501]);
+      expect(await turn(whole), label).toMatchObject({ asked: 1, named: [[whole]] });
+      expect(await turn(inside), label).toMatchObject({ asked: 0, outcome: "yes" });
+      // Whatever its first 500 letters mean, and also when the whole name stays inside.
+      for (const path of [long(501, end), `${long(500, "src")}/${"../".repeat(20)}x`, long(501, "src/a.ts")]) expect(await turn(path), label).toMatchObject({ asked: 0, outcome: "cancelled" });
+    })));
   }, 60_000);
 
   it("has one budget for the places a search names and for the places it goes to", async () => {
