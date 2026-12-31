@@ -1,0 +1,71 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { t } from "../forge/locale";
+import { emit } from "../forge/output";
+import { argvText } from "./approval-summary";
+import { createWorkCopy, inspectWorkCopy, removeWorkCopy, settleWorkCopy, workCopies, WorkCopyRefused, type CopyState, type WorkCopy } from "./work-copy";
+
+/** The terminal side of the work copies (KOD-06): `braavo code --copy`, `--copies` and `--remove-copy`. */
+export const COPIES_USAGE = "usage: braavo code <task> --copy [--dir <path>] ... | code --copies [--json] | code --remove-copy <id> [--json]";
+
+/** Not under ~/.braavo: the sandbox hides that folder from the commands and hooks of a session. */
+const copiesDir = () => join(homedir(), ".braavo-copies");
+
+function refusal(error: unknown): string {
+  switch (error instanceof WorkCopyRefused ? error.reason : "failed") {
+    case "no_checkout": return t("A work copy needs a git checkout with at least one commit. Nothing was started.");
+    case "submodules": return t("This project has git submodules, and a work copy would hold them empty. Nothing was started.");
+    case "inside": return t("The folder for work copies lies inside this project. Nothing was started.");
+    case "not_in_commit": return t("This folder is not in the last commit, so a work copy does not hold it. Nothing was started.");
+    default: return t("The work copy could not be made. Nothing was started.");
+  }
+}
+
+function stateText(found: CopyState): string {
+  switch (found.state) {
+    case "in_use": return t("a session is at work in it");
+    case "saved": return t("nothing unsaved in it");
+    case "gone": return t("its folder is gone");
+    case "unknown": return t("could not be checked");
+    case "unsaved": return t("changed or new files: {0}, files git ignores: {1}, commits on no branch: {2}", found.files, found.ignored, found.commits) +
+      (found.open ? ` · ${t("a merge or rebase is not finished")}` : "");
+  }
+}
+
+/** The copy one session works in. `end` never throws; true = the copy is still there. */
+export async function openWorkCopy(dir: string, session: string, say: (line: string) => void, die: (message: string) => never): Promise<{ root: string; undoFrom: string; end: () => Promise<boolean> }> {
+  const copies = copiesDir();
+  const made = await createWorkCopy(copies, dir, session).catch(error => die(refusal(error)));
+  const { copy, root } = made;
+  say(t("Work copy {0} of commit {1}: {2}", copy.id, copy.base.slice(0, 12), copy.root));
+  if (made.uncommitted) say(t("Changes in your folder that are not committed are not in the copy."));
+  // Undo asks for the folder: a copy is never the one the person stands in.
+  return { root, undoFrom: ` --dir ${argvText([root])}`, end: async () => {
+    const found = await settleWorkCopy(copies, copy).catch((): CopyState => ({ state: "unknown" }));
+    if (found.state === "removed") { say(t("The work copy held nothing to keep and was removed.")); return false; }
+    say(t("Work copy {0} stays: {1}", copy.id, stateText(found)));
+    say(t("To take the work over, commit it on a branch in {0}. Then remove the copy: {1}", copy.root, `braavo code --remove-copy ${copy.id}`));
+    return true;
+  } };
+}
+
+/** `code --copies` and `code --remove-copy <id>`. */
+export async function workCopiesCommand(argv: readonly string[], usage: (message: string) => never, die: (message: string) => never): Promise<void> {
+  const flags = { json: argv.at(-1) === "--json" };
+  const args = argv.slice(1, flags.json ? -1 : undefined);
+  const copies = copiesDir();
+  if (args.length === 1 && args[0] === "--copies") {
+    const rows: (Pick<WorkCopy, "id" | "root" | "project" | "base" | "session" | "started"> & CopyState)[] = [];
+    for (const copy of workCopies(copies)) {
+      const { id, root, project, base, session, started } = copy;
+      rows.push({ id, root, project, base, session, started, ...await inspectWorkCopy(copy) });
+    }
+    return emit(flags, { copies: rows }, () => rows.length
+      ? rows.map(row => `${row.id}  ${row.project}  ${stateText(row)}\n          ${row.root}`).join("\n") : t("No work copies."));
+  }
+  if (args.length !== 2 || args[0] !== "--remove-copy" || !args[1].trim() || args[1].startsWith("--")) return usage(COPIES_USAGE);
+  const found = await removeWorkCopy(copies, args[1]);
+  if (!found) return die(t("There is no work copy {0}.", args[1]));
+  if (found.state !== "removed") return die(t("Work copy {0} stays: {1}", args[1], stateText(found)));
+  emit(flags, { removed: args[1] }, () => t("Work copy {0} removed.", args[1]));
+}

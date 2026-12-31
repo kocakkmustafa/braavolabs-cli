@@ -1,11 +1,12 @@
 import { turnJournal } from "../turn-rewind";
 import { execFileSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { StreamEvent } from "../../core/providers";
 import { projectInstructions, runCoder, undoSession } from "../coder";
+import { createWorkCopy, inspectWorkCopy, removeWorkCopy, settleWorkCopy, workCopies, type WorkCopy } from "../work-copy";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -144,4 +145,175 @@ it("binds a protected restore to the full preflight across human review", async 
   expect(() => undoSession(checkpointDir, "protected", a, reply)).toThrow();
   expect(readFileSync(join(a, "package.json"), "utf8")).toBe("new");
   expect(readFileSync(join(a, "same.txt"), "utf8")).toBe("changed");
+});
+
+describe("copies the product makes", () => {
+  const DEAD = 0x7ffffffe; // above every pid limit: no such process
+  function project() {
+    const f = fixture();
+    const copies = join(f.main, "..", "copies");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+      { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { PATH: process.env.PATH, HOME: join(f.main, ".."), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+    const trees = () => git(f.main, "worktree", "list", "--porcelain").split("\n").filter(l => l.startsWith("worktree ")).map(l => l.slice(9));
+    /** As after a session that was killed: its process is gone, its record is not closed. */
+    const orphan = (copy: WorkCopy) => {
+      const file = join(copies, copy.id, "copy.json");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), pid: DEAD }));
+    };
+    return { ...f, copies, git, trees, orphan };
+  }
+
+  it("two sessions at once see and change only their own copy", async () => {
+    const { main, copies, checkpointDir, trees } = project();
+    const [one, two] = await Promise.all([createWorkCopy(copies, main, "alpha"), createWorkCopy(copies, main, "beta")]);
+    let release!: () => void; let waiting = 0;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const seen: string[] = [];
+    const session = (root: string, id: string) => {
+      const calls = [{ name: "write_file", args: { path: `only-${id}.txt`, content: id } }, { name: "write_file", args: { path: "same.txt", content: id } }, { name: "list_files", args: {} }];
+      return runCoder({ root, checkpointDir, sessionId: id, task: "work", approve: async change => {
+        if (change.path === "same.txt") { if (++waiting === 2) release(); await gate; }
+        return true;
+      }, call: { ok: true, async *stream(request): AsyncGenerator<StreamEvent> {
+        const next = calls.shift();
+        if (!next) { seen.push(`${id}: ${JSON.stringify(request.messages.at(-1))}`); yield { type: "done", stopReason: "end_turn" }; return; }
+        yield { type: "tool_call", call: { id: next.name, name: next.name, argumentsJson: JSON.stringify(next.args) } };
+        yield { type: "done", stopReason: "tool_use" };
+      } } });
+    };
+    await Promise.all([session(one.root, "alpha"), session(two.root, "beta")]);
+    expect([main, one.root, two.root].map(read)).toEqual(["original", "alpha", "beta"]);
+    expect(existsSync(join(main, "only-alpha.txt"))).toBe(false);
+    const [a, b] = seen.sort();
+    expect(a).toContain("only-alpha.txt"); expect(a).not.toContain("beta");
+    expect(b).toContain("only-beta.txt"); expect(b).not.toContain("alpha");
+    expect(await settleWorkCopy(copies, one.copy)).toMatchObject({ state: "unsaved", files: 2, ignored: 0, commits: 0 });
+    expect(undoSession(checkpointDir, "alpha", one.root).sort()).toEqual(["only-alpha.txt", "same.txt"]);
+    expect(await removeWorkCopy(copies, one.copy.id)).toEqual({ state: "removed" });
+    expect(trees()).not.toContain(one.copy.root);
+    expect(read(two.root)).toBe("beta");
+  });
+
+  it("makes several copies of one commit at the same moment", async () => {
+    const { main, copies, git, trees } = project();
+    const made = await Promise.all(Array.from({ length: 5 }, (_, i) => createWorkCopy(copies, main, `s${i}`)));
+    expect(new Set(made.map(m => git(m.root, "rev-parse", "HEAD")))).toEqual(new Set([git(main, "rev-parse", "HEAD")]));
+    expect(trees()).toEqual(expect.arrayContaining(made.map(m => m.copy.root)));
+    expect(git(main, "branch", "--list")).toBe(git(main, "branch", "--show-current").replace(/^/, "* "));
+    expect(await Promise.all(made.map(m => settleWorkCopy(copies, m.copy)))).toEqual(made.map(() => ({ state: "removed" })));
+    expect(readdirSync(copies)).toEqual([]);
+    expect(trees()).toHaveLength(3); // the project and the two of the fixture
+  });
+
+  it("works in the same folder of the copy, and says what the copy does not hold", async () => {
+    const { main, copies, git } = project();
+    mkdirSync(join(main, "app")); writeFileSync(join(main, "app", "a.txt"), "a");
+    await expect(createWorkCopy(copies, join(main, "app"), "s")).rejects.toMatchObject({ reason: "not_in_commit" });
+    expect(readdirSync(copies)).toEqual([]);
+    git(main, "add", "."); git(main, "commit", "-qm", "app"); writeFileSync(join(main, "same.txt"), "mine");
+    const made = await createWorkCopy(copies, join(main, "app"), "s");
+    expect(made).toMatchObject({ root: join(made.copy.root, "app"), uncommitted: true });
+    expect([read(made.copy.root), read(main)]).toEqual(["original", "mine"]);
+  });
+
+  const kept: [string, (root: string, git: (...args: string[]) => string) => void, object][] = [
+    ["a changed file", root => writeFileSync(join(root, "same.txt"), "work"), { files: 1 }],
+    ["a new file", root => writeFileSync(join(root, "new.txt"), "work"), { files: 1 }],
+    ["a deleted file", root => rmSync(join(root, "same.txt")), { files: 1 }],
+    ["a file git ignores", root => { writeFileSync(join(root, ".gitignore"), "*.local\n.gitignore\n"); writeFileSync(join(root, "a.local"), "work"); }, { ignored: 2 }],
+    ["a repository of its own inside", (root, git) => { mkdirSync(join(root, "inner")); git("init", "-q", join(root, "inner")); }, { files: 1 }],
+    ["a change only in the index", (root, git) => { writeFileSync(join(root, "same.txt"), "work"); git("add", "same.txt"); writeFileSync(join(root, "same.txt"), "original"); }, { files: 1 }],
+    ["a change git was told not to look at", (root, git) => { git("update-index", "--assume-unchanged", "same.txt"); writeFileSync(join(root, "same.txt"), "work"); }, { files: 1 }],
+    ["a change in a file left out of the checkout", (root, git) => { git("update-index", "--skip-worktree", "same.txt"); writeFileSync(join(root, "same.txt"), "work"); }, { files: 1 }],
+    ["a commit on no branch", (_, git) => { git("commit", "-q", "--allow-empty", "-m", "work"); }, { commits: 1 }],
+    ["a commit it no longer stands on", (_, git) => { git("commit", "-q", "--allow-empty", "-m", "work"); git("reset", "-q", "--hard", "HEAD~1"); }, { commits: 1 }],
+    ["a bisect in progress", (_, git) => { git("bisect", "start"); }, { open: true }],
+  ];
+  it.each(kept)("never removes a copy with %s", async (_name, change, found) => {
+    const { main, copies, git, trees } = project();
+    const { copy, root } = await createWorkCopy(copies, main, "s");
+    change(root, (...args) => git(root, ...args));
+    const files = readdirSync(root);
+    expect(await settleWorkCopy(copies, copy)).toMatchObject({ state: "unsaved", ...found });
+    expect(await removeWorkCopy(copies, copy.id)).toMatchObject({ state: "unsaved", ...found });
+    expect(readdirSync(root)).toEqual(files);
+    expect(trees()).toContain(root);
+  });
+
+  it("removes a copy once its work is on a branch, and leaves the branch", async () => {
+    const { main, copies, git } = project();
+    const { copy, root } = await createWorkCopy(copies, main, "s");
+    writeFileSync(join(root, "same.txt"), "work");
+    git(root, "switch", "-qc", "taken"); git(root, "commit", "-qam", "work");
+    expect(await settleWorkCopy(copies, copy)).toEqual({ state: "removed" });
+    expect(git(main, "show", "taken:same.txt")).toBe("work");
+    expect(read(main)).toBe("original");
+  });
+
+  it("leaves a copy alone while its session runs, and frees it after a killed one", async () => {
+    const { main, copies, orphan } = project();
+    const { copy, root } = await createWorkCopy(copies, main, "s");
+    expect(workCopies(copies)).toEqual([copy]);
+    expect(await removeWorkCopy(copies, copy.id)).toEqual({ state: "in_use" });
+    expect(existsSync(root)).toBe(true);
+    orphan(copy);
+    expect(await inspectWorkCopy(workCopies(copies)[0])).toEqual({ state: "saved" });
+    expect(await removeWorkCopy(copies, copy.id)).toEqual({ state: "removed" });
+    expect(await removeWorkCopy(copies, copy.id)).toBeNull();
+  });
+
+  it("keeps what it cannot read", async () => {
+    const { main, copies, git, orphan } = project();
+    const lost = await createWorkCopy(copies, main, "s"); // its link to the project is gone, and a checkout lies around it
+    const half = await createWorkCopy(copies, main, "s"); // the program ended while git was still at it
+    git(copies, "init", "-q"); writeFileSync(join(copies, ".gitignore"), "*\n");
+    rmSync(join(lost.root, ".git")); writeFileSync(join(lost.root, "same.txt"), "work"); orphan(lost.copy);
+    const file = join(copies, half.copy.id, "copy.json");
+    const { gitDir: _gone, ...record } = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...record, pid: DEAD }));
+    for (const { copy, root } of [lost, half]) {
+      expect(await removeWorkCopy(copies, copy.id)).toEqual({ state: "unknown" });
+      expect(existsSync(join(root, "same.txt"))).toBe(true);
+    }
+    rmSync(half.root, { recursive: true });
+    expect(await removeWorkCopy(copies, half.copy.id)).toEqual({ state: "removed" });
+  });
+
+  it("clears the entry of a folder a person deleted, but not its commits", async () => {
+    const { main, copies, git, orphan, trees } = project();
+    const { copy, root } = await createWorkCopy(copies, main, "s");
+    git(root, "commit", "-q", "--allow-empty", "-m", "work");
+    const work = git(root, "rev-parse", "HEAD");
+    rmSync(root, { recursive: true }); orphan(copy);
+    expect(await removeWorkCopy(copies, copy.id)).toMatchObject({ state: "unsaved", commits: 1 });
+    git(main, "branch", "found", work);
+    expect(await removeWorkCopy(copies, copy.id)).toEqual({ state: "removed" });
+    expect(trees()).not.toContain(root);
+  });
+
+  it("does not follow a record to a folder that is not a copy", async () => {
+    const { main, copies, orphan } = project();
+    const { copy } = await createWorkCopy(copies, main, "s"); orphan(copy);
+    const file = join(copies, copy.id, "copy.json");
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    for (const name of ["..", "../../main", main]) {
+      writeFileSync(file, JSON.stringify({ ...record, name }));
+      expect(workCopies(copies)).toEqual([]);
+      expect(await removeWorkCopy(copies, copy.id)).toBeNull();
+    }
+    for (const id of ["..", "../main", ""]) expect(await removeWorkCopy(copies, id)).toBeNull();
+  });
+
+  it("starts nothing where a copy would not be whole", async () => {
+    const { main, copies, git } = project();
+    const empty = join(main, "..", "empty"); mkdirSync(empty);
+    await expect(createWorkCopy(copies, empty, "s")).rejects.toMatchObject({ reason: "no_checkout" });
+    git(empty, "init", "-q");
+    await expect(createWorkCopy(copies, empty, "s")).rejects.toMatchObject({ reason: "no_checkout" });
+    await expect(createWorkCopy(join(main, "copies"), main, "s")).rejects.toMatchObject({ reason: "inside" });
+    await expect(createWorkCopy(copies, main, "s", "0".repeat(40))).rejects.toThrow();
+    git(main, "update-index", "--add", "--cacheinfo", `160000,${git(main, "rev-parse", "HEAD")},part`); git(main, "commit", "-qm", "part");
+    await expect(createWorkCopy(copies, main, "s")).rejects.toMatchObject({ reason: "submodules" });
+    expect(workCopies(copies)).toEqual([]);
+  });
 });
