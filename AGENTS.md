@@ -5,7 +5,7 @@
 Bu dosya Codex ve diğer kod ajanları içindir. Kısa tutulur; ayrıntı `CLAUDE.md`'dedir, çelişkide `CLAUDE.md` doğrudur.
 
 ## Yığın
-- TypeScript (Node >=24.22.0), tek `braavo` komutu (`dist/braavo.js`) · pnpm 10.33.0 · çalışma zamanı bağımlılığı yok
+- TypeScript (Node >=24.22.0), tek `braavo` komutu (`dist/braavo.js`) · pnpm 10.33.0 · çalışma zamanı bağımlılıkları: `zod`, `@anthropic-ai/sdk`, `@napi-rs/keyring` (liste: `package.json`)
 - Kurulum: `pnpm install --frozen-lockfile`
 - Test (CI ile aynı): `pnpm test` (= `vitest run`) · Analiz: `pnpm run lint` (= `tsc --noEmit -p tsconfig.json`)
 - Derleme: `pnpm build` · CI ayrıca `pnpm audit --audit-level=moderate` ve `node dist/braavo.js --help` koşar
