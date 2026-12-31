@@ -8,6 +8,7 @@ import { renderCompareLines } from "../../braavo";
 import { readFileSync, readdirSync } from "node:fs";
 import ts from "typescript";
 import { makeChildRef, makeSpawnBridgeHandlers } from "../spawn";
+import { SYMBOL } from "../tui/theme";
 
 afterEach(() => { setLocale("en"); vi.restoreAllMocks(); });
 const placeholders = (s: string) => [...s.matchAll(/\{(\d+)\}/g)].map(m => m[1]).sort();
@@ -164,5 +165,77 @@ describe("fourteen explicit CLI locales", () => {
       expect(() => requireConfirmation({ yes: "true" }, "target-id")).toThrow();
       expect(() => requireConfirmation({ approval: "unverified", yes: true }, "target-id")).toThrow();
     }
+  });
+});
+
+// Words a language shares with English. A new entry is a deliberate choice; any other
+// value identical to the English source (where Turkish differs) is a missing translation.
+const SAME_AS_ENGLISH: Record<string, string[]> = {
+  "Options": ["fr"],
+  "Email: ": ["it", "id"],
+  "Password: ": ["it"],
+  "local (Ollama)": ["es-419", "pt-BR", "fr"],
+  "direct (BYOK)": ["fr"],
+  "host: {0}": ["it", "id", "pl"],
+  "cache": ["pt-BR", "fr", "it", "id"],
+  "Usage ({0})": ["fr"],
+  "sandbox": ["id"],
+  "{0} agents": ["fr"],
+  "Routines": ["fr"],
+  "Budget: {0}": ["de", "it"],
+  "Agents": ["fr"],
+  "downloads: {0}": ["pt-BR"],
+  "Account": ["it"],
+  "Chat": ["es-419", "pt-BR", "de", "it"],
+  "Chats": ["es-419", "pt-BR", "de"],
+  "Code": ["de", "fr"],
+  "File": ["it"],
+  "Navigation": ["de", "fr"],
+  "System": ["de", "pl"],
+  "{0} messages": ["fr"],
+  "Code: ": ["de"],
+  "Skill {0}: {1}": ["es-419", "pt-BR", "de", "it", "id"],
+  "Plugin {0}: {1}": ["pt-BR", "de", "it", "id"],
+  "Agent {0}: {1}": ["de", "pl"],
+  "Folder: {0}": ["id", "pl"],
+  "File: {0}": ["it"],
+  "Question": ["fr"],
+};
+
+describe("no catalogue text is left in English", () => {
+  it("translates every text that Turkish translates", () => {
+    const left: string[] = [];
+    for (const [key, english] of Object.entries(catalogue.en)) {
+      if (catalogue.tr[key] === english) continue;
+      for (const locale of LOCALES) {
+        if (locale === "en" || locale === "tr" || catalogue[locale][key] !== english) continue;
+        if (!SAME_AS_ENGLISH[key]?.includes(locale)) left.push(`${locale}: ${key}`);
+      }
+    }
+    expect(left).toEqual([]);
+  });
+});
+
+describe("board footer and offline line at 80 columns", () => {
+  it("fit without being cut in every locale", () => {
+    const footers = [
+      "↑↓ chat · ⏎ write · tab switch · b reconnect · ? help · q quit",
+      "↑↓ task · tab switch · b reconnect · ? help · q quit",
+      "o approve · r reject · d changes · ! stop all · tab switch · ? help",
+      "o approve · r reject · ! stop all · tab switch · ? help",
+      "↑↓ agent · ⏎ write a task · ! stop all · b reconnect · tab switch · ? help",
+    ];
+    const offline = "No connection · agents keep working in the cloud · b to reconnect";
+    const wide: string[] = [];
+    for (const locale of LOCALES) {
+      setLocale(locale);
+      for (const [key, text] of [...footers.map(key => [key, t(key)]), [offline, `${SYMBOL.queued} ${t(offline)}`]]) {
+        const width = terminalWidth(text!);
+        if (width > 80) wide.push(`${locale} ${width}: ${key}`);
+      }
+      // Every footer keeps the key that opens help.
+      for (const key of footers) expect(t(key), `${locale}: ${key}`).toContain("? ");
+    }
+    expect(wide).toEqual([]);
   });
 });
