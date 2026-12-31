@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "../../forge/client";
 import { goalRevision } from "../goal-verification";
 import { MAX_GOAL_TURNS, MAX_STEPS, runGoal, type Ledger, type LedgerDeps } from "../ledger";
+import { worstCaseTokens } from "../call-holds";
+import { DEFAULT_MAX_TOKENS, SpendHoldRefused, type CallGate } from "../provider";
 import { RunRegistry } from "../runs";
 import { Daemon } from "../server";
 import { DaemonStore } from "../store";
@@ -26,8 +28,9 @@ const asked = () => model.mock.calls.map(([, init]) => (JSON.parse(init.body).me
 const says = (...texts: string[]) => { model.mockReset(); for (const text of texts) model.mockResolvedValueOnce(sse(text)); model.mockImplementation(async () => { throw new Error("no more answers"); }); };
 const goal = () => store.getGoal(GOAL)!;
 const ledger = () => JSON.parse(goal().ledger!) as Ledger;
-const keys = { get: () => undefined };
-const deps = (): LedgerDeps => ({ keys, fetchImpl: model as never, runs, runTask: (id, checkGoal) => runTask(store, id, { keys, fetchImpl: model as never, runs, checkGoal }) });
+const keys = { get: () => "sk-made-up" };
+let gate: CallGate | undefined;
+const deps = (): LedgerDeps => ({ keys, gate, fetchImpl: model as never, runs, runTask: (id, checkGoal) => runTask(store, id, { keys, fetchImpl: model as never, runs, checkGoal }) });
 
 /** The daemon as `braavo daemon run` builds it, with the switch on unless said otherwise. */
 async function http(on = true) {
@@ -50,17 +53,20 @@ const pass = (patch: Record<string, unknown> = {}, before: () => void = () => un
 });
 
 /** A goal that really ran one step and now waits for a check. */
-beforeEach(async () => {
+async function prepare(provider = "OLLAMA", name = "local") {
+  gate = undefined;
   vi.mocked(apiFetch).mockReset(); model = vi.fn();
   store = new DaemonStore(":memory:"); runs = new RunRegistry(() => store.stoppedAt() !== null);
   companyId = store.createCompany({ name: "Example", monthlyBudgetUsd: 10 }).id;
-  manager = store.createAgent({ companyId, name: "GM", role: "ceo", provider: "OLLAMA", model: "local" }).id;
-  store.createAgent({ companyId, name: "Writer", role: "content-social", provider: "OLLAMA", model: "local", reportsToAgentId: manager });
+  manager = store.createAgent({ companyId, name: "GM", role: "ceo", provider, model: name }).id;
+  store.priceOverrides = { [`GROQ/${name}`]: { inputPerM: 1, outputPerM: 1 } };
+  store.createAgent({ companyId, name: "Writer", role: "content-social", provider, model: name, reportsToAgentId: manager });
   store.createGoal({ id: GOAL, companyId, managerAgentId: manager, title: "Launch the page", body: "By Monday." });
   says(plan("Draft the page"), "A draft", verdict(true, "finish"), "The page is drafted.");
   expect(await runGoal(store, GOAL, deps())).toEqual({ status: "WAITING", note: UNVERIFIED });
   expect(ledger().turns).toBe(4);
-});
+}
+beforeEach(() => prepare());
 afterEach(async () => { await daemon?.close(); daemon = undefined; store.close(); });
 
 describe("finish a goal an independent verifier has passed", () => {
@@ -261,22 +267,74 @@ describe("go on with what is missing", () => {
     expect(model).not.toHaveBeenCalled();
   });
 
-  it("Stop still ends it, and the text is not lost", async () => {
+  it("refuses at once when the budget has room for a call, but not for this text", async () => {
+    store.close(); await prepare("GROQ", "made-up");
+    const call = await http();
+    const { usd: spent } = store.db.prepare("SELECT SUM(usd) AS usd FROM cost_event").get() as { usd: number };
+    store.setCompanyBudget(companyId, spent + (worstCaseTokens(0) + DEFAULT_MAX_TOKENS + 300) / 1e6);
+    const before = goal();
+    says();
+    expect(await again(call)).toMatchObject({ status: 409, body: { error: expect.stringContaining("cannot cover the next call") } });
+    expect(goal()).toEqual(before);
+    expect(model).not.toHaveBeenCalled();
+    // The result can be accepted after all, without another paid call.
+    store.setCompanyBudget(companyId, 10); pass();
+    expect((await finish(call)).status).toBe(200);
+    expect(model).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the platform holds the call back", 4, "no room on the platform", () => { says(); gate = { reserve: async () => { throw new SpendHoldRefused("no room on the platform"); } }; }],
+    ["the model cannot be reached", 5, "Provider request failed", () => says()],
+    ["the manager gives no usable plan", 5, "usable plan", () => says("I would rather not.")],
+  ])("stays ready for a check when no new plan came: %s", async (_, turns, note, broken) => {
+    store.close(); await prepare("GROQ", "made-up");
+    const call = await http(), before = goal();
+    broken();
+    expect((await again(call)).status).toBe(202);
+    await settled();
+    expect(goal()).toMatchObject({ status: "WAITING", note: expect.stringContaining(note), result: before.result });
+    expect(ledger()).toEqual({ ...JSON.parse(before.ledger!), turns });
+    expect(store.goalTasks(GOAL)).toHaveLength(1);
+    pass();
+    expect((await finish(call)).status).toBe(200);
+  });
+
+  it("Stop still ends it; before a new plan the goal stays ready for a check", async () => {
     const call = await http();
     says();
     model.mockImplementationOnce(async () => { await call("POST", "/stop"); return sse(plan("Never run")); });
     expect((await again(call)).status).toBe(202);
     await settled();
     expect(goal()).toMatchObject({ status: "WAITING", note: expect.stringContaining("stopped by the user") });
+    expect(ledger()).toMatchObject({ awaitingVerification: true, turns: 5 });
+    expect(ledger().missing).toBeUndefined();
     expect(store.goalTasks(GOAL)).toHaveLength(1);
     expect((await again(call)).status).toBe(409);
     await call("POST", "/resume");
     says(plan("Add the prices"), "Prices added", verdict(true, "finish"), "Page with prices.");
+    expect((await again(call)).status).toBe(202);
+    await settled();
+    expect(ledger()).toMatchObject({ awaitingVerification: true, turns: 9 });
+    expect(store.goalTasks(GOAL)).toHaveLength(2);
+  });
+
+  it("a Stop after the new plan parks it, and a plain run goes on with the text", async () => {
+    const call = await http();
+    says(plan("Add the prices"));
+    model.mockImplementationOnce(async () => { await call("POST", "/stop"); return sse("late"); });
+    expect((await again(call)).status).toBe(202);
+    await settled();
+    expect(goal()).toMatchObject({ status: "WAITING", note: expect.stringContaining("stopped by the user") });
+    expect(ledger()).toMatchObject({ awaitingVerification: false, missing: ["The prices are missing"] });
+    pass();
+    await call("POST", "/resume");
+    expect((await finish(call)).status).toBe(409);
+    says("Prices added", verdict(true, "finish"), "Page with prices.");
     expect((await call("POST", `/goals/${GOAL}/run`)).status).toBe(202);
     await settled();
-    expect(asked()[0]).toContain("The prices are missing");
+    expect(asked()[1]).toContain("The prices are missing");
     expect(ledger()).toMatchObject({ awaitingVerification: true });
-    expect(store.goalTasks(GOAL)).toHaveLength(2);
   });
 
   it("an earlier pass does not finish the goal after it went on", async () => {
@@ -300,6 +358,14 @@ describe("go on with what is missing", () => {
     says(plan("Second", "Third"), "Second done", verdict(false), "Third done", verdict(true, "finish"), "All done.");
     expect((await runGoal(store, GOAL, deps())).status).toBe("WAITING");
     expect(store.goalTasks(GOAL).map(t => t.title)).toEqual(["Draft the page", "Second", "Third"]);
+  });
+
+  it("without its manager a goal cannot go on and is left as it was; a plain run still ends it", async () => {
+    const before = goal();
+    vi.spyOn(store, "getAgent").mockReturnValue(undefined);
+    expect(await runGoal(store, GOAL, deps(), "The prices")).toEqual({ status: "WAITING", note: "the manager is gone" });
+    expect(goal()).toEqual(before);
+    expect(await runGoal(store, GOAL, deps())).toEqual({ status: "FAILED", note: "the manager is gone" });
   });
 
   it("is only for a goal that waits for a check, and needs a text", async () => {

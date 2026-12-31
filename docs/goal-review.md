@@ -38,8 +38,14 @@ braavo company goal run <id> --again "The prices are missing"
 - The manager gets the text, plans the rest and goes on. Finished steps stay.
 - Nothing starts anew: used attempts (29), steps (12) and the monthly budgets keep
   counting. At a limit the goal stops as always.
-- A goal that cannot start (limit reached, budget used up, everything stopped) is left
-  as it was, so it can still be checked.
+- A goal that cannot start (limit reached, no room in the budget for the manager's next
+  call, everything stopped) is left as it was, so it can still be checked.
+- The same holds until the manager has a new plan: if the run ends before that (Stop, a
+  call that was held back or failed, no usable plan), the goal waits for its check again
+  with its earlier result, and `goal list` says why. The attempt stays counted; send the
+  text again to try once more.
+- After the new plan a Stop or a budget stop parks the goal. `goal run <id>` goes on, and
+  the text is kept.
 - Afterwards the goal waits for a new check. An earlier pass does not fit any more.
 
 Nobody is asked in the background, and no check starts by itself.
