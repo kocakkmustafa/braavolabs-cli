@@ -92,7 +92,16 @@ export function insideFolder(workdir: string, p: string, budget = placeBudget())
   return root !== undefined && places !== undefined && places.every(at => within(root, at));
 }
 
-/** The same for two real places. */
+/**
+ * Could two folders be the same one, or one lie in the other? To keep two employees apart, so the other way round than `insideFolder`:
+ * one shared place is enough, and a place that is not known may be shared.
+ */
+export function mayShareFolder(a: string, b: string): boolean {
+  const one = leadsTo(".", a), two = leadsTo(".", b);
+  return !one || !two || one.some(x => two.some(y => within(x, y) || within(y, x)));
+}
+
+/** Is the second real place in the first one? */
 export function within(root: string, at: string): boolean {
   const r = relative(root, at);
   return r === "" || (!/^\.\.([/\\]|$)/.test(r) && !isAbsolute(r));

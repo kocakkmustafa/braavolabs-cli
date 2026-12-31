@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
-import { leadsTo, placeBudget, realPlace } from "../real-place";
+import { leadsTo, mayShareFolder, placeBudget, realPlace } from "../real-place";
 import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
 import { ApprovalCenter, effectivePolicy, runWorkerTask, type WorkerDeps } from "../workers";
@@ -164,6 +164,19 @@ describe("approval policy (3.1)", () => {
     }
     expect(insideFolder(work, "..notes/a.md")).toBe(true); // only a name that begins with two dots
     expect(insideFolder(work, "../a.md")).toBe(false);
+  });
+
+  it("two folders are shared when one place of theirs is, or when a place is not known", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-pair-"))), other = realpathSync(mkdtempSync(join(tmpdir(), "braavo-pair-")));
+    for (const dir of [join(other, "sub"), join(other, "proj/in"), join(work, "proj"), join(work, "else")]) mkdirSync(dir, { recursive: true });
+    symlinkSync(join(other, "sub"), join(work, "sub"));
+    symlinkSync("round", join(work, "round"));
+    const both = `${work}/sub/../proj`; // work/proj or other/proj
+    for (const [a, b, shared] of [[both, both, true], [both, join(work, "proj"), true], [both, join(other, "proj"), true], [both, join(other, "proj/in"), true], [both, work, true], [both, join(work, "else"), false],
+      [work, join(work, "else"), true], [work, other, false], [join(work, "sub"), other, true], [join(work, "round"), other, true]] as const) {
+      expect(mayShareFolder(a, b), `${a} ${b}`).toBe(shared);
+      expect(mayShareFolder(b, a), `${b} ${a}`).toBe(shared);
+    }
   });
 
   it.skipIf(process.platform === "win32")("names every place where a program really makes the file, also when it makes missing folders first", () => {

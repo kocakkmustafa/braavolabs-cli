@@ -13,7 +13,8 @@ import { MemoryError, type CompanyMemory } from "./memory";
 import { installVerdicts } from "./skill-market";
 import { isSkillName, SkillError, type SkillRegistry } from "./skills";
 import { BrowseError, type BrowserPolicy, type Page } from "./browse";
-import { APPROVAL_POLICIES, insideFolder, isWorkerEngine } from "./acp";
+import { APPROVAL_POLICIES, isWorkerEngine } from "./acp";
+import { mayShareFolder } from "./real-place";
 import type { ApprovalCenter } from "./workers";
 import { approvalRef } from "./approval-hidden";
 import { t } from "../forge/locale";
@@ -259,7 +260,7 @@ export class Daemon {
     const waiting = new Set([...this.aside.values()].map(a => a.agent));
     const folders = [...this.aside.values()].map(a => a.folder).filter((f): f is string => !!f);
     return this.o.store.listCompanies().flatMap(c => this.o.store.listAgents(c.id))
-      .filter(a => waiting.has(a.id) || (a.workdir && folders.some(f => insideFolder(f, a.workdir!) || insideFolder(a.workdir!, f)))).map(a => a.id);
+      .filter(a => waiting.has(a.id) || (a.workdir && folders.some(f => mayShareFolder(f, a.workdir!)))).map(a => a.id);
   }
 
   /** One goal at a time: the budget and the turn cap are counted for one running goal. */

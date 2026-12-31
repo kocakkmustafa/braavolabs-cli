@@ -238,6 +238,30 @@ describe("the daemon goes on while a question waits", () => {
     await daemon.close();
   });
 
+  it("an employee waits for the folder also when its name goes through a link and ..", async () => {
+    const top = folder(), away = folder();
+    for (const dir of [join(away, "in"), join(away, "proj"), join(top, "proj")]) mkdirSync(dir);
+    symlinkSync(join(away, "in"), join(top, "link"));
+    for (const [one, two] of [[`${top}/link/../proj`, `${top}/link/../proj`], [`${top}/link/../proj`, join(away, "proj")], [join(top, "proj"), `${top}/link/../proj`]]) {
+      const s = setup();
+      const asking = s.hire("First", one!), same = s.hire("Second", two!), other = s.hire("Other folder", folder());
+      const { daemon, started, run, task } = await daemonWith(s);
+      task("ask first", asking.id);
+      const first = daemon.runTasks();
+      await vi.waitFor(() => expect(s.waiting()).toHaveLength(1));
+      const blocked = task("same folder", same.id);
+      task("other folder", other.id);
+      expect(await daemon.runTasks()).toMatchObject({ outcome: "done" });
+      expect(await daemon.runTasks(), `${one} ${two}`).toBeNull();
+      expect(started).toEqual(["ask first", "other folder"]);
+      expect((await run(blocked.id)).status).toBe(409);
+      expect(s.center.decide(s.waiting()[0], "allow")).toBe(true);
+      expect(await first).toMatchObject({ outcome: "done" });
+      expect(await daemon.runTasks()).toMatchObject({ taskId: blocked.id, outcome: "done" });
+      await daemon.close();
+    }
+  });
+
   it("the daemon can end while a question waits, also with a caller on the line", async () => {
     const s = setup();
     const { daemon, run, task } = await daemonWith(s);
