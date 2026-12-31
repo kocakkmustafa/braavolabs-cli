@@ -33,6 +33,7 @@ import { signedBundleRows } from "./locale-signed-bundle";
 import { managedRows } from "./locale-managed";
 import { keyVaultRows } from "./locale-key-vault";
 import { workCopyRows } from "./locale-work-copy";
+import { memoryAskRows } from "./locale-memory-ask";
 export const LOCALES = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const;
 export type Locale = (typeof LOCALES)[number];
 const intlLocales: Record<Locale, string> = { tr: "tr-TR", en: "en-US", "es-419": "es-419", "pt-BR": "pt-BR", de: "de-DE", fr: "fr-FR", ja: "ja-JP", ar: "ar-u-nu-arab", it: "it-IT", ko: "ko-KR", id: "id-ID", pl: "pl-PL", hi: "hi-IN", "zh-Hans": "zh-Hans-CN" };
@@ -730,6 +731,8 @@ for (const row of runAccountRows) { const all = [...columns, ...EXTRA_LOCALES]; 
 for (const row of repairRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // KOD-06: work copies, same shape.
 for (const row of workCopyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// SOH-06: the question whether a run may remember something, same shape.
+for (const row of memoryAskRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-03: receipt coverage and match, same shape.
 for (const row of receiptRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
@@ -769,6 +772,9 @@ export function dateText(value: string | number | Date): string {
   const date = new Date(value); if (!Number.isFinite(date.getTime())) return t("unknown");
   return `${new Intl.DateTimeFormat(intlLocales[active], { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date)} UTC`;
 }
+/** A moment of today on this computer's clock, with its time zone. */
+export const clockText = (ms: number): string =>
+  new Intl.DateTimeFormat(intlLocales[active], { hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(ms);
 
 /** Localized units use the runtime's CLDR plural rules, including Polish and Arabic. */
 export function dayText(value: unknown): string {

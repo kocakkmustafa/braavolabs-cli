@@ -41,6 +41,7 @@ import { lostReason, lostWords, outcomeOf, refusalWords, withOutcome, withRunOut
 import { CostOfferError, runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
+import { memoryAskOn, RUN_MEMORY_SYNTAX } from "./forge/memory-consent";
 import { makeUi, Ui } from "./forge/ui";
 import { screenWidth, wrapWords } from "./forge/terminal-text";
 import { detectTheme, sanitize, sanitizeText } from "./forge/tui/theme";
@@ -464,6 +465,16 @@ async function interruptible<T>(message: () => string, action: (signal: AbortSig
   process.once("SIGINT", interrupt);
   try { return await action(controller.signal); }
   finally { process.removeListener("SIGINT", interrupt); }
+}
+
+/** SOH-06: whether this run may remember something. `started`: it was started just now, in the company the server named. */
+async function memoryQuestion(cfg: Config, runId: string, started?: { companyId: unknown }): Promise<void> {
+  const { askMemory, laterText, openAnswers, sentText } = await import("./forge/memory-ask");
+  let shown = false, sending = false;
+  await interruptible(() => sending ? sentText(runId) : shown ? laterText(runId) : t("Stopped waiting for the answer."), signal => askMemory({
+    cfg, runId, signal, started: !!started, companyId: typeof started?.companyId === "string" ? started.companyId : undefined,
+    sending: now => { sending = now; }, open: () => { shown = true; return openAnswers(signal); }, print: line => console.log(line), width: () => screenWidth(process.stdout),
+  }));
 }
 
 function sleep(ms: number): Promise<void> {
@@ -2219,6 +2230,18 @@ async function main(): Promise<void> {
       }
       if (flags.json) emit(flags, d, () => "");
       else ui.ok(t("Run started: {0}", d.id));
+      // SOH-06 (flag OFF): asked at once, before an agent of the run wants to keep something. `--yes` never answers it.
+      if (memoryAskOn() && !flags.json && process.stdin.isTTY && process.stdout.isTTY) await memoryQuestion(cfg, d.id, { companyId: d.workspaceId });
+      return;
+    }
+
+    case "run-memory": {
+      // SOH-06: OFF unless BRAAVO_MEMORY_ASK=1; otherwise an unknown command.
+      if (!memoryAskOn()) { console.log(HELP(ui)); process.exit(EXIT.USAGE); }
+      if (positionals.length !== 1 || Object.keys(flags).some(f => f !== "api" && f !== "allow-custom-host") || !/^[A-Za-z0-9_-]+$/.test(positionals[0])) usage(`usage: ${RUN_MEMORY_SYNTAX}`);
+      requireAuth(cfg);
+      if (!process.stdin.isTTY || !process.stdout.isTTY) die(t("This view needs an interactive terminal."), EXIT.CONFIRMATION_REQUIRED);
+      await memoryQuestion(cfg, positionals[0]);
       return;
     }
 
