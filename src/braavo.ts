@@ -35,6 +35,7 @@ import { approvalAdviceText, parseApprovalAdvice } from "./forge/approvalAdvice"
 import { cardText, findWaiting, jsonCardText, listText, listWaiting, noYes, outsideAsk, seen, shownRow, whyNotWaiting } from "./forge/outside-ask";
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
+import { workCopiesEnabled } from "./forge/work-copy-syntax";
 import { reasonWords, runReason, withListReasons } from "./forge/refusal";
 import { lostReason, lostWords, outcomeOf, refusalWords, withOutcome, withRunOutcome } from "./forge/request-words";
 import { CostOfferError, runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
@@ -732,6 +733,10 @@ async function main(): Promise<void> {
       ].join("\n"));
     } catch { die(t("Cannot compare these sessions. Check both IDs and their separate worktrees.")); }
     return;
+  }
+  // KOD-06, OFF: without the switch these are flags `code` does not know.
+  if (cmd === "code" && workCopiesEnabled() && language.argv.some(a => /^--(copies|remove-copy)(=|$)/.test(a))) {
+    return (await import("./daemon/work-copy-cli")).workCopiesCommand(language.argv, usage, die);
   }
   const riskView = flags["risk-labels"] === true;
   if (Object.keys(flags).some(k => k === "risk-labels" || k.startsWith("risk-labels="))) {
@@ -2550,8 +2555,12 @@ async function main(): Promise<void> {
       }
       const task = positionals.join(" ").trim();
       if (!task) usage(codeUsage);
-      const root = resolve(flag(flags, "dir") ?? process.cwd());
-      const eventHooks = events ? (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true) : undefined;
+      let root = resolve(flag(flags, "dir") ?? process.cwd());
+      // KOD-06: with the switch off a session that asks for its own copy is refused, never run in the person's folder.
+      const copying = Object.keys(flags).some(k => /^copy(=|$)/.test(k));
+      if (copying && !workCopiesEnabled()) usage(codeUsage);
+      if (copying && (flags.copy !== true || language.argv.filter(a => a === "--copy").length !== 1)) usage((await import("./daemon/work-copy-cli")).COPIES_USAGE);
+      let eventHooks = events ? (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true) : undefined;
       const { parseModelFlag } = await import("./forge/daemon-client");
       const { detectUserModels } = await import("./daemon/chat");
       const { suggestModel } = await import("./core/templates");
@@ -2670,6 +2679,15 @@ async function main(): Promise<void> {
           die(t("Cannot open session. Check the ID, task, model, directory and remaining turns."));
         }
       }) : undefined;
+      // Last, so that nothing above can end the command and leave a copy behind.
+      const copy = copying ? await (await import("./daemon/work-copy-cli")).openWorkCopy(root, sessionId, line => console.error(credentials.mask(line)), die) : undefined;
+      if (copy) {
+        root = copy.root;
+        // The copy's own file, as it is committed.
+        if (eventHooks) try { eventHooks = (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true); }
+        catch (error) { await copy.end(); throw error; }
+      }
+      let copyStays = false;
       if (!evidence) console.error(`${target!.provider}/${credentials.mask(target!.model)} · ${credentials.mask(root)}${has(flags, "plan") ? " · plan" : ""}`);
       if (reviewTurns && !reviewId) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
       const store = track ? (await import("./daemon/draft-state")).draftState(CONFIG_DIR, root, track) : undefined;
@@ -2735,7 +2753,8 @@ async function main(): Promise<void> {
         if (!evidence && !session && !store) throw error;
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
-      }).finally(() => {
+      }).finally(async () => {
+        copyStays = await copy?.end() ?? false;
         saved?.close();
         // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
         if (reviewer || spend.budgetUsd !== null) { try { spend.write(checkpointDir, sessionId); } catch { /* best effort */ } }
@@ -2783,8 +2802,8 @@ async function main(): Promise<void> {
           return;
         }
         process.stdout.write("\n");
-        if (!has(flags, "plan") && !result.changes.length) console.error(t("No edits retained in this session."));
-        else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length) + " --session " + sessionId);
+        if (!has(flags, "plan") && (!result.changes.length || (copy && !copyStays))) console.error(t("No edits retained in this session."));
+        else if (!has(flags, "plan")) console.error(t("Changes: {0} file(s) · undo: braavo code undo", result.changes.length) + " --session " + sessionId + (copy ? copy.undoFrom : ""));
         return;
       } finally { await reportRun(result); }
     }
