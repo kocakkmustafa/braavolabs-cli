@@ -9,7 +9,7 @@ import { Daemon } from "../server";
 import { phoneCompany } from "../company";
 import { RelayChat } from "../relay-chat";
 import { runRoutine, type RunnerDeps } from "../runner";
-import { RunRegistry } from "../runs";
+import { RunRegistry, stopEverything } from "../runs";
 import { DEFAULT_POLICY, type PinnedTransport } from "../browse";
 import { RelayBridge, type RelayTransport } from "../../forge/relay-bridge";
 import { phoneStopRows } from "../../forge/locale-phone-stop";
@@ -193,6 +193,42 @@ it("a memory consolidation cut between two agents is not called simply stopped: 
   expect(p.turns()).toHaveLength(1);
   expect(p.turns()[0]).toMatch(/^Stopped before the end: Morning brief\. What was already done is saved\.\n\nMorning brief: consolidated · 1 journals/);
   expect(p.store.executions(p.rt.id).map(e => e.outcome)).toEqual(["consolidated"]);
+});
+
+it("the Stop for the whole computer names the saved half of a consolidation, and the rest stays due", async () => {
+  let calls = 0;
+  const p = await phone({ preflight: { type: "consolidate" }, model: init => (++calls === 2 ? hang(init) : sse("Short.")) });
+  const second = p.store.createAgent({ companyId: p.co.id, name: "Writer", role: "writer", systemPrompt: "x", provider: "GROQ", model: "openai/gpt-oss-20b" });
+  const memory = new CompanyMemory(join(p.root, "company"), p.store, { git: false });
+  p.deps.memory = memory;
+  const journal = Array.from({ length: 20 }, (_, i) => `## Entry ${i}\n\nDid thing ${i}.`).join("\n\n");
+  for (const agent of [p.ag, second]) memory.write(p.co.id, memory.agentPaths(agent).notes, journal, "test", "agent");
+  const due = new Date(Date.now() - 1_000).toISOString();
+  p.store.db.prepare("UPDATE routine SET next_fire_at = ? WHERE id = ?").run(due, p.rt.id);
+
+  const tick = p.daemon.tick();
+  await until(() => calls === 2);
+  stopEverything({ store: p.store, runs: p.deps.runs! }, "local");
+  await tick;
+  expect(p.store.executions(p.rt.id)).toMatchObject([{ outcome: "consolidated", note: expect.stringMatching(/^1 journals, 8 entries archived, 1 summarised, stopped before the end$/) }]);
+  expect(p.store.getRoutine(p.rt.id)!.next_fire_at).toBe(due);
+
+  p.store.clearStopped();
+  await p.daemon.tick();
+  expect(p.store.executions(p.rt.id)[0]).toMatchObject({ outcome: "consolidated", note: expect.stringMatching(/, 2 summarised$/) });
+  expect(Date.parse(p.store.getRoutine(p.rt.id)!.next_fire_at!)).toBeGreaterThan(Date.now());
+  expect(p.store.executions(p.rt.id)).toHaveLength(2);
+});
+
+it("a consolidation that saved nothing before the Stop for the whole computer is called stopped and leaves no record", async () => {
+  const p = await phone({ preflight: { type: "consolidate" } });
+  const memory = p.deps.memory = new CompanyMemory(join(p.root, "company"), p.store, { git: false });
+  memory.write(p.co.id, memory.agentPaths(p.ag).notes, Array.from({ length: 20 }, (_, i) => `## Entry ${i}\n\nDid thing ${i}.`).join("\n\n"), "test", "agent");
+  const run = p.daemon.runNow(p.rt.id);
+  await until(() => p.fetchImpl.mock.calls.length === 1);
+  stopEverything({ store: p.store, runs: p.deps.runs! }, "local");
+  expect(await run).toMatchObject({ outcome: "stopped" });
+  expect(p.store.executions(p.rt.id)).toEqual([]);
 });
 
 describe("Stop while a routine still reads its pages", () => {

@@ -8,7 +8,8 @@ import { builtinPin } from "./skill-market";
 import { acpLaunchGate } from "../core/subscription-policy";
 import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
-import { isApprovalAuthority, isWorkerEngine, realLocation, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
+import { placeBudget, realPlace } from "./real-place";
+import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import { PROGRAM_ENDED } from "./runs";
 import { USER_STOP_NOTE } from "./goal-spend";
@@ -180,7 +181,8 @@ export class ApprovalCenter {
 
   /**
    * Before a yes acts: is it still for what the person read? If not, this question closes undecided and the same
-   * request is asked again, with the same waiting agent. Without an employee there is nothing left to say yes to.
+   * request is asked again, with the same waiting agent. Without an employee, or with a place that
+   * is not known, there is nothing to say yes to.
    */
   private askAgainIfChanged(id: string): boolean {
     const w = this.waiters.get(id);
@@ -267,16 +269,20 @@ const CHANGES_FILES = new Set(["edit", "delete", "move"]);
 
 /**
  * What a yes would be for: the employee (company, program, folder, rule, paused or not) and where each named path
- * really leads; for a change also the state of the file it names. null: the employee is gone.
+ * really leads; for a change also the state of the file it names. null: nothing
+ * a yes could be for, because the employee is gone or a place is not known (`realPlace`): its name alone says nothing about where it leads.
  */
 function whatItIsFor(agent: AgentRow | undefined, req: PermissionRequest, workdir: string | null): string | null {
   if (!agent) return null;
+  const budget = placeBudget();
   const places = req.paths.map(p => {
     if (typeof p !== "string") return ["unreadable"];
-    const real = realLocation(resolvePath(workdir ?? ".", p));
+    const real = realPlace(resolvePath(workdir ?? ".", p), budget);
+    if (real === undefined) return undefined;
     if (!CHANGES_FILES.has(req.tool)) return [real];
     try { const s = statSync(real); return [real, s.isFile() ? `${s.ino}:${s.size}:${s.mtimeMs}` : "folder"]; } catch { return [real, "none"]; }
   });
+  if (places.includes(undefined)) return null;
   return JSON.stringify([agent.company_id, agent.engine, agent.workdir, agent.approval_policy, agent.status === "paused", places]);
 }
 

@@ -9,8 +9,8 @@ import { join } from "node:path";
  * ~/Library/LaunchAgents and is loaded into the user's GUI domain so the login
  * keychain (BYOK keys) stays reachable.
  *
- * The plist carries no secrets and no environment: the daemon reads its token
- * and keys from ~/.braavo and the keychain itself. `exec`/fs are injected so
+ * The plist carries no secrets, and of the environment only which of our own switches are on:
+ * the daemon reads its token and keys from ~/.braavo and the keychain itself. `exec`/fs are injected so
  * tests never touch the real launchctl.
  */
 
@@ -44,10 +44,24 @@ export function plistPath(home: string): string {
   return join(home, "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
 }
 
+/** The switches an install keeps: `sealed` and `receipts` count only with the relay. */
+export interface ServiceSwitches { sealed?: boolean; receipts?: boolean; masking?: boolean; localAddress?: boolean; skillStore?: boolean; usageReports?: boolean; spendHolds?: boolean; callerIdentity?: boolean }
+
+/** What is switched on where `braavo daemon install` runs. Only on or off is kept, never a value. */
+export const serviceSwitches = (env: NodeJS.ProcessEnv = process.env): Required<ServiceSwitches> => ({
+  sealed: env.BRAAVO_SEALED_RELAY === "1", receipts: env.BRAAVO_RELAY_RECEIPTS === "1", masking: env.BRAAVO_MODEL_TEXT_MASKING === "1",
+  localAddress: env.BRAAVO_LOCAL_ADDRESS === "1", skillStore: env.BRAAVO_SKILL_STORE === "1",
+  usageReports: env.BRAAVO_USAGE_REPORTS === "1", spendHolds: env.BRAAVO_SPEND_HOLDS === "1", callerIdentity: env.BRAAVO_CALLER_IDENTITY === "1",
+});
+
+type Target = { node: string; script: string; log: string; relay?: boolean } & ServiceSwitches;
+
 /** The LaunchAgent: run in the foreground, restart only after a crash, log to the daemon log. */
-export function renderPlist(o: { node: string; script: string; log: string; relay?: boolean; sealed?: boolean; receipts?: boolean; masking?: boolean; localAddress?: boolean; skillStore?: boolean }): string {
+export function renderPlist(o: Target): string {
   // launchd does not pass the shell's environment on: what protects the person's text must not get lost by an install.
-  const env = [...(o.relay && o.sealed ? ["BRAAVO_SEALED_RELAY"] : []), ...(o.relay && o.receipts ? ["BRAAVO_RELAY_RECEIPTS"] : []), ...(o.masking ? ["BRAAVO_MODEL_TEXT_MASKING"] : []), ...(o.localAddress ? ["BRAAVO_LOCAL_ADDRESS"] : []), ...(o.skillStore ? ["BRAAVO_SKILL_STORE"] : [])];
+  const env = [...(o.relay && o.sealed ? ["BRAAVO_SEALED_RELAY"] : []), ...(o.relay && o.receipts ? ["BRAAVO_RELAY_RECEIPTS"] : []), ...(o.masking ? ["BRAAVO_MODEL_TEXT_MASKING"] : []), ...(o.localAddress ? ["BRAAVO_LOCAL_ADDRESS"] : []), ...(o.skillStore ? ["BRAAVO_SKILL_STORE"] : []),
+    // Read by the daemon too: without them the service would report, reserve and sign unlike the terminal it was installed from.
+    ...(o.usageReports ? ["BRAAVO_USAGE_REPORTS"] : []), ...(o.spendHolds ? ["BRAAVO_SPEND_HOLDS"] : []), ...(o.callerIdentity ? ["BRAAVO_CALLER_IDENTITY"] : [])];
   const args = [o.node, o.script, "daemon", "run", ...(o.relay ? ["--relay"] : [])].map(a => `    <string>${xml(a)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -97,12 +111,12 @@ export function stableNodePath(execPath: string, exists: (path: string) => boole
 
 export interface InstallPlan { path: string; plist: string; label: string; domain: string }
 
-export function planInstall(o: { node: string; script: string; log: string; relay?: boolean }, deps: Pick<LaunchdDeps, "home" | "uid"> = defaultDeps()): InstallPlan {
+export function planInstall(o: Target, deps: Pick<LaunchdDeps, "home" | "uid"> = defaultDeps()): InstallPlan {
   return { path: plistPath(deps.home), plist: renderPlist(o), label: LAUNCHD_LABEL, domain: `gui/${deps.uid}` };
 }
 
 /** Write the plist and (re)load it. Re-running replaces an older install in place. */
-export function install(o: { node: string; script: string; log: string; relay?: boolean }, partial: Partial<LaunchdDeps> = {}): InstallPlan {
+export function install(o: Target, partial: Partial<LaunchdDeps> = {}): InstallPlan {
   const deps = { ...defaultDeps(), ...partial };
   const plan = planInstall(o, deps);
   deps.mkdir(join(deps.home, "Library", "LaunchAgents"));

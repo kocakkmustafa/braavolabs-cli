@@ -32,6 +32,9 @@ every paid call of `braavo code` (coder and `--review-model`) and of the daemon 
 reserved against the tenant and company budget before it is sent. A second computer,
 or an agent run on the platform, then sees that money as taken.
 
+`braavo daemon install` writes the switch into the LaunchAgent when it is set during the
+install; an agent installed before keeps what it had until it is installed again.
+
 Sent: a call id, a session id, provider, model, byte count, message count and
 output limit. Never sent: text, a key or an amount. With `BRAAVO_USAGE_REPORTS=1`
 the reservation and the usage report carry the same call id, so one call is counted

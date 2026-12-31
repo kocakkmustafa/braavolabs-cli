@@ -26,6 +26,19 @@ export function decideRelaySession(stored: string | null, response: SessionRespo
   }
 }
 
+/**
+ * Did an event reach the relay? "sent": it was taken. "failed": it was not, or nobody knows, and the same event may be sent again.
+ * "lost": it never will be (no session, the session is gone, or the relay refuses this event).
+ */
+export type Posted = "sent" | "failed" | "lost";
+export type OnPosted = (posted: Posted) => void;
+
+/** No answer, a busy or broken relay and a sign-in that has to be renewed pass; any other refusal stays one. */
+export function postedAfter(error: unknown): Exclude<Posted, "sent"> {
+  const status = Number((error as { status?: unknown } | null)?.status);
+  return status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status) ? "lost" : "failed";
+}
+
 /** Map a transport failure to what it says about the session. Only a 404 means "the session is gone". */
 export function classifyRelayError(error: unknown): Exclude<SessionResponse, null | "ok"> {
   const status = (error as { status?: unknown } | null)?.status;

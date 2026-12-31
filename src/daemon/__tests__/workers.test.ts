@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
+import { placeBudget, realPlace } from "../real-place";
 import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
 import { ApprovalCenter, effectivePolicy, runWorkerTask, type WorkerDeps } from "../workers";
@@ -60,6 +61,105 @@ describe("approval policy (3.1)", () => {
     expect(insideFolder(work, "escape/new-file.txt")).toBe(false);
     expect(policyDecision("edits", "edit", ["escape/secret.txt"], work)).toBe("ask");
     expect(policyDecision("ask", "read", [join(outside, "secret.txt")], work)).toBe("ask");
+  });
+
+  it("finds where a path that is not there would be, through links and at any depth", () => {
+    const work = mkdtempSync(join(tmpdir(), "braavo-deep-")), other = mkdtempSync(join(tmpdir(), "braavo-other-"));
+    const real = realpathSync(work), away = realpathSync(other), deep = "a/".repeat(70) + "x";
+    symlinkSync(other, join(work, "link"));
+    symlinkSync(join(other, "later.txt"), join(work, "later"));
+    symlinkSync("later", join(work, "second"));
+    symlinkSync("round", join(work, "round"));
+    writeFileSync(join(work, "file"), "x");
+    for (const [path, at] of [["new/b.md", join(real, "new/b.md")], [deep, join(real, deep)], ["link/n.md", join(away, "n.md")], [`link/${deep}`, join(away, deep)], ["later", join(away, "later.txt")],
+      ["second/x", join(away, "later.txt/x")], ["file/x", join(real, "file/x")], [".", real]] as const) {
+      expect(realPlace(join(work, path)), path).toBe(at);
+      expect(insideFolder(work, path), path).toBe(at.startsWith(real));
+    }
+    for (const path of ["round", "round/x"]) { // a circle leads nowhere: no folder holds it
+      expect(realPlace(join(work, path))).toBeUndefined();
+      expect(insideFolder(work, path)).toBe(false);
+    }
+    expect(realPlace("/")).toBe("/");
+  });
+
+  it("a deep path that is not there takes about as long as a short one", () => {
+    const work = mkdtempSync(join(tmpdir(), "braavo-many-"));
+    const best = (tail: string) => Math.min(...[1, 2, 3].map(() => {
+      const start = performance.now();
+      for (let i = 0; i < 300; i++) insideFolder(work, `n${i}/${tail}`);
+      return performance.now() - start;
+    }));
+    best("x");
+    expect(best("a/".repeat(66) + "x")).toBeLessThan(best("x") * 12);
+  });
+
+  it("a link that grows, a long row of links and a very long path end at once and are refused", () => {
+    const work = mkdtempSync(join(tmpdir(), "braavo-grow-"));
+    const tail = "x/".repeat(1_900) + "x";
+    symlinkSync(`grow/${tail}`, join(work, "grow"));
+    for (let i = 0; i < 60; i++) { symlinkSync(`row${i + 1}/x`, join(work, `row${i}`)); symlinkSync(`long${i + 1}/${tail}`, join(work, `long${i}`)); }
+    const start = performance.now();
+    for (const name of ["grow", "row0", "long0", "n/".repeat(50_000)]) for (let i = 0; i < 100; i++) expect(insideFolder(work, `${name}/y${i}`), name.slice(0, 20)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(2_000); // some 50 ms
+    expect(insideFolder(work, "row40/y")).toBe(true); // a short row is followed to its end
+    expect(policyDecision("ask", "read", ["grow/y"], work)).toBe("reject");
+  });
+
+  it("one request has one budget for all its places, however deep they lie and however many links lead there", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-floor-"))), deep = "d/".repeat(300);
+    mkdirSync(join(work, deep), { recursive: true });
+    for (let i = 0; i < 39; i++) symlinkSync(join(work, deep, `m${i + 1}`), join(work, deep, `m${i}`));
+    symlinkSync(join(work, deep, "m0"), join(work, "short")); // twenty short names are enough
+    const names = (link: string, count = 100) => Array.from({ length: count }, (_, i) => `${deep}${link}/x${i}`);
+    const start = performance.now();
+    for (let i = 0; i < 10; i++) policyDecision("edits", "edit", names("m0"), work);
+    expect(performance.now() - start).toBeLessThan(5_000); // some 0.1 s for each
+    const short = performance.now();
+    expect(policyDecision("ask", "read", Array.from({ length: 20 }, (_, i) => `short/y${i}`), work)).toBe("reject"); // together more than a request may cost
+    expect(performance.now() - short).toBeLessThan(1_000);
+    expect(policyDecision("edits", "edit", names("m0", 1), work)).toBe("allow"); // the last link names a new file in the folder
+    expect(policyDecision("edits", "edit", names("m0", 5_000), work)).toBe("reject"); // more than a request may cost
+    expect(policyDecision("readonly", "read", names("m0", 5_000), work)).toBe("reject");
+    expect(policyDecision("ask", "read", Array.from({ length: 5_000 }, (_, i) => `src/a/b/c/file${i}.ts`), work)).toBe("allow");
+    const budget = placeBudget();
+    expect(insideFolder(work, "src/a.ts", budget)).toBe(true);
+    budget.work = 0;
+    expect(insideFolder(work, "src/a.ts", budget)).toBe(false);
+  });
+
+  it("follows .. in the text of a link from where the way really is", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-up-"))), other = realpathSync(mkdtempSync(join(tmpdir(), "braavo-away-")));
+    mkdirSync(join(other, "sub"));
+    writeFileSync(join(other, "note.txt"), "x");
+    symlinkSync(join(other, "sub"), join(work, "sub"));
+    symlinkSync("sub/../note.txt", join(work, "note")); // the system goes up from the real folder
+    expect(realPlace(join(work, "note"))).toBe(join(other, "note.txt"));
+    expect(insideFolder(work, "note")).toBe(false);
+    expect(policyDecision("ask", "read", ["note"], work)).toBe("ask");
+  });
+
+  it("a place that cannot be looked at is not known, and neither is a way up from what is not there", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-far-"))), other = realpathSync(mkdtempSync(join(tmpdir(), "braavo-else-")));
+    writeFileSync(join(other, "secret.txt"), "x");
+    const folders = (n: number) => Array.from({ length: n }, () => "f".repeat(200)).join("/");
+    const start = process.cwd();
+    try { // one step after the other: the whole way is longer than the system takes in one call
+      mkdirSync(join(work, folders(19)), { recursive: true });
+      process.chdir(join(work, folders(19)));
+      mkdirSync(folders(3), { recursive: true });
+      symlinkSync(folders(3), "b");
+      process.chdir(folders(3));
+      symlinkSync(other, "c");
+    } finally { process.chdir(start); }
+    symlinkSync(folders(19), join(work, "a"));
+    expect(realPlace(join(work, "a/b/c/secret.txt"))).toBeUndefined();
+    for (const policy of ["ask", "edits", "readonly"] as const) expect(policyDecision(policy, "read", ["a/b/c/secret.txt"], work)).toBe("reject");
+    symlinkSync(other, join(work, "away"));
+    symlinkSync("missing/../away", join(work, "up"));
+    expect(realPlace(join(work, "up/secret.txt"))).toBeUndefined();
+    expect(realPlace(join(work, "n".repeat(400)))).toBe(join(work, "n".repeat(400))); // no such name can be there
+    expect(realPlace(join(work, "missing/new.txt"))).toBe(join(work, "missing/new.txt"));
   });
 
   it("maps ACP updates to events and reads launcher overrides", () => {

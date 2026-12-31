@@ -1,13 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { isManagedAuthority } from "./managed-decision";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { isProtectedIn } from "./protected-paths";
+import { insideFolder, placeBudget, realPlace, within, type PlaceBudget } from "./real-place";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
 import { readBudget, spellsParent } from "./search-parent";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
 import { workerEnv } from "./worker-env";
+
+export { insideFolder } from "./real-place";
 
 /**
  * CLI employees (plan 3.1): the user's own Claude Code, Codex or Gemini CLI as an agent
@@ -59,40 +62,27 @@ export type ApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
 const READ_KINDS = new Set(["read", "search"]);
 const EDIT_KINDS = new Set(["edit", "move"]);
 
-/** Real location of a path that may not exist yet (a new file): resolve the nearest existing parent. */
-export function realLocation(p: string): string {
-  let cur = resolve(p); const rest: string[] = [];
-  for (let i = 0; i < 64; i++) {
-    try { return join(realpathSync(cur), ...rest.reverse()); }
-    catch { const parent = dirname(cur); if (parent === cur) return resolve(p); rest.push(basename(cur)); cur = parent; }
-  }
-  return resolve(p);
-}
-
-/** Inside the working folder after symlinks are followed (a link inside pointing outside is outside). */
-export function insideFolder(workdir: string, p: string): boolean {
-  const root = realLocation(workdir);
-  const r = relative(root, realLocation(resolve(workdir, p)));
-  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
-}
-
 /**
  * What the policy says about one tool call, before anyone is asked:
  * - readonly: reads, searches and thinking run; everything else is refused.
  * - ask (default): reads run; edits, commands, deletes, fetches wait for the user.
  * - edits: reads and edits inside the working folder run; commands, deletes, fetches wait.
  * A path outside the working folder (symlinks followed), or no reported path at all, is never
- * auto-allowed.
+ * auto-allowed. A path that leads nowhere known (a circle of links, more than one request may look at) is refused.
  */
 export function policyDecision(policy: ApprovalPolicy, kind: string | undefined, paths: string[], workdir: string): "allow" | "reject" | "ask" {
   const k = kind ?? "other";
   if (k === "think") return "allow";
   // A read or edit with no reported path could touch anything: never auto-allowed.
-  const inside = paths.length > 0 && paths.every(p => insideFolder(workdir, p));
+  const budget = placeBudget(), root = realPlace(workdir, budget);
+  const places = paths.map(p => realPlace(resolve(workdir, p), budget));
+  // A yes could not be held to a place that is not known: nobody is asked for one (`whatItIsFor`).
+  if (places.includes(undefined)) return "reject";
+  const inside = paths.length > 0 && places.every(at => root !== undefined && within(root, at!));
   if (READ_KINDS.has(k) && inside) return "allow";
   if (policy === "readonly") return "reject";
   // Git internals, CI files and package manifests are never auto-allowed, even by "edits".
-  if (policy === "edits" && EDIT_KINDS.has(k) && inside && !paths.some(p => isProtectedIn(workdir, p) || isProtectedIn(realLocation(workdir), realLocation(resolve(workdir, p))))) return "allow";
+  if (policy === "edits" && EDIT_KINDS.has(k) && inside && !paths.some((p, i) => isProtectedIn(workdir, p) || isProtectedIn(root!, places[i]!))) return "allow";
   return "ask";
 }
 
@@ -197,9 +187,9 @@ export const namesOutside = (v: string, budget = readBudget()) => SPELLED_PARENT
 const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
 const onlyKeys = (v: any, keys: string[]) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
 /** A name an agent may expand, trim or unquote itself (`~`, `$HOME`, `file:`, `" /x"`, `l*k/x`) says nothing about where it points. */
-const plainPlace = (workdir: string, p: unknown) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p) &&
+const plainPlace = (workdir: string, p: unknown, budget: PlaceBudget) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p, budget) &&
   (!/[*?{[]/.test(p) || isThere(workdir, p)); // `app/[id]/page.tsx` is an ordinary name
-function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, budget: ReturnType<typeof readBudget>): boolean {
+function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, budget: ReturnType<typeof readBudget> & PlaceBudget): boolean {
   if (!onlyKeys(call, [...PLAIN_CALL])) return true;
   const { kind, rawInput: input, content, locations, title, status, sessionUpdate } = call;
   if ([title, status, sessionUpdate].some(v => v !== undefined && v !== null && typeof v !== "string")) return true;
@@ -207,11 +197,11 @@ function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, bu
   if (content !== undefined && content !== null && (!Array.isArray(content) || content.some((c: any) =>
     !onlyKeys(c, ["type", "content"]) || c.type !== "content" || !onlyKeys(c.content, ["type", "text"]) || c.content.type !== "text" || typeof c.content.text !== "string"))) return true;
   if (locations !== undefined && locations !== null && (!Array.isArray(locations) || (req.tool === "think" && locations.length > 0) ||
-      locations.some((l: any) => !onlyKeys(l, ["path", "line"]) || !plainPlace(workdir, l.path) || (l.line !== undefined && l.line !== null && typeof l.line !== "number")))) return true;
+      locations.some((l: any) => !onlyKeys(l, ["path", "line"]) || !plainPlace(workdir, l.path, budget) || (l.line !== undefined && l.line !== null && typeof l.line !== "number")))) return true;
   if (input === undefined || input === null) return false;
   if (typeof input !== "object" || Array.isArray(input)) return true;
   return Object.entries(input).some(([key, value]) => {
-    if (PATH_INPUT.has(key)) return req.tool === "think" || !plainPlace(workdir, value);
+    if (PATH_INPUT.has(key)) return req.tool === "think" || !plainPlace(workdir, value, budget);
     if (!PLAIN_INPUT.has(key) || (value !== null && !["string", "number", "boolean"].includes(typeof value))) return true;
     return PLACE_INPUT.has(key) && typeof value === "string" && namesOutside(value, budget);
   });
@@ -450,7 +440,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision: "reject", by: "policy", source: "policy" });
       return cancelled;
     }
-    const budget = readBudget();
+    const budget = { ...readBudget(), ...placeBudget() };
     const once = pick(["allow_once"]) as { optionId: string; name?: unknown } | undefined;
     // An option that calls itself lasting is no one-time grant, whatever its kind says: a person reads it.
     if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd, budget)) || searchLeavesFolder([...before, tc], t.cwd))) verdict = t.policy === "readonly" ? "reject" : "ask";

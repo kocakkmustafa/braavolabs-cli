@@ -81,7 +81,8 @@ export function appendFinding(root: string, companyId: string, role: string, ent
   return file;
 }
 
-export interface RunResult { outcome: string; note?: string }
+/** `cut`: a Stop ended the run after a part of its work was saved. */
+export interface RunResult { outcome: string; note?: string; cut?: boolean }
 const STOPPED: RunResult = { outcome: "stopped", note: "stopped by the user" };
 
 /**
@@ -98,7 +99,8 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
   } : undefined;
   const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize, signal: deps.signal });
   const how = summarize ? `${report.summarized} summarised` : `archived only${noModel ? ` (${noModel.split(":")[0]})` : call && !call.ok ? " (no usable model)" : ""}`;
-  return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}` };
+  const cut = report.agents > 0 && deps.signal?.aborted === true;
+  return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}${cut ? ", stopped before the end" : ""}`, ...(cut ? { cut } : {}) };
 }
 
 const CONSOLIDATE_SYSTEM = "You keep an agent's work journal short. Summarise the journal entries you are given into at most 12 bullets: what was done, decisions, facts worth keeping, open threads. Same language as the entries.";
@@ -140,8 +142,9 @@ export async function runRoutine(store: DaemonStore, routineId: string, deps: Ru
     if (stop?.aborted) return { ...STOPPED };
     const signal = gate && stop ? AbortSignal.any([gate.signal, stop]) : stop ?? gate?.signal;
     const result = await runRoutineBody(store, routineId, signal ? { ...deps, signal } : deps);
-    if (gate?.signal.aborted) return { ...STOPPED };
-    // An answer that was already saved, or journals already archived, are not called stopped: the run is recorded with what it did.
+    // Journals already archived are not called stopped, whichever Stop it was: the run is recorded with what it did.
+    if (gate?.signal.aborted) return result.cut ? result : { ...STOPPED };
+    // The same for an answer that was already saved when the phone stopped this one run.
     return stop?.aborted && result.outcome !== "ran" && result.outcome !== "consolidated" ? { ...STOPPED } : result;
   } finally {
     gate?.end();

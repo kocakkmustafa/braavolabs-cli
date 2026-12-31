@@ -4,6 +4,8 @@
  * reads streamed turns as SSE. The token is read per call and never printed.
  * Transport is injected so tests run without a real daemon.
  */
+import { request } from "node:http";
+import { ReadableStream } from "node:stream/web";
 
 export type ChatStreamEvent =
   | { type: "message"; id: string }
@@ -17,10 +19,34 @@ export class DaemonRequestError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
+/**
+ * Node's own `fetch` gives up when nothing arrives for 300 seconds; this one waits as long as the daemon keeps the connection
+ * open. It ends with the caller's `signal`, or when the daemon goes away. No redirect is followed and no proxy is used.
+ */
+const patientFetch = ((input: string, init: RequestInit = {}) => new Promise<Response>((resolve, reject) => {
+  const signal = init.signal ?? undefined;
+  if (signal?.aborted) return reject(signal.reason);
+  const ended = (cause: unknown, message: string) => (signal?.aborted ? signal.reason : new TypeError(message, { cause }));
+  const req = request(input, { method: init.method, headers: init.headers as Record<string, string>, agent: false, signal }, res => {
+    const empty = res.statusCode === 204 || res.statusCode === 304;
+    if (empty) res.resume();
+    async function* parts() {
+      try { yield* res; } catch (cause) { throw ended(cause, "terminated"); }
+    }
+    resolve(new Response(empty ? null : ReadableStream.from(parts()) as unknown as ConstructorParameters<typeof Response>[0], { status: res.statusCode, headers: { "content-type": res.headers["content-type"] ?? "" } }));
+  });
+  req.on("error", cause => reject(ended(cause, "fetch failed")));
+  req.end(init.body as string | undefined);
+})) as typeof fetch;
+
+/** Calls the daemon answers when the work is done, and a task, a goal or a local model can take hours. */
+const ANSWERS_WHEN_DONE = /\/v1\/(?:(?:tasks|goals|routines)\/[^/?]+\/(?:run|again)|conversations\/[^/?]+\/messages)$/;
+export const daemonFetch = ((input: string, init?: RequestInit) => (init?.method === "POST" && ANSWERS_WHEN_DONE.test(input) ? patientFetch : fetch)(input, init)) as typeof fetch;
+
 export interface DaemonEndpoint { port: number; token: string }
 
 export class DaemonClient {
-  constructor(private readonly endpoint: DaemonEndpoint, private readonly fetchImpl: typeof fetch = fetch) {}
+  constructor(private readonly endpoint: DaemonEndpoint, private readonly fetchImpl: typeof fetch = daemonFetch) {}
 
   private async raw(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
     const res = await this.fetchImpl(`http://127.0.0.1:${this.endpoint.port}/v1${path}`, {
