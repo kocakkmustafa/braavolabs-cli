@@ -32,8 +32,10 @@ const WHICH_ONE = /^(?:access|refresh|session|personal|temporary|static|public|p
 const SIZE = /^[<>=≤≥~]{0,2}(\d{1,9})(?:-\d{1,3})?\+?(?:-?(?:bits?|bytes?|[kmg]i?b|k|ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|months?|y|years?|chars?|characters?|letters?|digits?|words?|times|x|%))?$/i;
 /** `$NAME`, `$dbPassword`, `{{name}}`, `<name>`, `%NAME%`, `your-key-here`, `***`: a place for a value. */
 const STANDS_FOR = /^(?:\{\{[ \w.-]*\}\}$|\$[{(]|\$[A-Z_][A-Z0-9_]*$|\$[A-Za-z_]*(?:[Kk]ey|[Ss]ecret|[Tt]oken|[Pp]assword|[Pp]asswd|[Pp]ass|[Pp]wd)$|[Yy](?:our|OUR)[-_][A-Za-z_-]+$|<[A-Za-z_-]+>?$|\[[A-Za-z_-]+\]?$|%\w+%$|%s$|[*•.xX_-]+$)/;
-/** A whole place for a value inside braces: `{name}`, `{ name }`, `{{ vault "db" }}`. In quotes only a whole one counts, not every `{`. */
-const BRACED = /\{\{[^{}]*\}\}|\$?\{[ \t]?[\w.$:-]*[ \t]?\}/g;
+/** A whole place for a value inside braces: `{name}`, `{ name }`, `{{ vault "db" }}`. In quotes only a whole one counts, not every `{`. A lookup or a call counts with names of letters only. */
+const BRACED = /\{\{[^{}]*\}\}|\$?\{[ \t]?(?:[\w.$:-]*|[A-Za-z_]+(?:\??\.[A-Za-z_]+|\(\)|\[(?:'[A-Za-z_]+(?:[.-][A-Za-z_]+)*'|"[A-Za-z_]+(?:[.-][A-Za-z_]+)*")\])*(?:![rsa])?)[ \t]?\}/g;
+/** A sign stuck to the outer end of a braced word (`_{word}`, `{word}!`) is part of a value; `/` begins a path, `.` ends a sentence. */
+const MARKED = /(?:^|\s)(?!\$\{)[-_@:!#$%^&*?~=+]{1,9}\{|\}[-_@:!#$%^&*?~=+]{1,9}(?=\s|$)/;
 /** Nothing but signs: what may stand between such places (`{user}@{host}`). */
 const SIGNS = /^[^\p{L}\p{N}]*$/u;
 /** The signs that join such a place to what stands beside it, without and with the `/` that also begins a path. */
@@ -73,7 +75,7 @@ const namesValue = (line: string) => [...line.matchAll(NAMED_VALUE)].some(found 
   const value = quoted ?? (quote ? found[10]! : found[10]!.replace(/[.;!?]{1,3}$/, "")).replace(/^\*{1,2}(?=[^*])|\b\*{1,2}$/g, "");
   const rest = quoted === undefined ? value : value.replace(BRACED, " "), cut = rest !== value;
   if (value.length < (/^pass/i.test(name) ? 4 : 6) || STANDS_FOR.test(value) ||
-    rest.split(/\s+/).every(word => (cut ? [word, word.replace(JOINED, ""), word.replace(JOINED_OR_WAY, "")] : [word])
+    !(cut && MARKED.test(value)) && rest.split(/\s+/).every(word => (cut ? [word, word.replace(JOINED, ""), word.replace(JOINED_OR_WAY, "")] : [word])
       .some(part => (cut && SIGNS.test(part)) || isPlain(part, name, quoted !== undefined)))) return false;
   const after = line.slice(found.index! + whole.length, found.index! + whole.length + 60);
   if (!quote && (CODE_LINE.test(line) || CONDITION.test(line.slice(0, found.index)) || (after.startsWith("(") && !/\d/.test(value)))) return false;
