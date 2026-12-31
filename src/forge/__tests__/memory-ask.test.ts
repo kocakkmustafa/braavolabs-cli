@@ -23,6 +23,8 @@ function platform(over: { asks?: string[]; status?: string } = {}) {
     fate: [] as { at: string; what: number | "lost" | "gone" }[], calls: [] as { path: string; body?: any }[],
     /** Runs right after an accepted yes: what an agent does with it. */
     after: undefined as undefined | (() => void),
+    /** Said instead of the state after an answer. */
+    says: undefined as undefined | string,
   };
   const set = (name: string, to: string, expiresAtMs = 0): Kept => {
     const next = { revision: uuid(++count), state: to, expiresAtMs };
@@ -36,6 +38,7 @@ function platform(over: { asks?: string[]; status?: string } = {}) {
       if (body.confirmed !== true || body.revision !== now.revision || (body.action === "REVOKE" && now.state !== "ACCEPT")) return [409, { error: "Capture decision changed" }];
       now = set(name, body.action, body.action === "ACCEPT" ? Date.now() + 300_000 : 0);
       state.after?.();
+      if (state.says) return [200, { version: "memory-capture.v1", ...now, state: state.says }];
     }
     return [200, { version: "memory-capture.v1", ...now }];
   };
@@ -65,16 +68,16 @@ const FACT = "store_memory_SEMANTIC", EVENT = "store_memory_EPISODIC";
 type Step = string | null | ((screen: string) => string | null);
 async function ask(server: ReturnType<typeof platform>, steps: Step[], over: Partial<MemoryAskOptions> = {}) {
   const screen: string[] = [], settled: number[] = [];
-  let opened = 0, closed = 0, shownAt = 0;
+  let opened = 0, closed = 0, shownAt = 0, broken: unknown;
   const cfg: Config = over.cfg ?? { apiUrl: "http://127.0.0.1:1/api/v1", token: "synthetic" };
   const left = [...steps];
   const answers: Answers = {
     ask: async () => {
       const step = left.shift();
-      if (step === undefined) throw new Error(`Asked once more:\n${screen.join("\n")}`);
+      if (step === undefined) throw broken = new Error(`Asked once more:\n${screen.join("\n")}`);
       const shown = screen.slice(shownAt).join("\n");
       shownAt = screen.length;
-      return typeof step === "function" ? step(shown) : step;
+      try { return typeof step === "function" ? step(shown) : step; } catch (e) { throw broken = e; }
     },
     settle: async () => { settled.push(steps.length - left.length); },
     close: () => { closed++; },
@@ -84,6 +87,7 @@ async function ask(server: ReturnType<typeof platform>, steps: Step[], over: Par
     await askMemory({ cfg, runId: RUN, signal: new AbortController().signal, open: () => { opened++; return answers; },
       print: text => screen.push(text), fetchImpl: server.fetchImpl, ...over });
   } catch (e) { error = e; }
+  if (broken) throw broken;
   expect(left, String(error)).toEqual([]);
   expect(closed).toBe(opened);
   return { text: screen.join("\n"), settled, opened, error };
@@ -138,6 +142,12 @@ describe("what is asked", () => {
     // Not named at the start: the company of the first look holds.
     const unnamed = platform();
     expect((await ask(unnamed, [() => { unnamed.state.company = unnamed.state.optionsCompany = "co-2"; return ""; }])).text).toContain("nothing left to ask");
+  });
+  it("without a company nothing more is looked for", async () => {
+    const server = platform();
+    server.state.company = "";
+    await ask(server, [], { started: true });
+    expect(server.state.calls.map(c => c.path)).toEqual([`/runs/${RUN}`]);
   });
   it("no answer to the first look: said for the command, silent after a start", async () => {
     for (const what of ["gone", 500, 401, 429] as const) for (const at of [`/runs/${RUN}`, "/memory/options"]) {
@@ -237,6 +247,24 @@ describe("the answer", () => {
     await ask(server, ["a1", screen => { expect(screen).toContain("A fact   [a1] Allow once\n    This did not go through."); return "q"; }]);
     expect(server.answers()).toHaveLength(1);
     expect(server.state.kept.size).toBe(0);
+    // An older use is not the use of this yes.
+    server.set(FACT, "USED");
+    server.state.fate.push({ at: "ACCEPT", what: 503 });
+    await ask(server, ["a1", screen => { expect(screen).toContain("Used. One entry was kept.\n    This did not go through."); return "q"; }]);
+  });
+  it("a fault is said for as long as it stands: another state or an answer that goes through ends it", async () => {
+    const server = platform();
+    server.state.fate.push({ at: "ACCEPT", what: 503 });
+    await ask(server, ["a1", screen => { expect(screen).toContain("did not go through"); server.set(FACT, "EXPIRED", 1); return ""; }, screen => {
+      expect(screen).toContain("The time is over.");
+      expect(screen).not.toContain("did not go through");
+      server.state.fate.push({ at: `/runs/${RUN}`, what: 503 });
+      return "";
+    }, screen => { expect(screen.split("did not go through")).toHaveLength(3); return "a1"; }, screen => {
+      expect(screen.split("did not go through")).toHaveLength(2); // the other question was not looked at since
+      expect(screen).toMatch(/Allowed until .*\n {2}An event/);
+      return "q";
+    }]);
   });
   it("nobody answers before the state is known: that press only looks again", async () => {
     const server = platform({ asks: [FACT] });
@@ -258,6 +286,13 @@ describe("the answer", () => {
     expect(r).toMatchObject({ error: undefined });
     expect(r.text.endsWith("There is nothing left to ask about this run.")).toBe(true);
   });
+  it("an answer that says something else than what was chosen is looked at again", async () => {
+    const server = platform();
+    server.state.says = "REJECT";
+    server.state.after = () => { server.set(FACT, "NONE"); server.state.kept.delete(FACT); };
+    await ask(server, ["a1", screen => { expect(screen).toContain("A fact   [a1] Allow once\n    This did not go through."); return "q"; }]);
+    expect(server.state.calls.at(-1)?.body.action).toBe("STATUS");
+  });
   it("an unknown answer is no answer", () => {
     const good = { version: "memory-capture.v1", revision: uuid(1), state: "ACCEPT", expiresAtMs: 1 };
     expect(parseConsent(good)).toEqual({ revision: uuid(1), state: "ACCEPT", expiresAtMs: 1 });
@@ -268,10 +303,10 @@ describe("the answer", () => {
     expect(parseMemoryAsks({ version: "memory-options.v1", companyId: CO, capture: true, asks: [null, { origin: "handoff", type: "EPISODIC" }, { origin: "handoff", type: "EPISODIC" }] }, CO)).toHaveLength(1);
     expect(runMemoryState(null)).toEqual({ companyId: "", runId: "", status: "", refused: false });
   });
-  it("belongs to one sign-in: after another one nothing is sent", async () => {
+  it.each(["a1", ""])("belongs to one sign-in: after another one nothing is sent (%j)", async word => {
     const server = platform(), cfg: Config = { apiUrl: "http://127.0.0.1:1/api/v1", token: "synthetic" };
     let before = 0;
-    const r = await ask(server, [() => { invalidateSession(cfg); before = server.state.calls.length; return "a1"; }], { cfg });
+    const r = await ask(server, [() => { invalidateSession(cfg); before = server.state.calls.length; return word; }], { cfg });
     expect(r.error).toBeInstanceOf(Error);
     expect(server.state.calls).toHaveLength(before);
     expect(server.answers()).toEqual([]);
@@ -285,11 +320,13 @@ describe("the keyboard", () => {
       "a1", // 1: the first look came by itself
       "", // their own yes and a look that finds the same: no rest
       () => { server.set(FACT, "USED"); return ""; }, // 3: used meanwhile
-      () => { server.state.asks = [EVENT]; return ""; }, // 4: another question stands first
+      "", // nothing new
+      () => { server.state.asks = [EVENT]; return ""; }, // 5: another question stands first
+      () => { server.state.fate.push({ at: "ACCEPT", what: "lost" }); server.state.after = () => { server.set(EVENT, "USED"); }; return "a1"; }, // 6: used at once
       "q",
     ]);
     expect(r.error).toBeUndefined();
-    expect(r.settled).toEqual([0, 3, 4]);
+    expect(r.settled).toEqual([0, 3, 5, 6]);
   });
 
   function terminal() {
@@ -306,7 +343,7 @@ describe("the keyboard", () => {
     const at = terminal();
     at.input.write("a1\ra");
     const rest = at.answers.settle(40);
-    at.input.write("1\ra1\ra");
+    at.input.write("1\ra1\ra1\u001b[D\u001b[D"); // the cursor stands before it
     await rest;
     expect(at.shown()).toBe("");
     const answer = at.answers.ask("> ");
@@ -320,6 +357,7 @@ describe("the keyboard", () => {
     const first = at.answers.ask("> ");
     at.input.write("a1\ra1\ra1\r");
     await expect(first).resolves.toBe("a1");
+    expect(at.shown().split("a1")).toHaveLength(2);
     at.input.write("r1\r");
     await tick();
     const second = vi.fn();

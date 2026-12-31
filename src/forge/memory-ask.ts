@@ -73,9 +73,8 @@ interface Question {
 const stateOf = (consent: Consent) => `${consent.state} ${consent.revision}`;
 const isOpen = (q: Question) => q.seen?.state === "ACCEPT";
 
-/** An answer that will not be another one the next time; silence, a fault of the server or an ended sign-in is none. */
-const final = (error: unknown) => error instanceof ApiError && !(error instanceof SessionEndedError) &&
-  error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
+/** An answer that will not be another one the next time; silence, a fault of the server or an ended sign-in (401) is none. */
+const final = (error: unknown) => error instanceof ApiError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
 
 export const laterText = (runId: string) => t("Closing this question does not stop the run. To answer later: {0}", `braavo run-memory ${runId}`);
 

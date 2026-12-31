@@ -27,13 +27,17 @@ let kept = { revision: null, state: "NONE", expiresAtMs: 0 };
 globalThis.fetch = async (url, init = {}) => {
   const at = new URL(String(url)), path = at.pathname.replace("/api/v1", ""), body = init.body ? JSON.parse(init.body) : undefined;
   fs.appendFileSync(process.env.CALLS, JSON.stringify({ path, body }) + "\\n");
+  const bearer = new Headers(init.headers).get("authorization");
   const send = (status, answer) => new Response(JSON.stringify(answer), { status });
+  if (path === "/auth/refresh") return process.env.ENDS === "for good" ? send(401, { error: "nope" }) : send(200, { token: "renewed", refreshToken: "synthetic-3" });
+  if (process.env.ENDS && path === "/memory/capture-consent" && bearer === "Bearer synthetic" && kept.asked) return send(401, { error: "nope" });
   if (path === "/pipelines/p1/run") return send(201, { id: "run-1", workspaceId: process.env.STARTED_IN || "co-1" });
   if (path === "/runs/run-1") return send(200, { id: "run-1", companyId: "co-1", status: "RUNNING", steps: [] });
   if (process.env.OLDER) return send(404, { error: "nope" });
   if (path === "/memory/options") return send(200, { version: "memory-options.v1", companyId: "co-1", capture: true, asks: [{ origin: "store_memory", type: "SEMANTIC" }] });
   if (path === "/memory/capture-consent") {
     if (body.action !== "STATUS") kept = { revision: "00000000-0000-4000-8000-000000000001", state: body.action, expiresAtMs: body.action === "ACCEPT" ? Date.now() + 300000 : 0 };
+    Object.defineProperty(kept, "asked", { value: true });
     return send(200, { version: "memory-capture.v1", ...kept });
   }
   return send(404, { error: "nope" });
@@ -47,7 +51,7 @@ const ON = { BRAAVO_MEMORY_ASK: "1", TTY: "1" };
 async function braavo(args: string[], env: Record<string, string>, keys: [string, string][] = []) {
   const home = mkdtempSync(join(build, "home-")), calls = join(home, "calls.jsonl");
   mkdirSync(join(home, ".braavo"), { mode: 0o700 });
-  writeFileSync(join(home, ".braavo", "config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token: "synthetic" }), { mode: 0o600 });
+  writeFileSync(join(home, ".braavo", "config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token: "synthetic", refreshToken: "synthetic-2" }), { mode: 0o600 });
   const child = spawn(process.execPath, ["--require", preload, bin, ...args], { cwd: home, timeout: 20000,
     env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", TEST_HOME: home, CALLS: calls, BRAAVO_NO_KEYCHAIN: "1", ...env } });
   let out = "", err = "", from = 0;
@@ -119,4 +123,13 @@ it("the command asks later, takes a yes back, and wants one run and a terminal",
   expect(await braavo(["run-memory", "run-1"], { BRAAVO_MEMORY_ASK: "1" })).toMatchObject({ status: EXIT.CONFIRMATION_REQUIRED, paths: [] });
   expect(await braavo(["run-memory", "run-2"], ON)).toMatchObject({ status: EXIT.NOT_FOUND, paths: ["/runs/run-2"] });
   expect((await braavo(["run-memory", "run-1"], { ...ON, OLDER: "1" })).out).toContain("There is nothing left to ask about this run.");
+}, 60000);
+
+it("a sign-in that is renewed while the question stands goes on; one that ended says so", async () => {
+  const renewed = await braavo(START, { ...ON, ENDS: "renewed" }, [["\n> ", "a1\r"], ["Take back", ""], ["\n> ", "q\r"]]);
+  expect(renewed).toMatchObject({ status: EXIT.OK, err: "" });
+  expect(renewed.paths.filter(p => p === "/auth/refresh")).toHaveLength(1);
+  const ended = await braavo(START, { ...ON, ENDS: "for good" }, [["\n> ", "a1\r"]]);
+  expect(ended.status).toBe(EXIT.AUTH);
+  expect(ended.err).toContain("braavo login");
 }, 60000);
