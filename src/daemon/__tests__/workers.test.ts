@@ -75,7 +75,10 @@ describe("approval policy (3.1)", () => {
       expect(realLocation(join(work, path)), path).toBe(at);
       expect(insideFolder(work, path), path).toBe(at.startsWith(real));
     }
-    expect(realLocation(join(work, "round", "x")).startsWith(real)).toBe(true); // a circle ends
+    for (const path of ["round", "round/x"]) { // a circle leads nowhere: no folder holds it
+      expect(realLocation(join(work, path))).toBe("/");
+      expect(insideFolder(work, path)).toBe(false);
+    }
     expect(realLocation("/")).toBe("/");
   });
 
@@ -88,6 +91,20 @@ describe("approval policy (3.1)", () => {
     }));
     best("x");
     expect(best("a/".repeat(66) + "x")).toBeLessThan(best("x") * 12);
+  });
+
+  it("a link that grows, a long row of links and a very long path end at once and are asked", () => {
+    const work = mkdtempSync(join(tmpdir(), "braavo-grow-"));
+    const tail = "x/".repeat(1_900) + "x";
+    symlinkSync(`grow/${tail}`, join(work, "grow"));
+    for (let i = 0; i < 60; i++) { symlinkSync(`row${i + 1}/x`, join(work, `row${i}`)); symlinkSync(`long${i + 1}/${tail}`, join(work, `long${i}`)); }
+    const start = performance.now();
+    for (const name of ["grow", "row0", "long0", "n/".repeat(50_000)]) for (let i = 0; i < 100; i++) expect(insideFolder(work, `${name}/y${i}`), name.slice(0, 20)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(2_000); // some 50 ms
+    expect(insideFolder(work, "row40/y")).toBe(true); // a short row is followed to its end
+    const shared = { links: 50 }; // what all places of one managed request may follow together
+    expect([1, 2, 3].map(() => insideFolder(work, "row40/y", shared))).toEqual([true, true, false]);
+    expect(policyDecision("ask", "read", ["grow/y"], work)).toBe("ask");
   });
 
   it("maps ACP updates to events and reads launcher overrides", () => {

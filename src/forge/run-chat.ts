@@ -30,17 +30,25 @@ const DESCRIBES = /^(?:string|number|boolean|varchar|bearer|opaque|oauth2?|base6
 const STANDS_FOR = /^(?:[${<[%]|[*•.x_-]+$|\d+[-a-z%]*$)/i;
 /** `db.password`, `/reset`, `clientSecret`, `API_KEY`: a name in code. */
 const NAMES_CODE = /^[A-Za-z_-]*[./\\[\]][A-Za-z_./\\[\]-]*$|(?:^|[a-z])(?:Key|Secret|Token|Password)$|(?:^|_)(?:key|secret|token|password|KEY|SECRET|TOKEN|PASSWORD)$/;
-const NAMED_VALUE = /(api[_-]?key|secret|token|password|passwd)["']?([ \t]*[:=][ \t]*)(["'`]?)([^\s"'`,}()]{1,200})["'`]?/gi;
+const NAMED_VALUE = /(api[_-]?key|secret|token|password|passwd)([A-Za-z0-9_-]{0,20})["'*]{0,3}([ \t]*[:=]\*{0,2}[ \t]*)(["'`]?)([^\s"'`,}()]{1,200})["'`]?/gi;
+/** An ending that belongs to the name (`password_staging`, `passwordProd`), and one that makes it the name of something else (`password_hash`, `TOKEN_TTL`). */
+const NAME_GOES_ON = /^(?:s?$|[_-]|[A-Z0-9])/;
+const NAMES_OTHER = /(?:type|hash|salt|length|len|min|max|count|limit|size|ttl|age|days|hours|minutes|seconds|expiry|expires|expiration|policy|rule|field|name|label|id|url|uri|path|file|format|status|state|strategy|algorithm|rotation|reset|provider|store|manager)$/i;
 
-/** Is what follows a name such as "password:" a value of its own? It is when it holds digits or signs, or stands alone in its line, its quotes or a setting. */
+/**
+ * Is what follows a name such as "password:" a value of its own? It is when it holds digits or signs, or stands alone in its line, its
+ * quotes or a setting, or before a remark or the next setting. A word of letters in the middle of a sentence is not: nothing tells it from prose.
+ */
 const namesValue = (line: string) => [...line.matchAll(NAMED_VALUE)].some(found => {
-  const [whole, name, gap, quote, raw] = found as unknown as [string, string, string, string, string];
-  const value = quote ? raw : raw.replace(/[.;!?]{1,3}$/, "");
+  const [whole, name, ending, gap, quote, raw] = found as unknown as [string, string, string, string, string, string];
+  if (!NAME_GOES_ON.test(ending) || NAMES_OTHER.test(ending)) return false;
+  const value = (quote ? raw : raw.replace(/[.;!?]{1,3}$/, "")).replace(/^\*{1,2}(?=[^*])|\b\*{1,2}$/g, "");
   if (/^\d{4,}$/.test(value)) return /^pass/i.test(name);
   if (value.length < (/^pass/i.test(name) ? 4 : 6) || DESCRIBES.test(value) || STANDS_FOR.test(value) || NAMES_CODE.test(value)) return false;
-  const after = line.slice(found.index! + whole.length, found.index! + whole.length + 40).trim();
-  if (!quote && (/^\s*(?:const|let|var|export|return|if)\b/.test(line) || after.startsWith("(") || (gap !== "=" && /;\s*$/.test(line)))) return false; // code
-  return /[\d@#$%^&*!?~]/.test(value) || !!quote || gap === "=" || !after;
+  const after = line.slice(found.index! + whole.length, found.index! + whole.length + 60);
+  if (!quote && (/^\s*(?:(?:export\s+)?(?:const|let|var)\s|return\b|if\s*\()/.test(line) || after.startsWith("("))) return false; // code
+  if (/[\d@#$%^&*!?~]/.test(value) || quote || gap === "=") return true;
+  return !/;\s*$/.test(line) && /^\s*(?:$|#|\/\/|--|\(|[,;|]\s*["']?[\w-]{1,30}["']?\s*[:=])/.test(after);
 });
 
 /** For a plan or spec, which often speaks of passwords and tokens: real key formats, and a named value only when it looks like one. */

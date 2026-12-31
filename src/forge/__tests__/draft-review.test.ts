@@ -336,10 +336,13 @@ it("lets a plan speak of passwords and tokens, and stops a value that looks real
 
 it("also stops a short value and one without a digit, and lets a plan describe them", () => {
   for (const held of ["password: hunter2", "Password: correcthorse", "DB_PASSWORD=swordfish user=app", "password: \"swordfish\", user: \"app\"", "Şimdilik password: Kestane!", "- token = `kestane` for now",
-    "secret: p@ssword now", "passwd: 1234", "password: kedi", "password=ab12", "one\r\npassword: kestane.\r\ntwo", "password: optional, then password: kestane"]) expect(draftHoldsSecret(held), held).toBe(true);
+    "secret: p@ssword now", "passwd: 1234", "password: kedi", "password=ab12",
+    "export DB_PASSWORD=hunter2", "export DB_PASSWORD=swordfish", "password: hunter2 (staging)", "password: hunter2;", "**Password:** hunter2", "**password**: hunter2", "- **Password**: **kestane**", "password_staging: hunter2",
+    "DB_PASSWORD_PROD=kestane", "passwordStaging: kestane", "password: kestane, user: app", "password: kestane # staging", "password: kestane (staging)", "password: kestane // test", "one\r\npassword: kestane.\r\ntwo", "password: optional, then password: kestane"]) expect(draftHoldsSecret(held), held).toBe(true);
   for (const plain of ["Password: required", "Token: opaque.", "password: string;", "Reset password: ask for the old one first", "token = nextToken", "password: db.password", "return password: hashed(input)",
     "Token: 256-bit", "secret: ${DB_SECRET}", "password: <your-password>", "password: ********", "max_tokens: 100000", "Token: 86400", "let token = session;", "API key: from the vault", "PASSWORD_MIN_LENGTH=12",
-    "Secret: rotated every month", "Password: none", "Password: min 8 characters", "token: v2.1", "password:"]) expect(draftHoldsSecret(plain), plain).toBe(false);
+    "Secret: rotated every month", "Password: none", "Password: min 8 characters", "token: v2.1", "export const token = session2", "if (password === typed1) return", "password_hash: bcrypt12", "PASSWORD_POLICY=strict", "TOKEN_TTL=900000", "token_type: bearer", "tokenizer: standard", "passwordless: enabled9",
+    "**Password:** required", "**Token**: opaque", "password: hashed(input)", "Password: optional, user: required", "Password: ask, then store", "password:"]) expect(draftHoldsSecret(plain), plain).toBe(false);
   const start = performance.now();
   for (const long of ["password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000)]) draftHoldsSecret(long);
   expect(performance.now() - start).toBeLessThan(2_000);

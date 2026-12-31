@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { isManagedAuthority } from "./managed-decision";
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { isProtectedIn } from "./protected-paths";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
 import { readBudget, spellsParent } from "./search-parent";
@@ -59,16 +59,22 @@ export type ApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
 const READ_KINDS = new Set(["read", "search"]);
 const EDIT_KINDS = new Set(["edit", "move"]);
 
+/** More links than a system follows, and a longer way than any it opens. */
 const MAX_LINKS = 40;
+const MAX_WAY = 8_192;
+/** How many links whose target is not there may still be followed. All places of one managed request share it. */
+const linkBudget = (links = MAX_LINKS) => ({ links });
 
 /**
  * Real location of a path that may not exist yet (a new file): its nearest part that is there, links followed, and the rest behind it.
  * Each part is looked at once from the top, so a long path that is not there costs no more than the folders before it. A link whose
- * target is not there leads to that target: that is where a new file would be made.
+ * target is not there leads to that target: that is where a new file would be made. undefined: it leads nowhere, because a link is met
+ * a second time, or the way is too long to follow.
  */
-export function realLocation(p: string): string {
+function locate(p: string, budget = linkBudget()): string | undefined {
   let path = resolve(p);
-  for (let links = 0; links < MAX_LINKS; links++) {
+  const met = new Set<string>();
+  while (path.length <= MAX_WAY) {
     const { root } = parse(path);
     const parts = path.slice(root.length).split(sep);
     let there = root, n = 0;
@@ -79,15 +85,24 @@ export function realLocation(p: string): string {
     }
     const rest = parts.slice(n);
     try { return join(realpathSync(there), ...rest); } catch { /* a link that leads nowhere yet */ }
-    try { path = resolve(realpathSync(dirname(there)), readlinkSync(there), ...rest); } catch { break; }
+    try {
+      const folder = realpathSync(dirname(there)), link = join(folder, basename(there));
+      if (met.has(link) || --budget.links < 0) return undefined;
+      met.add(link);
+      path = resolve(folder, readlinkSync(there), ...rest);
+    } catch { return undefined; }
   }
-  return path;
+  return undefined;
 }
 
-/** Inside the working folder after symlinks are followed (a link inside pointing outside is outside). */
-export function insideFolder(workdir: string, p: string): boolean {
-  const root = realLocation(workdir);
-  const r = relative(root, realLocation(resolve(workdir, p)));
+/** For a path that leads nowhere the root of the disk stands: no folder of an employee holds it. */
+export const realLocation = (p: string): string => locate(p) ?? parse(resolve(p)).root;
+
+/** Inside the working folder after symlinks are followed (a link inside pointing outside is outside, and so is what leads nowhere). */
+export function insideFolder(workdir: string, p: string, budget?: ReturnType<typeof linkBudget>): boolean {
+  const root = locate(workdir), at = locate(resolve(workdir, p), budget);
+  if (root === undefined || at === undefined) return false;
+  const r = relative(root, at);
   return r === "" || (!r.startsWith("..") && !isAbsolute(r));
 }
 
@@ -212,9 +227,9 @@ export const namesOutside = (v: string, budget = readBudget()) => SPELLED_PARENT
 const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
 const onlyKeys = (v: any, keys: string[]) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
 /** A name an agent may expand, trim or unquote itself (`~`, `$HOME`, `file:`, `" /x"`, `l*k/x`) says nothing about where it points. */
-const plainPlace = (workdir: string, p: unknown) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p) &&
+const plainPlace = (workdir: string, p: unknown, budget: ReturnType<typeof linkBudget>) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p, budget) &&
   (!/[*?{[]/.test(p) || isThere(workdir, p)); // `app/[id]/page.tsx` is an ordinary name
-function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, budget: ReturnType<typeof readBudget>): boolean {
+function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, budget: ReturnType<typeof readBudget> & ReturnType<typeof linkBudget>): boolean {
   if (!onlyKeys(call, [...PLAIN_CALL])) return true;
   const { kind, rawInput: input, content, locations, title, status, sessionUpdate } = call;
   if ([title, status, sessionUpdate].some(v => v !== undefined && v !== null && typeof v !== "string")) return true;
@@ -222,11 +237,11 @@ function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, bu
   if (content !== undefined && content !== null && (!Array.isArray(content) || content.some((c: any) =>
     !onlyKeys(c, ["type", "content"]) || c.type !== "content" || !onlyKeys(c.content, ["type", "text"]) || c.content.type !== "text" || typeof c.content.text !== "string"))) return true;
   if (locations !== undefined && locations !== null && (!Array.isArray(locations) || (req.tool === "think" && locations.length > 0) ||
-      locations.some((l: any) => !onlyKeys(l, ["path", "line"]) || !plainPlace(workdir, l.path) || (l.line !== undefined && l.line !== null && typeof l.line !== "number")))) return true;
+      locations.some((l: any) => !onlyKeys(l, ["path", "line"]) || !plainPlace(workdir, l.path, budget) || (l.line !== undefined && l.line !== null && typeof l.line !== "number")))) return true;
   if (input === undefined || input === null) return false;
   if (typeof input !== "object" || Array.isArray(input)) return true;
   return Object.entries(input).some(([key, value]) => {
-    if (PATH_INPUT.has(key)) return req.tool === "think" || !plainPlace(workdir, value);
+    if (PATH_INPUT.has(key)) return req.tool === "think" || !plainPlace(workdir, value, budget);
     if (!PLAIN_INPUT.has(key) || (value !== null && !["string", "number", "boolean"].includes(typeof value))) return true;
     return PLACE_INPUT.has(key) && typeof value === "string" && namesOutside(value, budget);
   });
@@ -465,7 +480,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision: "reject", by: "policy", source: "policy" });
       return cancelled;
     }
-    const budget = readBudget();
+    const budget = { ...readBudget(), ...linkBudget(200) };
     const once = pick(["allow_once"]) as { optionId: string; name?: unknown } | undefined;
     // An option that calls itself lasting is no one-time grant, whatever its kind says: a person reads it.
     if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd, budget)) || searchLeavesFolder([...before, tc], t.cwd))) verdict = t.policy === "readonly" ? "reject" : "ask";
