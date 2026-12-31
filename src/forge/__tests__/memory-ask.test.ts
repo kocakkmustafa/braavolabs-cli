@@ -65,7 +65,7 @@ function platform(over: { asks?: string[]; status?: string } = {}) {
 const FACT = "store_memory_SEMANTIC", EVENT = "store_memory_EPISODIC";
 
 /** Types the lines one after another; a function runs instead of a line and looks at the screen first. */
-type Step = string | null | ((screen: string) => string | null);
+type Step = string | null | ((screen: string) => string | null | Promise<string>);
 async function ask(server: ReturnType<typeof platform>, steps: Step[], over: Partial<MemoryAskOptions> = {}) {
   const screen: string[] = [], settled: number[] = [];
   let opened = 0, closed = 0, shownAt = 0, broken: unknown;
@@ -77,7 +77,7 @@ async function ask(server: ReturnType<typeof platform>, steps: Step[], over: Par
       if (step === undefined) throw broken = new Error(`Asked once more:\n${screen.join("\n")}`);
       const shown = screen.slice(shownAt).join("\n");
       shownAt = screen.length;
-      try { return typeof step === "function" ? step(shown) : step; } catch (e) { throw broken = e; }
+      try { return typeof step === "function" ? await step(shown) : step; } catch (e) { throw broken = e; }
     },
     settle: async () => { settled.push(steps.length - left.length); },
     close: () => { closed++; },
@@ -101,7 +101,11 @@ describe("what is asked", () => {
     vi.stubEnv("BRAAVO_MEMORY_ASK", "");
     expect(renderHelp(makeUi({ tty: false }))).not.toContain("run-memory");
     vi.stubEnv("BRAAVO_MEMORY_ASK", "1");
-    expect(renderHelp(makeUi({ tty: false }))).toContain("braavo run-memory <runId>\n  Say whether a run may remember something");
+    const words = "braavo run-memory <runId>\n  Say whether a run may remember something";
+    expect(renderHelp(makeUi({ tty: false })).split(words)).toHaveLength(2);
+    expect(renderHelp(makeUi({ tty: false }), "run-memory")).toContain(words);
+    vi.stubEnv("BRAAVO_MEMORY_ASK", "");
+    expect(renderHelp(makeUi({ tty: false }), "run-memory")).not.toContain(words);
   });
   it("without a yes nothing but looks goes out", async () => {
     const server = platform();
@@ -196,7 +200,7 @@ describe("the answer", () => {
     await ask(server, ["r1", "a1", "a1", "a1", "r1", "r1", "q"]);
     expect(server.answers()).toEqual([`ACCEPT ${FACT}`, `REVOKE ${FACT}`]);
   });
-  it.each(["y", "yes", "1", "a", "a0", "a10", "a1 a2", "a1;", "ls -la", "allow", "ä1", "accept 1"])("%j is no answer: nothing is sent, and the keys are said again", async word => {
+  it.each(["y", "yes", "1", "a", "a0", "a10", "a1 a2", "a1;", "ls -la", "allow", "ä1", "accept 1", "a1\u007f"])("%j is no answer: nothing is sent, and the keys are said again", async word => {
     const server = platform();
     let before = 0;
     await ask(server, [() => { before = server.state.calls.length; return word; }, screen => {
@@ -329,6 +333,10 @@ describe("the keyboard", () => {
     expect(r.settled).toEqual([0, 3, 5, 6]);
   });
 
+});
+
+describe.each(["xterm", "dumb"])("the keyboard of a terminal of the kind %s", kind => {
+  beforeEach(() => { vi.stubEnv("TERM", kind); });
   function terminal() {
     const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => input }) as any;
     let shown = "";
@@ -349,6 +357,12 @@ describe("the keyboard", () => {
     const answer = at.answers.ask("> ");
     at.input.write("2\r");
     await expect(answer).resolves.toBe("2");
+    at.input.write("abc");
+    await tick();
+    const corrected = at.answers.ask("> ");
+    at.input.write("2x\u007f\r");
+    // A simple terminal corrects nothing: what comes out there is no answer.
+    await expect(corrected).resolves.toBe(kind === "dumb" ? "2x\u007f" : "2");
     expect(at.shown()).toContain("> ");
     at.answers.close();
   });
@@ -383,6 +397,36 @@ describe("the keyboard", () => {
     resting.input.write("\u0003");
     await expect(rest).rejects.toThrow("stopped");
     expect(resting.interrupt).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the end of the question", () => {
+  it("a server that is silent after a start does not hold the terminal", async () => {
+    const silent: MemoryAskOptions["fetchImpl"] = (_url, init) => new Promise((_, no) => { init.signal.addEventListener("abort", () => no(init.signal.reason)); });
+    const began = Date.now();
+    expect(await ask(platform(), [], { started: true, firstLookMs: 50, fetchImpl: silent })).toMatchObject({ error: undefined, text: "", opened: 0 });
+    expect(Date.now() - began).toBeLessThan(5_000);
+    // Only the first look has that limit.
+    const server = platform();
+    const r = await ask(server, [() => new Promise(resolve => setTimeout(resolve, 100, "a1")), "q"], { started: true, firstLookMs: 60 });
+    expect(r.error).toBeUndefined();
+    expect(server.answers()).toEqual([`ACCEPT ${FACT}`]);
+  });
+  it("tells for how long nobody knows whether an answer arrived", async () => {
+    const go = async (...fates: { at: string; what: number | "lost" }[]) => {
+      const server = platform(), told: boolean[] = [];
+      server.state.fate.push(...fates);
+      await ask(server, ["a1", "q"], { sending: now => told.push(now) });
+      return told;
+    };
+    expect(await go()).toEqual([true, false]);
+    expect(await go({ at: "ACCEPT", what: "lost" })).toEqual([true, false]); // the look after it said how it stands
+    expect((await go({ at: "ACCEPT", what: 409 }))[1]).toBe(false);
+    const server = platform(), told: boolean[] = [];
+    await ask(server, [() => { server.state.fate.push({ at: "ACCEPT", what: "lost" }, { at: "STATUS", what: 503 }); return "a1"; },
+      () => { expect(told).toEqual([true]); server.state.fate.push({ at: "STATUS", what: 503 }); return ""; }, // only the other question was seen
+      () => { expect(told).toEqual([true]); return ""; },
+      () => { expect(told).toEqual([true, false]); return "q"; }], { sending: now => told.push(now) });
   });
   it("a closed input ends the question, a stop during a request sends nothing more", async () => {
     const server = platform();

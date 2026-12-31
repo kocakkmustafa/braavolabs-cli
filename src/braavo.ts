@@ -469,11 +469,11 @@ async function interruptible<T>(message: () => string, action: (signal: AbortSig
 
 /** SOH-06: whether this run may remember something. `started`: it was started just now, in the company the server named. */
 async function memoryQuestion(cfg: Config, runId: string, started?: { companyId: unknown }): Promise<void> {
-  const { askMemory, laterText, openAnswers } = await import("./forge/memory-ask");
-  let shown = false;
-  await interruptible(() => shown ? laterText(runId) : t("Stopped waiting for the answer."), signal => askMemory({
+  const { askMemory, laterText, openAnswers, sentText } = await import("./forge/memory-ask");
+  let shown = false, sending = false;
+  await interruptible(() => sending ? sentText(runId) : shown ? laterText(runId) : t("Stopped waiting for the answer."), signal => askMemory({
     cfg, runId, signal, started: !!started, companyId: typeof started?.companyId === "string" ? started.companyId : undefined,
-    open: () => { shown = true; return openAnswers(signal); }, print: line => console.log(line), width: () => screenWidth(process.stdout),
+    sending: now => { sending = now; }, open: () => { shown = true; return openAnswers(signal); }, print: line => console.log(line), width: () => screenWidth(process.stdout),
   }));
 }
 
@@ -2238,7 +2238,7 @@ async function main(): Promise<void> {
     case "run-memory": {
       // SOH-06: OFF unless BRAAVO_MEMORY_ASK=1; otherwise an unknown command.
       if (!memoryAskOn()) { console.log(HELP(ui)); process.exit(EXIT.USAGE); }
-      if (positionals.length !== 1 || Object.keys(flags).length || !/^[A-Za-z0-9_-]+$/.test(positionals[0])) usage(`usage: ${RUN_MEMORY_SYNTAX}`);
+      if (positionals.length !== 1 || Object.keys(flags).some(f => f !== "api" && f !== "allow-custom-host") || !/^[A-Za-z0-9_-]+$/.test(positionals[0])) usage(`usage: ${RUN_MEMORY_SYNTAX}`);
       requireAuth(cfg);
       if (!process.stdin.isTTY || !process.stdout.isTTY) die(t("This view needs an interactive terminal."), EXIT.CONFIRMATION_REQUIRED);
       await memoryQuestion(cfg, positionals[0]);

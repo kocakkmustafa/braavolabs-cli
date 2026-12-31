@@ -35,6 +35,10 @@ globalThis.fetch = async (url, init = {}) => {
   if (path === "/runs/run-1") return send(200, { id: "run-1", companyId: "co-1", status: "RUNNING", steps: [] });
   if (process.env.OLDER) return send(404, { error: "nope" });
   if (path === "/memory/options") return send(200, { version: "memory-options.v1", companyId: "co-1", capture: true, asks: [{ origin: "store_memory", type: "SEMANTIC" }] });
+  if (process.env.HANGS && body?.action === "ACCEPT") return new Promise((_, no) => {
+    process.stdout.write("SENT");
+    init.signal.addEventListener("abort", () => no(init.signal.reason));
+  });
   if (path === "/memory/capture-consent") {
     if (body.action !== "STATUS") kept = { revision: "00000000-0000-4000-8000-000000000001", state: body.action, expiresAtMs: body.action === "ACCEPT" ? Date.now() + 300000 : 0 };
     Object.defineProperty(kept, "asked", { value: true });
@@ -91,8 +95,8 @@ it("after a start the question comes, one yes goes out, and closing it leaves th
   expect(r.out).toContain(LATER);
 }, 60000);
 
-it("what was typed while the run started answers nothing", async () => {
-  const r = await braavo(START, ON, [["Run started", "a1\ra1\ra"], ["May this run", "1\ra1\r"], ["\n> ", "q\r"]]);
+it.each(["dumb", "xterm"])("what was typed while the run started answers nothing (%s)", async TERM => {
+  const r = await braavo(START, { ...ON, TERM }, [["Run started", "a1\ra1\ra"], ["May this run", "1\ra1\ra1"], ["> ", "\r"], ["> ", "q\r"]]);
   expect(r).toMatchObject({ status: EXIT.OK, answers: [] });
 }, 60000);
 
@@ -114,9 +118,18 @@ it("Ctrl-C closes the question, says that the run goes on, and is no answer", as
   expect(r.err).toContain(LATER);
 }, 60000);
 
+it("Ctrl-C while an answer is on its way does not say that it is gone", async () => {
+  const r = await braavo(START, { ...ON, HANGS: "1" }, [["\n> ", "a1\r"], ["SENT", "\u0003"]]);
+  expect(r.status).toBe(EXIT.INTERRUPTED);
+  expect(r.err).toContain("Your answer may still have arrived. To look at it: braavo run-memory run-1");
+  expect(r.err).not.toContain(LATER);
+}, 60000);
+
 it("the command asks later, takes a yes back, and wants one run and a terminal", async () => {
   const r = await braavo(["run-memory", "run-1"], ON, [["\n> ", "a1\r"], ["\n> ", "r1\r"], ["\n> ", "q\r"]]);
   expect(r).toMatchObject({ status: EXIT.OK, answers: ["ACCEPT", "REVOKE"] });
+  const local = await braavo(["run-memory", "run-1", "--api", "https://api.example.invalid/api/v1", "--allow-custom-host"], ON, [["\n> ", "q\r"]]);
+  expect(local).toMatchObject({ status: EXIT.OK, answers: [] });
   for (const args of [[], ["run-1", "run-2"], ["../x"], ["run-1", "--yes"], ["run-1", "--json"]]) {
     expect(await braavo(["run-memory", ...args], ON)).toMatchObject({ status: EXIT.USAGE, paths: [] });
   }

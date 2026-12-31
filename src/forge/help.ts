@@ -61,6 +61,8 @@ export function renderHelp(ui: Ui, command?: string, width = process.stdout.isTT
   const commands = command ? COMMAND_HELP.filter(([name]) => name === command) : COMMAND_HELP;
   const lines = [ui.bold("> braavo"), t("Language: {0}", getLocale()), "", ui.primary(t("Commands"))];
   const prose = (text: string) => width ? wrapTerminalText(text, width) : text;
+  const runMemory = [ui.primary(RUN_MEMORY_SYNTAX), `  ${t("Say whether a run may remember something")}`];
+  if (command === "run-memory" && memoryAskOn()) lines.push(...runMemory);
   for (const [_name, usage, description] of commands) {
     const text = width ? wrapTerminalText(t(description), Math.max(4, width - 2)) : t(description);
     lines.push(ui.primary(usage), text.split("\n").map(line => `  ${line}`).join("\n"));
@@ -69,7 +71,7 @@ export function renderHelp(ui: Ui, command?: string, width = process.stdout.isTT
       `  ${t("See, add or revoke the models a connected app may use")}`);
     if (_name === "keys" && localAddressEnabled()) lines.push(ui.primary(LOCAL_ACCESS_SYNTAX), `  ${t("Let another tool on this computer use chosen models, with its own limit")}`);
     // SOH-06, OFF: the same.
-    if (_name === "run-chat" && memoryAskOn()) lines.push(ui.primary(RUN_MEMORY_SYNTAX), `  ${t("Say whether a run may remember something")}`);
+    if (_name === "run-chat" && memoryAskOn()) lines.push(...runMemory);
     // KOD-06, OFF: the same.
     if (_name === "code" && workCopiesEnabled()) lines.push(ui.primary(WORK_COPIES_SYNTAX), `  ${t("Give a session its own work copy, list the copies or remove one")}`);
     if (_name === "audit")lines.push(ui.primary("braavo audit evidence --run <runId> [--json]"),

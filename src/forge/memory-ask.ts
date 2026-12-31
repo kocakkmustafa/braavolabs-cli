@@ -49,9 +49,9 @@ export function openAnswers(signal: AbortSignal, input: NodeJS.ReadableStream = 
   return {
     ask: prompt => until(new Promise(resolve => {
       if (closed) return resolve(null);
-      // The beginning of a word that was typed before this question is not the beginning of its answer.
-      rl.write(null, { ctrl: true, name: "e" });
-      rl.write(null, { ctrl: true, name: "u" });
+      // The beginning of a word that was typed before this question is not the beginning of its answer. Emptied directly:
+      // on a simple terminal (TERM=dumb) readline knows no key for it.
+      Object.assign(rl, { line: "", cursor: 0 });
       waiting = resolve;
       rl.setPrompt(prompt);
       rl.prompt();
@@ -78,6 +78,9 @@ const final = (error: unknown) => error instanceof ApiError && error.status >= 4
 
 export const laterText = (runId: string) => t("Closing this question does not stop the run. To answer later: {0}", `braavo run-memory ${runId}`);
 
+/** Ctrl-C while an answer was on its way: nobody knows here whether it arrived. */
+export const sentText = (runId: string) => t("Your answer may still have arrived. To look at it: {0}", `braavo run-memory ${runId}`);
+
 export interface MemoryAskOptions {
   cfg: Config;
   runId: string;
@@ -89,8 +92,12 @@ export interface MemoryAskOptions {
   open: () => Answers;
   print: (text: string) => void;
   width?: () => number | undefined;
+  /** An answer is on its way (true) or its fate is known (false). */
+  sending?: (now: boolean) => void;
   fetchImpl?: FetchLike;
   settleMs?: number;
+  /** After a start the whole first look has this long, so that a silent server does not hold the terminal. */
+  firstLookMs?: number;
 }
 
 export async function askMemory(o: MemoryAskOptions): Promise<void> {
@@ -100,12 +107,14 @@ export async function askMemory(o: MemoryAskOptions): Promise<void> {
   let companyId = o.companyId ?? "";
   let refused = false; // an agent of the run wanted to keep something without a yes
   let questions: Question[] = [];
+  let onWay: Question | undefined; // its answer was sent, and nobody knows yet whether it arrived
+  let bound = o.started ? AbortSignal.any([signal, AbortSignal.timeout(o.firstLookMs ?? TIMEOUT_MS)]) : signal;
 
   /** Every request belongs to the sign-in the question was made for. */
   async function request(path: string, body?: object): Promise<unknown> {
     const check = () => { signal.throwIfAborted(); if (!isCurrentSession(cfg, owner) || !isConfigOwnerCurrent(cfg)) throw new SessionChangedError(); };
     check();
-    const answer = await apiFetch(path, { cfg, method: body ? "POST" : "GET", body, signal, timeoutMs: TIMEOUT_MS, fetchImpl: o.fetchImpl });
+    const answer = await apiFetch(path, { cfg, method: body ? "POST" : "GET", body, signal: bound, timeoutMs: TIMEOUT_MS, fetchImpl: o.fetchImpl });
     check();
     return answer;
   }
@@ -118,9 +127,10 @@ export async function askMemory(o: MemoryAskOptions): Promise<void> {
     return null;
   };
 
+  const way = (q?: Question) => { if (q !== onWay) { onWay = q; o.sending?.(!!q); } };
   async function read(q: Question): Promise<Consent | null> {
     const now = await readConsent(consent, scope(q)).catch(passing);
-    if (now) q.seen = now;
+    if (now) { q.seen = now; if (onWay === q) way(); }
     q.failed = !now ? "look" : q.failed === "look" ? null : q.failed;
     return now;
   }
@@ -143,7 +153,9 @@ export async function askMemory(o: MemoryAskOptions): Promise<void> {
   async function answer(q: Question, before: Consent, allow: boolean): Promise<void> {
     q.failed = null;
     let declined = false;
+    way(q);
     const next = await answerConsent(consent, scope(q), before, allow).catch(error => { declined = final(error); return passing(error); });
+    if (next || declined) way();
     if (next) { q.seen = next; return; }
     // The answer may be lost and the choice still made. A yes that was used at once did go through as well.
     const now = await read(q);
@@ -168,7 +180,7 @@ export async function askMemory(o: MemoryAskOptions): Promise<void> {
   const meaning = () => JSON.stringify(questions.map(q => [q.ask.name, q.seen && stateOf(q.seen)]));
 
   let asked: boolean;
-  try { asked = await look(); }
+  try { asked = await look(); bound = signal; }
   catch (error) {
     if (signal.aborted || !o.started) throw error;
     return;
