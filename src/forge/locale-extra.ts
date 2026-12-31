@@ -573,7 +573,7 @@ export const extraRows = [
 ["Get ready to publish","Prepara per la pubblicazione","Siapkan untuk terbit","게시 준비","Przygotuj do publikacji","प्रकाशन के लिए तैयार करें","准备发布"],
 ["Helmet","Elmo","Helm","투구","Hełm","हेलमेट","头盔"],
 ["Hide","Nascondi","Sembunyikan","숨기기","Ukryj","छिपाएँ","隐藏"],
-["Irreversible keys ask once more: ⏎ confirms, anything else cancels.","I tasti irreversibili chiedono ancora: ⏎ conferma, qualsiasi altro annulla.","Tombol yang tidak dapat dibatalkan bertanya sekali lagi: ⏎ mengonfirmasi, tombol lain membatalkan.","되돌릴 수 없는 키는 한 번 더 묻습니다. ⏎는 확인, 다른 키는 취소입니다.","Nieodwracalne klawisze pytają jeszcze raz: ⏎ potwierdza, inny klawisz anuluje.","वापस न होने वाली कुंजियाँ एक बार और पूछती हैं: ⏎ पुष्टि करता है, कोई और कुंजी रद्द करती है।","不可撤销的按键会再确认一次：⏎ 确认，其他键取消。"],
+["Irreversible keys ask once more: ⏎ confirms, anything else cancels.","I tasti irreversibili chiedono ancora: ⏎ conferma, qualsiasi altro annulla.","Tombol permanen bertanya sekali lagi: ⏎ konfirmasi, tombol lain membatalkan.","되돌릴 수 없는 키는 한 번 더 묻습니다. ⏎는 확인, 다른 키는 취소입니다.","Nieodwracalne klawisze pytają jeszcze raz: ⏎ potwierdza, inny klawisz anuluje.","वापस न होने वाली कुंजियाँ एक बार और पूछती हैं: ⏎ पुष्टि करता है, कोई और कुंजी रद्द करती है।","不可撤销的按键会再确认一次：⏎ 确认，其他键取消。"],
 ["Light","Chiaro","Terang","밝게","Jasny","हल्का","浅色"],
 ["Move in the list","Spostati nell’elenco","Bergerak di daftar","목록에서 이동","Poruszanie po liście","सूची में आगे-पीछे जाएँ","在列表中移动"],
 ["Navigation","Navigazione","Navigasi","탐색","Nawigacja","नेविगेशन","导航"],
