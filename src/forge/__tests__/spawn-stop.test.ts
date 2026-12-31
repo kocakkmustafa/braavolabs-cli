@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Writable } from "node:stream";
 import { makeChildRef, makeSpawnBridgeHandlers, spawnVendorBridged, type BridgedChildLike, type SpawnImplBridged } from "../spawn";
 import { RelayBridge, type RelayTransport } from "../relay-bridge";
 
@@ -54,10 +55,14 @@ function fakeChild(pid?: number) {
 
 describe("spawn --bridge: a phone Stop ends the whole tree", () => {
   it.runIf(process.platform === "linux")("an ended process that nobody has collected yet counts as ended, a running one as alive (real processes)", async () => {
-    // The shell starts a short child and then becomes `sleep`, which never collects it: the zombie stays for as long as we like.
-    const holder = spawn("/bin/sh", ["-c", "sleep 0 & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore"] });
+    // The shell starts a child and then becomes `sleep`, which never collects it: the zombie stays for as long as we like.
+    // The child waits on fd 3 until we close it, and we close it only after the shell is gone, so the shell cannot collect it first.
+    const holder = spawn("/bin/sh", ["-c", "(read line <&3) & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore", "pipe"] });
     cleanups.push(() => holder.kill("SIGKILL"));
-    const ended = await new Promise<number>(resolve => holder.stdout.once("data", data => resolve(Number(String(data)))));
+    const ended = await new Promise<number>(resolve => holder.stdout!.once("data", data => resolve(Number(String(data)))));
+    expect(await waitUntil(() => readFileSync(`/proc/${holder.pid}/comm`, "utf8") === "sleep\n")).toBe(true);
+    expect(alive(ended)).toBe(true);
+    (holder.stdio[3] as Writable).end();
     expect(await waitUntil(() => zombie(ended))).toBe(true);
     expect(() => process.kill(ended, 0)).not.toThrow(); // the signal probe alone would call it alive
     expect(alive(ended)).toBe(false);
