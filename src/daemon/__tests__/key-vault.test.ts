@@ -151,6 +151,7 @@ describe("the way of a model call", () => {
       ANTHROPIC_BASE_URL: `${model.url}/team/`,
       ANTHROPIC_CUSTOM_HEADERS: "X-Team: blue",
     });
+    expect(env).not.toHaveProperty("ANTHROPIC_CUSTOM_HEADERS"); // the daemon adds them
     const said = `my key is ${env.ANTHROPIC_API_KEY}`;
     const answer = await call(
       `${env.ANTHROPIC_BASE_URL}/v1/messages?beta=true`,
@@ -198,6 +199,10 @@ describe("the way of a model call", () => {
       [KEY, undefined],
       [undefined, `Bearer ${KEY}`],
     ]);
+    // Another sign-in beside the placeholder, for example a login of the program itself, does not go along.
+    await call(path, { "x-goog-api-key": env.GEMINI_API_KEY, authorization: "Bearer somebody-else" });
+    expect(model.seen[2].headers).toMatchObject({ "x-goog-api-key": KEY });
+    expect(model.seen[2].headers).not.toHaveProperty("authorization");
     expect(model.seen[0].url).toBe("/v1beta/models/made-up-2.5:streamGenerateContent?alt=sse");
   });
 
@@ -276,6 +281,16 @@ describe("the way of a model call", () => {
     const path = `${env.GOOGLE_GEMINI_BASE_URL}/v1beta/models/m:generateContent`;
     expect((await call(path, { "x-goog-api-key": env.GEMINI_API_KEY })).status).toBe(502);
     expect(asked).toEqual(["generativelanguage.googleapis.com:443"]);
+  });
+
+  it("leaves no connection to the service open", async () => {
+    const model = await service();
+    const vault = await open("claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url });
+    const connections = () => new Promise<number>((done) => model.server.getConnections((_, n) => done(n)));
+    await call(`${vault.env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": vault.env.ANTHROPIC_API_KEY });
+    expect(await connections()).toBe(1); // kept for the next call
+    vault.close();
+    await vi.waitFor(async () => expect(await connections()).toBe(0));
   });
 
   it("ends every running call when it closes, and serves nothing afterwards", async () => {

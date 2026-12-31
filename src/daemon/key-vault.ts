@@ -229,7 +229,6 @@ async function openVault(
   const options = { keepAlive: true, proxyEnv };
   const agent = secure ? new HttpsAgent(options) : new HttpAgent(options);
   const send = secure ? httpsRequest : httpRequest;
-  const running = new Set<{ destroy(): unknown }>();
   let port = 0;
 
   const server = createServer((req, res) => {
@@ -290,10 +289,8 @@ async function openVault(
         pipeline(answer, takeOut(secrets), res, () => {});
       },
     );
-    running.add(upstream);
-    upstream.on("close", () => running.delete(upstream));
     upstream.on("error", () => refuse(502, t("The model service could not be reached.")));
-    res.on("close", () => upstream.destroy());
+    res.on("close", () => upstream.destroy()); // the program left, or the vault closed
     req.pipe(upstream);
   }
 
@@ -315,7 +312,6 @@ async function openVault(
     close() {
       server.close();
       server.closeAllConnections();
-      for (const call of running) call.destroy();
       agent.destroy();
     },
   };

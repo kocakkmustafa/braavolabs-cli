@@ -51,9 +51,10 @@ The task waits and says why:
   files, and on some systems the environment of your other programs. So save the key with `braavo keys add` and start the
   daemon without it in the environment.
 - A password inside a proxy address still goes along: the program needs the proxy for its other connections.
-- Gemini CLI in a container (`GEMINI_SANDBOX=docker`) does not reach the address of this computer.
-- Claude Code treats the local address like a gateway: some features are different there, for example the search for tools
-  ([Anthropic's page](https://code.claude.com/docs/en/llm-gateway-protocol)).
+- Gemini CLI in a container (`GEMINI_SANDBOX=docker`) will not reach the address of this computer (not tried).
+- Claude Code treats the local address like the gateway of a company
+  ([what that changes](https://code.claude.com/docs/en/llm-gateway-protocol)). A managed computer whose settings allow only
+  Anthropic's own address (`allowedProviders`) refuses it.
 - `braavo spawn` starts a program in your own terminal with your own environment; the vault is not in between.
 
 Tried on 2026-12-31 on Linux with invented keys and a local stand-in for the model service:
