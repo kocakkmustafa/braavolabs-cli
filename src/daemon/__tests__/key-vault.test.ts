@@ -562,6 +562,24 @@ describe("a task of an employee with the key vault on", () => {
     for (const c of [failed, refused, stopped]) expectNoPiece(c.kept());
   });
 
+  it("nor does one from the memory, or from a turn that hides nothing itself", async () => {
+    let prompt = "";
+    const turn: WorkerDeps["turn"] = async (given) => {
+      prompt = given.prompt;
+      given.onEvent({ kind: "tool_update", id: "u", status: "completed", text: KEY });
+      for (const text of [KEY.slice(0, 9), KEY.slice(9)]) given.onEvent({ kind: "message", text });
+      return { stopReason: "end_turn", text: `it is ${KEY}` };
+    };
+    const c = company({ BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY }, undefined, {
+      turn,
+      context: () => `Noted: ${KEY}`,
+    });
+    expect(await c.run()).toEqual({ outcome: "done" });
+    expect(prompt).toBe("Noted: [redacted]\n\n---\n\nTask: Look\n\nThe key is [redacted]");
+    expect(c.store.getTask(c.task.id)?.result).toBe("it is [redacted]");
+    expectNoPiece(c.kept());
+  });
+
   it.each([
     ["ends", { outcome: "done" }],
     ["refused", { outcome: "failed", note: expect.stringMatching(/^y+\[redacted\]/) }],
