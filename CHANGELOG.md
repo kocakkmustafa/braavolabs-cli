@@ -97,6 +97,8 @@ development history remains grouped by date.
   any other source (goals, MCP clients, triggers, routines, the phone, anything
   new or unknown) always asks before an edit (BRA-247, default reject). Before,
   only trigger tasks were lowered to asking.
+- A session with `--copy` that is refused after its copy was made also removes a copy in which git alone changed
+  files, for example through a line-end setting of the project. Work a person made stays.
 
 ### Added
 - Stop reaches goals, routines and trigger polls too, and a phone Stop of `braavo spawn --bridge`
