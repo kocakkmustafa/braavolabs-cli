@@ -1,0 +1,471 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, request, type Server, type ServerResponse } from "node:http";
+import { type AddressInfo, connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_ADAPTERS, type WorkerEngine } from "../acp";
+import { type KeyVault, planKeyVault } from "../key-vault";
+import { renderPlist } from "../launchd";
+import { RunRegistry } from "../runs";
+import { DaemonStore } from "../store";
+import { ApprovalCenter, runWorkerTask, type WorkerDeps } from "../workers";
+
+/** Made-up values, unlike the keys of any provider. */
+const KEY = "made-up-value-of-the-person";
+const SECOND = "another-made-up-value";
+const SAVED = "made-up-value-from-the-store";
+
+const closers: Array<() => unknown> = [];
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  while (closers.length) await closers.pop()!();
+});
+
+interface Seen {
+  method?: string;
+  url?: string;
+  headers: IncomingMessage["headers"];
+  body: string;
+}
+/** A stand-in for the model service. */
+async function service(answer: (res: ServerResponse, seen: Seen) => void = (res) => res.end("{}")) {
+  const seen: Seen[] = [];
+  const server: Server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const call = { method: req.method, url: req.url, headers: req.headers, body };
+      seen.push(call);
+      answer(res, call);
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  closers.push(() => {
+    server.closeAllConnections();
+    return new Promise((done) => server.close(done));
+  });
+  return { seen, server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+async function open(
+  engine: WorkerEngine,
+  env: Record<string, string>,
+  saved?: string,
+  platform: NodeJS.Platform = "linux",
+): Promise<KeyVault> {
+  const plan = planKeyVault(engine, env, () => saved, platform);
+  if (!plan.ok) throw new Error(plan.message);
+  const vault = await plan.open();
+  closers.push(() => vault.close());
+  return vault;
+}
+
+/** Plain node:http, so that every header can be set. */
+const call = (url: string, headers: Record<string, string>, body = "{}", method = "POST") =>
+  new Promise<{ status?: number; headers: IncomingMessage["headers"]; text: string }>((done, fail) => {
+    const req = request(url, { method, headers }, (res) => {
+      let text = "";
+      res.on("data", (d) => (text += d));
+      res.on("end", () => done({ status: res.statusCode, headers: res.headers, text }));
+      res.on("error", fail);
+    });
+    req.on("error", fail);
+    req.end(method === "GET" ? undefined : body);
+  });
+
+describe("the environment of an employee with the key vault on", () => {
+  it.each([
+    {
+      engine: "claude-code",
+      keys: { ANTHROPIC_API_KEY: KEY, ANTHROPIC_AUTH_TOKEN: SECOND },
+      address: "ANTHROPIC_BASE_URL",
+      more: {
+        ANTHROPIC_CUSTOM_HEADERS: `X-Team: blue\nX-Gateway-Key: ${SECOND}`,
+        ANTHROPIC_FOUNDRY_API_KEY: "made-up-unused",
+        CLAUDE_CODE_NOTE: `it is ${KEY}`,
+      },
+      kept: { ANTHROPIC_MODEL: "made-up-model", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "100" },
+    },
+    {
+      engine: "gemini",
+      keys: { GEMINI_API_KEY: KEY, GOOGLE_API_KEY: SECOND },
+      address: "GOOGLE_GEMINI_BASE_URL",
+      more: {
+        GEMINI_CLI_CUSTOM_HEADERS: `X-Team: blue, X-Gateway-Key: ${SECOND}`,
+        GOOGLE_APPLICATION_CREDENTIALS: "/made-up.json",
+        SANDBOX_ENV: `A=${KEY}`,
+      },
+      kept: { GEMINI_MODEL: "made-up-model" },
+    },
+  ] as Array<{ engine: WorkerEngine; address: string } & Record<"keys" | "more" | "kept", Record<string, string>>>)(
+    "$engine: a placeholder for each key, the local address, and no other credential",
+    async (c) => {
+      const system: Record<string, string> = {
+        PATH: "/made-up/bin",
+        HOME: "/home/made-up",
+        HTTPS_PROXY: "http://proxy.invalid:1",
+      };
+      const { env } = await open(c.engine, { ...system, ...c.keys, ...c.more, ...c.kept });
+      expect(env).toMatchObject({ ...system, ...c.kept });
+      expect(env[c.address]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      const placeholders = Object.keys(c.keys).map((name) => env[name]);
+      for (const placeholder of placeholders) expect(placeholder).toMatch(/^braavo-placeholder-[0-9a-f]{48}$/);
+      expect(new Set(placeholders).size).toBe(2);
+      for (const name of Object.keys(c.more)) expect(env).not.toHaveProperty(name);
+      expect(JSON.stringify(env)).not.toMatch(/of-the-person|another-made-up/);
+      // The program reaches this address without the proxy of the person, and keeps their own exceptions.
+      expect([env.NO_PROXY, env.no_proxy]).toEqual(["127.0.0.1", "127.0.0.1"]);
+      expect((await open(c.engine, { ...c.keys, no_proxy: "intern.invalid" })).env).toMatchObject({
+        NO_PROXY: "intern.invalid,127.0.0.1",
+        no_proxy: "intern.invalid,127.0.0.1",
+      });
+    },
+  );
+
+  it("Windows: a key in any spelling of its name is replaced", async () => {
+    const { env } = await open(
+      "gemini",
+      { Gemini_Api_Key: KEY, Path: "C:\\made-up", No_Proxy: "a" },
+      undefined,
+      "win32",
+    );
+    expect(env).toEqual({
+      Path: "C:\\made-up",
+      GEMINI_API_KEY: expect.stringMatching(/^braavo-placeholder-/),
+      GOOGLE_GEMINI_BASE_URL: expect.any(String),
+      NO_PROXY: "a,127.0.0.1",
+    });
+  });
+});
+
+describe("the way of a model call", () => {
+  it("swaps the placeholder in the sign-in header only, and passes everything else on", async () => {
+    const model = await service((res) => {
+      res.writeHead(200, { "content-type": "text/event-stream", "request-id": "r1", "x-should-retry": "false" });
+      res.end("data: ok\n\n");
+    });
+    const { env } = await open("claude-code", {
+      ANTHROPIC_API_KEY: KEY,
+      ANTHROPIC_AUTH_TOKEN: SECOND,
+      ANTHROPIC_BASE_URL: `${model.url}/team/`,
+      ANTHROPIC_CUSTOM_HEADERS: "X-Team: blue",
+    });
+    const said = `my key is ${env.ANTHROPIC_API_KEY}`;
+    const answer = await call(
+      `${env.ANTHROPIC_BASE_URL}/v1/messages?beta=true`,
+      {
+        "x-api-key": env.ANTHROPIC_API_KEY,
+        authorization: `Bearer ${env.ANTHROPIC_AUTH_TOKEN}`,
+        "x-note": env.ANTHROPIC_API_KEY,
+        "anthropic-beta": "made-up-1",
+        "anthropic-version": "2023-06-01",
+        cookie: "a=b",
+      },
+      said,
+    );
+    expect(answer).toMatchObject({
+      status: 200,
+      text: "data: ok\n\n",
+      headers: { "request-id": "r1", "x-should-retry": "false" },
+    });
+    expect(model.seen).toHaveLength(1);
+    expect(model.seen[0]).toMatchObject({
+      method: "POST",
+      url: "/team/v1/messages?beta=true",
+      body: said,
+      headers: {
+        host: new URL(model.url).host,
+        "x-api-key": KEY,
+        authorization: `Bearer ${SECOND}`,
+        "x-note": env.ANTHROPIC_API_KEY,
+        "x-team": "blue",
+        "anthropic-beta": "made-up-1",
+        "anthropic-version": "2023-06-01",
+        "accept-encoding": "identity",
+      },
+    });
+    expect(model.seen[0].headers).not.toHaveProperty("cookie");
+  });
+
+  it("gemini: the key goes into the header the program used", async () => {
+    const model = await service();
+    const { env } = await open("gemini", { GEMINI_API_KEY: KEY, GOOGLE_GEMINI_BASE_URL: model.url });
+    const path = `${env.GOOGLE_GEMINI_BASE_URL}/v1beta/models/made-up-2.5:streamGenerateContent?alt=sse`;
+    expect((await call(path, { "x-goog-api-key": env.GEMINI_API_KEY })).status).toBe(200);
+    expect((await call(path, { authorization: `Bearer ${env.GEMINI_API_KEY}` })).status).toBe(200);
+    expect(model.seen.map((s) => [s.headers["x-goog-api-key"], s.headers.authorization])).toEqual([
+      [KEY, undefined],
+      [undefined, `Bearer ${KEY}`],
+    ]);
+    expect(model.seen[0].url).toBe("/v1beta/models/made-up-2.5:streamGenerateContent?alt=sse");
+  });
+
+  it("serves only the placeholder of this task, model calls, and no web page", async () => {
+    const model = await service();
+    const given = { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url };
+    const vault = await open("claude-code", given);
+    const other = await open("claude-code", given);
+    const at = vault.env.ANTHROPIC_BASE_URL;
+    const good = { "x-api-key": vault.env.ANTHROPIC_API_KEY };
+    const status = async (path: string, headers: Record<string, string>, method = "POST") =>
+      (await call(`${at}${path}`, headers, "{}", method)).status;
+    expect(await status("/v1/messages", {})).toBe(401);
+    expect(await status("/v1/messages", { "x-api-key": KEY })).toBe(401); // the key itself opens nothing here
+    expect(await status("/v1/messages", { "x-api-key": other.env.ANTHROPIC_API_KEY })).toBe(401);
+    expect(await status("/v1/messages", { "x-note": vault.env.ANTHROPIC_API_KEY })).toBe(401);
+    for (const path of [
+      "/",
+      "/v1/files",
+      "/v1/organizations/api_keys",
+      "/v1/messages/batches",
+      "/v1/messages/../files",
+      "/v1/messages%2f..%2ffiles",
+    ])
+      expect(await status(path, good)).toBe(404);
+    expect(await status("/v1/messages", good, "DELETE")).toBe(404);
+    expect(await status("/v1/messages", { ...good, origin: "http://127.0.0.1" })).toBe(403);
+    expect(await status("/v1/messages", { ...good, "sec-fetch-site": "same-origin" })).toBe(403);
+    expect(await status("/v1/messages", { ...good, host: "made-up.invalid" })).toBe(403);
+    expect(model.seen).toEqual([]);
+    expect(await status("/v1/models?limit=1000", good, "GET")).toBe(200);
+    expect(await status("/v1/messages/count_tokens", good)).toBe(200);
+    expect(model.seen).toHaveLength(2);
+  });
+
+  it("takes the key out of an answer, also when it comes in pieces", async () => {
+    const model = await service((res) => {
+      const whole = Buffer.from(`kötü ${KEY} made`);
+      res.writeHead(401, { "content-type": "text/plain", "x-echo": `got ${KEY}`, "content-length": whole.length });
+      res.write(whole.subarray(0, 14)); // the key is cut in two
+      setTimeout(() => res.end(whole.subarray(14)), 30);
+    });
+    const { env } = await open("claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url });
+    const answer = await call(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": env.ANTHROPIC_API_KEY });
+    expect(answer.status).toBe(401);
+    expect(answer.headers["x-echo"]).toBe("got [redacted]");
+    expect(answer.text).toBe("kötü [redacted] made");
+  });
+
+  it("does not pass an answer on that it cannot read, nor the reason why the service was not reached", async () => {
+    const model = await service((res) => {
+      res.writeHead(200, { "content-encoding": "gzip" });
+      res.end("made-up");
+    });
+    const { env } = await open("claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url });
+    const ask = () => call(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": env.ANTHROPIC_API_KEY });
+    expect(await ask()).toMatchObject({ status: 502 });
+    model.server.closeAllConnections();
+    await new Promise((done) => model.server.close(done));
+    const gone = await ask();
+    expect(gone.status).toBe(502);
+    expect(JSON.parse(gone.text)).toEqual({
+      type: "error",
+      error: { type: "api_error", message: "The model service could not be reached." },
+    });
+  });
+
+  it("uses the proxy of the person for the way out", async () => {
+    const asked: string[] = [];
+    const proxy = await service();
+    proxy.server.on("connect", (req, socket) => {
+      asked.push(req.url ?? "");
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    });
+    const { env } = await open("gemini", { GEMINI_API_KEY: KEY, HTTPS_PROXY: proxy.url });
+    const path = `${env.GOOGLE_GEMINI_BASE_URL}/v1beta/models/m:generateContent`;
+    expect((await call(path, { "x-goog-api-key": env.GEMINI_API_KEY })).status).toBe(502);
+    expect(asked).toEqual(["generativelanguage.googleapis.com:443"]);
+  });
+
+  it("ends every running call when it closes, and serves nothing afterwards", async () => {
+    let cut!: () => void;
+    const wasCut = new Promise<void>((done) => (cut = done));
+    const model = await service((res) => {
+      res.on("close", cut);
+      res.write("a beginning");
+    });
+    const vault = await open("claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url });
+    const running = call(`${vault.env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": vault.env.ANTHROPIC_API_KEY });
+    running.catch(() => undefined);
+    await vi.waitFor(() => expect(model.seen).toHaveLength(1));
+    vault.close();
+    await expect(running).rejects.toThrow();
+    await wasCut;
+    const port = Number(new URL(vault.env.ANTHROPIC_BASE_URL).port);
+    await expect(
+      new Promise((done, fail) => connect({ host: "127.0.0.1", port }).on("connect", done).on("error", fail)),
+    ).rejects.toThrow("ECONNREFUSED");
+  });
+});
+
+describe("what the vault takes", () => {
+  const plan = (engine: WorkerEngine, env: Record<string, string>, saved?: string) =>
+    planKeyVault(engine, env, () => saved, "linux");
+
+  it("a saved key, only for the provider's own address and only when the environment has none", async () => {
+    const asked = vi.fn((provider: string) => (provider === "anthropic" ? SAVED : undefined));
+    const own = planKeyVault("claude-code", {}, asked, "linux");
+    expect(own).toMatchObject({ ok: true, env: { ANTHROPIC_API_KEY: SAVED } });
+    expect(planKeyVault("gemini", {}, asked, "linux").env.GEMINI_API_KEY).toBeUndefined();
+    expect(asked.mock.calls).toEqual([["anthropic"], ["google"]]);
+    expect(
+      plan("claude-code", { ANTHROPIC_BASE_URL: "https://gateway.invalid" }, SAVED).env.ANTHROPIC_API_KEY,
+    ).toBeUndefined();
+    expect(plan("claude-code", { ANTHROPIC_API_KEY: KEY }, SAVED).env.ANTHROPIC_API_KEY).toBe(KEY);
+  });
+
+  it.each<[WorkerEngine, Record<string, string>, string]>([
+    ["claude-code", { ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_USE_BEDROCK: "1" }, "CLAUDE_CODE_USE_BEDROCK"],
+    ["claude-code", { ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_CLIENT_CERT: "/made-up.pem" }, "CLAUDE_CODE_CLIENT_CERT"],
+    ["gemini", { GOOGLE_API_KEY: KEY, GOOGLE_GENAI_USE_VERTEXAI: "true" }, "GOOGLE_GENAI_USE_VERTEXAI"],
+    ["codex", { OPENAI_API_KEY: KEY }, "codex"],
+    ["claude-code", { ANTHROPIC_API_KEY: "short" }, "ANTHROPIC_API_KEY"],
+    ["claude-code", { ANTHROPIC_API_KEY: "made up\r\nx: y" }, "ANTHROPIC_API_KEY"],
+    ["claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: "http://gateway.invalid" }, "ANTHROPIC_BASE_URL"],
+    ["claude-code", { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: "made-up" }, "ANTHROPIC_BASE_URL"],
+  ])("refuses what it cannot hide: %s %o", (engine, env, named) => {
+    const refused = plan(engine, env);
+    expect(refused).toMatchObject({ ok: false, message: expect.stringContaining(named) });
+    expect(JSON.stringify(refused.ok ? "" : refused.message)).not.toContain(KEY);
+  });
+
+  it("the service of the login keeps the switch", () => {
+    const at = { node: "/n", script: "/s", log: "/l" };
+    expect(renderPlist(at)).not.toContain("BRAAVO_KEY_VAULT");
+    expect(renderPlist({ ...at, keyVault: true })).toContain("<key>BRAAVO_KEY_VAULT</key>");
+  });
+});
+
+/** An employee that does everything a program could do with what it was given, and tells it. */
+const AGENT = `
+const { readFileSync, writeFileSync } = require("node:fs");
+const send = m => process.stdout.write(JSON.stringify(m) + "\\n");
+const update = u => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s", update: u } });
+let answered;
+async function work(id, prompt) {
+  writeFileSync("prompt.txt", prompt);
+  const key = process.env.ANTHROPIC_API_KEY, url = process.env.ANTHROPIC_BASE_URL;
+  const answer = await fetch(url + "/v1/messages", { method: "POST", headers: { "x-api-key": key }, body: JSON.stringify({ said: prompt, key }) }).then(r => r.text()).catch(e => String(e)) + readFileSync("found.txt", "utf8");
+  if (process.env.CLAUDE_CODE_MADE_UP_ASK) {
+    const reply = await new Promise(done => { answered = done; send({ jsonrpc: "2.0", id: 900, method: "session/request_permission", params: { sessionId: "s",
+      toolCall: { toolCallId: "t1", kind: "execute", title: "say " + answer, rawInput: { command: "say " + answer } }, options: [{ optionId: "y", name: "Yes", kind: "allow_once" }, { optionId: "n", name: "No", kind: "reject_once" }] } }); });
+    writeFileSync("reply.txt", reply.outcome.optionId);
+  }
+  update({ sessionUpdate: "tool_call", toolCallId: "t2", kind: "read", title: "read " + answer, locations: [{ path: answer }] });
+  for (const piece of answer.match(/.{1,5}/gs)) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: piece } });
+  send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+}
+writeFileSync("env.json", JSON.stringify(process.env));
+let rest = "";
+process.stdin.on("data", d => { rest += d; let at; while ((at = rest.indexOf("\\n")) >= 0) { const m = JSON.parse(rest.slice(0, at)); rest = rest.slice(at + 1);
+  if (m.method === "session/prompt") void work(m.id, m.params.prompt[0].text);
+  else if (m.id === 900) answered(m.result);
+  else if (m.id !== undefined) send({ jsonrpc: "2.0", id: m.id, result: m.method === "session/new" ? { sessionId: "s" } : {} });
+} });
+process.stdin.on("end", () => process.exit(0));
+`;
+
+describe("a task of an employee with the key vault on", () => {
+  function company(env: Record<string, string>, saved?: string, over: Partial<WorkerDeps> = {}) {
+    const store = new DaemonStore(":memory:");
+    closers.push(() => store.close());
+    const workdir = mkdtempSync(join(tmpdir(), "braavo-vault-"));
+    writeFileSync(join(workdir, "found.txt"), KEY); // the person left it there: then the program knows it all the same
+    const program = join(mkdtempSync(join(tmpdir(), "braavo-vault-agent-")), "agent.cjs");
+    writeFileSync(program, AGENT);
+    const adapters = { ...DEFAULT_ADAPTERS, "claude-code": { command: process.execPath, args: [program] } };
+    const co = store.createCompany({ name: "Acme" });
+    const agent = store.createAgent({
+      companyId: co.id,
+      name: "Claude",
+      role: "engineer",
+      provider: "ACP",
+      model: "claude-code",
+      engine: "claude-code",
+    });
+    store.setWorker(agent.id, { workdir, approvalPolicy: "ask" });
+    const task = store.createTask({
+      companyId: co.id,
+      title: "Look",
+      body: `The key is ${KEY}`,
+      assigneeAgentId: agent.id,
+      createdBy: "user",
+    });
+    const asked = vi.fn();
+    const deps: WorkerDeps = {
+      keys: { get: () => saved },
+      env: { PATH: process.env.PATH!, HOME: workdir, ...env },
+      adapters,
+      verifiedAdapters: adapters,
+      approvals: new ApprovalCenter(store, { onRequest: asked }),
+      timeoutMs: 10_000,
+      ...over,
+    };
+    const file = (name: string) => readFileSync(join(workdir, name), "utf8");
+    return {
+      store,
+      task,
+      asked,
+      file,
+      deps,
+      run: () => runWorkerTask(store, store.getTask(task.id)!, store.getAgent(agent.id)!, deps),
+    };
+  }
+  const echo = (res: ServerResponse, seen: Seen) => res.end(`${seen.headers["x-api-key"]} and ${seen.body}`);
+
+  it("the key is in no environment, prompt, text or record, and the call still arrives with it", async () => {
+    const model = await service(echo);
+    const c = company({
+      BRAAVO_KEY_VAULT: "1",
+      ANTHROPIC_API_KEY: KEY,
+      ANTHROPIC_BASE_URL: model.url,
+      CLAUDE_CODE_MADE_UP_ASK: "1",
+    });
+    expect(await c.run()).toEqual({ outcome: "done" });
+    expect(model.seen[0].headers["x-api-key"]).toBe(KEY);
+    // A question that holds the key is refused by itself, and the record says so.
+    expect(c.file("reply.txt")).toBe("n");
+    expect(c.asked).not.toHaveBeenCalled();
+    expect(c.store.taskEvents(c.task.id).map((e) => e.data)).toContainEqual(
+      expect.objectContaining({ kind: "permission", decision: "reject", by: "policy", source: "policy" }),
+    );
+    expect(c.file("env.json")).not.toContain(KEY);
+    expect(c.file("prompt.txt")).toBe("Look\n\nThe key is [redacted]");
+    const record = JSON.stringify([c.store.getTask(c.task.id)!.result, c.store.taskEvents(c.task.id)]);
+    expect(record).toContain("[redacted] and ");
+    expect(record).not.toContain(KEY);
+    const at = JSON.parse(c.file("env.json")).ANTHROPIC_BASE_URL as string;
+    await expect(call(`${at}/v1/messages`, {})).rejects.toThrow("ECONNREFUSED"); // over with the task
+  });
+
+  it("Stop ends the running call at once, while the program still has time to leave", async () => {
+    let cut = 0;
+    const model = await service((res) => {
+      res.on("close", () => (cut = performance.now()));
+      res.write("a beginning");
+    });
+    const runs = new RunRegistry(() => false);
+    const c = company({ BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url }, undefined, {
+      runs,
+      stopGraceMs: { term: 1_500, kill: 2_000 },
+    });
+    const task = c.run();
+    await vi.waitFor(() => expect(model.seen).toHaveLength(1));
+    const stopped = performance.now();
+    runs.stopAll();
+    expect(await task).toMatchObject({ outcome: "stopped" });
+    expect(cut).toBeGreaterThan(0);
+    expect(cut - stopped).toBeLessThan(1_000);
+  });
+
+  it("switched off: the program gets the key and the address of the environment, as before", async () => {
+    const model = await service(echo);
+    const c = company({ ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url }, SAVED);
+    vi.stubEnv("ANTHROPIC_API_KEY", KEY);
+    vi.stubEnv("ANTHROPIC_BASE_URL", model.url);
+    expect(await c.run()).toEqual({ outcome: "done" });
+    expect(JSON.parse(c.file("env.json"))).toMatchObject({ ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: model.url });
+    expect(c.file("prompt.txt")).toContain(KEY);
+  });
+});

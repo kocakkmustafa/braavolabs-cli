@@ -20,7 +20,7 @@ import { workerEnv } from "./worker-env";
  * panel, for as long as this process lives. The client offers no file-system or terminal
  * capabilities: the agent works with its own tools inside its folder, under its own
  * sign-in — the daemon never sees the vendor's credentials. Of the daemon's environment it gets
- * what it needs to run and to sign in (worker-env.ts).
+ * what it needs to run and to sign in (worker-env.ts); with the key vault a placeholder for the key (key-vault.ts).
  */
 
 export const WORKER_ENGINES = ["claude-code", "codex", "gemini"] as const;
@@ -121,7 +121,7 @@ export function isApprovalAuthority(by: unknown): by is "local" | `phone:${strin
 }
 
 /** What `WorkerTurn.ask` resolves to. A person's ("user") answer must name its verified source to allow anything. */
-export interface AskAnswer { decision: "allow" | "reject"; by: "user" | "timeout" | "stop"; source?: string; approvalId?: string }
+export interface AskAnswer { decision: "allow" | "reject"; by: "user" | "timeout" | "stop" | "policy"; source?: string; approvalId?: string }
 
 const MAX_EVENT_TEXT = 8_000;
 const clip = (s: unknown, n = MAX_EVENT_TEXT) => (typeof s === "string" ? s.slice(0, n) : "");
@@ -274,6 +274,8 @@ function endedOrChanged(update: any, asked: any): boolean {
 export interface WorkerTurn {
   /** Which program this is: it decides what the program gets of the daemon's environment (worker-env.ts). */
   engine: WorkerEngine;
+  /** The program's environment when the key vault made it (key-vault.ts); else its part of the daemon's own. */
+  env?: Record<string, string>;
   command: string;
   args: string[];
   cwd: string;
@@ -330,7 +332,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   if (t.signal?.aborted) return { stopReason: "stopped", text: "" }; // Stopped before it began: no process is started
   // Own process group (POSIX), so stopping the agent also stops the processes it started.
   const group = process.platform !== "win32";
-  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: workerEnv(t.engine), detached: group })))(t.command, t.args, t.cwd);
+  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: t.env ?? workerEnv(t.engine), detached: group })))(t.command, t.args, t.cwd);
   const killTree = (signal: NodeJS.Signals) => {
     try { if (group && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
   };

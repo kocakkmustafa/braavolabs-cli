@@ -8,6 +8,7 @@ import { builtinPin } from "./skill-market";
 import { acpLaunchGate } from "../core/subscription-policy";
 import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
+import { keyVaultOn, planKeyVault, type KeyVault } from "./key-vault";
 import { isApprovalAuthority, isWorkerEngine, realLocation, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import { PROGRAM_ENDED } from "./runs";
@@ -328,9 +329,13 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   if (blocked) return wait(blocked);
   // MAL-10: a subscription is used only where the provider's terms permit it; else the customer's own key is required.
   // The daemon reads its own environment: a key set later in a shell is seen only after a daemon restart from it.
-  const gate = acpLaunchGate(agent.engine, deps.adapters[agent.engine], deps.verifiedAdapters ?? DEFAULT_ADAPTERS, deps.env ?? process.env);
+  const source = deps.env ?? process.env;
+  // ONY-08, OFF: the program gets a placeholder, and the daemon puts the key in when a call leaves (key-vault.ts).
+  const plan = keyVaultOn(source) ? planKeyVault(agent.engine, source, provider => deps.keys.get(provider)) : undefined;
+  const gate = acpLaunchGate(agent.engine, deps.adapters[agent.engine], deps.verifiedAdapters ?? DEFAULT_ADAPTERS, plan?.env ?? source);
   if (!gate.ok && gate.unavailable) return wait(gate.message);
-  if (!gate.ok) return wait(`${gate.message} ${t("The daemon must see the variable in its own environment (restart it after setting it).")}`);
+  if (!gate.ok) return wait(`${gate.message} ${t("The daemon must see the variable in its own environment (restart it after setting it).")}${plan ? ` ${t("With the key vault on, a key saved with `braavo keys add {0}` works too.", agent.engine === "gemini" ? "google" : "anthropic")}` : ""}`);
+  if (plan && !plan.ok) return wait(plan.message);
 
   const runId = `tr_${randomUUID()}`;
   if (!store.claimTask(task.id, runId)) return { outcome: "skipped", note: "already claimed" };
@@ -362,23 +367,32 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     }
   }
   let message = "";
-  const record = (e: WorkerEvent) => {
+  let vault: KeyVault | undefined;
+  const closeVault = () => vault?.close(); // a Stop ends the calls that run, not only the program
+  const record = (event: WorkerEvent) => {
+    const e = vault?.hide(event) ?? event;
     // Message chunks are joined into one "message" event at the end; the rest are kept as they come.
     if (e.kind === "message") { message += e.text; return; }
     store.addTaskEvent(task.id, e.kind, e);
     deps.onEvent?.(task.id, e);
   };
   try {
+    vault = await plan?.open();
+    run?.signal.addEventListener("abort", closeVault, { once: true });
     store.beginTaskDispatch(task.id, runId);
-    const result = await (deps.turn ?? runWorkerTurn)({
-      engine: agent.engine, command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
+    const answer = await (deps.turn ?? runWorkerTurn)({
+      ...(vault ? { env: vault.env } : {}),
+      engine: agent.engine, command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt: vault?.hide(prompt) ?? prompt, onEvent: record,
       policy, managed: deps.approvals.managed,
       onPromptClosed: () => { deps.approvals.cancelAll(task.id, closedBy()); },
       onQuestionVoid: callId => { deps.approvals.cancelAll(task.id, "agent", callId); },
-      ask: (req, command, wholeRequest) => deps.approvals.ask(agent, task.id, req, command, wholeRequest),
+      // A question that holds the key is neither shown nor answered with yes: the program has no use for the value.
+      ask: async (req, command, wholeRequest) => vault?.holds([req, command, wholeRequest]) ? { decision: "reject", by: "policy" } : deps.approvals.ask(agent, task.id, req, command, wholeRequest),
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,
     } satisfies WorkerTurn);
+    const result = vault?.hide(answer) ?? answer;
+    message = vault?.hide(message) ?? message;
     if (result.stopReason === "stopped" || run?.signal.aborted) return stoppedResult();
     if (message.trim()) store.addTaskEvent(task.id, "message", { kind: "message", text: message.trim().slice(0, 8_000) });
     // The external program determines billing. The daemon records an unpriced call.
@@ -396,10 +410,13 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     return done ? { outcome: "done" } : { outcome: "failed", note: note ?? undefined };
   } catch (error) {
     if (run?.signal.aborted) return stoppedResult();
-    const note = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+    const said = error instanceof Error ? error.message : String(error);
+    const note = (vault?.hide(said) ?? said).slice(0, 300);
     store.updateTask(task.id, { status: "FAILED", note, endedAt: now(), lockedByRunId: null });
     return { outcome: "failed", note };
   } finally {
+    run?.signal.removeEventListener("abort", closeVault);
+    closeVault();
     run?.end();
     // A disconnected agent may leave a question unanswered. Never carry it into a retry.
     deps.approvals.cancelAll(task.id, closedBy());

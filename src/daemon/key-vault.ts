@@ -1,0 +1,406 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  createServer,
+  Agent as HttpAgent,
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import type { AddressInfo } from "node:net";
+import { pipeline, Transform } from "node:stream";
+import { isDeepStrictEqual } from "node:util";
+import { t } from "../forge/locale";
+import type { WorkerEngine } from "./acp";
+import { isOn, soundsLikeCredential, workerEnv } from "./worker-env";
+
+/**
+ * ONY-08: a CLI employee works with a placeholder instead of the person's API key (docs/key-vault.md).
+ * OFF unless BRAAVO_KEY_VAULT=1.
+ *
+ * For one task the daemon opens an address on this computer and gives it to the program as the address of its model
+ * service, together with a random placeholder. A model call that carries the placeholder in its sign-in header gets the
+ * real key there and goes on to the service; nowhere else is a placeholder ever replaced. The address closes with the task.
+ */
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+export const keyVaultOn = (env: Env = process.env) => env.BRAAVO_KEY_VAULT === "1";
+
+interface Route {
+  /** The variables the program takes an API key from; the first one also carries a key saved with `braavo keys add`. */
+  keys: readonly string[];
+  /** Name of the provider in the local key store. */
+  saved: string;
+  /** The program's setting for the address of its model service, and that address without the setting. */
+  address: string;
+  home: string;
+  /** The program's setting for headers of the person's own, which may hold a credential: they are added here instead. */
+  headers: { name: string; between: RegExp };
+  /** What an employee needs of the service: model calls. Everything else a key could open stays closed. */
+  paths: ReadonlyArray<{ method: string; path: RegExp }>;
+  /** Another way to sign in, where the program itself needs the credential: switched on by a flag, or by being there. */
+  otherWays: { flags: readonly string[]; names: readonly string[] };
+  problem(status: number, message: string): object;
+}
+
+const ROUTES: Readonly<Partial<Record<WorkerEngine, Route>>> = {
+  "claude-code": {
+    keys: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
+    saved: "anthropic",
+    address: "ANTHROPIC_BASE_URL",
+    home: "https://api.anthropic.com",
+    headers: { name: "ANTHROPIC_CUSTOM_HEADERS", between: /\r?\n/ },
+    paths: [
+      { method: "POST", path: /^\/v1\/messages(?:\/count_tokens)?$/ },
+      { method: "GET", path: /^\/v1\/models(?:\/[\w.@:-]+)?$/ },
+    ],
+    otherWays: {
+      flags: [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_MANTLE",
+        "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+        "CLAUDE_CODE_USE_FOUNDRY",
+      ],
+      names: ["CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY"],
+    },
+    problem: (_status, message) => ({ type: "error", error: { type: "api_error", message } }),
+  },
+  gemini: {
+    keys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    saved: "google",
+    address: "GOOGLE_GEMINI_BASE_URL",
+    home: "https://generativelanguage.googleapis.com",
+    headers: { name: "GEMINI_CLI_CUSTOM_HEADERS", between: /,(?=\s*[\w!#$%&'*+.^`|~-]+\s*:)/ },
+    paths: [
+      {
+        method: "POST",
+        path: /^\/v1[a-z0-9]*\/models\/[\w.@-]+:(?:generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$/,
+      },
+      { method: "GET", path: /^\/v1[a-z0-9]*\/models(?:\/[\w.@-]+)?$/ },
+    ],
+    otherWays: { flags: ["GOOGLE_GENAI_USE_VERTEXAI"], names: [] },
+    problem: (status, message) => ({ error: { code: status, message, status: "UNAVAILABLE" } }),
+  },
+};
+
+/** Where a program puts its key. */
+const SIGN_IN = ["x-api-key", "x-goog-api-key", "authorization"];
+/** Of one connection only, or decided anew for the next one. */
+const NOT_PASSED = new Set([
+  "host",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "proxy-authorization",
+  "proxy-authenticate",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "expect",
+  "cookie",
+  "set-cookie",
+  "accept-encoding",
+]);
+const LOCAL = "127.0.0.1";
+const HIDDEN = "[redacted]";
+/** What a header can carry; shorter is no key, and taking it out of a text would take ordinary words with it. */
+const KEY = /^[\x21-\x7e]{8,}$/;
+
+/** Puts `[redacted]` in the place of each secret. */
+const taker = (secrets: Iterable<string>) => {
+  const longestFirst = [...new Set(secrets)].sort((a, b) => b.length - a.length);
+  return (text: string) => longestFirst.reduce((rest, secret) => rest.split(secret).join(HIDDEN), text);
+};
+
+/** The same for an answer that arrives in pieces: an end that may be the beginning of a secret waits for the next piece. */
+function takeOut(secrets: readonly string[]): Transform {
+  const take = taker(secrets);
+  let held = "";
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      const text = take(held + chunk.toString("latin1"));
+      let keep = 0;
+      for (const secret of secrets)
+        for (let n = Math.min(secret.length - 1, text.length); n > keep; n--)
+          if (text.endsWith(secret.slice(0, n))) keep = n;
+      held = text.slice(text.length - keep);
+      done(null, Buffer.from(text.slice(0, text.length - keep), "latin1"));
+    },
+    flush(done) {
+      done(null, Buffer.from(held, "latin1"));
+    },
+  });
+}
+
+/** What the program gets, and what the rest of the daemon needs while it runs. */
+export interface KeyVault {
+  /** The environment of the program: placeholders and the local address, no key. */
+  env: Record<string, string>;
+  /** The value with each key replaced, at any depth. */
+  hide<T>(value: T): T;
+  holds(value: unknown): boolean;
+  /** Ends the address and every call that runs through it. */
+  close(): void;
+}
+
+export type VaultPlan = { ok: true; env: Env; open(): Promise<KeyVault> } | { ok: false; env: Env; message: string };
+
+/**
+ * What the vault would do for this employee, before anything starts. `env` is the environment with a saved key in it, for
+ * the sign-in gate. The saved key belongs to the provider's own address and is never sent to another one.
+ */
+export function planKeyVault(
+  engine: WorkerEngine,
+  source: Env,
+  savedKey: (provider: string) => string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): VaultPlan {
+  const route = ROUTES[engine];
+  if (!route) return { ok: false, env: source, message: otherWay(engine) };
+  const nameOf = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
+  const given = Object.fromEntries(
+    Object.entries(source).flatMap(([name, value]) => (value?.trim() ? [[nameOf(name), value.trim()]] : [])),
+  );
+  if (!route.keys.some((name) => given[name]) && !given[route.address]) {
+    const saved = savedKey(route.saved)?.trim();
+    if (saved) given[route.keys[0]] = saved;
+  }
+  const env = { ...source, ...Object.fromEntries(route.keys.map((name) => [name, given[name]])) };
+  const refuse = (message: string): VaultPlan => ({ ok: false, env, message });
+
+  const other =
+    route.otherWays.flags.find((name) => isOn(given[name])) ?? route.otherWays.names.find((name) => given[name]);
+  if (other) return refuse(otherWay(other));
+  const keys = route.keys.filter((name) => given[name]);
+  const bad = keys.find((name) => !KEY.test(given[name]));
+  if (bad) return refuse(t("The key vault cannot use the key in {0}: it does not look like an API key.", bad));
+  const service = serviceAddress(given[route.address] ?? route.home);
+  if (!service)
+    return refuse(
+      t(
+        "The key vault needs an https address of the model service, or one on this computer. Check {0}.",
+        route.address,
+      ),
+    );
+  return { ok: true, env, open: () => openVault(engine, route, source, given, keys, service, platform) };
+}
+
+const otherWay = (name: string) =>
+  t(
+    "The key vault (BRAAVO_KEY_VAULT) can only hold an API key, and this employee would sign in another way ({0}). Use your own API key, or switch the vault off.",
+    name,
+  );
+
+/** The key leaves this computer encrypted or not at all. */
+function serviceAddress(text: string): URL | undefined {
+  if (!URL.canParse(text)) return undefined;
+  const url = new URL(text);
+  const here = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  return (url.protocol === "https:" || (url.protocol === "http:" && here)) && !url.username && !url.password
+    ? url
+    : undefined;
+}
+
+async function openVault(
+  engine: WorkerEngine,
+  route: Route,
+  source: Env,
+  given: Readonly<Record<string, string>>,
+  names: readonly string[],
+  service: URL,
+  platform: NodeJS.Platform,
+): Promise<KeyVault> {
+  const placeholders = names.map((name) => ({
+    name,
+    key: given[name],
+    placeholder: `braavo-placeholder-${randomBytes(24).toString("hex")}`,
+  }));
+  const own = ownHeaders(given[route.headers.name], route.headers.between);
+  const secrets = [...new Set([...placeholders.map((p) => p.key), ...own.flatMap(credentialIn)])];
+  const take = taker(secrets);
+
+  const secure = service.protocol === "https:";
+  // Node.js 24.5: the proxy of the person's environment, as the program itself would use it.
+  const proxyEnv = Object.fromEntries(Object.entries(source).filter(([name]) => /^(?:https?|no)_proxy$/i.test(name)));
+  const options = { keepAlive: true, proxyEnv };
+  const agent = secure ? new HttpsAgent(options) : new HttpAgent(options);
+  const send = secure ? httpsRequest : httpRequest;
+  const running = new Set<{ destroy(): unknown }>();
+  let port = 0;
+
+  const server = createServer((req, res) => {
+    req.on("error", () => {});
+    const refuse = (status: number, message: string) => {
+      if (res.headersSent) return void res.destroy();
+      res.writeHead(status, { "content-type": "application/json", connection: "close" });
+      res.end(JSON.stringify(route.problem(status, message)));
+    };
+    // Not for web pages: a browser names itself, and another name for this address is somebody else's.
+    if (
+      req.headers.host !== `${LOCAL}:${port}` ||
+      req.headers.origin !== undefined ||
+      req.headers["sec-fetch-site"] !== undefined
+    )
+      return refuse(403, "This address does not serve web pages.");
+    const signIn = signInHeaders(req, placeholders);
+    if (!signIn) return refuse(401, "This address needs the placeholder of a running employee.");
+    const asked = URL.canParse(req.url ?? "", "http://local") ? new URL(req.url ?? "", "http://local") : undefined;
+    if (!asked || !route.paths.some((p) => p.method === req.method && p.path.test(asked.pathname)))
+      return refuse(404, "Only model calls pass here.");
+    forward(req, res, `${service.pathname.replace(/\/+$/, "")}${asked.pathname}${asked.search}`, signIn, refuse);
+  });
+
+  function forward(
+    req: IncomingMessage,
+    res: ServerResponse,
+    path: string,
+    signIn: Record<string, string>,
+    refuse: (status: number, message: string) => void,
+  ) {
+    const headers = {
+      ...passed(req, (name) => !SIGN_IN.includes(name)),
+      ...signIn,
+      ...Object.fromEntries(own.map(({ name, value }) => [name, value])),
+      "accept-encoding": "identity", // the answer is read on its way
+      host: service.host,
+    };
+    const upstream = send(
+      {
+        agent,
+        hostname: service.hostname.replace(/^\[|\]$/g, ""),
+        port: service.port || undefined,
+        method: req.method,
+        path,
+        headers,
+      },
+      (answer) => {
+        const encoding = answer.headers["content-encoding"];
+        if (encoding && encoding !== "identity") {
+          answer.destroy();
+          return refuse(502, "The model service sent an answer that cannot be read.");
+        }
+        const back = passed(answer, (name) => name !== "content-length");
+        for (const [name, value] of Object.entries(back)) back[name] = take(value);
+        res.writeHead(answer.statusCode ?? 502, back);
+        res.flushHeaders();
+        pipeline(answer, takeOut(secrets), res, () => {});
+      },
+    );
+    running.add(upstream);
+    upstream.on("close", () => running.delete(upstream));
+    upstream.on("error", () => refuse(502, t("The model service could not be reached.")));
+    res.on("close", () => upstream.destroy());
+    req.pipe(upstream);
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, LOCAL, resolve);
+  });
+  port = (server.address() as AddressInfo).port;
+
+  const hide = <T>(value: T): T => hideIn(value, take) as T;
+  return {
+    env: {
+      ...withoutKeys(engine, route, source, secrets, platform),
+      ...Object.fromEntries(placeholders.map((p) => [p.name, p.placeholder])),
+      [route.address]: `http://${LOCAL}:${port}`,
+    },
+    hide,
+    holds: (value) => !isDeepStrictEqual(hide(value), value),
+    close() {
+      server.close();
+      server.closeAllConnections();
+      for (const call of running) call.destroy();
+      agent.destroy();
+    },
+  };
+}
+
+/** The program's environment without its keys, and without any other variable that is or holds a credential. */
+function withoutKeys(
+  engine: WorkerEngine,
+  route: Route,
+  source: Env,
+  secrets: readonly string[],
+  platform: NodeJS.Platform,
+): Record<string, string> {
+  const nameOf = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
+  const replaced = new Set([...route.keys, route.address, route.headers.name]);
+  const env = Object.fromEntries(
+    Object.entries(workerEnv(engine, source, platform)).filter(
+      ([name, value]) =>
+        !replaced.has(nameOf(name)) &&
+        !soundsLikeCredential(nameOf(name), value) &&
+        !secrets.some((secret) => value.includes(secret)),
+    ),
+  );
+  // The way to this address leads through no proxy. Both spellings: programs read one or the other first.
+  const set = (name: string) => Object.keys(env).find((given) => nameOf(given) === name);
+  const [upper, lower] = [set("NO_PROXY"), set("no_proxy")];
+  const before = { NO_PROXY: env[upper ?? lower ?? ""], no_proxy: env[lower ?? upper ?? ""] };
+  for (const name of [upper, lower]) if (name) delete env[name];
+  for (const [name, value] of Object.entries(before))
+    if (platform !== "win32" || name === "NO_PROXY")
+      env[name] = value?.trim() === "*" ? "*" : [value?.trim(), LOCAL].filter(Boolean).join(",");
+  return env;
+}
+
+/** The sign-in headers of a call with the real key in the place of each placeholder; undefined when none is there. */
+function signInHeaders(
+  req: IncomingMessage,
+  placeholders: ReadonlyArray<{ key: string; placeholder: string }>,
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const name of SIGN_IN) {
+    const value = req.headers[name];
+    if (typeof value !== "string") continue;
+    const bearer = name === "authorization";
+    const said = bearer ? (/^Bearer +(\S+)$/i.exec(value)?.[1] ?? "") : value.trim();
+    const known = placeholders.find((p) => same(p.placeholder, said));
+    if (known) out[name] = bearer ? `Bearer ${known.key}` : known.key;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+const digest = (text: string) => createHash("sha256").update(text).digest();
+const same = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
+
+/** The headers that go on to the other side. */
+function passed(message: IncomingMessage, wanted: (name: string) => boolean): Record<string, string> {
+  const ofConnection = (message.headers.connection ?? "").toLowerCase().split(/\s*,\s*/);
+  return Object.fromEntries(
+    Object.entries(message.headers).flatMap(([name, value]) =>
+      value === undefined || NOT_PASSED.has(name) || ofConnection.includes(name) || !wanted(name)
+        ? []
+        : [[name, String(value)]],
+    ),
+  );
+}
+
+/** `Name: value` entries of the person's own headers. */
+function ownHeaders(text: string | undefined, between: RegExp): Array<{ name: string; value: string }> {
+  return (text ?? "").split(between).flatMap((entry) => {
+    const at = entry.indexOf(":");
+    const header = { name: entry.slice(0, at).trim().toLowerCase(), value: entry.slice(at + 1).trim() };
+    return at > 0 && /^[\w!#$%&'*+.^`|~-]+$/.test(header.name) && /^[\t\x20-\x7e]+$/.test(header.value) ? [header] : [];
+  });
+}
+
+/** The part of such a header that must not be seen, when its name says that it is a credential. */
+function credentialIn({ name, value }: { name: string; value: string }): string[] {
+  const secret = value.split(/\s+/).at(-1) ?? "";
+  return /auth|key|token|secret|password|credential|cookie/.test(name) && KEY.test(secret) ? [secret] : [];
+}
+
+function hideIn(value: unknown, take: (text: string) => string): unknown {
+  if (typeof value === "string") return take(value);
+  if (Array.isArray(value)) return value.map((part) => hideIn(part, take));
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([name, part]) => [take(name), hideIn(part, take)]));
+  return value;
+}
