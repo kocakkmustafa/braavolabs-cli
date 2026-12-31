@@ -75,6 +75,8 @@ text and compares it with its own ledger. The daemon states no posture while
 `company budget` must be equal on both sides. With the flag off the old v1 hash is
 used, which a platform with this check refuses.
 
+What a passed review does to the goal: [goal-review.md](goal-review.md).
+
 ## Limits
 
 - A goal task or manager call that was refused unbilled (401, 429) is still charged

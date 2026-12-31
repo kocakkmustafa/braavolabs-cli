@@ -165,6 +165,9 @@ export interface GoalRow {
   ledger: string | null; replans: number; note: string | null; result: string | null; created_at: string; updated_at: string;
 }
 
+/** Who passed a finished goal, when, on which evidence, and for which state of the goal and its tasks. */
+export interface GoalVerification { verifierId: string; at: string; evidenceSha256: string; revision: string }
+
 export interface ApprovalRow {
   id: string; company_id: string; agent_id: string | null; task_id: string | null; title: string; tool: string; paths: string;
   status: string; created_at: string; decided_at: string | null; decided_by: string | null; action_hash: string | null;
@@ -366,6 +369,22 @@ export class DaemonStore {
     this.db.prepare("UPDATE goal SET status = ?, ledger = ?, note = ?, result = ?, replans = ?, updated_at = ? WHERE id = ?").run(
       patch.status ?? cur.status, patch.ledger ?? cur.ledger, patch.note === undefined ? cur.note : patch.note,
       patch.result === undefined ? cur.result : patch.result, patch.replans ?? cur.replans, this.now(), id);
+  }
+  /**
+   * The only way a goal becomes DONE: one compare-and-set for a goal that still waits for a check. `still` reads the goal
+   * and its tasks inside the same transaction and says whether they are what was checked.
+   */
+  finishGoal(id: string, still: () => boolean, done: { verification: GoalVerification; result: string | null }): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const cur = this.getGoal(id);
+      const ledger = cur?.ledger ? JSON.parse(cur.ledger) as { awaitingVerification?: boolean } : null;
+      const set = !!cur && ledger?.awaitingVerification === true && still() &&
+        this.db.prepare("UPDATE goal SET status = 'DONE', ledger = ?, note = NULL, result = ?, updated_at = ? WHERE id = ? AND status = 'WAITING' AND ledger = ?")
+          .run(JSON.stringify({ ...ledger, awaitingVerification: false, verification: done.verification }), done.result, this.now(), id, cur.ledger).changes === 1;
+      this.db.exec("COMMIT");
+      return set;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
   setTaskGoal(taskId: string, goalId: string): void { this.db.prepare("UPDATE task SET goal_id = ? WHERE id = ?").run(goalId, taskId); }
   goalTasks(goalId: string): TaskRow[] { return this.db.prepare("SELECT * FROM task WHERE goal_id = ? ORDER BY created_at, rowid").all(goalId) as unknown as TaskRow[]; }

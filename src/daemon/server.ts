@@ -19,7 +19,8 @@ import { approvalRef } from "./approval-hidden";
 import { t } from "../forge/locale";
 import { PROGRAM_ENDED, RunRegistry, stopEverything } from "./runs";
 import { ensureConsolidationRoutine } from "./compaction";
-import { newGoalId } from "./ledger";
+import { finishGoal, type Snapshot } from "./goal-verification";
+import { ledgerMarkdown, newGoalId } from "./ledger";
 import { MAX_WEBHOOK_BYTES, parseEvents, parseRepo } from "./github";
 import { parseChannels, parseSlackEvents } from "./slack";
 import { newTriggerId, TRIGGER_KINDS, watchableFolder, MIN_EVERY_MINUTES, MAX_TRIGGERS_PER_COMPANY, MAX_FOLDER_TRIGGERS, type TriggerEngine } from "./triggers";
@@ -83,7 +84,9 @@ export interface DaemonOptions {
   /** Event triggers (plan 5.4); trigger routes answer 404 without it. */
   triggers?: TriggerEngine;
   /** Drives one goal through the manager's ledger (plan 4.5); goals are stored but never run without it. */
-  runGoal?: (goalId: string) => Promise<{ status: string; note?: string }>;
+  runGoal?: (goalId: string, missing?: string) => Promise<{ status: string; note?: string }>;
+  /** Finishing a checked goal, or going on with what is missing (EK2-02). Gives the sign-in of now, with which the daemon asks the server itself; without it both routes answer that they are off. */
+  goalFinish?: () => Config;
   /** CLI employees' approval queue (plan 3.1); approval routes answer 404 without it. */
   approvals?: ApprovalCenter;
   /** Hard Stop (BRA-231): the registry the runs register in; the same instance must be given to `runTask`. */
@@ -267,6 +270,42 @@ export class Daemon {
     const open = goal && this.o.store.listApprovals(goal.company_id, "pending").find(a => a.task_id && tasks.has(a.task_id));
     if (!goal || !open) return "another goal is running; try again when it finishes";
     return t("A goal waits for your answer: {0}. Decide first: {1}", goal.title.replace(/\s+/g, " ").slice(0, 120), `braavo company approve ${approvalRef(open.id)}`);
+  }
+  /** A goal as a review binds it: with the budget posture while it waits for a check. The route and the finish must read the same bytes. */
+  private goalSnapshot(id: string) {
+    const store = this.o.store;
+    const goal = store.getGoal(id);
+    if (!goal) throw new HttpError(404, "goal not found");
+    const tasks = store.goalTasks(id);
+    const ledger = goal.ledger ? JSON.parse(goal.ledger) : null;
+    const waiting = ledger?.awaitingVerification === true;
+    // With usage reports on, the review is bound to a posture the platform can check (docs/usage-reports.md).
+    if (this.o.usage) {
+      const text = waiting ? reviewPosture(store, goal, tasks, this.o.usage.outbox) : null;
+      return { goal: { ...goal, ledger, reviewBudget: text, reviewBudgetHash: text && postureHash(text) }, tasks };
+    }
+    return { goal: { ...goal, ledger, reviewBudgetHash: waiting ? reviewBudget(store, goal, tasks) : null }, tasks };
+  }
+  private goalFinishing(): () => Config {
+    if (!this.o.goalFinish) throw new HttpError(404, t("Finishing or continuing a checked goal is off. Start the daemon with {0}.", "BRAAVO_GOAL_FINISH=1"));
+    return this.o.goalFinish;
+  }
+  /** A goal takes many steps: it runs in the background and reports through goal.changed events. */
+  private async startGoal(res: ServerResponse, id: string, missing?: string) {
+    const store = this.o.store;
+    const goal = store.getGoal(id);
+    if (!goal) throw new HttpError(404, "goal not found");
+    if (!this.o.runGoal) throw new HttpError(404, "goals are not enabled on this daemon");
+    if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
+    if (this.goalBusy) throw new HttpError(409, this.goalBusyText(this.goalBusy));
+    if (goal.status === "DONE" || goal.status === "RUNNING") throw new HttpError(409, `goal is ${goal.status}`);
+    this.goalBusy = id;
+    const run = this.o.runGoal(id, missing).catch(() => undefined).finally(() => { this.goalBusy = null; this.emit({ type: "goal.changed", goalId: id, companyId: goal.company_id }); });
+    const current = store.getGoal(id)!;
+    // A goal that could not go on was left as it was; only the answer of the run says why.
+    if (missing !== undefined && current.status !== "RUNNING") throw new HttpError(409, (await run)?.note || "goal waiting");
+    if (current.status === "WAITING") throw new HttpError(409, current.note || "goal waiting");
+    return this.json(res, 202, { goal: { ...current, ledger: undefined }, running: true });
   }
   /** Runs at most one task per pass; tasks whose agent cannot run yet are noted and passed over. */
   async runTasks(): Promise<{ taskId: string; outcome: string } | null> {
@@ -527,19 +566,30 @@ export class Daemon {
         }
         case "GET /companies/:id/goals":
           return this.json(res, 200, { goals: store.listGoals(id).map(g => ({ ...g, ledger: g.ledger ? JSON.parse(g.ledger) : null })) });
-        case "GET /goals/:id": {
+        case "GET /goals/:id":
+          return this.json(res, 200, this.goalSnapshot(id));
+        case "POST /goals/:id/finish": {
+          // EK2-02: only the workspace comes from the caller. The daemon asks for the pass itself and never takes one from the body.
+          const signIn = this.goalFinishing();
+          const tenantId = str((await readJson(req)).tenantId, "tenantId", 128);
           const goal = store.getGoal(id);
           if (!goal) throw new HttpError(404, "goal not found");
-          const tasks = store.goalTasks(id);
-          const ledger = goal.ledger ? JSON.parse(goal.ledger) : null;
-          const waiting = ledger?.awaitingVerification === true;
-          // With usage reports on, the review is bound to a posture the platform can check (docs/usage-reports.md).
-          if (this.o.usage) {
-            const text = waiting ? reviewPosture(store, goal, tasks, this.o.usage.outbox) : null;
-            return this.json(res, 200, { goal: { ...goal, ledger, reviewBudget: text, reviewBudgetHash: text && postureHash(text) }, tasks });
-          }
-          const reviewBudgetHash = waiting ? reviewBudget(store, goal, tasks) : null;
-          return this.json(res, 200, { goal: { ...goal, ledger, reviewBudgetHash }, tasks });
+          if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
+          if (goal.status === "DONE" || goal.status === "RUNNING") throw new HttpError(409, `goal is ${goal.status}`);
+          const cfg = signIn();
+          if (!cfg.token) throw new HttpError(409, "not signed in; run: braavo login");
+          const verification = await finishGoal(store, cfg, { tenantId, companyId: goal.company_id, goalId: id }, () => this.goalSnapshot(id) as unknown as Snapshot)
+            .catch(() => { throw new HttpError(502, t("The server gave no answer about the check. The goal still waits.")); });
+          if (!verification) throw new HttpError(409, store.getGoal(id)?.status === "WAITING" ? t("There is no valid check for the goal as it is now. It still waits.") : `goal is ${store.getGoal(id)?.status}`);
+          const done = store.getGoal(id)!;
+          store.activity({ companyId: done.company_id, actor: verification.verifierId, verb: "goal-verified", objectType: "goal", objectId: id, summary: done.title.slice(0, 120) });
+          try { this.o.memory?.write(done.company_id, `notes/goal-${id.replace(/^gl_/, "").slice(0, 8)}.md`, ledgerMarkdown(done, JSON.parse(done.ledger!), done.result), done.manager_agent_id, "goal"); } catch { /* memory is a mirror */ }
+          this.emit({ type: "goal.changed", goalId: id, companyId: done.company_id });
+          return this.json(res, 200, { id, status: done.status, verification });
+        }
+        case "POST /goals/:id/again": {
+          this.goalFinishing();
+          return await this.startGoal(res, id, str((await readJson(req)).missing, "missing", 2_000));
         }
         case "GET /companies/:id/usage-reports":
         case "POST /companies/:id/usage-reports":
@@ -557,20 +607,8 @@ export class Daemon {
           }
           return this.json(res, 200, usage.outbox.status(id));
         }
-        case "POST /goals/:id/run": {
-          const goal = store.getGoal(id);
-          if (!goal) throw new HttpError(404, "goal not found");
-          if (!this.o.runGoal) throw new HttpError(404, "goals are not enabled on this daemon");
-          if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
-          if (this.goalBusy) throw new HttpError(409, this.goalBusyText(this.goalBusy));
-          if (goal.status === "DONE" || goal.status === "RUNNING") throw new HttpError(409, `goal is ${goal.status}`);
-          // A goal takes many steps: it runs in the background and reports through goal.changed events.
-          this.goalBusy = id;
-          void this.o.runGoal(id).catch(() => undefined).finally(() => { this.goalBusy = null; this.emit({ type: "goal.changed", goalId: id, companyId: goal.company_id }); });
-          const current = store.getGoal(id)!;
-          if (current.status === "WAITING") throw new HttpError(409, current.note || "goal waiting");
-          return this.json(res, 202, { goal: { ...current, ledger: undefined }, running: true });
-        }
+        case "POST /goals/:id/run":
+          return await this.startGoal(res, id);
         case "GET /tasks/:id/events": {
           if (!store.getTask(id)) throw new HttpError(404, "task not found");
           return this.json(res, 200, { events: store.taskEvents(id, Number(url.searchParams.get("after") ?? 0) || 0) });

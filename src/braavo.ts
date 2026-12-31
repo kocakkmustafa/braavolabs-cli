@@ -2804,7 +2804,7 @@ async function main(): Promise<void> {
         catch (error) { if (error instanceof DaemonRequestError) die(error.message); throw error; }
       };
       const sub = positionals[0] ?? "show";
-      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show|run <id> | goal revision|verify <full-id> --tenant <id> | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
+      const companyUsage = "usage: braavo company init <name> [--mission <text>] [--templates all|id,...] [--watch <urls>|@file] [--release-watch <urls>|@file] [--timezone <tz>] | show | tui | hire [...] | set <agent> [--model PROVIDER/model] [--effort low|medium|high|default] [--pause|--resume] | watch <name> --urls <urls>|@file [--every 6h] | run <routine> | findings [--role <role>] | prices [--url <url>] | budget <usd|none> | set <agent> --budget <usd|none> | set <agent> --skills <a,b>|none | task add <title> --agent <name> [--body <text>] [--priority <n>] | task list [--status OPEN|RUNNING|DONE|FAILED|CANCELLED] | task show|run|cancel|reopen <id> | hire-cli <claude-code|gemini> --workdir <path> [--name <n>] [--approvals ask|edits|readonly] [--reports-to <agent>] | approvals [show <id>] | approve <id> [--deny] | stop | resume | goal add <title> [--body <text>] [--manager <agent>] [--run] | goal list | goal show <id> | goal run <id> [--again <what is missing>] | goal revision <full-id> --tenant <id> | goal verify <full-id> --tenant <id> [--finish] | usage [status|link <platform-company-id>|retry] | trigger add rss|web <url> --agent <a> [--every 30m] | trigger add files <folder> --agent <a> [--pattern *.pdf] [--title <t>] [--body <b>] | trigger add github <owner/repo> --agent <a> [--events issues,pull_request,release,workflow_run] [--webhook] [--every 5m] | trigger add slack --agent <a> [--events mention,dm] [--channels C0123ABCD,...] | trigger list | trigger check|on|off|rm <id> | set <agent> --workdir <path> --approvals ask|edits|readonly | memory [list|search <words> [--scope <scope>]|cat <path>|edit <path> --text <text>|@file|core <agent> --text <text>|@file|embed <ollama-model>|off] [--company <id>] [--json]";
       // This command sends "allow" at once: a word or flag it does not know ("deny", "--reject", "--advice", "--deny=true") must not end as an approval.
       if (sub === "approve" && (positionals.length !== 2 || Object.keys(flags).some(k => !["deny", "json", "company", "yes", "api", "allow-custom-host"].includes(k)) ||
           ["deny", "json", "yes", "allow-custom-host"].some(k => flags[k] !== undefined && !has(flags, k)))) usage(companyUsage);
@@ -2951,6 +2951,13 @@ async function main(): Promise<void> {
           const goalId = positionals[2];
           const tenantId = flag(flags, "tenant");
           if (!tenantId || !goalId || !/^gl_[a-f0-9-]{36}$/.test(goalId)) usage(companyUsage);
+          if (flags.finish !== undefined) {
+            // The daemon asks the server itself; what this command could print as a pass is never sent.
+            if (action !== "verify" || !has(flags, "finish")) usage(companyUsage);
+            const done = await call<{ id: string; status: string; verification: { verifierId: string; at: string } }>("POST", `/goals/${goalId}/finish`, { tenantId });
+            emit(flags, done, () => t("Goal finished: {0}. Checked by {1}, {2}.", done.id, done.verification.verifierId, when(done.verification.at)));
+            return;
+          }
           const { checkGoal, goalRevision } = await import("./daemon/goal-verification");
           const binding = { tenantId: tenantId!, companyId, goalId };
           const snapshot = () => call<Parameters<typeof goalRevision>[1]>("GET", `/goals/${goalId}`);
@@ -2969,7 +2976,14 @@ async function main(): Promise<void> {
           return;
         }
         if (action === "run") {
+          const missing = flag(flags, "again")?.trim();
+          if (flags.again !== undefined && !missing) usage(companyUsage);
           const g = await findGoal(positionals[2]);
+          if (missing) {
+            await call("POST", `/goals/${g.id}/again`, { missing });
+            emit(flags, { id: g.id, running: true }, () => t("The goal goes on with what is missing: {0}", g.title));
+            return;
+          }
           await call("POST", `/goals/${g.id}/run`);
           emit(flags, { id: g.id, running: true }, () => t("Goal started: {0}", g.title));
           return;
@@ -3589,10 +3603,10 @@ async function main(): Promise<void> {
         // Plan 4.5: goals run through the manager's ledger; steps go through the same task runner.
         const { runGoal } = await import("./daemon/ledger");
         const runTaskNow = (taskId: string, checkGoal: () => void) => runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), gate: gateFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs, checkGoal });
-        const goals = (goalId: string) => runGoal(store, goalId, {
+        const goals = (goalId: string, missing?: string) => runGoal(store, goalId, {
           keys, usage: usageFor(store.getGoal(goalId)?.company_id), gate: gateFor(store.getGoal(goalId)?.company_id), memory, notify, runTask: runTaskNow, runs, skills: id => store.agentSkills(id),
           onChange: id => { const g = store.getGoal(id); if (g) daemon?.emit({ type: "goal.changed", goalId: id, companyId: g.company_id }); },
-        });
+        }, missing);
         // Plan 5.4: rss / web-change / folder triggers open tasks (staggered polls, folder watches).
         const { TriggerEngine } = await import("./daemon/triggers");
         // GitHub triggers: the user's token and each webhook secret live in the keychain (`braavo github login`).
@@ -3631,6 +3645,8 @@ async function main(): Promise<void> {
           ...(localAddress ? { localAddress } : {}), localAddressClosed: !localAddress && process.env.BRAAVO_LOCAL_ADDRESS === "1", endAccess: async why => (await import("./daemon/gateway-store")).endAllAccess(paths.dir, why),
           interactiveGithub: { keys, config: cfg },
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
+          // EK2-02: finish a checked goal, or go on with what is missing (docs/goal-review.md).
+          ...(process.env.BRAAVO_GOAL_FINISH === "1" ? { goalFinish: loadConfig } : {}),
           ...(outbox ? { usage: { outbox, account: () => accountOf(loadConfig()) } } : {}),
           // EK2-04: the phone link lives in this process, so `braavo executor run` asks through it.
           ...(process.env.BRAAVO_EXECUTOR === "1" ? { askGrant: async (assignmentId: string, requestId: string) =>

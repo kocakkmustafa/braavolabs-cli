@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Config } from "../forge/config";
 import { apiFetch } from "../forge/client";
+import { UNVERIFIED_SUMMARY } from "./ledger";
+import type { DaemonStore, GoalVerification } from "./store";
 
 const validId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 const digest = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -8,8 +10,8 @@ const digest = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/
 const VERSION = "goal-verification.v2";
 
 type Binding = { tenantId: string; companyId: string; goalId: string };
-type Snapshot = {
-  goal: { manager_agent_id: string; reviewBudgetHash: string | null; reviewBudget?: string | null; id: string; company_id: string; status: string; ledger: { awaitingVerification?: boolean } | null };
+export type Snapshot = {
+  goal: { manager_agent_id: string; reviewBudgetHash: string | null; reviewBudget?: string | null; result?: string | null; id: string; company_id: string; status: string; ledger: { awaitingVerification?: boolean } | null };
   tasks: { assignee_agent_id: string; company_id: string; goal_id: string }[];
 };
 
@@ -28,7 +30,9 @@ export function goalRevision(binding: Binding, { goal, tasks }: Snapshot) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-// A point-in-time observation only. Never persist DONE or reuse a past pass.
+// A point-in-time observation only: it stores nothing, and a past pass is never reused, because the goal, its tasks or
+// its budget can change a moment later and a pass can be withdrawn. DONE is set in finishGoal below and nowhere else:
+// there the daemon has asked the server itself, and the goal is compared again in the transaction that writes it.
 export async function checkGoal(cfg: Config, binding: Binding, snapshot: () => Promise<Snapshot>) {
   if (cfg.apiUrl !== "https://braavolabs.com/api/v1" || !cfg.token) return null;
   const initial = await snapshot();
@@ -55,4 +59,18 @@ export async function checkGoal(cfg: Config, binding: Binding, snapshot: () => P
   const checkedAt = Date.now();
   if (row.issuedAt > checkedAt || row.expiresAt <= checkedAt) return null;
   return { ...row, checkedAt };
+}
+
+/**
+ * Finish a goal that an independent verifier has passed. The daemon asks with its own nonce, so a pass the caller holds
+ * counts for nothing. Null: no valid pass for the goal as it is now; the goal is left as it was.
+ */
+export async function finishGoal(store: DaemonStore, cfg: Config, binding: Binding, snapshot: () => Snapshot): Promise<GoalVerification | null> {
+  const pass = await checkGoal(cfg, binding, async () => snapshot());
+  if (!pass) return null;
+  const verification: GoalVerification = { verifierId: pass.verifierId, at: new Date(pass.checkedAt).toISOString(), evidenceSha256: pass.evidenceSha256, revision: pass.revision };
+  // The summary was part of what was checked, so it no longer carries the word "unverified".
+  const result = store.getGoal(binding.goalId)?.result ?? null;
+  return store.finishGoal(binding.goalId, () => goalRevision(binding, snapshot()) === pass.revision && pass.expiresAt > Date.now(),
+    { verification, result: result?.startsWith(UNVERIFIED_SUMMARY) ? result.slice(UNVERIFIED_SUMMARY.length) : result }) ? verification : null;
 }

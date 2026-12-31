@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { AgentRow, DaemonStore, GoalRow } from "./store";
+import { t } from "../forge/locale";
+import type { AgentRow, DaemonStore, GoalRow, GoalVerification } from "./store";
 import type { CompanyMemory } from "./memory";
 import { GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, goalSpendBlock, unknownUsage } from "./goal-spend";
 import { modelTextBytes } from "../core/model-text";
@@ -30,6 +31,9 @@ export const MAX_REPLANS = 3;
 // Interrupted and failed attempts consume the same finite local allowance.
 export const MAX_GOAL_TURNS = MAX_STEPS * 2 + MAX_REPLANS + 2;
 const UNVERIFIED = "independent verification required";
+export const UNVERIFIED_SUMMARY = "Unverified manager summary: ";
+/** Turns of the smallest round that can end with a new result: re-plan, one step, its check, the summary. */
+const ROUND_TURNS = 4;
 export const STALL_LIMIT = 2;
 
 export interface PlanStep { assignee: string; instruction: string }
@@ -40,7 +44,9 @@ export interface ProgressEntry {
 }
 /** `finalizing`: the manager decided to finish (a step was `done`/`finish`, or the plan ran out). Saved BEFORE the summary call, so a Stop that cuts it resumes at the summary instead of running the steps it decided against. */
 /** `assessDue`: the last progress entry is written but the manager has not judged it yet (the step finished, the check was cut by Stop). A resume asks the check again BEFORE any step, on the same entry. */
-export interface Ledger extends TaskLedger { turns: number; awaitingVerification?: boolean; progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean; assessDue?: boolean }
+/** `missing`: what the person said was still missing after a result, oldest first; `missingFrom`: the steps before the last of these no longer count as "met". */
+/** `verification`: set once, together with DONE (goal-verification.ts, finishGoal). */
+export interface Ledger extends TaskLedger { missing?: string[]; missingFrom?: number; verification?: GoalVerification; turns: number; awaitingVerification?: boolean; progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean; assessDue?: boolean }
 
 export const emptyLedger = (): Ledger => ({ turns: 0, facts: [], assumptions: [], plan: [], progress: [], stalls: 0 });
 
@@ -94,7 +100,9 @@ export function ledgerMarkdown(goal: { id: string; title: string; status: string
     "", "### Assumptions", ...(l.assumptions.length ? l.assumptions.map(f => `- ${f}`) : ["- —"]), "", "### Plan",
     ...l.plan.map((s, i) => `${i + 1}. **${s.assignee}** — ${s.instruction}`), "", "## Progress ledger", "",
     ...(l.progress.length ? l.progress.map(p => `- ${p.at.slice(0, 16).replace("T", " ")} · step ${p.step} · ${p.assignee} · ${p.outcome} · ${p.done ? "manager assessment (unverified)" : p.progressing ? "progressing" : "not progressing"} → ${p.next}: ${p.reason}`) : ["- —"])];
+  if (l.missing?.length) lines.push("", "## Still missing, said by the user", "", ...l.missing.map(m => `- ${m.replace(/\s+/g, " ")}`));
   if (result) lines.push("", "## Result", "", result);
+  if (l.verification) lines.push("", "## Verification", "", `Checked by ${l.verification.verifierId} at ${l.verification.at}`, `Evidence SHA-256: ${l.verification.evidenceSha256}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -113,20 +121,32 @@ export interface LedgerDeps extends ProviderDeps {
 
 export interface GoalRunResult { status: string; note?: string }
 
-/** Drive one local goal to independent review, failure or stall. Safe to call again on a STALLED or WAITING goal. */
-export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDeps): Promise<GoalRunResult> {
+/**
+ * Drive one local goal to independent review, failure or stall. Safe to call again on a STALLED or WAITING goal.
+ * `missing` lets a goal that waits for its check go on with what the person says is missing: same ledger, same turn and
+ * step limits, same budgets. Until the manager has a new plan, the goal can
+ * still be checked: when it cannot start it is left untouched, and a run that ends before the plan puts it back.
+ */
+export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDeps, missing?: string): Promise<GoalRunResult> {
   const now = deps.now ?? (() => new Date().toISOString());
   const goal = store.getGoal(goalId);
   if (!goal) return { status: "FAILED", note: "goal not found" };
   if (goal.status === "DONE" || goal.status === "RUNNING") return { status: goal.status, note: `goal is ${goal.status}` };
   const manager = store.getAgent(goal.manager_agent_id);
+  /** Going on, but the manager has no new plan yet: whatever ends the run now puts the goal back as it was, ready for its check. Only used turns stay counted. */
+  let unplanned = false;
+  if (!manager && missing !== undefined) return { status: goal.status, note: "the manager is gone" };
   if (!manager) return save(goal, emptyLedger(), "FAILED", "the manager is gone");
   const team = store.listAgents(goal.company_id);
-  const wait = (note: string) => { store.updateGoal(goal.id, { status: "WAITING", note }); deps.onChange?.(goal.id); return { status: "WAITING", note }; };
+  const wait = (note: string) => { if (missing !== undefined) return { status: goal.status, note }; store.updateGoal(goal.id, { status: "WAITING", note }); deps.onChange?.(goal.id); return { status: "WAITING", note }; };
   if (manager.engine !== "native" || manager.status === "error") return wait(`${manager.name} needs a model to manage goals (braavo setup)`);
   let ledger: Ledger = goal.ledger ? JSON.parse(goal.ledger) : emptyLedger();
-  if (ledger?.awaitingVerification) return wait(UNVERIFIED);
+  const awaiting = goal.status === "WAITING" && ledger?.awaitingVerification === true;
+  if (missing !== undefined && !awaiting) return wait(t("This goal is not waiting for a check. Run it without --again."));
+  if (ledger?.awaitingVerification && missing === undefined) return wait(UNVERIFIED);
   if (!Number.isSafeInteger(ledger?.turns) || ledger.turns < 0) return wait("goal turn history unavailable");
+  if (missing !== undefined && (ledger.turns + ROUND_TURNS > MAX_GOAL_TURNS || ledger.progress.length >= MAX_STEPS))
+    return wait(t("This goal has used up its steps or attempts, so it cannot go on. Nothing was changed."));
   const check = (agent: AgentRow, inputBytes = 0) => {
     const live = store.getAgent(agent.id);
     if (store.stoppedAt() !== null || store.getCompany(goal.company_id)?.status !== "ACTIVE" ||
@@ -175,6 +195,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     return r.text;
   };
   function save(g: GoalRow, l: Ledger, status: string, note: string | null, result?: string | null): GoalRunResult {
+    if (unplanned && status !== "RUNNING") { status = "WAITING"; l = { ...JSON.parse(goal!.ledger!) as Ledger, turns: ledger.turns }; result = goal!.result; }
     store.updateGoal(g.id, { status, ledger: JSON.stringify(l), note, ...(result !== undefined ? { result } : {}), replans: l.progress.filter(p => p.next === "replan").length });
     try { deps.memory?.write(g.company_id, `notes/goal-${g.id.replace(/^gl_/, "").slice(0, 8)}.md`, ledgerMarkdown({ id: g.id, title: g.title, status }, l, result), manager?.id ?? "manager", "goal"); } catch { /* memory is a mirror */ }
     deps.onChange?.(g.id);
@@ -184,19 +205,29 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
 
   /** Park the goal where it is: WAITING keeps the ledger, and running it again continues from the last finished step. */
   const halt = (): GoalRunResult => save(goal, ledger, "WAITING", STOPPED_NOTE);
-  store.updateGoal(goal.id, { status: "RUNNING", note: null });
-  deps.onChange?.(goal.id);
-  const brief = `Goal: ${goal.title}${goal.body ? `\n\n${goal.body}` : ""}\n\nTeam:\n${teamRoster(team, deps.skills)}`;
+  // Going on is a re-plan with the person's words. Once the new plan is there, they stay in the ledger for every later run.
+  if (missing !== undefined) ledger = { ...ledger, awaitingVerification: false, finalizing: false, assessDue: false, replanDue: true, stalls: 0, missing: [...(ledger.missing ?? []), missing], missingFrom: ledger.progress.length };
+  const brief = `Goal: ${goal.title}${goal.body ? `\n\n${goal.body}` : ""}\n\nTeam:\n${teamRoster(team, deps.skills)}${ledger.missing?.length ? `\n\nThe user looked at an earlier result and said what was still missing (oldest first):\n${ledger.missing.map(m => `- ${m}`).join("\n")}` : ""}`;
   const results: string[] = ledger.progress.filter(p => p.taskId).map(p => {
     const t = store.getTask(p.taskId!); return t?.result ? `Step ${p.step} (${p.assignee}): ${t.result.slice(0, 1_500)}` : "";
   }).filter(Boolean);
+  const replanText = () => `${brief}\n\nLedger so far:\n${ledgerMarkdown(goal, ledger)}\n\nStep results:\n${results.join("\n\n").slice(-8_000)}`;
+  if (missing !== undefined) {
+    unplanned = true;
+    // The budget is weighed with the text that will be sent, before anything is written.
+    try { check(manager, modelTextBytes(REPLAN_SYSTEM, replanText())); }
+    catch (e) { gate?.end(); if (e instanceof GoalBlocked) return wait(e.message); throw e; }
+  }
+  store.updateGoal(goal.id, { status: "RUNNING", note: null, ...(missing !== undefined ? { ledger: JSON.stringify(ledger) } : {}) });
+  deps.onChange?.(goal.id);
 
   try {
     if (!ledger.plan.length || goal.status === "STALLED") {
       const raw = parseJsonBlock(await ask(ledger.plan.length ? REPLAN_SYSTEM : PLAN_SYSTEM, ledger.plan.length ? `${brief}\n\nLedger so far:\n${ledgerMarkdown(goal, ledger)}` : brief));
       const planned = toTaskLedger(raw, team, manager);
       if (!planned) return save(goal, ledger, "FAILED", "the manager did not return a usable plan");
-      ledger = { ...ledger, ...planned, stalls: 0, replanDue: false };
+      // The steps that ran stay in front: the next step is counted from them.
+      ledger = { ...ledger, ...planned, plan: [...ledger.plan.slice(0, ledger.progress.length), ...planned.plan].slice(0, MAX_STEPS), stalls: 0, replanDue: false };
       save(goal, ledger, "RUNNING", null);
     }
 
@@ -204,10 +235,11 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     let replans = ledger.progress.filter(p => p.next === "replan").length;
     /** Ask the manager for the rest of the plan. The done steps stay in the progress ledger; the new plan continues after them. Returns a result only when the goal has to stop here. */
     const replanNow = async (): Promise<GoalRunResult | null> => {
-      const raw = parseJsonBlock(await ask(REPLAN_SYSTEM, `${brief}\n\nLedger so far:\n${ledgerMarkdown(goal, ledger)}\n\nStep results:\n${results.join("\n\n").slice(-8_000)}`));
+      const raw = parseJsonBlock(await ask(REPLAN_SYSTEM, replanText()));
       const replanned = toTaskLedger(raw, team, manager);
       if (!replanned) return save(goal, ledger, "STALLED", "re-planning did not return a usable plan");
       ledger = { ...ledger, facts: replanned.facts.length ? replanned.facts : ledger.facts, assumptions: replanned.assumptions, plan: [...ledger.plan.slice(0, step), ...replanned.plan].slice(0, MAX_STEPS), stalls: 0, replanDue: false };
+      unplanned = false;
       return null;
     };
     /** The manager's check after a finished step (its entry is already written with a placeholder verdict). Returns "finish" when the goal has to end, a result when it has to stop here, null to go on. */
@@ -290,12 +322,13 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     if (stopped()) return halt();
     const final = (await ask(FINAL_SYSTEM, `${brief}\n\nStep results:\n${results.join("\n\n").slice(-12_000) || "(none)"}`)).trim();
     if (stopped()) return halt();
-    const met = ledger.progress.some(p => p.done) || (ledger.progress.length > 0 && ledger.progress.every(p => p.outcome === "done"));
+    const round = ledger.progress.slice(ledger.missingFrom ?? 0);
+    const met = round.some(p => p.done) || (round.length > 0 && round.every(p => p.outcome === "done"));
     ledger.awaitingVerification = met;
     const status = met ? "WAITING" : "FAILED";
     try { deps.notify?.(`${manager.name}: goal ${met ? "unverified" : "ended"}`, goal.title.slice(0, 120)); } catch { /* best effort */ }
     store.activity({ companyId: goal.company_id, actor: manager.id, verb: met ? "goal-unverified" : "goal-failed", objectType: "goal", objectId: goal.id, summary: goal.title.slice(0, 120) });
-    return save(goal, ledger, status, met ? UNVERIFIED : "steps ended without meeting the goal", final ? "Unverified manager summary: " + final : null);
+    return save(goal, ledger, status, met ? UNVERIFIED : "steps ended without meeting the goal", final ? UNVERIFIED_SUMMARY + final : null);
   } catch (error) {
     if (stopped()) return halt(); // a model call cancelled by Stop is not a failed goal
     if (error instanceof GoalBlocked) return save(goal, ledger, "WAITING", error.message);
