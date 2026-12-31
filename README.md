@@ -1008,6 +1008,8 @@ braavo stop run_xyz --yes      # Request pipeline cancellation
 
 `watch` exits 0 for `COMPLETED` and 1 for `FAILED`, `CANCELLED`, or legacy `STOPPED`. Ctrl-C exits 130 and stops the local watch; use `stop --yes` to cancel the run on the server. Polling stays with the account and API that started the wait.
 
+With `BRAAVO_MEMORY_ASK=1` (off by default) `run` asks in a terminal whether the new run may remember something, when the server names a question for it. `a1` allows the first thing once: one entry, for five minutes. `r1` takes that back, Enter looks again, `q` closes. Any other word is no answer, `--yes` never answers it, and closing it does not stop the run. `braavo run-memory <runId>` asks again later. With `--json` or without a terminal nobody is asked, and nothing is kept.
+
 ### stop-all
 
 The server's Stop: it lasts until it is released. Only administrators can set or release it, and the server decides. While the feature is switched off on the server, the command says that the server does not offer it. For a company or an agent the server answers with the same status (404) when it does not know the id, so the command then names both reasons.
