@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import type { AgentRow, DaemonStore } from "./store";
+import type { Hide } from "./acp";
 import { dot, fromBlob, hashText, rrf, toBlob, type Embedder } from "./vectors";
 
 /**
@@ -254,12 +255,12 @@ export class CompanyMemory {
   }
 
   /** The agent's view of the scope tree: company > department > agent core, each part capped. */
-  snapshot(agentId: string): string {
+  snapshot(agentId: string, hide: Hide = value => value): string {
     const agent = this.store.getAgent(agentId);
     if (!agent) return "";
     const paths = this.agentPaths(agent);
     const part = (title: string, path: string) => {
-      const text = (this.read(agent.company_id, path) ?? "").trim();
+      const text = hide((this.read(agent.company_id, path) ?? "").trim()); // whole: a secret that is cut is not recognised any more
       if (!text) return "";
       return `### ${title}\n${text.length > SNAPSHOT_PART_MAX ? `${text.slice(0, SNAPSHOT_PART_MAX)}\n…` : text}`;
     };
