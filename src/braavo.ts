@@ -2685,7 +2685,7 @@ async function main(): Promise<void> {
         root = copy.root;
         // The copy's own file, as it is committed.
         if (eventHooks) try { eventHooks = (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true); }
-        catch (error) { await copy.end(); throw error; }
+        catch (error) { await copy.end(true); throw error; }
       }
       let copyStays = false;
       if (!evidence) console.error(`${target!.provider}/${credentials.mask(target!.model)} · ${credentials.mask(root)}${has(flags, "plan") ? " · plan" : ""}`);

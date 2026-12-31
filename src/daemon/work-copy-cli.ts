@@ -4,7 +4,7 @@ import { t } from "../forge/locale";
 import { emit } from "../forge/output";
 import { WORK_COPIES_SYNTAX } from "../forge/work-copy-syntax";
 import { argvText } from "./approval-summary";
-import { createWorkCopy, inspectWorkCopy, removeWorkCopy, settleWorkCopy, workCopies, WorkCopyRefused, type CopyState, type WorkCopy } from "./work-copy";
+import { createWorkCopy, discardWorkCopy, inspectWorkCopy, removeWorkCopy, settleWorkCopy, workCopies, WorkCopyRefused, type CopyState, type WorkCopy } from "./work-copy";
 
 /** The terminal side of the work copies (KOD-06): `braavo code --copy`, `--copies` and `--remove-copy`. */
 export const COPIES_USAGE = `usage: ${WORK_COPIES_SYNTAX}`;
@@ -33,16 +33,16 @@ function stateText(found: CopyState): string {
   }
 }
 
-/** The copy one session works in. `end` never throws; true = the copy is still there. */
-export async function openWorkCopy(dir: string, session: string, say: (line: string) => void, die: (message: string) => never): Promise<{ root: string; undoFrom: string; end: () => Promise<boolean> }> {
+/** The copy one session works in. `end` never throws; true = the copy is still there. `unused`: no session ran in it. */
+export async function openWorkCopy(dir: string, session: string, say: (line: string) => void, die: (message: string) => never): Promise<{ root: string; undoFrom: string; end: (unused?: boolean) => Promise<boolean> }> {
   const copies = copiesDir();
   const made = await createWorkCopy(copies, dir, session).catch(error => die(refusal(error)));
   const { copy, root } = made;
   say(t("Work copy {0} of commit {1}: {2}", copy.id, copy.base.slice(0, 12), copy.root));
   if (made.uncommitted) say(t("Changes in your folder that are not committed are not in the copy."));
   // Undo asks for the folder: a copy is never the one the person stands in.
-  return { root, undoFrom: ` --dir ${argvText([root])}`, end: async () => {
-    const found = await settleWorkCopy(copies, copy).catch((): CopyState => ({ state: "unknown" }));
+  return { root, undoFrom: ` --dir ${argvText([root])}`, end: async (unused = false) => {
+    const found = await (unused ? discardWorkCopy : settleWorkCopy)(copies, copy).catch((): CopyState => ({ state: "unknown" }));
     if (found.state === "removed") { say(t("The work copy held nothing to keep and was removed.")); return false; }
     say(t("Work copy {0} stays: {1}", copy.id, stateText(found)));
     say(t("To take the work over, commit it on a branch in {0}. Then remove the copy: {1}", copy.root, `braavo code --remove-copy ${copy.id}`));

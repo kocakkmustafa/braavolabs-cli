@@ -52,6 +52,11 @@ Only when all of this holds:
   that was amended or reset since;
 - no merge, rebase, pick or bisect is unfinished.
 
+One case goes further. When a session is refused after its copy was made, no
+session ran in it. A line-end setting of the project can make git show such a
+fresh copy as changed. It is removed when every file shown so holds exactly what
+git writes for the commit, and nothing else above speaks against it.
+
 What cannot be read counts as something to lose. There is no option to remove a
 copy anyway: look at it, then use `git worktree remove --force <path>` yourself.
 After a killed session the copy stays on the list until you remove it. If the
