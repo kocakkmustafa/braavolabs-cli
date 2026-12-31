@@ -8,7 +8,8 @@ import { builtinPin } from "./skill-market";
 import { acpLaunchGate } from "../core/subscription-policy";
 import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
-import { isApprovalAuthority, isWorkerEngine, realLocation, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
+import { placeBudget, realPlace } from "./real-place";
+import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import { PROGRAM_ENDED } from "./runs";
 import { USER_STOP_NOTE } from "./goal-spend";
@@ -271,9 +272,10 @@ const CHANGES_FILES = new Set(["edit", "delete", "move"]);
  */
 function whatItIsFor(agent: AgentRow | undefined, req: PermissionRequest, workdir: string | null): string | null {
   if (!agent) return null;
+  const budget = placeBudget();
   const places = req.paths.map(p => {
     if (typeof p !== "string") return ["unreadable"];
-    const real = realLocation(resolvePath(workdir ?? ".", p));
+    const path = resolvePath(workdir ?? ".", p), real = realPlace(path, budget) ?? path; // not known: as it is written
     if (!CHANGES_FILES.has(req.tool)) return [real];
     try { const s = statSync(real); return [real, s.isFile() ? `${s.ino}:${s.size}:${s.mtimeMs}` : "folder"]; } catch { return [real, "none"]; }
   });

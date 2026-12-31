@@ -2,7 +2,7 @@ import { commandRisk, type Risk } from "../forge/command-risk";
 import { t } from "../forge/locale";
 import { privateApprovalText } from "./approval-privacy";
 import type { Posted } from "../forge/relay-session";
-import { insideFolder } from "./acp";
+import { insideFolder, placeBudget } from "./real-place";
 import { approvalRef, hiddenOf, hiddenOfText, hiddenOfTitleLine, phoneText, withMarker, type Hidden, type PhoneText } from "./approval-hidden";
 import type { ApprovalCenter, ApprovalInfo, ApprovalStatus } from "./workers";
 
@@ -62,7 +62,8 @@ export function remoteClass(info: Pick<ApprovalInfo, "tool" | "paths" | "workdir
   if (info.tool === "fetch") return info.paths.length === 0 ? { remote: true } : { remote: false, why: "fetch names a local path" };
   if (!HARMLESS_KINDS.has(info.tool)) return { remote: false, why: `kind ${info.tool}` };
   if (!info.workdir || info.paths.length === 0) return { remote: false, why: `${info.tool} without a known folder or path` };
-  if (!info.paths.every(p => insideFolder(info.workdir as string, p))) return { remote: false, why: `${info.tool} outside the working folder` };
+  const budget = placeBudget();
+  if (!info.paths.every(p => insideFolder(info.workdir as string, p, budget))) return { remote: false, why: `${info.tool} outside the working folder` };
   return { remote: true };
 }
 

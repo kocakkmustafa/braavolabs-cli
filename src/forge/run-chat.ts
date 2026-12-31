@@ -25,28 +25,32 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 export const containsLikelySecret = (text: string) => SECRET_PATTERNS.some(pattern => pattern.test(text));
 
 /** Words that describe a password or token in a plan ("Token: opaque") and are none. */
-const DESCRIBES = /^(?:string|number|boolean|varchar|char|bearer|opaque|oauth2?|jwt|base64(?:url)?|sha-?\d+|hs256|rs256|es256|md5|bcrypt|scrypt|argon2(?:id|i|d)?|pbkdf2|hkdf|hmac|ed25519|hashed|encrypted|encoded|masked|redacted|hidden|required|optional|mandatory|missing|invalid|expired|expires|rotated|refreshed|revoked|stored|unchanged|undefined|unknown|pending|disabled|enabled|supported|unsupported|allowed|forbidden|generated|random|environment|keychain|header|cookie|text|hash|input|field|column|reset|rotation|none|null|true|false|same|empty|unset|todo|done|later|placeholder|example|changeme)$/i;
+const DESCRIBES = /^(?:string|number|integer|int|boolean|varchar|chars?|characters?|bytes?|bits?|digits?|uuid|aes(?:-?\d+)?|rsa(?:-?\d+)?|iso-?\d+|rfc-?\d+|bearer|opaque|oauth2?|jwt|base64(?:url)?|sha-?\d+|hs256|rs256|es256|md5|bcrypt|scrypt|argon2(?:id|i|d)?|pbkdf2|hkdf|hmac|ed25519|hashed|encrypted|encoded|masked|redacted|hidden|required|optional|mandatory|missing|invalid|expired|expires|rotated|refreshed|revoked|stored|unchanged|undefined|unknown|pending|disabled|enabled|supported|unsupported|allowed|forbidden|generated|random|environment|keychain|header|cookie|text|hash|input|field|column|reset|rotation|(?:read|write)-only|(?:short|long)-lived|one-time|single-use|none|null|true|false|same|empty|unset|todo|done|later|placeholder|example|changeme)$/i;
+/** And which one it is, for a key, secret or token only: as a password these are words like any other. */
+const WHICH_ONE = /^(?:access|refresh|session|personal|temporary|static|public|private|shared|signed)$/i;
 /** `256-bit`, `15min`, `8-64`, `>=12`, `100%`: a number, alone or with one of these units, and nothing else. */
 const SIZE = /^[<>=≤≥~]{0,2}(\d{1,9})(?:-\d{1,3})?\+?(?:-?(?:bits?|bytes?|[kmg]i?b|k|ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|months?|y|years?|chars?|characters?|letters?|digits?|words?|times|x|%))?$/i;
-/** `$NAME`, `$dbPassword`, `{{name}}`, `<name>`, `%NAME%`, `***`: a place for a value. */
-const STANDS_FOR = /^(?:\$[{(]|\$[A-Z_][A-Z0-9_]*$|\$[A-Za-z_]*(?:[Kk]ey|[Ss]ecret|[Tt]oken|[Pp]assword|[Pp]asswd|[Pp]ass|[Pp]wd)$|\{|<[A-Za-z_-]+>?$|\[[A-Za-z_-]+\]?$|%\w+%$|%s$|[*•.xX_-]+$)/;
+/** `$NAME`, `$dbPassword`, `{{name}}`, `<name>`, `%NAME%`, `your-key-here`, `***`: a place for a value. */
+const STANDS_FOR = /^(?:\$[{(]|\$[A-Z_][A-Z0-9_]*$|\$[A-Za-z_]*(?:[Kk]ey|[Ss]ecret|[Tt]oken|[Pp]assword|[Pp]asswd|[Pp]ass|[Pp]wd)$|\{|[Yy](?:our|OUR)[-_][A-Za-z_-]+$|<[A-Za-z_-]+>?$|\[[A-Za-z_-]+\]?$|%\w+%$|%s$|[*•.xX_-]+$)/;
 /** `clientSecret`, `API_KEY`, `db.password`: ends in such a name itself, so it names where the value stands. */
 const NAMES_ONE = /^(?:[A-Za-z_]\w*\??\.)*(?:(?:[A-Za-z_]\w*)?(?:Key|Secret|Token|Password)|(?:[A-Za-z_]\w*_)?(?:key|secret|token|password|KEY|SECRET|TOKEN|PASSWORD))$/;
 /** `process.env.DB2`, `req.body.pass`: read from a place that programs read from. */
 const READ_FROM = /^(?:(?:process\.env|import\.meta\.env|os\.environ|env|secrets|vault)[.[][\w.[\]-]*|(?:this|self|req|request|res|response|body|config|settings|options|opts|args|params|props|state|ctx|context|input|form|data|session|user)\??\.[A-Za-z_][A-Za-z_.?]*)$/;
 /** `/reset`, `./auth/login`, `docs/auth.md`: a way or a file. */
 const WAY = /^(?:(?:\.{1,2}|~)?\/[A-Za-z_./-]*|[\w./-]*\.(?:md|txt|tsx?|jsx?|json|ya?ml|toml|env|pem))$/;
-const NAMED_VALUE = /(api[_-]?key|secret|token|password|passwd)([A-Za-z0-9_-]{0,20})["'*`]{0,3}(?:[ \t]?\([^()]{1,40}\))?([ \t]*(?::=|=>|[:=])\*{0,2}[ \t]*)(["'`“‘]?)((?:[^\s"'`“”‘’,}()]|,(?=[^\s,])(?![\w-]{1,30}["']?[ \t]{0,5}[:=])){1,200})["'`”’]?/gi;
+/** The name, how it goes on, `:` or `=` or a comparison (before a quoted value also with a type: `password: string = "..."`), the value. */
+const NAMED_VALUE = /(api[_-]?key|secret|token|password|passwd)([A-Za-z0-9_-]{0,20})["'*`?!]{0,3}(?:[ \t]?\([^()]{1,40}\))?([ \t]*(?:(?::[ \t]*[\w.<>[\]]{1,40}(?:[ \t]?\|[ \t]?[\w.<>[\]]{1,40}){0,3}|[ \t]string)[ \t]*=[ \t]*(?=["'`“‘])|[=!]==?|:=|=>|[:=])\*{0,2}[ \t]*)(?:"([^"]{1,200})"|'([^']{1,200})'|`([^`]{1,200})`|“([^”]{1,200})”|‘([^’]{1,200})’|(["'`“‘]?)((?:[^\s"'`“”‘’,;}()]|[,;](?=\S)(?![\w-]{1,30}["']?[ \t]{0,5}[:=])){1,200}))/gi;
 /** An ending that belongs to the name (`password_staging`, `passwordProd`), and a last word that makes it the name of something else (`password_hash`, `TOKEN_TTL`). */
 const NAME_GOES_ON = /^(?:s?$|[_-]|[A-Z0-9])/;
 const NAMES_OTHER = /^(?:type|hash|salt|length|len|min|max|count|limit|size|ttl|age|days|hours|minutes|seconds|expiry|expires|expiration|policy|rule|field|name|label|id|url|uri|path|file|format|status|state|strategy|algorithm|rotation|reset|provider|store|manager)$/i;
 /** A line of code in which a bare word is the name of something. */
-const CODE_LINE = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|return\s*[{([]|return\s+[\w.]+\s*[;:=(]|if\s*\()/;
+const CODE_LINE = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|return\s*[{([]|return\s+[\w.]+\s*[;:=(])/;
+const CONDITION = /^\s*(?:\}\s*)?(?:else\s+)?(?:if|while)\s*\([^)]*$/;
 /** What may follow a value that stands alone: nothing, a closing sign, a remark, the next setting. */
-const STANDS_ALONE = /^\s*(?:$|[)}\]|;]+\s*(?:$|[)}\],;|#])|#|\/\/|--|[-–—]\s|\(|[,;|]\s*["']?[\w-]{1,30}["']?\s*[:=])/;
+const STANDS_ALONE = /^\s*(?:$|[)}\]|;]+\s*(?:$|[)}\],;|#])|#|\/\/|\/\*|<!--|--|[-–—]\s|\(|[\w-]{1,30}=(?!=)|[,;|]\s*["']?[\w-]{1,30}["']?\s*[:=])/;
 
 const isPlain = (value: string, name: string) => value.split(/[,/|+-]/).every(part => DESCRIBES.test(part)) || DESCRIBES.test(value) ||
-  STANDS_FOR.test(value) || NAMES_ONE.test(value) || READ_FROM.test(value) || WAY.test(value) ||
+  (!/^pass/i.test(name) && WHICH_ONE.test(value)) || STANDS_FOR.test(value) || NAMES_ONE.test(value) || READ_FROM.test(value) || WAY.test(value) ||
   // Only digits, or many of them, is how a password may look; for a token it is a limit or a time.
   (SIZE.exec(value)?.[1].length ?? 99) <= (/^pass/i.test(name) ? 3 : /^secret/i.test(name) ? 5 : 9);
 
@@ -56,14 +60,15 @@ const isPlain = (value: string, name: string) => value.split(/[,/|+-]/).every(pa
  * it from prose. Nor is a value under 4 characters (password) or 6 (key, secret, token), or one that is itself such a name.
  */
 const namesValue = (line: string) => [...line.matchAll(NAMED_VALUE)].some(found => {
-  const [whole, name, ending, gap, quote, raw] = found as unknown as [string, string, string, string, string, string];
+  const whole = found[0], name = found[1]!, ending = found[2]!, gap = found[3]!;
+  const quoted = found.slice(4, 9).find(text => text !== undefined)?.trim(), quote = quoted !== undefined || !!found[9];
   const last = ending.replace(/([a-z])([A-Z])/g, "$1_$2").split(/[_-]/).filter(Boolean).at(-1) ?? "";
   if (!NAME_GOES_ON.test(ending) || NAMES_OTHER.test(last)) return false;
-  const value = (quote ? raw : raw.replace(/[.;!?]{1,3}$/, "")).replace(/^\*{1,2}(?=[^*])|\b\*{1,2}$/g, "");
-  if (value.length < (/^pass/i.test(name) ? 4 : 6) || isPlain(value, name)) return false;
+  const value = quoted ?? (quote ? found[10]! : found[10]!.replace(/[.;!?]{1,3}$/, "")).replace(/^\*{1,2}(?=[^*])|\b\*{1,2}$/g, "");
+  if (value.length < (/^pass/i.test(name) ? 4 : 6) || value.split(/\s+/).every(word => isPlain(word, name))) return false;
   const after = line.slice(found.index! + whole.length, found.index! + whole.length + 60);
-  if (!quote && (CODE_LINE.test(line) || (after.startsWith("(") && !/\d/.test(value)))) return false;
-  return /[\d@#$%^&*!?~]/.test(value) || !!quote || gap === "=" || STANDS_ALONE.test(after);
+  if (!quote && (CODE_LINE.test(line) || CONDITION.test(line.slice(0, found.index)) || (after.startsWith("(") && !/\d/.test(value)))) return false;
+  return /[\d@#$%^&*!?~]/.test(value) || quote || gap === "=" || STANDS_ALONE.test(after);
 });
 
 /** For a plan or spec, which often speaks of passwords and tokens: real key formats, and a named value only when it looks like one. */

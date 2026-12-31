@@ -1,13 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { isManagedAuthority } from "./managed-decision";
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { isProtectedIn } from "./protected-paths";
+import { insideFolder, placeBudget, realPlace, within, type PlaceBudget } from "./real-place";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
 import { readBudget, spellsParent } from "./search-parent";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
 import { workerEnv } from "./worker-env";
+
+export { insideFolder, realLocation } from "./real-place";
 
 /**
  * CLI employees (plan 3.1): the user's own Claude Code, Codex or Gemini CLI as an agent
@@ -59,53 +62,6 @@ export type ApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
 const READ_KINDS = new Set(["read", "search"]);
 const EDIT_KINDS = new Set(["edit", "move"]);
 
-/** More links than a system follows, and a longer way than any it opens. */
-const MAX_LINKS = 40;
-const MAX_WAY = 8_192;
-/** How many links whose target is not there may still be followed. All places of one managed request share it. */
-const linkBudget = (links = MAX_LINKS) => ({ links });
-
-/**
- * Real location of a path that may not exist yet (a new file): its nearest part that is there, links followed, and the rest behind it.
- * Each part is looked at once from the top, so a long path that is not there costs no more than the folders before it. A link whose
- * target is not there leads to that target: that is where a new file would be made. undefined: it leads nowhere, because a link is met
- * a second time, or the way is too long to follow.
- */
-function locate(p: string, budget = linkBudget()): string | undefined {
-  let path = resolve(p);
-  const met = new Set<string>();
-  while (path.length <= MAX_WAY) {
-    const { root } = parse(path);
-    const parts = path.slice(root.length).split(sep);
-    let there = root, n = 0;
-    for (; n < parts.length; n++) {
-      const next = join(there, parts[n]!);
-      try { if (!lstatSync(next, { throwIfNoEntry: false })) break; } catch { break; } // not readable: as if it were not there
-      there = next;
-    }
-    const rest = parts.slice(n);
-    try { return join(realpathSync(there), ...rest); } catch { /* a link that leads nowhere yet */ }
-    try {
-      const folder = realpathSync(dirname(there)), link = join(folder, basename(there));
-      if (met.has(link) || --budget.links < 0) return undefined;
-      met.add(link);
-      path = resolve(folder, readlinkSync(there), ...rest);
-    } catch { return undefined; }
-  }
-  return undefined;
-}
-
-/** For a path that leads nowhere the root of the disk stands: no folder of an employee holds it. */
-export const realLocation = (p: string): string => locate(p) ?? parse(resolve(p)).root;
-
-/** Inside the working folder after symlinks are followed (a link inside pointing outside is outside, and so is what leads nowhere). */
-export function insideFolder(workdir: string, p: string, budget?: ReturnType<typeof linkBudget>): boolean {
-  const root = locate(workdir), at = locate(resolve(workdir, p), budget);
-  if (root === undefined || at === undefined) return false;
-  const r = relative(root, at);
-  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
-}
-
 /**
  * What the policy says about one tool call, before anyone is asked:
  * - readonly: reads, searches and thinking run; everything else is refused.
@@ -118,11 +74,13 @@ export function policyDecision(policy: ApprovalPolicy, kind: string | undefined,
   const k = kind ?? "other";
   if (k === "think") return "allow";
   // A read or edit with no reported path could touch anything: never auto-allowed.
-  const inside = paths.length > 0 && paths.every(p => insideFolder(workdir, p));
+  const budget = placeBudget(), root = realPlace(workdir, budget);
+  const places = paths.map(p => realPlace(resolve(workdir, p), budget));
+  const inside = paths.length > 0 && places.every(at => root !== undefined && at !== undefined && within(root, at));
   if (READ_KINDS.has(k) && inside) return "allow";
   if (policy === "readonly") return "reject";
   // Git internals, CI files and package manifests are never auto-allowed, even by "edits".
-  if (policy === "edits" && EDIT_KINDS.has(k) && inside && !paths.some(p => isProtectedIn(workdir, p) || isProtectedIn(realLocation(workdir), realLocation(resolve(workdir, p))))) return "allow";
+  if (policy === "edits" && EDIT_KINDS.has(k) && inside && !paths.some((p, i) => isProtectedIn(workdir, p) || isProtectedIn(root!, places[i]!))) return "allow";
   return "ask";
 }
 
@@ -227,9 +185,9 @@ export const namesOutside = (v: string, budget = readBudget()) => SPELLED_PARENT
 const LASTING = /always|session|again|\ball\b|every|remember|forever|permanent/i;
 const onlyKeys = (v: any, keys: string[]) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
 /** A name an agent may expand, trim or unquote itself (`~`, `$HOME`, `file:`, `" /x"`, `l*k/x`) says nothing about where it points. */
-const plainPlace = (workdir: string, p: unknown, budget: ReturnType<typeof linkBudget>) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p, budget) &&
+const plainPlace = (workdir: string, p: unknown, budget: PlaceBudget) => typeof p === "string" && p === p.trim() && !/^([~$%]|[A-Za-z][A-Za-z0-9+.-]+:)|["'`\u0000-\u001f\u007f]/.test(p) && insideFolder(workdir, p, budget) &&
   (!/[*?{[]/.test(p) || isThere(workdir, p)); // `app/[id]/page.tsx` is an ordinary name
-function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, budget: ReturnType<typeof readBudget> & ReturnType<typeof linkBudget>): boolean {
+function moreThanItsLabel(call: any, req: PermissionRequest, workdir: string, budget: ReturnType<typeof readBudget> & PlaceBudget): boolean {
   if (!onlyKeys(call, [...PLAIN_CALL])) return true;
   const { kind, rawInput: input, content, locations, title, status, sessionUpdate } = call;
   if ([title, status, sessionUpdate].some(v => v !== undefined && v !== null && typeof v !== "string")) return true;
@@ -480,7 +438,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
       t.onEvent({ kind: "permission", id: req.id, title: req.title, tool: req.tool, decision: "reject", by: "policy", source: "policy" });
       return cancelled;
     }
-    const budget = { ...readBudget(), ...linkBudget(200) };
+    const budget = { ...readBudget(), ...placeBudget() };
     const once = pick(["allow_once"]) as { optionId: string; name?: unknown } | undefined;
     // An option that calls itself lasting is no one-time grant, whatever its kind says: a person reads it.
     if (t.managed && verdict === "allow" && (beside !== undefined || LASTING.test(`${once?.optionId} ${String(once?.name)}`) || [...before, tc].some(call => moreThanItsLabel(call, req, t.cwd, budget)) || searchLeavesFolder([...before, tc], t.cwd))) verdict = t.policy === "readonly" ? "reject" : "ask";

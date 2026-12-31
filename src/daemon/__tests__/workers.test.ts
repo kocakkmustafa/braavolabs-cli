@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
-import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
+import { placeBudget } from "../real-place";
 import { DEFAULT_ADAPTERS, insideFolder, realLocation, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
 import { ApprovalCenter, effectivePolicy, runWorkerTask, type WorkerDeps } from "../workers";
@@ -102,9 +103,40 @@ describe("approval policy (3.1)", () => {
     for (const name of ["grow", "row0", "long0", "n/".repeat(50_000)]) for (let i = 0; i < 100; i++) expect(insideFolder(work, `${name}/y${i}`), name.slice(0, 20)).toBe(false);
     expect(performance.now() - start).toBeLessThan(2_000); // some 50 ms
     expect(insideFolder(work, "row40/y")).toBe(true); // a short row is followed to its end
-    const shared = { links: 50 }; // what all places of one managed request may follow together
-    expect([1, 2, 3].map(() => insideFolder(work, "row40/y", shared))).toEqual([true, true, false]);
     expect(policyDecision("ask", "read", ["grow/y"], work)).toBe("ask");
+  });
+
+  it("one request has one budget for all its places, however deep they lie and however many links lead there", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-floor-"))), deep = "d/".repeat(300);
+    mkdirSync(join(work, deep), { recursive: true });
+    for (let i = 0; i < 39; i++) symlinkSync(join(work, deep, `m${i + 1}`), join(work, deep, `m${i}`));
+    symlinkSync(join(work, deep, "m0"), join(work, "short")); // twenty short names are enough
+    const names = (link: string, count = 100) => Array.from({ length: count }, (_, i) => `${deep}${link}/x${i}`);
+    const start = performance.now();
+    for (let i = 0; i < 10; i++) policyDecision("edits", "edit", names("m0"), work);
+    expect(performance.now() - start).toBeLessThan(5_000); // some 0.1 s for each
+    const short = performance.now();
+    expect(policyDecision("ask", "read", Array.from({ length: 20 }, (_, i) => `short/y${i}`), work)).toBe("ask"); // together more than a request may cost
+    expect(performance.now() - short).toBeLessThan(1_000);
+    expect(policyDecision("edits", "edit", names("m0", 1), work)).toBe("allow"); // the last link names a new file in the folder
+    expect(policyDecision("edits", "edit", names("m0", 5_000), work)).toBe("ask"); // more than a request may cost
+    expect(policyDecision("readonly", "read", names("m0", 5_000), work)).toBe("reject");
+    expect(policyDecision("ask", "read", Array.from({ length: 5_000 }, (_, i) => `src/a/b/c/file${i}.ts`), work)).toBe("allow");
+    const budget = placeBudget();
+    expect(insideFolder(work, "src/a.ts", budget)).toBe(true);
+    budget.work = 0;
+    expect(insideFolder(work, "src/a.ts", budget)).toBe(false);
+  });
+
+  it("follows .. in the text of a link from where the way really is", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-up-"))), other = realpathSync(mkdtempSync(join(tmpdir(), "braavo-away-")));
+    mkdirSync(join(other, "sub"));
+    writeFileSync(join(other, "note.txt"), "x");
+    symlinkSync(join(other, "sub"), join(work, "sub"));
+    symlinkSync("sub/../note.txt", join(work, "note")); // the system goes up from the real folder
+    expect(realLocation(join(work, "note"))).toBe(join(other, "note.txt"));
+    expect(insideFolder(work, "note")).toBe(false);
+    expect(policyDecision("ask", "read", ["note"], work)).toBe("ask");
   });
 
   it("maps ACP updates to events and reads launcher overrides", () => {

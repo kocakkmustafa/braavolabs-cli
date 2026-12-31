@@ -349,13 +349,18 @@ it("also stops a short value and one without a digit, and lets a plan describe t
     "password = kestane;", "password: kestane;", "password: Admin.Pass", "password: letme/in", "password: kes-tane", "password: kes|tane", "password: Kes,tane", "password: $ecret99",
     "ADMIN_PASSWORD2=swordfish", "PASSWORD_ADMIN=swordfish", "DB_PASSWORD_STAGE=swordfish", "passwordAdmin: kestane", "password := kestane", "'password' => 'kestane'",
     "`password`: kestane", "Password (staging): kestane", "(password: kestane)", "{ password: kestane }", "| password: kestane |", "password: kestane - staging", "password: \u201ckestane\u201d",
-    "{password:kestane,user:app}", "password: required, password_admin: kestane", "Return the password: hunter2"]) expect(draftHoldsSecret(held), held).toBe(true);
+    "{password:kestane,user:app}", "password: required, password_admin: kestane", "Return the password: hunter2",
+    'const password: string = "hunter2"', 'const password: string = "hunter2abc99";', 'password: str = "kestane"', "let password: string | null = 'kestane'", 'password?: string = "kestane"', 'var password string = "kestane"', 'db_password: Optional[str] = "kestane"',
+    'if (password === "hunter2")', 'password == "hunter2"', "if (password !== 'kestane') return", "password: kestane /* staging */", "password: kestane <!-- staging -->", "if (locked) use password: hunter2", "password: kestane user=\"app\"",
+    'password: "my cat Kestane"', 'password: "a horse 1234"', 'DB_PASSWORD="is it 1234"', 'password: "required 1234"', "password: 'kestane badem'", "password: kestane;user: app", 'password: "kestane']) expect(draftHoldsSecret(held), held).toBe(true);
   for (const plain of ["password: 8-64 characters", "Password: 12+ characters", "Password: >=12 characters", "Password: 128-bit", "Token: 15min", "Token: 3600s", "token: 24h", "secret: 32 bytes", "Token: 100%",
     "password: string|null", "Password: required/optional", "password: string | null;", "Token: hash-encoded", "password: required+hashed", "token: HS256", "password: bcrypt(12)",
     "password: config.auth.token", "password: req.body.pass", "password: env.DB2", "password: process.env[\"DB\"]", "password: user?.password", "Token: docs/auth.md", "Password: /reset-form", "secret: ./keys/readme",
     "password: $DB_PASSWORD", "password: $dbPass", "password: {{value}}", "password: %DB_PASS%", "password: [redacted]", "PASSWORD_MAX_AGE=9000", "passwordMinLength: twelve1", "tokenType: opaque1",
-    "return { token: session2 }", "(password: required)", "login(email: string, password: string)", "Password: ask the owner of the server", "password: hashPassword(input)"]) expect(draftHoldsSecret(plain), plain).toBe(false);
-  for (const long of ["password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000), "password:" + "a,".repeat(16_000), "password:" + "a.".repeat(16_000), "password: " + "a_".repeat(16_000), "password(" .repeat(3_500)]) draftHoldsSecret(long);
+    "return { token: session2 }", "(password: required)", "login(email: string, password: string)", "Password: ask the owner of the server", "password: hashPassword(input)",
+    'const password: string = ""', "password: string = undefined", 'if (password === "")', 'typeof password === "string"', "if (password === typed1) {", "} else if (token !== session2) {", 'token_type === "bearer1"', "password !== null",
+    "password: read-only", "Password: one-time", "Token: access", "Token: short-lived", "Token: refresh, single-use", 'password: "8-64 characters"', "secret: AES-256", "Token: integer", "password: bytes", "token: ISO-8601", "API_KEY=your-key-here", 'token: "required string"']) expect(draftHoldsSecret(plain), plain).toBe(false);
+  for (const long of ["password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000), "password:" + "a,".repeat(16_000), "password:" + "a.".repeat(16_000), "password: " + "a_".repeat(16_000), "password(".repeat(3_500), "password: a|".repeat(2_600), "password: " + "a|".repeat(16_000), "password: " + "a | ".repeat(8_000), "password" + "?".repeat(32_000), "password: \"a".repeat(2_600), "password: " + "a;".repeat(16_000)]) draftHoldsSecret(long);
   expect(performance.now() - start).toBeLessThan(2_000);
 });
 
