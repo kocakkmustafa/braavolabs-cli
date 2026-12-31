@@ -51,7 +51,7 @@ development history remains grouped by date.
   A Stop during the memory consolidation says what was already saved, and the rest is done after `resume`. The working-folder
   check of a CLI employee looks at each folder once, follows `..` in a link the way the system does and has one bound for all
   places of a request. A request that goes past it, or names a place that cannot be found (links in a circle, a way longer
-  than the system takes), is refused. A search on a managed computer is judged by the same rule, and a name with `..` behind a
+  than the system takes, a folder you may not look into), is refused. A search on a managed computer is judged by the same rule, and a name with `..` behind a
   link counts for both places it can mean: where the system goes and where a program goes that tidies the name first.
   The folder an employee really works in is found once, when its program starts, and every name is judged from there. A question
   names that folder; when a link to it is turned while the question waits, only this computer can say yes.
@@ -63,6 +63,8 @@ development history remains grouped by date.
   community skills are switched off (YENI-29, EK3-01; `BRAAVO_SKILL_STORE`, off), and those commands are left out of
   `braavo skills` usage. The daemon's daily revocation check waits for the same switch; `check` works for whoever
   already has a community skill. Your own skills (`list`, `show`, `add-dir`, `rm-dir`, `remove`) are unchanged.
+- An answer for a question whose place can no longer be found closes it, and the phone says that nobody decided. In a draft,
+  a quoted value that begins with `{` counts as a placeholder when braces hold all of it (`{name}`).
 
 ### Security
 - `braavo code` sandbox (BRA-131): the macOS Seatbelt profile is deny-by-default; hooks run in the sandbox with an
