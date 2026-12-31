@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ADAPTERS, type WorkerEngine } from "../acp";
 import { type KeyVault, planKeyVault } from "../key-vault";
-import { renderPlist } from "../launchd";
+import { renderPlist, serviceSwitches } from "../launchd";
 import { RunRegistry } from "../runs";
 import { DaemonStore } from "../store";
 import { ApprovalCenter, runWorkerTask, type WorkerDeps } from "../workers";
@@ -371,7 +371,9 @@ describe("what the vault takes", () => {
   it("the service of the login keeps the switch", () => {
     const at = { node: "/n", script: "/s", log: "/l" };
     expect(renderPlist(at)).not.toContain("BRAAVO_KEY_VAULT");
-    expect(renderPlist({ ...at, keyVault: true })).toContain("<key>BRAAVO_KEY_VAULT</key>");
+    expect(renderPlist({ ...at, ...serviceSwitches({ BRAAVO_KEY_VAULT: "1" }) })).toContain(
+      "<key>BRAAVO_KEY_VAULT</key>",
+    );
   });
 });
 

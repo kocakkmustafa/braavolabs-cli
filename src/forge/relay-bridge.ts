@@ -44,7 +44,7 @@ import {
   type SessionEventState,
   type SessionRegistration,
 } from "./relay-protocol";
-import { classifyRelayError, decideRelaySession } from "./relay-session";
+import { classifyRelayError, decideRelaySession, postedAfter, type OnPosted } from "./relay-session";
 
 // ── injected transport ──────────────────────────────────────────────────
 
@@ -479,10 +479,11 @@ export class RelayBridge {
    * even leave this process). A transport/network failure is swallowed:
    * the companion mirror is best-effort observability, and losing it must
    * never break the local session it's mirroring. No-ops before `start()`.
+   * Whoever needs the event to arrive is told by `onPosted` whether it did.
    */
-  private async post(ev: SessionEventInput): Promise<void> {
+  private async post(ev: SessionEventInput, onPosted?: OnPosted): Promise<void> {
     const sessionId = this.sessionId;
-    if (!sessionId) return;
+    if (!sessionId) { onPosted?.("lost"); return; }
     const generation = this.generation;
     const redacted = redactSessionEventInput(ev);
     try {
@@ -490,19 +491,31 @@ export class RelayBridge {
     } catch (error) {
       // best-effort mirror — see doc comment above. A 404 means the relay forgot the session.
       if (classifyRelayError(error) === "404") this.handleGone(sessionId, generation, "404");
+      onPosted?.(postedAfter(error));
+      return;
     }
+    onPosted?.("sent");
   }
 
-  async emitCommandReview(ref: string, risks: import("./command-risk").Risk[]): Promise<void> {
+  async emitCommandReview(ref: string, risks: import("./command-risk").Risk[], onPosted?: OnPosted): Promise<void> {
     const event = ApprovalRequestEventSchema.parse({
       type: "approval-request", actionId: "review_" + ref, kind: "command-review.v1",
       dialogText: "Review on computer only: " + ref, commandRisks: risks,
     });
-    await this.post(event);
+    await this.post(event, onPosted);
   }
 
-  emitApprovalRequest(actionId: string, kind: string, dialogText: string): Promise<void> {
-    return this.post({ type: "approval-request", actionId, kind, dialogText });
+  emitApprovalRequest(actionId: string, kind: string, dialogText: string, onPosted?: OnPosted): Promise<void> {
+    return this.post({ type: "approval-request", actionId, kind, dialogText }, onPosted);
+  }
+
+  /** The messages about a waiting question, for a sender that needs to know whether each one arrived. */
+  reporting(onPosted: OnPosted) {
+    return {
+      emitCommandReview: (ref: string, risks: import("./command-risk").Risk[]) => this.emitCommandReview(ref, risks, onPosted),
+      emitApprovalRequest: (actionId: string, kind: string, dialogText: string) => this.emitApprovalRequest(actionId, kind, dialogText, onPosted),
+      emitAudit: (summary: string) => this.emitAudit(summary, onPosted),
+    };
   }
 
   /** Mirror a chunk of terminal/agent output (base64, bounded). This is what
@@ -532,8 +545,8 @@ export class RelayBridge {
   }
 
   /** Mirror a redacted audit-ledger line. */
-  emitAudit(summary: string): Promise<void> {
-    return this.post({ type: "audit", summary });
+  emitAudit(summary: string, onPosted?: OnPosted): Promise<void> {
+    return this.post({ type: "audit", summary }, onPosted);
   }
 
   /** Mirror a redacted agent-turn summary — never the raw transcript. */

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, writeFileSync, existsSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,6 +159,91 @@ describe("phone approvals for CLI employees (BRA-228)", () => {
     expect(center.decide(id2, "allow")).toBe(true);
     expect(await second).toMatchObject({ decision: "allow", by: "user" });
     expect(store.getApproval(id2)).toMatchObject({ status: "allowed", decided_by: "local" });
+  });
+
+  describe("a message that did not get through", () => {
+    /** The real bridge over a wire that fails with the given statuses first (0: no answer). */
+    async function wired(failures: number[], owner = false) {
+      vi.useFakeTimers();
+      closers.push(() => vi.useRealTimers());
+      const s = setup();
+      const posted: any[] = []; const tried: any[] = []; let sessions = 0;
+      const bridge = new RealRelayBridge({
+        register: async () => ({ sessionId: `sess-${++sessions}` }),
+        postEvent: async (sessionId, ev) => {
+          tried.push(ev);
+          const status = failures.shift();
+          if (status !== undefined) throw Object.assign(new Error("not taken"), status ? { status } : {});
+          posted.push({ sessionId, ...ev });
+        },
+        subscribeCommands: () => () => {},
+      }, { onSteer() {}, async onApprove() {}, async onReject() {}, async onKill() {} }, { recover: true, onRegistered: () => relay.registered() });
+      const center = new ApprovalCenter(s.store);
+      const relay = new RelayApprovals(center, bridge, owner);
+      await bridge.start({ surface: "cli" });
+      const ask = (req = READ, command?: string) => { const answer = center.ask(s.agent, null, req, command); return { answer, id: s.store.listApprovals(s.co.id, "pending")[0].id }; };
+      return { ...s, center, relay, bridge, posted, tried, ask, pass: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
+    }
+
+    it("the question goes out again as the same question, and only until it is through", async () => {
+      const w = await wired([0, 503]);
+      const { answer, id } = w.ask();
+      await w.pass(4_900);
+      expect(w.tried).toHaveLength(1);
+      await w.pass(200); // after 5 s, then after 10 s more
+      expect(w.tried).toHaveLength(2);
+      await w.pass(10_000);
+      expect(w.posted).toHaveLength(1);
+      expect(w.posted[0]).toMatchObject({ type: "approval-request", actionId: id });
+      expect(w.tried).toEqual([w.tried[0], w.tried[0], w.tried[0]]); // unchanged, under the same id
+      await w.pass(3_600_000);
+      expect(w.tried).toHaveLength(3);
+      expect(w.store.listApprovals(w.co.id)).toHaveLength(1);
+      expect(await w.relay.remote(id, "allow")).toBe("settled");
+      expect(await answer).toMatchObject({ decision: "allow", by: "user" });
+    });
+
+    it("the line that sends the person to the computer and the command review go out again too", async () => {
+      const w = await wired([0, 0]);
+      w.ask({ id: "e1", title: "Edit notes.md", tool: "edit", paths: ["notes.md"] });
+      w.ask({ id: "x1", title: "Run it", tool: "execute", paths: [] }, "rm -rf build");
+      await w.pass(6_000);
+      expect(w.posted.map(e => e.type).sort()).toEqual(["approval-request", "audit"]);
+      expect(w.posted.find(e => e.type === "approval-request")).toMatchObject({ kind: "command-review.v1" });
+      expect(w.tried).toHaveLength(4);
+    });
+
+    it("negative: nothing goes out again after the answer, for a refused message, or into another session", async () => {
+      const answered = await wired([0]);
+      const { id } = answered.ask();
+      expect(answered.center.decide(id, "reject")).toBe(true);
+      await answered.pass(600_000);
+      expect(answered.tried.filter(e => e.type === "approval-request")).toHaveLength(1);
+
+      const refused = await wired([400]);
+      refused.ask();
+      await refused.pass(600_000);
+      expect(refused.tried).toHaveLength(1);
+
+      const moved = await wired([404]); // the relay forgot the session: the new one is shown the question once, by itself
+      moved.ask();
+      await moved.pass(600_000);
+      expect(moved.tried).toHaveLength(2);
+      expect(moved.posted.map(e => e.sessionId)).toEqual(["sess-2"]);
+    });
+
+    it("negative: the card for the proven phone is never repeated, and the wait grows to five minutes at most", async () => {
+      const owner = await wired(Array(50).fill(0), true);
+      owner.ask();
+      await owner.pass(3_600_000);
+      expect(owner.tried).toHaveLength(1);
+
+      const down = await wired(Array(500).fill(0));
+      down.ask();
+      await down.pass(3_600_000);
+      expect(down.tried.length).toBeGreaterThan(14);
+      expect(down.tried.length).toBeLessThan(20);
+    });
   });
 
   it("binds the receipt hash to the exact request (tool call, title, paths)", () => {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonStore } from "../store";
 import { runRoutine } from "../runner";
-import { install, planInstall, renderPlist, stableNodePath, uninstall, LAUNCHD_LABEL } from "../launchd";
+import { install, planInstall, renderPlist, serviceSwitches, stableNodePath, uninstall, LAUNCHD_LABEL } from "../launchd";
 
 const KEY = "gsk_test_0123456789abcdef";
 const stores: DaemonStore[] = [];
@@ -130,6 +130,18 @@ describe("launchd agent", () => {
     // Nor the receipts (MOB-07), which exist only with the relay.
     expect(names({ relay: true, receipts: true })).toEqual(["BRAAVO_RELAY_RECEIPTS"]);
     expect(renderPlist({ ...o, receipts: true })).toBe(plist);
+  });
+
+  it("keeps the usage-report, spend-hold and caller-identity switches that are on during the install, and nothing else of the environment", () => {
+    const names = (env: Record<string, string>) => [...planInstall({ ...o, ...serviceSwitches(env) }, { home: "/Users/a", uid: 501 }).plist.matchAll(/<key>(BRAAVO_\w+)<\/key>\s*<string>1<\/string>/g)].map(m => m[1]);
+    expect(names({ BRAAVO_USAGE_REPORTS: "1" })).toEqual(["BRAAVO_USAGE_REPORTS"]);
+    expect(names({ BRAAVO_SPEND_HOLDS: "1" })).toEqual(["BRAAVO_SPEND_HOLDS"]);
+    expect(names({ BRAAVO_CALLER_IDENTITY: "1" })).toEqual(["BRAAVO_CALLER_IDENTITY"]);
+    expect(names({ BRAAVO_MODEL_TEXT_MASKING: "1", BRAAVO_LOCAL_ADDRESS: "1", BRAAVO_SKILL_STORE: "1", BRAAVO_USAGE_REPORTS: "1", BRAAVO_SPEND_HOLDS: "1", BRAAVO_CALLER_IDENTITY: "1" }))
+      .toEqual(["BRAAVO_MODEL_TEXT_MASKING", "BRAAVO_LOCAL_ADDRESS", "BRAAVO_SKILL_STORE", "BRAAVO_USAGE_REPORTS", "BRAAVO_SPEND_HOLDS", "BRAAVO_CALLER_IDENTITY"]);
+    // Only exactly "1" is on, and no value of the environment is written down.
+    const plain = renderPlist({ ...o, ...serviceSwitches({ BRAAVO_USAGE_REPORTS: "true", BRAAVO_SPEND_HOLDS: "0", BRAAVO_CALLER_IDENTITY: "", BRAAVO_KEY: "invented-value", ANTHROPIC_API_KEY: "invented-value" }) });
+    expect(plain).toBe(renderPlist(o));
   });
 
   it("points at Homebrew's version-free node link so upgrades do not break the agent", () => {
