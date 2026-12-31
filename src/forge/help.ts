@@ -4,6 +4,7 @@ import { wrapTerminalText } from "./terminal-text";
 import { CALLER_GRANTS_SYNTAX } from "./caller-grants";
 import { callerIdentityEnabled } from "./caller-proof";
 import { LOCAL_ACCESS_SYNTAX, localAddressEnabled } from "./local-access-syntax";
+import { WORK_COPIES_SYNTAX, workCopiesEnabled } from "./work-copy-syntax";
 /** Command tokens and option syntax stay stable in every language. */
 export const COMMAND_HELP = [
 ["login", "braavo login [--api <url>] [--token <jwt> | --email <e> --password <p>]", "Sign in"],
@@ -66,6 +67,8 @@ export function renderHelp(ui: Ui, command?: string, width = process.stdout.isTT
     if (_name === "media-key" && callerIdentityEnabled()) lines.push(ui.primary(CALLER_GRANTS_SYNTAX),
       `  ${t("See, add or revoke the models a connected app may use")}`);
     if (_name === "keys" && localAddressEnabled()) lines.push(ui.primary(LOCAL_ACCESS_SYNTAX), `  ${t("Let another tool on this computer use chosen models, with its own limit")}`);
+    // KOD-06, OFF: the same.
+    if (_name === "code" && workCopiesEnabled()) lines.push(ui.primary(WORK_COPIES_SYNTAX), `  ${t("Give a session its own work copy, list the copies or remove one")}`);
     if (_name === "audit")lines.push(ui.primary("braavo audit evidence --run <runId> [--json]"),
       "  Show matched server receipts and evidence sources (no independent verification).");
   }
