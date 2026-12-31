@@ -100,7 +100,7 @@ async function runConsolidation(store: DaemonStore, routine: { company_id: strin
   const report = await consolidateMemory(store, deps.memory, routine.company_id, { summarize, signal: deps.signal });
   const how = summarize ? `${report.summarized} summarised` : `archived only${noModel ? ` (${noModel.split(":")[0]})` : call && !call.ok ? " (no usable model)" : ""}`;
   const cut = report.agents > 0 && deps.signal?.aborted === true;
-  return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}${cut ? ", stopped before the end" : ""}`, ...(cut ? { cut } : {}) };
+  return { outcome: report.agents ? "consolidated" : "no-change", note: `${report.agents} journals, ${report.archived} entries archived, ${how}${report.waiting ? `, ${report.waiting} waiting (this month's archive is full)` : ""}${cut ? ", stopped before the end" : ""}`, ...(cut ? { cut } : {}) };
 }
 
 const CONSOLIDATE_SYSTEM = "You keep an agent's work journal short. Summarise the journal entries you are given into at most 12 bullets: what was done, decisions, facts worth keeping, open threads. Same language as the entries.";

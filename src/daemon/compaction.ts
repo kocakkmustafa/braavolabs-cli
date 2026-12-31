@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../core/providers";
 import type { AgentRow, DaemonStore, MessageRow } from "./store";
-import type { CompanyMemory } from "./memory";
+import { NOTE_MAX, type CompanyMemory } from "./memory";
 import { firstFireAt } from "./scheduler";
 
 /**
@@ -16,7 +16,8 @@ import { firstFireAt } from "./scheduler";
  * Memory, nightly: a "consolidate" routine (03:30 in the company's time zone) moves old
  * journal entries of every agent into monthly archive notes, and — when the routine's
  * agent has a usable model within budget — writes a short summary of them at the top of
- * the journal. Without a model it only archives (the user's model-free setup works).
+ * the journal. Without a model it only archives (the user's model-free setup works). That summary is not a
+ * journal entry: a night without a new entry archives nothing and asks no model.
  */
 
 export const COMPACT_AT_TOKENS = 24_000;
@@ -111,7 +112,18 @@ export function journalEntries(text: string): { head: string; entries: string[] 
   return { head, entries: parts.map(p => p.trim()).filter(Boolean) };
 }
 
-export interface ConsolidateReport { agents: number; archived: number; summarized: number }
+/** The section this consolidation writes itself; everything else under a "## " heading is an entry. */
+const OWN_SUMMARY = /^## Consolidated through \d{4}-\d{2}-\d{2}(?=\s|$)/;
+
+/** How many of the newest entries stay: within both limits, but never none. */
+function keepCount(entries: string[]): number {
+  let keep = Math.min(JOURNAL_KEEP_ENTRIES, entries.length);
+  while (keep > 1 && Buffer.byteLength(entries.slice(-keep).join("\n\n")) > JOURNAL_MAX_BYTES) keep--;
+  return keep;
+}
+
+/** `waiting`: journals whose older entries do not fit into this month's archive any more; they go into the next month's. */
+export interface ConsolidateReport { agents: number; archived: number; summarized: number; waiting?: number }
 
 /**
  * Archive old journal entries of every agent; summarise them when `summarize` is given.
@@ -128,26 +140,32 @@ export async function consolidateMemory(
     const { notes } = memory.agentPaths(agent);
     const text = memory.read(companyId, notes);
     if (!text) continue;
-    const { head, entries } = journalEntries(text);
-    if (entries.length <= JOURNAL_KEEP_ENTRIES && Buffer.byteLength(text) <= JOURNAL_MAX_BYTES) continue;
-    const keep = Math.min(JOURNAL_KEEP_ENTRIES, Math.max(1, entries.length - 1));
-    const older = entries.slice(0, entries.length - keep);
-    const recent = entries.slice(entries.length - keep);
+    const { head, entries: sections } = journalEntries(text);
+    const entries = sections.filter(s => !OWN_SUMMARY.test(s));
+    const due = entries.length - keepCount(entries);
+    if (due === 0) continue;
+    const recent = entries.slice(due);
+    // The earlier summary goes along with the entries that leave: into the new summary and into the archive.
+    const older = [...sections.filter(s => OWN_SUMMARY.test(s)), ...entries.slice(0, due)].join("\n\n");
     const archivePath = notes.replace(/notes\.md$/, `archive/${now.slice(0, 7)}.md`);
+    const added = `\n${older}\n`;
+    const archive = memory.read(companyId, archivePath);
+    // Known before a model is asked: `append` would refuse it (same sum as there).
+    if (archive !== null && Buffer.byteLength(archive) + added.length > NOTE_MAX) { report.waiting = (report.waiting ?? 0) + 1; continue; }
     // The summary is asked BEFORE anything is written: a Stop that cancels it leaves the journal and the archive exactly as they were, so the next run does the whole job.
     let summary = "";
     if (o.summarize) {
-      try { summary = (await o.summarize(agent, older.join("\n\n"))).trim().slice(0, 4_000); } catch { summary = ""; }
+      try { summary = (await o.summarize(agent, older)).trim().slice(0, 4_000).replace(/^## /gm, "### "); } catch { summary = ""; }
       if (o.signal?.aborted) break;
     }
-    memory.append(companyId, archivePath, `\n${older.join("\n\n")}\n`, "consolidation", "agent");
+    memory.append(companyId, archivePath, added, "consolidation", "agent");
     const preamble = [
       head && !/^## Consolidated/m.test(head) ? head : "",
       summary ? `## Consolidated through ${now.slice(0, 10)}\n\n${summary}` : "",
       `_Older entries: ${archivePath.split("/").slice(-2).join("/")}_`,
     ].filter(Boolean).join("\n\n");
     memory.write(companyId, notes, `${preamble}\n\n${recent.join("\n\n")}\n`, "consolidation", "agent");
-    report.agents += 1; report.archived += older.length; if (summary) report.summarized += 1;
+    report.agents += 1; report.archived += due; if (summary) report.summarized += 1;
   }
   return report;
 }
