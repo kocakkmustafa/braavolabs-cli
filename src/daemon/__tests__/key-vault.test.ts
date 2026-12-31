@@ -222,6 +222,20 @@ describe("the way of a model call", () => {
     expect(plan.hiding.hide(`${plain} ${SECOND} ${SAVED}`)).toBe(`${plain} [redacted] [redacted]`);
   });
 
+  it.each(["x-made-up-vk", "x-vk-prod"])("a virtual key of a gateway is one: %s", async (name) => {
+    const model = await service((res) => res.end(`it was ${SECOND} made-up-setting-12345`));
+    const given = {
+      ANTHROPIC_API_KEY: KEY,
+      ANTHROPIC_BASE_URL: model.url,
+      ANTHROPIC_CUSTOM_HEADERS: `${name}: ${SECOND}\nx-vk-name: made-up-setting-12345`,
+    };
+    const { env } = await open("claude-code", given);
+    expect(JSON.stringify(env)).not.toContain(SECOND);
+    const answer = await call(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": env.ANTHROPIC_API_KEY });
+    expect(answer.text).toBe("it was [redacted] made-up-setting-12345");
+    expect(model.seen[0].headers).toMatchObject({ [name]: SECOND, "x-vk-name": "made-up-setting-12345" });
+  });
+
   it("gemini: the key goes into the header the program used", async () => {
     const model = await service();
     const { env } = await open("gemini", { GEMINI_API_KEY: KEY, GOOGLE_GEMINI_BASE_URL: model.url });
@@ -456,6 +470,51 @@ describe("a key that begins like many others", () => {
     }
     expect(hide(`${own} ${other}`)).toBe(`[redacted] ${other}`);
     expect(ended(`it is ${own.slice(0, from + 8)}`)).toBe("it is [redacted]");
+  });
+});
+
+describe("a key that begins with ordinary words", () => {
+  const hidingOf = (env: Record<string, string>) => {
+    const plan = planKeyVault("claude-code", env, () => undefined, "linux");
+    if (!plan.ok) throw new Error(plan.message);
+    return plan.hiding;
+  };
+  const ended = (hiding: ReturnType<typeof hidingOf>, text: string) => {
+    const whole = hiding.pieces();
+    return whole.next(text) + whole.end();
+  };
+
+  it.each([
+    ["one word", "anthropic-", "7c41-made-up-of-the-person"],
+    ["a word without a sign after it", "anthropic", "7c41-made-up-of-the-person"],
+    ["a word in capitals", "ANTHROPIC_", "7c41-made-up-of-the-person"],
+    ["several words", "Company-gateway.", "7c41-made-up-of-the-person"],
+  ])("%s: they stay at the end of a text, and one sign more is hidden", (_, words, own) => {
+    const hiding = hidingOf({ ANTHROPIC_API_KEY: words + own });
+    for (let at = 1; at <= words.length; at++) {
+      const text = `a page about ${words.slice(0, at)}`;
+      expect(ended(hiding, text)).toBe(text);
+    }
+    for (let at = words.length + 1; at <= words.length + own.length; at++)
+      expect(ended(hiding, `a page about ${(words + own).slice(0, at)}`)).toBe("a page about [redacted]");
+  });
+
+  it.each([
+    ["is made of words", "correct-horse-battery-staple-9"],
+    ["has a label in front", "sk-correcthorse-7c41-made-up-of-the-person"],
+  ])("a key that %s has none to spare", (_, key) => {
+    const from = key.startsWith("sk-") ? 3 : 0;
+    const hiding = hidingOf({ ANTHROPIC_API_KEY: key });
+    expect(ended(hiding, `it is ${key.slice(0, from + 7)}`)).toBe(`it is ${key.slice(0, from + 7)}`);
+    expect(ended(hiding, `it is ${key.slice(0, from + 8)}`)).toBe("it is [redacted]");
+  });
+
+  it("the words of one key do not keep the beginning of another", () => {
+    const hiding = hidingOf({
+      ANTHROPIC_API_KEY: "company-gateway-horse-7c41-made-up-of-the-person",
+      ANTHROPIC_AUTH_TOKEN: "gateway-horse-staple-9",
+    });
+    expect(ended(hiding, "it is company-gateway-horse")).toBe("it is company-[redacted]");
   });
 });
 
@@ -845,7 +904,7 @@ describe("a task of an employee with the key vault on", () => {
     const stopped = performance.now();
     runs.stopAll();
     expect(await task).toMatchObject({ outcome: "stopped" });
-    expect(cut).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(cut).toBeGreaterThan(0)); // the service hears of it a moment later
     expect(cut - stopped).toBeLessThan(1_000);
   });
 
