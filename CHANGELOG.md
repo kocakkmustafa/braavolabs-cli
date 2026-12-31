@@ -39,6 +39,13 @@ development history remains grouped by date.
   in `GET /v1/companies/:id/approvals` (new `summary` field). Needs no new phone app version.
 
 ### Fixed
+- Background program: `braavo daemon install` keeps `BRAAVO_USAGE_REPORTS`, `BRAAVO_SPEND_HOLDS` and `BRAAVO_CALLER_IDENTITY`
+  when they are on during the install. A question that did not reach the phone is sent again under the same id until it arrives
+  or is answered. `braavo company task run`, a goal, a routine and a chat message
+  wait for their answer however long the work takes.
+  A Stop during the memory consolidation says what was already saved, and the rest is done after `resume`. The working-folder
+  check of a CLI employee looks at each part of a path once. `braavo code --draft-review` also holds back a draft with a short
+  password or one without a digit.
 - `braavo skills search|info|install|update|recover` now stop with a clear message before any network request while
   community skills are switched off (YENI-29, EK3-01; `BRAAVO_SKILL_STORE`, off), and those commands are left out of
   `braavo skills` usage. The daemon's daily revocation check waits for the same switch; `check` works for whoever

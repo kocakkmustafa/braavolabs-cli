@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
-import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
+import { DEFAULT_ADAPTERS, insideFolder, realLocation, loadAdapters, policyDecision, runWorkerTurn, toEvents } from "../acp";
 import { symlinkSync } from "node:fs";
 import { ApprovalCenter, effectivePolicy, runWorkerTask, type WorkerDeps } from "../workers";
 import { CompanyMemory } from "../memory";
@@ -60,6 +60,34 @@ describe("approval policy (3.1)", () => {
     expect(insideFolder(work, "escape/new-file.txt")).toBe(false);
     expect(policyDecision("edits", "edit", ["escape/secret.txt"], work)).toBe("ask");
     expect(policyDecision("ask", "read", [join(outside, "secret.txt")], work)).toBe("ask");
+  });
+
+  it("finds where a path that is not there would be, through links and at any depth", () => {
+    const work = mkdtempSync(join(tmpdir(), "braavo-deep-")), other = mkdtempSync(join(tmpdir(), "braavo-other-"));
+    const real = realpathSync(work), away = realpathSync(other), deep = "a/".repeat(70) + "x";
+    symlinkSync(other, join(work, "link"));
+    symlinkSync(join(other, "later.txt"), join(work, "later"));
+    symlinkSync("later", join(work, "second"));
+    symlinkSync("round", join(work, "round"));
+    writeFileSync(join(work, "file"), "x");
+    for (const [path, at] of [["new/b.md", join(real, "new/b.md")], [deep, join(real, deep)], ["link/n.md", join(away, "n.md")], [`link/${deep}`, join(away, deep)], ["later", join(away, "later.txt")],
+      ["second/x", join(away, "later.txt/x")], ["file/x", join(real, "file/x")], [".", real]] as const) {
+      expect(realLocation(join(work, path)), path).toBe(at);
+      expect(insideFolder(work, path), path).toBe(at.startsWith(real));
+    }
+    expect(realLocation(join(work, "round", "x")).startsWith(real)).toBe(true); // a circle ends
+    expect(realLocation("/")).toBe("/");
+  });
+
+  it("a deep path that is not there takes about as long as a short one", () => {
+    const work = mkdtempSync(join(tmpdir(), "braavo-many-"));
+    const best = (tail: string) => Math.min(...[1, 2, 3].map(() => {
+      const start = performance.now();
+      for (let i = 0; i < 300; i++) insideFolder(work, `n${i}/${tail}`);
+      return performance.now() - start;
+    }));
+    best("x");
+    expect(best("a/".repeat(66) + "x")).toBeLessThan(best("x") * 12);
   });
 
   it("maps ACP updates to events and reads launcher overrides", () => {

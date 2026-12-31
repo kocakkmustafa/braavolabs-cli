@@ -24,9 +24,29 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 
 export const containsLikelySecret = (text: string) => SECRET_PATTERNS.some(pattern => pattern.test(text));
 
-/** For a plan or spec, which often speaks of passwords and tokens: real key formats, and a named value only when it looks random. */
+/** Words that describe a password or token in a plan ("Token: opaque") and are none. */
+const DESCRIBES = /^(?:string|number|boolean|varchar|bearer|opaque|oauth2?|base64(?:url)?|sha-?\d+|bcrypt|scrypt|argon2(?:id|i|d)?|pbkdf2|ed25519|hashed|encrypted|encoded|masked|redacted|hidden|required|optional|mandatory|missing|invalid|expired|expires|rotated|refreshed|revoked|stored|unchanged|undefined|unknown|pending|disabled|enabled|supported|unsupported|allowed|forbidden|generated|random|environment|keychain|header|cookie|text|hash|none|null|true|false|same|empty|unset|todo|done|later|placeholder|example|changeme)$/i;
+/** `$NAME`, `{{name}}`, `<name>`, `%NAME%`, `***`: a place for a value; `256-bit`: a size. */
+const STANDS_FOR = /^(?:[${<[%]|[*•.x_-]+$|\d+[-a-z%]*$)/i;
+/** `db.password`, `/reset`, `clientSecret`, `API_KEY`: a name in code. */
+const NAMES_CODE = /^[A-Za-z_-]*[./\\[\]][A-Za-z_./\\[\]-]*$|(?:^|[a-z])(?:Key|Secret|Token|Password)$|(?:^|_)(?:key|secret|token|password|KEY|SECRET|TOKEN|PASSWORD)$/;
+const NAMED_VALUE = /(api[_-]?key|secret|token|password|passwd)["']?([ \t]*[:=][ \t]*)(["'`]?)([^\s"'`,}()]{1,200})["'`]?/gi;
+
+/** Is what follows a name such as "password:" a value of its own? It is when it holds digits or signs, or stands alone in its line, its quotes or a setting. */
+const namesValue = (line: string) => [...line.matchAll(NAMED_VALUE)].some(found => {
+  const [whole, name, gap, quote, raw] = found as unknown as [string, string, string, string, string];
+  const value = quote ? raw : raw.replace(/[.;!?]{1,3}$/, "");
+  if (/^\d{4,}$/.test(value)) return /^pass/i.test(name);
+  if (value.length < (/^pass/i.test(name) ? 4 : 6) || DESCRIBES.test(value) || STANDS_FOR.test(value) || NAMES_CODE.test(value)) return false;
+  const after = line.slice(found.index! + whole.length, found.index! + whole.length + 40).trim();
+  if (!quote && (/^\s*(?:const|let|var|export|return|if)\b/.test(line) || after.startsWith("(") || (gap !== "=" && /;\s*$/.test(line)))) return false; // code
+  return /[\d@#$%^&*!?~]/.test(value) || !!quote || gap === "=" || !after;
+});
+
+/** For a plan or spec, which often speaks of passwords and tokens: real key formats, and a named value only when it looks like one. */
 export const draftHoldsSecret = (text: string) => SECRET_PATTERNS.slice(0, -1).some(pattern => pattern.test(text)) ||
-  /(?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_-]{0,20}["']?[ \t]*[:=][ \t]*["']?(?=[^\s"',}]*[0-9])(?=[^\s"',}]*[A-Za-z])[^\s"',}()]{10,}/i.test(text);
+  /(?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_-]{0,20}["']?[ \t]*[:=][ \t]*["']?(?=[^\s"',}]*[0-9])(?=[^\s"',}]*[A-Za-z])[^\s"',}()]{10,}/i.test(text) ||
+  text.split(/\r?\n/).some(namesValue);
 
 export function validDraft(text: string) {
   const content = text.trim();

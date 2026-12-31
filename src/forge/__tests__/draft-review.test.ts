@@ -334,8 +334,19 @@ it("lets a plan speak of passwords and tokens, and stops a value that looks real
   for (const real of ["DB_PASSWORD=" + value, "api_key: \"" + value + "\"", "postgres://user:" + value + "@db/x"]) expect(draftHoldsSecret(real)).toBe(true);
 });
 
+it("also stops a short value and one without a digit, and lets a plan describe them", () => {
+  for (const held of ["password: hunter2", "Password: correcthorse", "DB_PASSWORD=swordfish user=app", "password: \"swordfish\", user: \"app\"", "Şimdilik password: Kestane!", "- token = `kestane` for now",
+    "secret: p@ssword now", "passwd: 1234", "password: kedi", "password=ab12", "one\r\npassword: kestane.\r\ntwo", "password: optional, then password: kestane"]) expect(draftHoldsSecret(held), held).toBe(true);
+  for (const plain of ["Password: required", "Token: opaque.", "password: string;", "Reset password: ask for the old one first", "token = nextToken", "password: db.password", "return password: hashed(input)",
+    "Token: 256-bit", "secret: ${DB_SECRET}", "password: <your-password>", "password: ********", "max_tokens: 100000", "Token: 86400", "let token = session;", "API key: from the vault", "PASSWORD_MIN_LENGTH=12",
+    "Secret: rotated every month", "Password: none", "Password: min 8 characters", "token: v2.1", "password:"]) expect(draftHoldsSecret(plain), plain).toBe(false);
+  const start = performance.now();
+  for (const long of ["password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000)]) draftHoldsSecret(long);
+  expect(performance.now() - start).toBeLessThan(2_000);
+});
+
 it("refuses a text with a key, with turned writing, and a file that is no file, before the password", async () => {
-  for (const [body, line] of [["Use AKIA" + "ABCDEFGH12345678 for it", "password or key"], ["turn \u202e it", "direction signs"]]) {
+  for (const [body, line] of [["Use AKIA" + "ABCDEFGH12345678 for it", "password or key"], ["Sign in with password: kestane", "password or key"], ["turn \u202e it", "direction signs"]]) {
     const f = fixture(undefined, body);
     expect(await f.run()).toBe(1);
     expect(f.said.at(-1)).toContain(line);

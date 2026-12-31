@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { isManagedAuthority } from "./managed-decision";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { isProtectedIn } from "./protected-paths";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
 import { readBudget, spellsParent } from "./search-parent";
@@ -59,14 +59,29 @@ export type ApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
 const READ_KINDS = new Set(["read", "search"]);
 const EDIT_KINDS = new Set(["edit", "move"]);
 
-/** Real location of a path that may not exist yet (a new file): resolve the nearest existing parent. */
+const MAX_LINKS = 40;
+
+/**
+ * Real location of a path that may not exist yet (a new file): its nearest part that is there, links followed, and the rest behind it.
+ * Each part is looked at once from the top, so a long path that is not there costs no more than the folders before it. A link whose
+ * target is not there leads to that target: that is where a new file would be made.
+ */
 export function realLocation(p: string): string {
-  let cur = resolve(p); const rest: string[] = [];
-  for (let i = 0; i < 64; i++) {
-    try { return join(realpathSync(cur), ...rest.reverse()); }
-    catch { const parent = dirname(cur); if (parent === cur) return resolve(p); rest.push(basename(cur)); cur = parent; }
+  let path = resolve(p);
+  for (let links = 0; links < MAX_LINKS; links++) {
+    const { root } = parse(path);
+    const parts = path.slice(root.length).split(sep);
+    let there = root, n = 0;
+    for (; n < parts.length; n++) {
+      const next = join(there, parts[n]!);
+      try { if (!lstatSync(next, { throwIfNoEntry: false })) break; } catch { break; } // not readable: as if it were not there
+      there = next;
+    }
+    const rest = parts.slice(n);
+    try { return join(realpathSync(there), ...rest); } catch { /* a link that leads nowhere yet */ }
+    try { path = resolve(realpathSync(dirname(there)), readlinkSync(there), ...rest); } catch { break; }
   }
-  return resolve(p);
+  return path;
 }
 
 /** Inside the working folder after symlinks are followed (a link inside pointing outside is outside). */

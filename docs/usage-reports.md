@@ -25,6 +25,9 @@ braavo company usage                              # reported / not reported
 braavo company usage retry                        # after fixing a 404
 ```
 
+`braavo daemon install` writes the switch into the LaunchAgent when it is set during the
+install; an agent installed before keeps what it had until it is installed again.
+
 A link belongs to the signed-in account and API address. Reports are sent only
 while exactly that account is signed in; it is checked again before every report.
 A wrong link can be put right as long as the server only ever turned its reports
