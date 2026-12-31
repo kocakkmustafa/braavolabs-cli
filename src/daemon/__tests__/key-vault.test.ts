@@ -223,7 +223,7 @@ describe("the way of a model call", () => {
   });
 
   it.each(["x-made-up-vk", "x-vk-prod"])("a virtual key of a gateway is one: %s", async (name) => {
-    const model = await service((res) => res.end(`it was ${SECOND}`));
+    const model = await service((res) => res.end(`it was ${SECOND} made-up-setting-12345`));
     const given = {
       ANTHROPIC_API_KEY: KEY,
       ANTHROPIC_BASE_URL: model.url,
@@ -232,7 +232,7 @@ describe("the way of a model call", () => {
     const { env } = await open("claude-code", given);
     expect(JSON.stringify(env)).not.toContain(SECOND);
     const answer = await call(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": env.ANTHROPIC_API_KEY });
-    expect(answer.text).toBe("it was [redacted]");
+    expect(answer.text).toBe("it was [redacted] made-up-setting-12345");
     expect(model.seen[0].headers).toMatchObject({ [name]: SECOND, "x-vk-name": "made-up-setting-12345" });
   });
 
@@ -904,7 +904,7 @@ describe("a task of an employee with the key vault on", () => {
     const stopped = performance.now();
     runs.stopAll();
     expect(await task).toMatchObject({ outcome: "stopped" });
-    expect(cut).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(cut).toBeGreaterThan(0)); // the service hears of it a moment later
     expect(cut - stopped).toBeLessThan(1_000);
   });
 
