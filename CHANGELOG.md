@@ -44,8 +44,8 @@ development history remains grouped by date.
 - The nightly memory consolidation works on new journal entries only: a night without one asks no model and archives nothing. What is written into a journal while the model works on the summary stays in it, and an entry changed in that time is left for the next night. Without a model the line that names the archive stands once in the journal.
   A long journal is brought under its size limit in one night, and entries that do not fit into the month's archive wait for the next month.
 - Commands started at the same moment wait up to half a second for each other's short lock on the settings file. A lock that stays is refused.
-- Links are followed the way the system follows them, everywhere in the program, and following one always ends. A link that goes up
-  (`..`) from behind another link used to be put together by its letters. Ordinary links and typed folders lead where they did before.
+- Links are followed the way the system follows them, everywhere in the program, and following one always ends.
+  Ordinary links and typed folders lead where they did before.
 - Background program: `braavo daemon install` keeps `BRAAVO_USAGE_REPORTS`, `BRAAVO_SPEND_HOLDS` and `BRAAVO_CALLER_IDENTITY`
   when they are on during the install. A question that did not reach the phone is sent again under the same id until it arrives
   or is answered. `braavo company task run`, a goal, a routine and a chat message

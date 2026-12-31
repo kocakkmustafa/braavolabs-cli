@@ -49,9 +49,9 @@ describe.skipIf(process.platform === "win32")("the real place of a path", () => 
 
   it("a file behind such a link is refused by the turn's rewind, and the same file by its real name is read", async () => {
     const { work, other } = pointsToItsOwnName();
-    expect(await child("turn-rewind.ts", "currentText, rootIdentity", "() => [said(() => currentText(args[0])), said(() => rootIdentity(args[1])), said(() => currentText(args[2]))]",
-      join(work, "p/note.txt"), join(work, "p/in"), join(other, "p/note.txt")))
-      .toEqual([expect.stringMatching(/^refused: File or checkpoint changed/), expect.stringMatching(/^refused: File or checkpoint changed/), "text"]);
+    expect(await child("turn-rewind.ts", "currentText, rootIdentity", "() => [said(() => currentText(args[0])), said(() => rootIdentity(args[1])), said(() => currentText(args[2])), said(() => currentText(args[3]))]",
+      join(work, "p/note.txt"), join(work, "p/in"), join(other, "p/note.txt"), join(work, "p/new.txt"))) // new.txt is not there yet
+      .toEqual([expect.stringMatching(/^refused: File or checkpoint changed/), expect.stringMatching(/^refused: File or checkpoint changed/), "text", expect.stringMatching(/^refused: File or checkpoint changed/)]);
   }, 20_000);
 
   it("is where the system goes, not where the letters of the link lead", () => {
