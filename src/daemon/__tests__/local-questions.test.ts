@@ -205,6 +205,22 @@ describe("on the phone", () => {
     expect(said.lines).toEqual(["This has changed, so it is asked again: Fetch https://example.invalid/page"]);
     expect(said.cards).toEqual([first, waiting()[0]]);
   });
+
+  it("a yes for a place that can no longer be found says that nobody decided, and nothing is asked", async () => {
+    const { store, workdir, agent, center, waiting } = setup();
+    const { said, relay } = phone(center);
+    const answer = center.ask(agent, null, { ...EDIT, title: "Read notes.md", tool: "read" });
+    const [id] = waiting();
+    rmSync(join(workdir, "notes.md"));
+    symlinkSync("notes.md", join(workdir, "notes.md")); // a circle: where it leads is not known
+    expect(center.decide(id, "allow")).toBe(false);
+    expect(await answer).toMatchObject({ decision: "reject" });
+    expect(said.lines.at(-1)).toBe("The computer ended the question; nobody decided: Read notes.md");
+    expect(said.lines.join("\n")).not.toContain("asked again");
+    expect(said.cards).toEqual([id]);
+    expect(waiting()).toEqual([]);
+    expect(store.getApproval(id)).toMatchObject({ status: "expired", decided_by: "unknown" });
+  });
 });
 
 describe("the daemon goes on while a question waits", () => {

@@ -28,7 +28,7 @@ export interface ApprovalInfo {
 export type ApprovalStatus = "allowed" | "rejected" | "expired";
 export interface ApprovalObserver {
   onRequest?(info: ApprovalInfo): void;
-  /** `by`: "local", "phone:<session>", "org:<person>", "stop"; nobody decided: "changed" (asked again under a new id), "agent" (the agent ended or changed the call itself), "end" (the daemon ends). */
+  /** `by`: "local", "phone:<session>", "org:<person>", "stop"; nobody decided: "changed" (asked again under a new id), "unknown" (a place or the employee can no longer be found: nothing is asked), "agent" (the agent ended or changed the call itself), "end" (the daemon ends). */
   onSettled?(info: ApprovalInfo, status: ApprovalStatus, by: string): void;
 }
 
@@ -191,9 +191,10 @@ export class ApprovalCenter {
     if (!w) return false;
     const now = w.now();
     if (now !== null && now === w.was) return false;
-    if (!this.store.decideApproval(id, "expired", "changed")) return false;
+    const by = now === null ? "unknown" : "changed";
+    if (!this.store.decideApproval(id, "expired", by)) return false;
     this.waiters.delete(id);
-    this.settle(id, "expired", "changed");
+    this.settle(id, "expired", by);
     let next: string | null = null;
     try { next = now === null ? null : w.again(); } catch { /* it could not be asked again: the agent hears no below */ }
     if (next) this.renewed.set(id, next); else w.settle("reject", "stop", "stop");
