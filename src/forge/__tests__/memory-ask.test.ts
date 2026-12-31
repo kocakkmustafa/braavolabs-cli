@@ -337,10 +337,10 @@ describe("the keyboard", () => {
 
 describe.each(["xterm", "dumb"])("the keyboard of a terminal of the kind %s", kind => {
   beforeEach(() => { vi.stubEnv("TERM", kind); });
-  function terminal() {
+  function terminal(columns = 80) {
     const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => input }) as any;
     let shown = "";
-    const output = { isTTY: true, columns: 80, write: (chunk: unknown) => { shown += String(chunk); return true; } } as any;
+    const output = { isTTY: true, columns, write: (chunk: unknown) => { shown += String(chunk); return true; } } as any;
     const stop = new AbortController(), interrupt = vi.fn(() => stop.abort(new Error("stopped")));
     const answers = openAnswers(stop.signal, input, output, interrupt);
     return { input, answers, interrupt, shown: () => shown };
@@ -364,6 +364,19 @@ describe.each(["xterm", "dumb"])("the keyboard of a terminal of the kind %s", ki
     // A simple terminal corrects nothing: what comes out there is no answer.
     await expect(corrected).resolves.toBe(kind === "dumb" ? "2x\u007f" : "2");
     expect(at.shown()).toContain("> ");
+    at.answers.close();
+  });
+  it("what is dropped takes no line of the question off the screen, however long it is", async () => {
+    const at = terminal(20);
+    for (const _turn of [1, 2]) {
+      for (const key of "x".repeat(70)) at.input.write(key);
+      await tick();
+      const answer = at.answers.ask("> ");
+      at.input.write("q\r");
+      await expect(answer).resolves.toBe("q");
+    }
+    expect(at.shown()).not.toContain("x");
+    expect(at.shown()).not.toMatch(/\u001b\[\d*A/); // no way up to the lines above
     at.answers.close();
   });
   it("one line is one answer: a second one that is typed while the first is sent is dropped", async () => {

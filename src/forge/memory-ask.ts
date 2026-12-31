@@ -50,8 +50,8 @@ export function openAnswers(signal: AbortSignal, input: NodeJS.ReadableStream = 
     ask: prompt => until(new Promise(resolve => {
       if (closed) return resolve(null);
       // The beginning of a word that was typed before this question is not the beginning of its answer. Emptied directly:
-      // on a simple terminal (TERM=dumb) readline knows no key for it.
-      Object.assign(rl, { line: "", cursor: 0 });
+      // on a simple terminal (TERM=dumb) readline knows no key for it. Nor has it any rows to wipe: none of it was shown.
+      Object.assign(rl, { line: "", prevRows: 0 });
       waiting = resolve;
       rl.setPrompt(prompt);
       rl.prompt();
