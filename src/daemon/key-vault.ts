@@ -118,8 +118,16 @@ const HIDDEN = "[redacted]";
 const LONG = 16;
 const isKey = (text: string) =>
   text.length >= LONG && /^[\x21-\x7e]+$/.test(text) && (/\d/.test(text) || (/[a-z]/.test(text) && /[A-Z]/.test(text)));
-/** At the end of a text already this much of a key's beginning is one that was cut. */
+/** So much of what is a key's own shows that a beginning was cut from it; at the end of a text that is enough. */
 const CUT = 8;
+/**
+ * Where the part begins that is the key's own. Before it stands what many keys share: the label of a provider, or the
+ * header and the claims of a signed token (JWT), which open nothing without the signature.
+ */
+const ownFrom = (secret: string) =>
+  /^(?:eyJ[\w-]*\.[\w-]*\.(?=[\w-]+$)|sk-(?:ant-(?:[a-z]+\d*-)?|(?:proj|svcacct|admin)-|or-(?:v\d-)?)?)/.exec(
+    secret,
+  )?.[0].length ?? 0;
 
 /** Puts `[redacted]` in the place of each whole secret. */
 const taker = (secrets: Iterable<string>) => {
@@ -127,23 +135,20 @@ const taker = (secrets: Iterable<string>) => {
   return (text: string) => longestFirst.reduce((rest, secret) => rest.split(secret).join(HIDDEN), text);
 };
 
-/** And in the place of what a cut somewhere else left of one: a long beginning, or a long end. */
-function takeRest(secrets: readonly string[], whole: string): string {
-  let text = whole;
-  for (const secret of secrets) {
-    const [first, last] = [secret.slice(0, LONG), secret.slice(-LONG)];
-    for (let at = text.indexOf(first); at >= 0; at = text.indexOf(first, at)) {
-      let end = at + LONG;
-      while (end < text.length && text[end] === secret[end - at]) end++;
-      text = text.slice(0, at) + HIDDEN + text.slice(end);
-    }
-    for (let at = text.indexOf(last); at >= 0; at = text.indexOf(last, at)) {
-      const end = at + LONG;
-      while (at > 0 && text[at - 1] === secret[secret.length - (end - at) - 1]) at--;
-      text = text.slice(0, at) + HIDDEN + text.slice(end);
-    }
-  }
-  return text;
+/** How much of the end of `text` may be the beginning of the secret (Knuth, Morris and Pratt: each sign is read once). */
+function begun(secret: string): (text: string) => number {
+  const back = [0];
+  const step = (n: number, sign: string): number => {
+    let at = n;
+    while (at > 0 && sign !== secret[at]) at = back[at - 1];
+    return sign === secret[at] ? at + 1 : at;
+  };
+  for (let i = 1; i < secret.length; i++) back.push(step(back[i - 1], secret[i]));
+  return (text) => {
+    let n = 0;
+    for (let i = Math.max(0, text.length - secret.length + 1); i < text.length; i++) n = step(n, text[i]);
+    return n;
+  };
 }
 
 /**
@@ -152,19 +157,18 @@ function takeRest(secrets: readonly string[], whole: string): string {
  */
 function inPieces(secrets: readonly string[]): ReturnType<Hiding["pieces"]> {
   const take = taker(secrets);
+  const waiting = secrets.map(begun);
   let held = "";
   return {
     next(piece) {
       const text = take(held + piece);
-      let keep = 0;
-      for (const secret of secrets)
-        for (let n = Math.min(secret.length - 1, text.length); n > keep; n--)
-          if (text.endsWith(secret.slice(0, n))) keep = n;
+      const keep = Math.max(0, ...waiting.map((length) => length(text)));
       held = text.slice(text.length - keep);
-      return takeRest(secrets, text.slice(0, text.length - keep));
+      return text.slice(0, text.length - keep);
     },
     end() {
-      const rest = held.length < CUT ? held : HIDDEN;
+      const cut = secrets.some((secret) => held.length >= ownFrom(secret) + CUT && secret.startsWith(held));
+      const rest = cut ? HIDDEN : held;
       held = "";
       return rest;
     },
@@ -262,8 +266,7 @@ const noKey = (name: string) =>
   );
 
 function hidingOf(secrets: readonly string[]): Hiding {
-  const whole = taker(secrets);
-  const take = (text: string) => takeRest(secrets, whole(text));
+  const take = taker(secrets);
   const hide = <T>(value: T): T => hideIn(value, take) as T;
   return { hide, holds: (value) => !isDeepStrictEqual(hide(value), value), pieces: () => inPieces(secrets) };
 }
@@ -463,11 +466,14 @@ function isCredential({ name, value }: { name: string; value: string }): boolean
   const words = name.split(/[^a-z0-9]+/).filter(Boolean);
   return (
     words.some((word) =>
-      /^(?:authorization|auth|(?:api|access|auth|secret)?(?:key|token)|jwt|secret|password|passphrase|credentials?|cookie)$/.test(
+      /^(?:authorization|auth|(?:api|access|auth|secret)?(?:key|token)|jwt|vk|secret|password|passphrase|credentials?|cookie)$/.test(
         word,
       ),
     ) &&
-    !/^(?:type|mode|scheme|provider|config|name|id|version|region|host|url|limit)$/.test(words.at(-1) ?? "") &&
+    !/^(?:type|mode|scheme|provider|config|name|id|version|region|host|url|limit|user|email)$/.test(
+      words.at(-1) ?? "",
+    ) &&
+    !words.includes("cache") &&
     !/^(?:\d+|true|false|yes|no|on|off)$/i.test(value)
   );
 }

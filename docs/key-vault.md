@@ -26,8 +26,9 @@ LaunchAgent. Off means: the program gets its variables as described in [worker-e
   models (Gemini CLI). Every other path is answered with 404.
 - If an answer repeats the key, `[redacted]` stands in its place. The same holds for the task text the program gets, and
   for the record, the result, the memory, the activity list and the notifications of the run. The task itself keeps the
-  text as you typed it. A question of the employee that holds the key is refused by itself. Where a text was cut, 16
-  characters of the key's beginning or end are enough to be recognised, and 8 of its beginning at the end of a text.
+  text as you typed it. A question of the employee that holds the key is refused by itself. The key is
+  taken out before a text is shortened. A beginning of it at the very end of a text counts too: 8 characters, without what
+  many keys have in common (a label like `sk-ant-api03-`, or the header and the claims of a signed token).
 - Headers in `ANTHROPIC_CUSTOM_HEADERS` or `GEMINI_CLI_CUSTOM_HEADERS` are added by the daemon; the program does not get the
   variable. The name of a header says whether it is a credential (`x-portkey-api-key`) and is hidden like the key, or a
   setting (`x-portkey-provider`). Other variables that are a credential, or hold the key, are left out.
@@ -62,8 +63,8 @@ The task waits and says why:
 - Claude Code treats the local address like the gateway of a company
   ([what that changes](https://code.claude.com/docs/en/llm-gateway-protocol)). A managed computer whose settings allow only
   Anthropic's own address (`allowedProviders`) refuses it.
-- It finds the key as it is, or a long piece of it. A key that the program itself splits or encodes in a text is not
-  recognised.
+- It finds the key as it is. A piece of it that stands in a text from elsewhere, or a key that the program itself shortens,
+  splits or encodes, is not recognised.
 - The answer of the model service is read on its way. The daemon asks for it uncompressed; one that comes compressed all the
   same is refused (502).
 - `braavo spawn` starts a program in your own terminal with your own environment; the vault is not in between.

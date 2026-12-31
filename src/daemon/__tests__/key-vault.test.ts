@@ -200,6 +200,8 @@ describe("the way of a model call", () => {
         "x-portkey-provider: anthropic",
         "x-auth-type: made-up-type-12345",
         "x-key-required: true",
+        "cf-aig-cache-key: made-up-cache-12345",
+        "x-auth-request-email: made-up-person-12345",
         "x-author: made-up-author-12345",
         `x-portkey-api-key: ${SECOND}`,
         `cookie: a=b; ${SAVED}`,
@@ -216,7 +218,7 @@ describe("the way of a model call", () => {
     const answer = await call(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { "x-api-key": env.ANTHROPIC_API_KEY });
     expect(answer.text).toBe("from anthropic import Anthropic # [redacted]");
     expect(model.seen[0].headers).toMatchObject({ "x-portkey-provider": "anthropic", "x-portkey-api-key": SECOND });
-    const plain = "anthropic made-up-type-12345 true made-up-author-12345 a=b";
+    const plain = "anthropic made-up-type-12345 true made-up-author-12345 made-up-cache-12345 made-up-person-12345 a=b";
     expect(plan.hiding.hide(`${plain} ${SECOND} ${SAVED}`)).toBe(`${plain} [redacted] [redacted]`);
   });
 
@@ -367,10 +369,43 @@ describe("what is hidden", () => {
   const plan = planKeyVault("claude-code", { ANTHROPIC_API_KEY: KEY }, () => undefined, "linux");
   const { hide, holds, pieces } = plan.ok ? plan.hiding : ({} as never);
 
-  it("the key, and a long beginning or end that a cut left of it", () => {
-    for (const part of [KEY, KEY.slice(0, 16), KEY.slice(0, -1), KEY.slice(-16), KEY.slice(1)])
-      expect(hide(`a ${part}… ${part}`)).toBe("a [redacted]… [redacted]");
-    expect(holds({ command: ["say", KEY.slice(0, 20)] })).toBe(true);
+  it("the key at any depth", () => {
+    const said = { [`a ${KEY}`]: ["say", { command: `${KEY}${KEY}, ${KEY.slice(1)}` }] };
+    expect(hide(said)).toEqual({ "a [redacted]": ["say", { command: `[redacted][redacted], ${KEY.slice(1)}` }] });
+    expect(holds(said)).toBe(true);
+  });
+
+  it("cut at any place into two pieces, and sign by sign", () => {
+    const text = `a ${KEY}${KEY} made ${KEY}`;
+    const joined = (parts: Iterable<string>) => {
+      const whole = pieces();
+      return [...parts].map((part) => whole.next(part)).join("") + whole.end();
+    };
+    for (let at = 0; at <= text.length; at++)
+      expect(joined([text.slice(0, at), text.slice(at)])).toBe("a [redacted][redacted] made [redacted]");
+    expect(joined(text)).toBe("a [redacted][redacted] made [redacted]");
+    // A key that begins like itself: what looked like its beginning is not, and holds the real one.
+    const again = planKeyVault("claude-code", { ANTHROPIC_API_KEY: "Ab1Ab2-made-up-key" }, () => undefined, "linux");
+    const whole = again.ok ? again.hiding.pieces() : pieces();
+    expect([..."Ab1Ab1Ab2-made-up-key"].map((sign) => whole.next(sign)).join("") + whole.end()).toBe("Ab1[redacted]");
+  });
+
+  it("in a time that grows with the text only", () => {
+    // Nearly the key, again and again, and a key that repeats itself: the daemon does nothing else meanwhile.
+    const again = "Ab1".repeat(400);
+    const other = planKeyVault("claude-code", { ANTHROPIC_API_KEY: `${again}!` }, () => undefined, "linux");
+    if (!other.ok) throw new Error(other.message);
+    const texts = [KEY.slice(0, -1), again].map((part) => part.repeat(Math.ceil(1_000_000 / part.length)));
+    const started = performance.now();
+    for (const { hide, pieces } of [plan.ok ? plan.hiding : other.hiding, other.hiding])
+      for (const text of texts) {
+        expect(hide(text) === text).toBe(true);
+        const whole = pieces();
+        let out = "";
+        for (let at = 0; at < text.length; at += 1_000) out += whole.next(text.slice(at, at + 1_000));
+        expect((out + whole.end()).length).toBeGreaterThan(990_000);
+      }
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("a short beginning only at the end of a text, and no ordinary word", () => {
@@ -379,11 +414,48 @@ describe("what is hidden", () => {
       return whole.next(text) + whole.end();
     };
     expect(ended(`a ${KEY.slice(0, 9)}`)).toBe("a [redacted]");
-    expect(ended(`${KEY.slice(0, 20)}… and ${KEY.slice(3)}.`)).toBe("[redacted]… and [redacted].");
     const plain = "a made-up value, made-up- and the person made";
     expect(ended(plain)).toBe(plain);
     expect(hide(plain)).toBe(plain);
     expect(holds(plain)).toBe(false);
+  });
+});
+
+describe("a key that begins like many others", () => {
+  /** Invented: the header and the claims are the same for every token of a service, the end is its own. */
+  const token = (own: string) => `eyJ${"made-up-header".repeat(2)}.eyJ${"made-up-claims".repeat(2)}.${own}`;
+  const OWN = token("made-up-ending-1-of-the-person");
+  const OTHER = token("another-ending-2-of-a-sample-1");
+
+  it.each([
+    ["a signed token", OWN, OTHER, OWN.lastIndexOf(".") + 1],
+    ["a labelled key", "sk-proj-made-up-1-of-the-person", "sk-proj-something-else-in-a-page", 8],
+  ])("%s: another one stays whole, and of this one only what is its own is missed", async (_, own, other, from) => {
+    const model = await service((res) => {
+      for (const piece of `const sample = '${other}'; // ${own}`.match(/.{1,7}/g) ?? []) res.write(piece);
+      res.end();
+    });
+    const given = { ANTHROPIC_API_KEY: SECOND, ANTHROPIC_AUTH_TOKEN: own, ANTHROPIC_BASE_URL: model.url };
+    const plan = planKeyVault("claude-code", given, () => undefined, "linux");
+    if (!plan.ok) throw new Error(plan.message);
+    const vault = await plan.open();
+    closers.push(() => vault.close());
+    const authorization = `Bearer ${vault.env.ANTHROPIC_AUTH_TOKEN}`;
+    const answer = await call(`${vault.env.ANTHROPIC_BASE_URL}/v1/messages`, { authorization });
+    expect(answer.text).toBe(`const sample = '${other}'; // [redacted]`);
+
+    const { hide, holds, pieces } = plan.hiding;
+    const ended = (text: string) => {
+      const whole = pieces();
+      return whole.next(text) + whole.end();
+    };
+    for (const text of [`node decode.js ${other}`, `it begins with ${own.slice(0, from + 7)}`]) {
+      expect(hide(text)).toBe(text);
+      expect(holds({ command: text })).toBe(false);
+      expect(ended(text)).toBe(text);
+    }
+    expect(hide(`${own} ${other}`)).toBe(`[redacted] ${other}`);
+    expect(ended(`it is ${own.slice(0, from + 8)}`)).toBe("it is [redacted]");
   });
 });
 
@@ -710,8 +782,8 @@ describe("a task of an employee with the key vault on", () => {
       prompt = given.prompt;
       return { stopReason: "end_turn", text: "ok" };
     };
-    // Stored short, as a trigger, a goal or the panel does it: the end of the key's beginning, and the end of a key.
-    const body = `${KEY.slice(12)} and\n${KEY.slice(0, 16)}\n\nmore ${KEY.slice(0, 9)}`;
+    // Title and text were stored short, as a trigger, a goal or the panel does it.
+    const body = `The key is ${KEY.slice(0, 9)}`;
     const c = company(
       { BRAAVO_KEY_VAULT: "1", ANTHROPIC_API_KEY: KEY },
       undefined,
@@ -734,7 +806,7 @@ describe("a task of an employee with the key vault on", () => {
     c.deps.context = workerContext(c.store, memory, skills);
     expect(await c.run()).toEqual({ outcome: "done" });
     expect(prompt.match(/y+\[redact/g)).toHaveLength(4);
-    expect(prompt).toContain("Task: Use [redacted]\n\n[redacted] and\n[redacted]\n\nmore [redacted]");
+    expect(prompt).toContain("Task: Use [redacted]\n\nThe key is [redacted]");
     expectNoPiece(prompt);
   });
 
