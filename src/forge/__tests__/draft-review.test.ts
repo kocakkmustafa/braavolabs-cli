@@ -376,9 +376,20 @@ it("also stops a short value and one without a digit, and lets a plan describe t
     'token: "{user?.token}"', 'token: "{ user?.auth?.getToken() }"', 'password: "{token!r}"', 'password: "{env}/{config[\'name\']}"']) expect(draftHoldsSecret(plain), plain).toBe(false);
   for (const held of [`password: "{config['Kestane 12']}"`, `password: "{config['hunter2']}"`, 'password: "{hunter2()}"', 'password: "{Kestane(1234)}"', 'password: "{kestane?.2024}"', 'password: "{hunter2!r}"',
     'password: "{kestane!x}"', 'password: "{kestane[0]}"', 'password: "{getToken()}hunter2"', `password: "{config['token']} kestane"`, 'password: "{kestane[badem]}"']) expect(draftHoldsSecret(held), held).toBe(true);
-  // A sign stuck to one end of a braced word is part of a value; between two places it only joins them.
-  for (const held of ['password: "_{kestane}"', 'password: "{kestane}!"', 'password: "#{kestane}#"', 'token: "Bearer -{kestane}"', 'password: "{a}{kestane}_"']) expect(draftHoldsSecret(held), held).toBe(true);
-  for (const plain of ['password: "{user}_{host}"', 'password: "${TOKEN}"', 'token: "{a}/"', 'token: "{token}..."', 'token: "{token}."']) expect(draftHoldsSecret(plain), plain).toBe(false);
+  // A braced word may carry a template sign in front (`$`, `$$`, `#`, `%`) and one sentence mark behind; `/` begins a path.
+  for (const name of ["password", "token", "api_key"]) {
+    for (const value of ["#{password}", "#{user.password}", "#{token}", "%{token}", "%{api_key}", "$${DB_PASSWORD}", "Bearer $${TOKEN}", "${TOKEN}", "{token}?", "{password}!",
+      "{token}.", "{token},", "{token};", "{token}...", "Token: {token}?", "{name}: {token}", "{token}: expired", "#{token}?", "{user}_{host}", "{a}/"]) {
+      const line = name + ': "' + value + '"';
+      expect(draftHoldsSecret(line), line).toBe(false);
+    }
+    // Any other sign stuck to the outer end is part of a value.
+    for (const value of ["_{kestane}", "{kestane}_", "-{kestane}", "Bearer -{kestane}", "@{kestane}", "={kestane}", "!{kestane}", "_${kestane}", "##{kestane}", "#{kestane}#",
+      "{kestane}!!", "{kestane}?!", "{kestane}#", "{kestane}__________", "{a}{kestane}-"]) {
+      const line = name + ': "' + value + '"';
+      expect(draftHoldsSecret(line), line).toBe(true);
+    }
+  }
   for (const long of ["password: \"" + "{a}".repeat(10_000) + " x\"", "password: \"{a" + ".a".repeat(16_000) + "\"", "password: \"{a" + "()".repeat(16_000) + "\"", "password: \"" + "_".repeat(32_000) + "{\"", "password: ".repeat(3_200), "password" + " ".repeat(32_000), "password:" + ".".repeat(32_000), "password:" + "a/".repeat(16_000), "password:" + "a,".repeat(16_000), "password:" + "a.".repeat(16_000), "password: " + "a_".repeat(16_000), "password(".repeat(3_500), "password: a|".repeat(2_600), "password: " + "a|".repeat(16_000), "password: " + "a | ".repeat(8_000), "password" + "?".repeat(32_000), "password: \"a".repeat(2_600), "password: " + "a;".repeat(16_000)]) draftHoldsSecret(long);
   expect(performance.now() - start).toBeLessThan(2_000);
 });

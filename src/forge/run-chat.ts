@@ -34,8 +34,11 @@ const SIZE = /^[<>=≤≥~]{0,2}(\d{1,9})(?:-\d{1,3})?\+?(?:-?(?:bits?|bytes?|[k
 const STANDS_FOR = /^(?:\{\{[ \w.-]*\}\}$|\$[{(]|\$[A-Z_][A-Z0-9_]*$|\$[A-Za-z_]*(?:[Kk]ey|[Ss]ecret|[Tt]oken|[Pp]assword|[Pp]asswd|[Pp]ass|[Pp]wd)$|[Yy](?:our|OUR)[-_][A-Za-z_-]+$|<[A-Za-z_-]+>?$|\[[A-Za-z_-]+\]?$|%\w+%$|%s$|[*•.xX_-]+$)/;
 /** A whole place for a value inside braces: `{name}`, `{ name }`, `{{ vault "db" }}`. In quotes only a whole one counts, not every `{`. A lookup or a call counts with names of letters only. */
 const BRACED = /\{\{[^{}]*\}\}|\$?\{[ \t]?(?:[\w.$:-]*|[A-Za-z_]+(?:\??\.[A-Za-z_]+|\(\)|\[(?:'[A-Za-z_]+(?:[.-][A-Za-z_]+)*'|"[A-Za-z_]+(?:[.-][A-Za-z_]+)*")\])*(?:![rsa])?)[ \t]?\}/g;
-/** A sign stuck to the outer end of a braced word (`_{word}`, `{word}!`) is part of a value; `/` begins a path, `.` ends a sentence. */
-const MARKED = /(?:^|\s)(?!\$\{)[-_@:!#$%^&*?~=+]{1,9}\{|\}[-_@:!#$%^&*?~=+]{1,9}(?=\s|$)/;
+/**
+ * A sign stuck to the outer end of a braced word (`_{word}`) is part of a value. Not so a template sign in front (`$`, `$$`, `#`, `%`),
+ * one sentence mark or dots behind, and `/`, which begins a path.
+ */
+const MARKED = /(?:^|\s)(?!(?:\$\$?|#|%)\{)[-_@:!#$%^&*?~=+.,;]+\{|\}(?!(?:[,;:!?]|\.+)(?:\s|$))[-_@:!#$%^&*?~=+.,;]+(?=\s|$)/;
 /** Nothing but signs: what may stand between such places (`{user}@{host}`). */
 const SIGNS = /^[^\p{L}\p{N}]*$/u;
 /** The signs that join such a place to what stands beside it, without and with the `/` that also begins a path. */
