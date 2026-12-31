@@ -28,7 +28,8 @@ LaunchAgent. Off means: the program gets its variables as described in [worker-e
   for the record, the result, the memory, the activity list and the notifications of the run. The task itself keeps the
   text as you typed it. A question of the employee that holds the key is refused by itself. The key is
   taken out before a text is shortened. A beginning of it at the very end of a text counts too: 8 characters, without what
-  many keys have in common (a label like `sk-ant-api03-`, or the header and the claims of a signed token).
+  many keys have in common (a label like `sk-ant-api03-`, or the header and the claims of a signed token). Ordinary words in
+  front of a key (`company-gateway-...`) stay readable there, as long as at least 16 characters of the key follow them.
 - Headers in `ANTHROPIC_CUSTOM_HEADERS` or `GEMINI_CLI_CUSTOM_HEADERS` are added by the daemon; the program does not get the
   variable. The name of a header says whether it is a credential (`x-portkey-api-key`) and is hidden like the key, or a
   setting (`x-portkey-provider`). Other variables that are a credential, or hold the key, are left out.
