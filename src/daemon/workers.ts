@@ -311,7 +311,7 @@ export interface WorkerDeps extends RunnerDeps {
   /** Escalation timing after a Stop (tests shorten it); see `WorkerTurn.stopGraceMs`. */
   stopGraceMs?: { term: number; kill: number };
   onEvent?: (taskId: string, event: WorkerEvent) => void;
-  /** MAL-10: the environment the agent inherits, read only for the subscription gate (default process.env). */
+  /** MAL-10: the daemon's environment, read only for the subscription gate (default process.env); the agent gets its part of it (worker-env.ts). */
   env?: Readonly<Record<string, string | undefined>>;
   /** MAL-10: the launchers the subscription verdicts were read for (default DEFAULT_ADAPTERS; tests inject a fake). */
   verifiedAdapters?: Record<WorkerEngine, import("./acp").Adapter>;
@@ -371,7 +371,7 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   try {
     store.beginTaskDispatch(task.id, runId);
     const result = await (deps.turn ?? runWorkerTurn)({
-      command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
+      engine: agent.engine, command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
       policy, managed: deps.approvals.managed,
       onPromptClosed: () => { deps.approvals.cancelAll(task.id, closedBy()); },
       onQuestionVoid: callId => { deps.approvals.cancelAll(task.id, "agent", callId); },

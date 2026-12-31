@@ -1,8 +1,8 @@
 // A minimal ACP agent for tests: speaks JSON-RPC on stdio like `gemini --acp`.
 // SCENARIO: "work" (default) · "crash" (exits during the prompt) · "silent" (never answers the prompt) · "auth" (needs authenticate first).
-const scenario = process.env.FAKE_ACP_SCENARIO || "work";
+const scenario = process.env.GEMINI_CLI_FAKE_ACP_SCENARIO || "work";
 // "stubborn" (BRA-231): ignores SIGTERM and session/cancel, never leaves on stdin end, and starts a grandchild that also ignores SIGTERM;
-// the pids go to FAKE_ACP_PIDFILE. Only a SIGKILL of the whole process group ends it.
+// the pids go to GEMINI_CLI_FAKE_ACP_PIDFILE. Only a SIGKILL of the whole process group ends it.
 if (scenario === "stubborn") process.on("SIGTERM", () => {});
 // BRA-364: safety net so a stubborn fixture can never outlive a failed or killed test run (only SIGKILL gets it earlier).
 if (scenario === "stubborn") setTimeout(() => process.kill(process.pid, "SIGKILL"), 60_000).unref();
@@ -60,12 +60,12 @@ async function prompt(id, params) {
   }
   if (scenario === "silent") {
     // Tells the test the prompt arrived, so it can start the time limit only now (no dependence on how fast this process started).
-    if (process.env.FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PROMPTFILE, "prompt");
+    if (process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE, "prompt");
     return;
   }
   if (scenario === "stubborn") {
     const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);setTimeout(()=>process.kill(process.pid,'SIGKILL'),60000)"], { stdio: "ignore" });
-    if (process.env.FAKE_ACP_PIDFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PIDFILE, `${process.pid} ${kid.pid}`);
+    if (process.env.GEMINI_CLI_FAKE_ACP_PIDFILE) require("node:fs").writeFileSync(process.env.GEMINI_CLI_FAKE_ACP_PIDFILE, `${process.pid} ${kid.pid}`);
     setInterval(() => {}, 1000);
     return;
   }
@@ -98,8 +98,8 @@ process.stdin.on("data", (chunk) => {
     else if (m.method === "authenticate") { signedIn = m.params.methodId === "oauth-personal"; send({ jsonrpc: "2.0", id: m.id, result: {} }); }
     else if (m.method === "session/new" && scenario === "slownew") setTimeout(() => send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } }), 700); // BRA-231: Stop lands while session/new is in flight
     else if (m.method === "session/new") send(signedIn ? { jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } } : { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } });
-    else if (m.method === "session/prompt") { if (process.env.FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.FAKE_ACP_PROMPTFILE, "prompt"); void prompt(m.id, m.params); }
-    else if (m.method === "session/cancel") { if (scenario !== "stubborn" && scenario !== "slownew" && !process.env.FAKE_ACP_IGNORE_CANCEL) process.exit(0); }
+    else if (m.method === "session/prompt") { if (process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE, "prompt"); void prompt(m.id, m.params); }
+    else if (m.method === "session/cancel") { if (scenario !== "stubborn" && scenario !== "slownew" && !process.env.GEMINI_CLI_FAKE_ACP_IGNORE_CANCEL) process.exit(0); }
   }
 });
 process.stdin.on("end", () => { if (scenario !== "stubborn") process.exit(0); });

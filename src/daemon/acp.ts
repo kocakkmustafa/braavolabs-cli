@@ -7,6 +7,7 @@ import { isProtectedIn } from "./protected-paths";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
 import { readBudget, spellsParent } from "./search-parent";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
+import { workerEnv } from "./worker-env";
 
 /**
  * CLI employees (plan 3.1): the user's own Claude Code, Codex or Gemini CLI as an agent
@@ -18,7 +19,8 @@ import { TurnLog, type ApprovalSummary } from "./approval-summary";
  * goes through the employee's approval policy; "ask" waits for the user's decision in the
  * panel, for as long as this process lives. The client offers no file-system or terminal
  * capabilities: the agent works with its own tools inside its folder, under its own
- * sign-in — the daemon never sees the vendor's credentials.
+ * sign-in — the daemon never sees the vendor's credentials. Of the daemon's environment it gets
+ * what it needs to run and to sign in (worker-env.ts).
  */
 
 export const WORKER_ENGINES = ["claude-code", "codex", "gemini"] as const;
@@ -270,6 +272,8 @@ function endedOrChanged(update: any, asked: any): boolean {
 }
 
 export interface WorkerTurn {
+  /** Which program this is: it decides what the program gets of the daemon's environment (worker-env.ts). */
+  engine: WorkerEngine;
   command: string;
   args: string[];
   cwd: string;
@@ -326,7 +330,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   if (t.signal?.aborted) return { stopReason: "stopped", text: "" }; // Stopped before it began: no process is started
   // Own process group (POSIX), so stopping the agent also stops the processes it started.
   const group = process.platform !== "win32";
-  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env, detached: group })))(t.command, t.args, t.cwd);
+  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: workerEnv(t.engine), detached: group })))(t.command, t.args, t.cwd);
   const killTree = (signal: NodeJS.Signals) => {
     try { if (group && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
   };

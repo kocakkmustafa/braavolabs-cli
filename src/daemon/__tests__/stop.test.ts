@@ -15,7 +15,7 @@ import { RunRegistry, stopAuditText, stopEverything } from "../runs";
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
 const GRACE = { term: 100, kill: 400 }; // fast escalation for tests
 const closers: Array<() => Promise<void> | void> = [];
-afterEach(async () => { delete process.env.FAKE_ACP_SCENARIO; delete process.env.FAKE_ACP_PIDFILE; while (closers.length) await closers.pop()!(); });
+afterEach(async () => { delete process.env.GEMINI_CLI_FAKE_ACP_SCENARIO; delete process.env.GEMINI_CLI_FAKE_ACP_PIDFILE; while (closers.length) await closers.pop()!(); });
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /** SIGKILL whatever a stubborn fixture recorded (its process group and both pids); harmless when they are already gone. */
@@ -51,11 +51,11 @@ describe("hard stop of the vendor process tree (ACP)", () => {
   it("negative: an agent that ignores session/cancel and SIGTERM, with a grandchild that also ignores SIGTERM, is dead after the escalation and the turn reports 'stopped'", async () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-stop-pid-"));
     const pidFile = join(dir, "pids");
-    process.env.FAKE_ACP_SCENARIO = "stubborn"; process.env.FAKE_ACP_PIDFILE = pidFile;
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "stubborn"; process.env.GEMINI_CLI_FAKE_ACP_PIDFILE = pidFile;
     // BRA-364: the stubborn pair ignores SIGTERM and stdin EOF, so if an assertion below fails first nothing else would end it.
     closers.push(() => reapPidFile(pidFile));
     const ac = new AbortController();
-    const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "reject", by: "user" }), policy: "ask", signal: ac.signal, stopGraceMs: GRACE });
+    const turn = runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "reject", by: "user" }), policy: "ask", signal: ac.signal, stopGraceMs: GRACE });
     const [agentPid, kidPid] = await pids(pidFile);
     expect(alive(agentPid) && alive(kidPid)).toBe(true);
     const t0 = Date.now(); ac.abort();
@@ -68,11 +68,11 @@ describe("hard stop of the vendor process tree (ACP)", () => {
   it("negative: a Stop that lands while session/new is in flight never reaches session/prompt (the agent never sees the prompt)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-stop-new-"));
     const promptFile = join(dir, "prompt-seen");
-    process.env.FAKE_ACP_SCENARIO = "slownew"; process.env.FAKE_ACP_PROMPTFILE = promptFile;
-    closers.push(() => { delete process.env.FAKE_ACP_PROMPTFILE; });
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "slownew"; process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE = promptFile;
+    closers.push(() => { delete process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE; });
     const ac = new AbortController();
     // Long grace: the process outlives session/new's 700 ms reply, so only the `stopped` check can keep the prompt away.
-    const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "allow", by: "user" }), policy: "edits", signal: ac.signal, stopGraceMs: { term: 5_000, kill: 6_000 } });
+    const turn = runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "allow", by: "user" }), policy: "edits", signal: ac.signal, stopGraceMs: { term: 5_000, kill: 6_000 } });
     await new Promise(r => setTimeout(r, 250)); ac.abort();
     expect((await turn).stopReason).toBe("stopped");
     await new Promise(r => setTimeout(r, 900));
@@ -81,15 +81,15 @@ describe("hard stop of the vendor process tree (ACP)", () => {
 
   it("negative (review O1): a late Allow that arrives AFTER the abort, from an agent still alive, is never handed to it (no permission 'allow', no edit event)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-stop-late-"));
-    process.env.FAKE_ACP_SCENARIO = "work"; process.env.FAKE_ACP_IGNORE_CANCEL = "1";
-    closers.push(() => { delete process.env.FAKE_ACP_IGNORE_CANCEL; });
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "work"; process.env.GEMINI_CLI_FAKE_ACP_IGNORE_CANCEL = "1";
+    closers.push(() => { delete process.env.GEMINI_CLI_FAKE_ACP_IGNORE_CANCEL; });
     const ac = new AbortController();
     const events: Array<{ kind: string; decision?: string }> = [];
     let release!: (d: { decision: "allow" | "reject"; by: "user" }) => void;
     const question = new Promise<{ decision: "allow" | "reject"; by: "user" }>(res => { release = res; });
     let asked = false;
     // Long grace: the agent outlives the abort, so only the check after the answer can keep the Allow from it.
-    const turn = runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent: e => events.push(e as never), ask: () => { asked = true; return question; }, policy: "ask", signal: ac.signal, stopGraceMs: { term: 5_000, kill: 6_000 } });
+    const turn = runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent: e => events.push(e as never), ask: () => { asked = true; return question; }, policy: "ask", signal: ac.signal, stopGraceMs: { term: 5_000, kill: 6_000 } });
     expect(await waitUntil(() => asked)).toBe(true);
     ac.abort();                              // the task is cancelled (PATCH): its approval is still open
     release({ decision: "allow", by: "user" }); // the user answers a moment too late
@@ -101,7 +101,7 @@ describe("hard stop of the vendor process tree (ACP)", () => {
   it("negative: a turn whose signal is already aborted never starts a process", async () => {
     const ac = new AbortController(); ac.abort();
     const spawnImpl = vi.fn();
-    const r = await runWorkerTurn({ command: "x", args: [], cwd: tmpdir(), prompt: "x", onEvent() {}, ask: async () => ({ decision: "allow", by: "user" }), policy: "edits", signal: ac.signal, spawnImpl: spawnImpl as never });
+    const r = await runWorkerTurn({ engine: "gemini", command: "x", args: [], cwd: tmpdir(), prompt: "x", onEvent() {}, ask: async () => ({ decision: "allow", by: "user" }), policy: "edits", signal: ac.signal, spawnImpl: spawnImpl as never });
     expect(r.stopReason).toBe("stopped");
     expect(spawnImpl).not.toHaveBeenCalled();
   });
@@ -207,7 +207,7 @@ describe("Stop in every mode: policy x task origin", () => {
   for (const policy of ["ask", "edits", "readonly"]) {
     for (const origin of ["manual", "chat", "goal", "trigger", "phone"]) {
       it(`negative: a running ${origin} task under '${policy}' is CANCELLED by stopEverything, its process is gone, nothing is written`, async () => {
-        process.env.FAKE_ACP_SCENARIO = "silent";
+        process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "silent";
         const { store, workdir, runs, approvals, deps, newTask } = setup({ policy });
         const task = newTask(origin);
         // Goal admission now refuses ACP. Also exercise the lower layer directly
@@ -329,7 +329,7 @@ describe("the stop gate (persistent, only an explicit resume opens it)", () => {
 
 describe("HTTP: stop, resume, and cancelling a RUNNING task", () => {
   async function api(scenario = "silent") {
-    process.env.FAKE_ACP_SCENARIO = scenario;
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = scenario;
     const s = setup(); const token = "tok-test";
     const daemon = new Daemon({ store: s.store, token, version: "test", approvals: s.approvals, runs: s.runs, runTask: id => runTask(s.store, id, s.deps) });
     const port = await daemon.listen(0);
@@ -393,7 +393,7 @@ describe("HTTP: stop, resume, and cancelling a RUNNING task", () => {
   }, 20_000);
 
   it("negative (review D3): with the gate closed 'run this task' answers 409 'stopped', not a success-looking 200", async () => {
-    process.env.FAKE_ACP_SCENARIO = "silent";
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "silent";
     const { store, newTask, call } = await api();
     const task = newTask();
     store.setStopped("phone");

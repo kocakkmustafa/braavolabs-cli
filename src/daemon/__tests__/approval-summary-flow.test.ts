@@ -52,7 +52,7 @@ const ASK = { toolCallId: "e3", title: "Edit src/c.ts", kind: "edit", locations:
 async function turnRequest(script = SCRIPT, ask: object = ASK, capture?: (command: unknown) => void): Promise<PermissionRequest> {
   const dir = mkdtempSync(join(tmpdir(), "braavo-sum-"));
   let seen: PermissionRequest | undefined;
-  await runWorkerTurn({ command: "x", args: [], cwd: dir, prompt: "p", policy: "ask", onEvent: () => {}, ask: async (req, command) => { capture?.(command); seen = req; return { decision: "allow", by: "user" }; }, spawnImpl: () => scriptedAgent(script, ask) as never });
+  await runWorkerTurn({ engine: "gemini", command: "x", args: [], cwd: dir, prompt: "p", policy: "ask", onEvent: () => {}, ask: async (req, command) => { capture?.(command); seen = req; return { decision: "allow", by: "user" }; }, spawnImpl: () => scriptedAgent(script, ask) as never });
   return seen!;
 }
 

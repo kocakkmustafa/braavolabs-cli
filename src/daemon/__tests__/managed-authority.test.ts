@@ -12,7 +12,7 @@ import { ApprovalCenter, type WorkerDeps } from "../workers";
 
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
 const closers: Array<() => void> = [];
-afterEach(() => { while (closers.length) closers.pop()!(); delete process.env.FAKE_ACP_SCENARIO; });
+afterEach(() => { while (closers.length) closers.pop()!(); delete process.env.GEMINI_CLI_FAKE_ACP_SCENARIO; });
 
 function setup(policy = "ask") {
   const store = new DaemonStore(":memory:");
@@ -84,7 +84,7 @@ describe("managed decision authority (ENT-11)", () => {
   ])("a person's answer from %s reaches the agent only with a verified source", async (_label, answer, decision, source) => {
     const { workdir } = setup();
     const events: WorkerEvent[] = [];
-    await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir, prompt: "p", policy: "ask",
+    await runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: workdir, prompt: "p", policy: "ask",
       onEvent: e => events.push(e), ask: async () => answer, timeoutMs: 10_000 });
     const edit = events.find((e): e is Permission => e.kind === "permission" && e.tool === "edit")!;
     expect(edit).toMatchObject({ decision, source });
@@ -100,7 +100,7 @@ describe("managed decision authority (ENT-11)", () => {
     const events: WorkerEvent[] = [];
     const stop = new AbortController();
     let answered: Promise<AskAnswer> | undefined;
-    const result = await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir, prompt: "p", policy: "ask",
+    const result = await runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: workdir, prompt: "p", policy: "ask",
       onEvent: e => events.push(e), timeoutMs: 10_000, signal: stop.signal, stopGraceMs: { term: 50, kill: 100 },
       ask: () => (answered = new Promise(resolve => { stop.abort(); setTimeout(() => resolve(late), 20); })) });
     expect(result.stopReason).toBe("stopped");
@@ -114,7 +114,7 @@ describe("managed decision authority (ENT-11)", () => {
   it("drops an approval id that is not a plain reference", async () => {
     const { workdir } = setup();
     const events: WorkerEvent[] = [];
-    await runWorkerTurn({ command: process.execPath, args: [FAKE], cwd: workdir, prompt: "p", policy: "ask",
+    await runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: workdir, prompt: "p", policy: "ask",
       onEvent: e => events.push(e), ask: async () => ({ decision: "reject", by: "user", source: "local", approvalId: "../x\n" }), timeoutMs: 10_000 });
     const perms = events.filter((e): e is Permission => e.kind === "permission");
     expect(perms.length).toBeGreaterThan(0);
