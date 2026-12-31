@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import type { Hide } from "./acp";
 
 /**
  * Skills (plan 5.3, local part): folders with a `SKILL.md` — the format Claude Code and
@@ -157,7 +158,7 @@ export class SkillRegistry {
    * The instructions of the given skills for a system prompt, in order, capped as a whole.
    * Skills that disappeared from disk are skipped (the assignment stays until changed).
    */
-  promptFor(names: string[]): string {
+  promptFor(names: string[], hide: Hide = value => value): string {
     if (!names.length) return "";
     const all = new Map(this.list().map(s => [s.name, s]));
     const parts: string[] = [];
@@ -167,8 +168,8 @@ export class SkillRegistry {
       if (!skill) continue;
       const parsed = readSkill(skill.dir);
       if (parsed?.meta.name !== name) continue;
-      const body = parsed.body.slice(0, SKILL_BODY_MAX);
-      const part = `### Skill: ${skill.name}\n${releaseLine(skill.dir)}${skill.description ? `${skill.description}\n\n` : ""}${body}`;
+      const body = hide(parsed.body).slice(0, SKILL_BODY_MAX), description = hide(parsed.meta.description ?? "").slice(0, 1024);
+      const part = `### Skill: ${skill.name}\n${releaseLine(skill.dir)}${description ? `${description}\n\n` : ""}${body}`;
       if (used + part.length > SKILLS_PROMPT_MAX) break;
       parts.push(part); used += part.length;
     }

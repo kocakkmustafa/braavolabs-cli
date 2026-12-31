@@ -1,6 +1,6 @@
 # What a CLI employee gets from the environment
 
-A CLI employee (Claude Code, Gemini CLI) is a separate program that the daemon starts in the employee's working folder. It gets the variables it needs to run and to sign in, chosen by name. Every other variable stays with the daemon. Code: `src/daemon/worker-env.ts`, used by the launch in `src/daemon/acp.ts`. Keep this page and that file in step.
+A CLI employee (Claude Code, Gemini CLI) is a separate program that the daemon starts in the employee's working folder. It gets the variables it needs to run and to sign in, chosen by name. Every other variable stays with the daemon. With `BRAAVO_KEY_VAULT=1` a placeholder stands in the place of the API key: [key-vault.md](key-vault.md). Code: `src/daemon/worker-env.ts`, used by the launch in `src/daemon/acp.ts`. Keep this page and that file in step.
 
 Names were read on 2026-12-31 from the programs' own documentation or source, listed below.
 

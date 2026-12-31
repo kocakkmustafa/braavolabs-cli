@@ -7,12 +7,15 @@ import { builtinPin } from "./skill-market";
 import { acpLaunchGate } from "../core/subscription-policy";
 import { t } from "../forge/locale";
 import { DEFAULT_ADAPTERS } from "./acp";
+import { keyVaultOn, planKeyVault, type KeyVault } from "./key-vault";
 import { leadsTo, placeBudget, startsIn } from "./real-place";
-import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
+import { isApprovalAuthority, isWorkerEngine, runWorkerTurn, type ApprovalPolicy, type AskAnswer, type Hide, type PermissionRequest, type PendingCommand, type WorkerEngine, type WorkerEvent, type WorkerTurn } from "./acp";
 import type { TaskRunResult } from "./tasks";
 import { PROGRAM_ENDED } from "./runs";
 import { USER_STOP_NOTE } from "./goal-spend";
 import type { RunnerDeps } from "./runner";
+import type { CompanyMemory } from "./memory";
+import type { SkillRegistry } from "./skills";
 
 /** One approval request as the observers (phone relay, receipts) see it. */
 export interface ApprovalInfo {
@@ -312,8 +315,8 @@ export function effectivePolicy(origin: string | null | undefined, policy: strin
 export interface WorkerDeps extends RunnerDeps {
   adapters: Record<WorkerEngine, import("./acp").Adapter>;
   approvals: ApprovalCenter;
-  /** Memory snapshot and skills, as the native runner gives them (optional). */
-  context?: (agent: AgentRow, task: TaskRow) => Promise<string> | string;
+  /** Memory snapshot and skills, as the native runner gives them (optional). What it shortens goes through `hide` first. */
+  context?: (agent: AgentRow, task: TaskRow, hide: Hide) => Promise<string> | string;
   turn?: typeof runWorkerTurn;
   timeoutMs?: number;
   /** Escalation timing after a Stop (tests shorten it); see `WorkerTurn.stopGraceMs`. */
@@ -325,20 +328,40 @@ export interface WorkerDeps extends RunnerDeps {
   verifiedAdapters?: Record<WorkerEngine, import("./acp").Adapter>;
 }
 
+/** The context of a CLI employee: the memory snapshot, then the instructions of its skills. */
+export const workerContext = (store: DaemonStore, memory: Pick<CompanyMemory, "snapshot">, skills: Pick<SkillRegistry, "promptFor">): NonNullable<WorkerDeps["context"]> =>
+  (agent, _task, hide) => [memory.snapshot(agent.id, hide), skills.promptFor(store.agentSkills(agent.id), hide)].filter(Boolean).join("\n\n");
+
 const MAX_RESULT = 20_000;
 
 /** A task for a CLI employee: one ACP prompt in its working folder, events recorded as they come. */
-export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: AgentRow, deps: WorkerDeps, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
-  const wait = (note: string): TaskRunResult => { store.updateTask(task.id, { note }); return { outcome: "waiting", note }; };
+export async function runWorkerTask(store: DaemonStore, asGiven: TaskRow, agent: AgentRow, deps: WorkerDeps, now: () => string = () => new Date().toISOString()): Promise<TaskRunResult> {
+  const wait = (note: string): TaskRunResult => { store.updateTask(asGiven.id, { note }); return { outcome: "waiting", note }; };
   if (!isWorkerEngine(agent.engine)) return wait(`unknown engine ${agent.engine}`);
   if (!agent.workdir) return wait(`${agent.name} needs a working folder (braavo company set ${agent.name} --workdir <path>)`);
-  const blocked = budgetBlock(store, task.company_id, agent.id, now());
+  const blocked = budgetBlock(store, asGiven.company_id, agent.id, now());
   if (blocked) return wait(blocked);
   // MAL-10: a subscription is used only where the provider's terms permit it; else the customer's own key is required.
   // The daemon reads its own environment: a key set later in a shell is seen only after a daemon restart from it.
-  const gate = acpLaunchGate(agent.engine, deps.adapters[agent.engine], deps.verifiedAdapters ?? DEFAULT_ADAPTERS, deps.env ?? process.env);
+  const source = deps.env ?? process.env;
+  // ONY-08, OFF: the program gets a placeholder, and the daemon puts the key in when a call leaves (key-vault.ts).
+  const plan = keyVaultOn(source) ? planKeyVault(agent.engine, source, provider => deps.keys.get(provider)) : undefined;
+  const gate = acpLaunchGate(agent.engine, deps.adapters[agent.engine], deps.verifiedAdapters ?? DEFAULT_ADAPTERS, plan?.env ?? source);
   if (!gate.ok && gate.unavailable) return wait(gate.message);
-  if (!gate.ok) return wait(`${gate.message} ${t("The daemon must see the variable in its own environment (restart it after setting it).")}`);
+  if (!gate.ok) return wait(`${gate.message} ${t("The daemon must see the variable in its own environment (restart it after setting it).")}${plan?.takesSaved ? ` ${t("With the key vault on, a key saved with `braavo keys add {0}` works too.", agent.engine === "gemini" ? "google" : "anthropic")}` : ""}`);
+  if (plan && !plan.ok) return wait(plan.message);
+
+  // The one door of this run: what it stores, remembers, announces or gives to the program goes through `hide` first and is
+  // cut afterwards. The person's own text stays as they wrote it in one place, the task itself.
+  const hide: Hide = plan?.hiding.hide ?? (value => value);
+  /** A text that may have been shortened when it was stored. */
+  const ended = (text: string) => {
+    const pieces = plan?.hiding.pieces();
+    return pieces ? pieces.next(text) + pieces.end() : text;
+  };
+  const task = hide({ ...asGiven, title: ended(asGiven.title), body: ended(asGiven.body) });
+  const save = (patch: Parameters<DaemonStore["updateTask"]>[1]) => store.updateTask(task.id, hide(patch));
+  const activity = (verb: string, summary: string) => store.activity({ companyId: task.company_id, actor: agent.id, verb, objectType: "task", objectId: task.id, summary: hide(summary).slice(0, 200) });
 
   const runId = `tr_${randomUUID()}`;
   if (!store.claimTask(task.id, runId)) return { outcome: "skipped", note: "already claimed" };
@@ -349,14 +372,14 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
   const stoppedResult = (): TaskRunResult => {
     const note = run?.signal.reason === PROGRAM_ENDED ? t("Braavo was closed while this waited for an answer. Nobody decided.") : USER_STOP_NOTE;
     deps.approvals.cancelAll(task.id); // nothing of this run stays waiting for a person
-    store.updateTask(task.id, { status: "CANCELLED", note, endedAt: now(), lockedByRunId: null });
-    store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
+    save({ status: "CANCELLED", note, endedAt: now(), lockedByRunId: null });
+    activity("task-stopped", task.title.slice(0, 120));
     return { outcome: "stopped", note };
   };
   const adapter = deps.adapters[agent.engine];
   let prompt = task.body ? `${task.title}\n\n${task.body}` : task.title;
   try {
-    const context = (await deps.context?.(agent, task))?.trim();
+    const context = (await deps.context?.(agent, task, hide))?.trim();
     if (context) prompt = `${context}\n\n---\n\nTask: ${prompt}`;
   } catch { /* context is optional */ }
   // BRA-262: only a task that would auto-edit needs the check. If it cannot be made, the answer is "not trusted".
@@ -366,20 +389,26 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     try { const t = deps.memory.snapshotTrust(agent.id); if (!t.trusted) why = `memory notes not written by you: ${t.untrusted.join(", ")}`; } catch { why = "memory trust could not be checked"; }
     if (why) {
       policy = effectivePolicy(task.origin, agent.approval_policy, true);
-      store.activity({ companyId: task.company_id, actor: agent.id, verb: "edits-lowered", objectType: "task", objectId: task.id, summary: `${agent.name}: edits ask first (${why})`.slice(0, 200) });
+      activity("edits-lowered", `${agent.name}: edits ask first (${why})`);
     }
   }
   let message = "";
-  const record = (e: WorkerEvent) => {
-    // Message chunks are joined into one "message" event at the end; the rest are kept as they come.
-    if (e.kind === "message") { message += e.text; return; }
+  let vault: KeyVault | undefined;
+  const closeVault = () => vault?.close(); // a Stop ends the calls that run, not only the program
+  const record = (event: WorkerEvent) => {
+    // Message chunks are joined into one "message" event at the end, and hidden there; the rest are kept as they come.
+    if (event.kind === "message") { message += event.text; return; }
+    const e = hide(event);
     store.addTaskEvent(task.id, e.kind, e);
     deps.onEvent?.(task.id, e);
   };
   try {
+    vault = await plan?.open();
+    run?.signal.addEventListener("abort", closeVault, { once: true });
     store.beginTaskDispatch(task.id, runId);
-    const result = await (deps.turn ?? runWorkerTurn)({
-      engine: agent.engine, command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt, onEvent: record,
+    const answer = await (deps.turn ?? runWorkerTurn)({
+      ...(plan && vault ? { env: vault.env, hiding: plan.hiding } : {}),
+      engine: agent.engine, command: adapter.command, args: adapter.args, cwd: agent.workdir, prompt: hide(prompt), onEvent: record,
       policy, managed: deps.approvals.managed,
       onPromptClosed: () => { deps.approvals.cancelAll(task.id, closedBy()); },
       onQuestionVoid: callId => { deps.approvals.cancelAll(task.id, "agent", callId); },
@@ -387,6 +416,8 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
       timeoutMs: deps.timeoutMs,
       signal: run?.signal, stopGraceMs: deps.stopGraceMs,
     } satisfies WorkerTurn);
+    const result = hide(answer);
+    message = hide(message);
     if (result.stopReason === "stopped" || run?.signal.aborted) return stoppedResult();
     if (message.trim()) store.addTaskEvent(task.id, "message", { kind: "message", text: message.trim().slice(0, 8_000) });
     // The external program determines billing. The daemon records an unpriced call.
@@ -395,8 +426,8 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     const done = !result.error && result.stopReason !== "refusal" && result.stopReason !== "cancelled" && text.length > 0;
     const note = result.error ?? (done ? (result.stopReason === "max_tokens" ? "answer cut at the token limit" : null) : `stopped: ${result.stopReason}`);
     if (done) store.completeTaskDispatch(task.id, runId);
-    store.updateTask(task.id, { status: done ? "DONE" : "FAILED", result: text ? text.slice(0, MAX_RESULT) : null, note, endedAt: now(), lockedByRunId: null });
-    store.activity({ companyId: task.company_id, actor: agent.id, verb: done ? "task-done" : "task-failed", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
+    save({ status: done ? "DONE" : "FAILED", result: text ? text.slice(0, MAX_RESULT) : null, note, endedAt: now(), lockedByRunId: null });
+    activity(done ? "task-done" : "task-failed", task.title.slice(0, 120));
     if (done) {
       deps.memory?.journal(agent.id, task.title, text, now());
       try { deps.notify?.(`${agent.name}: task done`, task.title.slice(0, 120)); } catch { /* best effort */ }
@@ -404,10 +435,12 @@ export async function runWorkerTask(store: DaemonStore, task: TaskRow, agent: Ag
     return done ? { outcome: "done" } : { outcome: "failed", note: note ?? undefined };
   } catch (error) {
     if (run?.signal.aborted) return stoppedResult();
-    const note = (error instanceof Error ? error.message : String(error)).slice(0, 300);
-    store.updateTask(task.id, { status: "FAILED", note, endedAt: now(), lockedByRunId: null });
+    const note = hide(error instanceof Error ? error.message : String(error)).slice(0, 300);
+    save({ status: "FAILED", note, endedAt: now(), lockedByRunId: null });
     return { outcome: "failed", note };
   } finally {
+    run?.signal.removeEventListener("abort", closeVault);
+    closeVault();
     run?.end();
     // A disconnected agent may leave a question unanswered. Never carry it into a retry.
     deps.approvals.cancelAll(task.id, closedBy());
