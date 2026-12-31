@@ -1,5 +1,6 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { realPath } from "./real-place";
 import { projectText } from "./project-formats";
 import { t } from "../forge/locale";
 
@@ -10,7 +11,7 @@ export type EventRunner = (command: string, event: HookEvent, tool: string) => P
 
 function config(root: string, project: boolean) {
   if (!lstatSync(root, { throwIfNoEntry: false })) return {};
-  const base = realpathSync(root);
+  const base = realPath(root);
   const parts = project ? [".braavo"] : [];
   const dir = join(base, ...parts);
   const stat = lstatSync(dir, { throwIfNoEntry: false });
@@ -41,8 +42,8 @@ export function loadEventHooks(userDir: string, root: string, project: boolean):
     const userStat = lstatSync(userDir, { throwIfNoEntry: false });
     if (userStat) {
       if (!userStat.isDirectory()) throw new Error();
-      const userPath = realpathSync(userDir);
-      const projectPath = realpathSync(root);
+      const userPath = realPath(userDir);
+      const projectPath = realPath(root);
       for (const rel of [relative(projectPath, userPath), relative(userPath, projectPath)]) {
         if (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep)) throw new Error();
       }
