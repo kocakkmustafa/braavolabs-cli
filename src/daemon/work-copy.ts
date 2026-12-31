@@ -11,7 +11,8 @@ import { checkout, git } from "./repair-git";
  *
  * A copy is removed only when nothing in it would be lost: no changed, new or ignored file, no commit
  * that is on no branch, tag or remote, no merge or rebase in progress, no session still at work. What
- * cannot be read counts as something to lose. There is no way here to remove it anyway.
+ * cannot be read counts as something to lose. A person cannot ask to remove it anyway. Only a copy no session ever
+ * ran in may go while git shows it as changed, and only when each such file is byte for byte what git writes.
  * See docs/work-copies.md.
  */
 export class WorkCopyRefused extends Error {
@@ -88,7 +89,7 @@ export async function createWorkCopy(copies: string, dir: string, session: strin
     const root = join(copy.root, relative(at.root, copy.project));
     // A link in the commit can lead out of the copy from any part of the way, not only from the last.
     if (placeOrNull(root) === root && lstatSync(root).isDirectory()) return { copy, root, uncommitted: !at.clean };
-    await settleWorkCopy(copies, copy);
+    await discardWorkCopy(copies, copy);
     throw new WorkCopyRefused("not_in_commit");
   }
   if (!existsSync(copy.root)) forget(folder, id);
@@ -174,12 +175,40 @@ function forget(folder: string, id: string) {
   try { rmdirSync(join(folder, id)); } catch { /* something else lies there: it stays */ }
 }
 
-async function remove(copies: string, copy: WorkCopy, own: boolean): Promise<CopyState | { state: "removed" }> {
+/**
+ * Is every change git shows one it made itself while writing the copy, for example through a line-end setting
+ * of the project? Then each such file holds exactly what git writes for the commit, with the same mode.
+ */
+async function asGitWroteIt(copy: WorkCopy): Promise<boolean> {
+  const found = await inspectWorkCopy(copy, true);
+  if (found.state !== "unsaved" || found.ignored || found.commits || found.open) return false;
+  try {
+    const { root, base } = copy;
+    if ((await must(root, ["rev-parse", "HEAD"])).trim() !== base) return false;
+    const changed = parts(await must(root, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"]));
+    // A file git was told not to look at is counted above and not listed here.
+    if (changed.length !== found.files) return false;
+    for (const entry of changed) {
+      // Only a file that differs from the index, and the index from nothing.
+      if (!entry.startsWith(" M ")) return false;
+      const path = entry.slice(3);
+      const file = lstatSync(join(root, path));
+      const mode = (await must(root, ["ls-tree", base, "--", `:(literal)${path}`])).slice(0, 6);
+      // A link has a mode of its own in the commit, so it never passes.
+      if (mode !== (file.mode & 0o100 ? "100755" : "100644")) return false;
+      const written = await git(root, ["cat-file", "--filters", `${base}:${path}`], undefined, "latin1");
+      if (written.code !== 0 || written.out !== readFileSync(join(root, path), "latin1")) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
+async function remove(copies: string, copy: WorkCopy, own: boolean, force = false): Promise<CopyState | { state: "removed" }> {
   const found = await inspectWorkCopy(copy, own);
-  if (found.state !== "saved" && found.state !== "gone") return found;
+  if (!force && found.state !== "saved" && found.state !== "gone") return found;
   if (copy.gitDir && existsSync(copy.gitDir)) {
-    // Without force: git looks once more by itself and refuses when a file changed since.
-    const { code } = await git(copy.gitDir, ["--git-dir", join(copy.gitDir, "..", ".."), "worktree", "remove", copy.root]).catch(() => ({ code: -1 }));
+    // Without force git looks once more by itself and refuses when a file changed since.
+    const { code } = await git(copy.gitDir, ["--git-dir", join(copy.gitDir, "..", ".."), "worktree", "remove", ...(force ? ["--force"] : []), copy.root]).catch(() => ({ code: -1 }));
     if (code !== 0) return { state: "unknown" };
   }
   if (existsSync(copy.root)) return { state: "unknown" };
@@ -192,6 +221,12 @@ export async function settleWorkCopy(copies: string, copy: WorkCopy) {
   const end = await remove(copies, copy, true);
   if (end.state !== "removed") save(realPath(copies), { ...copy, pid: 0 });
   return end;
+}
+
+/** The end of a copy no session ever ran in: what git changed while making it is not work to keep. */
+export async function discardWorkCopy(copies: string, copy: WorkCopy) {
+  if (await asGitWroteIt(copy) && (await remove(copies, copy, true, true)).state === "removed") return { state: "removed" as const };
+  return settleWorkCopy(copies, copy);
 }
 
 /** Asked for by a person. Null: there is no such copy. */

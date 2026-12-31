@@ -139,6 +139,21 @@ it("reads the project's events as they are committed, and leaves no copy when th
   expect(at.copies()).toEqual([]);
 });
 
+it("leaves no copy of a refused session where a line-end setting makes a fresh copy look changed", () => {
+  const at = home();
+  writeFileSync(join(at.project, "crlf.txt"), "a\r\n"); at.git("add", "crlf.txt"); at.git("commit", "-qm", "crlf");
+  writeFileSync(join(at.project, ".gitattributes"), "* text eol=lf\n");
+  mkdirSync(join(at.project, ".braavo"));
+  const file = join(at.project, ".braavo", "hooks.json");
+  writeFileSync(file, JSON.stringify({ events: { preTool: ["unknown"] } })); at.git("add", ".gitattributes", ".braavo"); at.git("commit", "-qm", "events");
+  writeFileSync(file, "{}");
+  const r = braavo(at, [...CODE, "--copy", "--event-hooks", "--project-events"]);
+  expect(r.stderr).toContain("Invalid or unauthorized event hooks");
+  expect(r.stderr).toContain("held nothing to keep and was removed");
+  expect(at.copies()).toEqual([]);
+  expect(at.git("worktree", "list").split("\n")).toHaveLength(1);
+});
+
 it("starts nothing without a checkout, or when the flags are not exact", () => {
   const at = home();
   const plain = join(at.dir, "plain"); mkdirSync(plain);

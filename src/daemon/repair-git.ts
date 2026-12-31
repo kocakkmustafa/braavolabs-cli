@@ -24,8 +24,9 @@ const gitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter
  * With a signal it can be stopped: by that, by a Ctrl-C at the terminal or after two minutes.
  * Without one it runs to its end, in its own process group: a Ctrl-C must not cut a merge, its undo
  * or the look at what they left. A code of -1 says something killed it.
+ * `encoding` "latin1" hands on every byte as it is.
  */
-export function git(cwd: string, args: string[], signal?: AbortSignal): Promise<{ code: number; out: string }> {
+export function git(cwd: string, args: string[], signal?: AbortSignal, encoding: BufferEncoding = "utf8"): Promise<{ code: number; out: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", [...SAFE, ...args], { cwd, env: gitEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
       ...(signal ? { signal, timeout: 120_000 } : { detached: true }) });
@@ -38,7 +39,7 @@ export function git(cwd: string, args: string[], signal?: AbortSignal): Promise<
     child.once("error", reject);
     child.once("close", code => {
       if (signal && code === null) reject(signal.reason ?? new Error(`git ${args[0]} was stopped`));
-      else resolve({ code: code ?? -1, out: Buffer.concat(out).toString("utf8") });
+      else resolve({ code: code ?? -1, out: Buffer.concat(out).toString(encoding) });
     });
   });
 }

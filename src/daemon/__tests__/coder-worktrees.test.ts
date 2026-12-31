@@ -1,12 +1,12 @@
 import { turnJournal } from "../turn-rewind";
 import { execFileSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StreamEvent } from "../../core/providers";
 import { projectInstructions, runCoder, undoSession } from "../coder";
-import { createWorkCopy, inspectWorkCopy, removeWorkCopy, settleWorkCopy, workCopies, type WorkCopy } from "../work-copy";
+import { createWorkCopy, discardWorkCopy, inspectWorkCopy, removeWorkCopy, settleWorkCopy, workCopies, type WorkCopy } from "../work-copy";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -216,6 +216,39 @@ describe("copies the product makes", () => {
     expect([read(made.copy.root), read(main)]).toEqual(["original", "mine"]);
   });
 
+  /** A committed line end that the project's setting does not agree with: git shows every fresh copy as changed. */
+  function lineEnds(f: ReturnType<typeof project>) {
+    writeFileSync(join(f.main, "crlf.txt"), "a\r\nb\r\n"); f.git(f.main, "add", "crlf.txt"); f.git(f.main, "commit", "-qm", "crlf");
+    writeFileSync(join(f.main, ".gitattributes"), "* text eol=lf\n"); f.git(f.main, "add", ".gitattributes"); f.git(f.main, "commit", "-qm", "attributes");
+    return f;
+  }
+
+  it("leaves no copy of a refused folder where a line-end setting makes a fresh copy look changed", async () => {
+    const { main, copies, trees } = lineEnds(project());
+    mkdirSync(join(main, "app"));
+    await expect(createWorkCopy(copies, join(main, "app"), "s")).rejects.toMatchObject({ reason: "not_in_commit" });
+    expect(readdirSync(copies)).toEqual([]);
+    expect(trees()).toHaveLength(3);
+  });
+
+  it("discards a copy in which only git changed something", async () => {
+    const { main, copies, git, trees } = lineEnds(project());
+    const { copy, root } = await createWorkCopy(copies, main, "s");
+    expect(git(root, "status", "--porcelain")).toContain("crlf.txt"); // else this shows nothing
+    expect(await discardWorkCopy(copies, copy)).toEqual({ state: "removed" });
+    expect(readdirSync(copies)).toEqual([]);
+    expect(trees()).not.toContain(root);
+  });
+
+  it("does not discard a copy in which a person changed bytes that are no text", async () => {
+    const { main, copies, git } = lineEnds(project());
+    writeFileSync(join(main, "bytes.bin"), Buffer.from([0xfe])); git(main, "add", "bytes.bin"); git(main, "commit", "-qm", "bytes");
+    const { copy, root } = await createWorkCopy(copies, main, "s");
+    writeFileSync(join(root, "bytes.bin"), Buffer.from([0xff]));
+    expect(await discardWorkCopy(copies, copy)).toMatchObject({ state: "unsaved" });
+    expect(readFileSync(join(root, "bytes.bin"))).toEqual(Buffer.from([0xff]));
+  });
+
   it.each(["another folder", "the project itself"])("starts nothing where the commit leads the way to %s", async where => {
     const { main, copies, git, trees } = project();
     const target = where === "another folder" ? join(main, "..", "elsewhere") : join(main, "real");
@@ -267,6 +300,26 @@ describe("copies the product makes", () => {
     expect(await removeWorkCopy(copies, copy.id)).toMatchObject({ state: "unsaved", ...found });
     expect(readdirSync(root)).toEqual(files);
     expect(trees()).toContain(root);
+  });
+
+  const made: typeof kept = [
+    ...kept,
+    ["other line ends a person wrote", root => writeFileSync(join(root, "crlf.txt"), "a\nb\n"), { files: 1 }],
+    ["a line a person added to such a file", root => writeFileSync(join(root, "crlf.txt"), "a\r\nb\r\nwork\r\n"), { files: 1 }],
+    ["a change that is staged", (root, git) => { writeFileSync(join(root, "same.txt"), "work"); git("add", "same.txt"); }, { files: 2 }],
+    ["a file made a program", root => chmodSync(join(root, "same.txt"), 0o755), { files: 2 }],
+    ["a file git was told not to look at", (root, git) => { git("update-index", "--assume-unchanged", "same.txt"); writeFileSync(join(root, "same.txt"), "work"); }, { files: 2 }],
+    ["the old content put back over a commit on a branch", (root, git) => { git("switch", "-qc", "taken"); writeFileSync(join(root, "same.txt"), "work"); git("commit", "-qm", "w", "same.txt"); writeFileSync(join(root, "same.txt"), "original"); }, { files: 2 }],
+  ];
+  it.skipIf(process.platform === "win32").each(made)("does not discard a copy with %s", async (_name, change) => {
+    const { main, copies, git, trees } = lineEnds(project());
+    const { copy, root } = await createWorkCopy(copies, main, "s");
+    change(root, (...args) => git(root, ...args));
+    const files = readdirSync(root);
+    expect(await discardWorkCopy(copies, copy)).not.toEqual({ state: "removed" });
+    expect(readdirSync(root)).toEqual(files);
+    expect(trees()).toContain(root);
+    expect(workCopies(copies)).toHaveLength(1);
   });
 
   it("removes a copy once its work is on a branch, and leaves the branch", async () => {
