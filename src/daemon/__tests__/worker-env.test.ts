@@ -11,12 +11,13 @@ afterEach(() => { vi.unstubAllEnvs(); });
 /** Made-up values of other programs and of this one; none of them belongs to an employee. */
 const OTHERS = {
   BRAAVO_KEY: "made-up", BRAAVO_SLACK_BOT_TOKEN: "made-up", GITHUB_TOKEN: "made-up", NPM_TOKEN: "made-up", DATABASE_URL: "made-up", MADE_UP_SECRET: "made-up",
-  STRIPE_SECRET_KEY: "made-up", GROQ_API_KEY: "made-up", SSH_AUTH_SOCK: "/made-up", NODE_OPTIONS: "--no-warnings", MCP_CLIENT_SECRET: "made-up",
+  STRIPE_SECRET_KEY: "made-up", GROQ_API_KEY: "made-up", SSH_AUTH_SOCK: "/made-up", MCP_CLIENT_SECRET: "made-up",
   ANTHROPIC_ADMIN_KEY: "made-up", CLAUDE_CODE_OAUTH_TOKEN: "made-up", CLAUDE_CODE_MESSAGING_TOKEN: "made-up", OPENAI_ADMIN_KEY: "made-up", CODEX_ACCESS_TOKEN: "made-up",
 };
 const SYSTEM = {
   PATH: "/made-up/bin", HOME: "/home/made-up", USER: "made-up", SHELL: "/bin/sh", LANG: "tr_TR.UTF-8", LC_ALL: "tr_TR.UTF-8", TZ: "Europe/Istanbul", TMPDIR: "/tmp",
   HTTPS_PROXY: "http://proxy.invalid:1", https_proxy: "http://proxy.invalid:1", NO_PROXY: "localhost", NODE_EXTRA_CA_CERTS: "/ca.pem", NODE_USE_SYSTEM_CA: "1", SSL_CERT_FILE: "/ca.pem",
+  NODE_OPTIONS: "--no-warnings", // set here, because a machine's own --use-openssl-ca may not stand beside NODE_USE_SYSTEM_CA
 };
 const AWS = { AWS_REGION: "eu-central-1", AWS_PROFILE: "made-up", AWS_ACCESS_KEY_ID: "made-up", AWS_SECRET_ACCESS_KEY: "made-up", AWS_SESSION_TOKEN: "made-up", AWS_BEARER_TOKEN_BEDROCK: "made-up" };
 const GOOGLE = { GOOGLE_APPLICATION_CREDENTIALS: "/made-up.json", GOOGLE_CLOUD_PROJECT: "made-up" };
@@ -47,7 +48,7 @@ describe("the environment of a CLI employee", () => {
     const given = { ...SYSTEM, ...OTHERS, ...AWS, ...OWN["claude-code"], ...OWN.codex, ...OWN.gemini };
     for (const [name, value] of Object.entries(given)) if (name !== "TMPDIR") vi.stubEnv(name, value);
     const seen = await seenByChild(engine);
-    expect(seen).toMatchObject({ ...OWN[engine], HOME: SYSTEM.HOME, PATH: SYSTEM.PATH, LANG: SYSTEM.LANG, HTTPS_PROXY: SYSTEM.HTTPS_PROXY, NODE_EXTRA_CA_CERTS: SYSTEM.NODE_EXTRA_CA_CERTS });
+    expect(seen).toMatchObject({ ...OWN[engine], HOME: SYSTEM.HOME, PATH: SYSTEM.PATH, LANG: SYSTEM.LANG, HTTPS_PROXY: SYSTEM.HTTPS_PROXY, NODE_EXTRA_CA_CERTS: SYSTEM.NODE_EXTRA_CA_CERTS, NODE_OPTIONS: SYSTEM.NODE_OPTIONS });
     const wanted = new Set([...Object.keys(SYSTEM), ...Object.keys(OWN[engine])]);
     expect(Object.keys(given).filter(name => !wanted.has(name) && name in seen)).toEqual([]);
   });
@@ -79,6 +80,9 @@ describe("the environment of a CLI employee", () => {
     ["AWS container and web identity", "CLAUDE_CODE_USE_BEDROCK", ["AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE"]],
     ["AWS instance role, own endpoint, own certificate", "CLAUDE_CODE_USE_BEDROCK", ["AWS_EC2_METADATA_SERVICE_ENDPOINT", "AWS_EC2_METADATA_DISABLED", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS", "AWS_USE_FIPS_ENDPOINT", "AWS_CA_BUNDLE"]],
     ["Google federation and metadata server", "CLAUDE_CODE_USE_VERTEX", ["GOOGLE_APPLICATION_CREDENTIALS", "google_application_credentials", "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES", "GOOGLE_API_CERTIFICATE_CONFIG", "CLOUDSDK_CONFIG", "GCE_METADATA_HOST", "METADATA_SERVER_DETECTION"]],
+    ["AWS retries and the choice of the signing scheme", "CLAUDE_CODE_USE_BEDROCK", ["AWS_RETRY_MODE", "AWS_DEFAULTS_MODE", "AWS_AUTH_SCHEME_PREFERENCE", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "AWS_DISABLE_CLOCK_SKEW_CORRECTION"]],
+    ["Azure developer command line", "CLAUDE_CODE_USE_FOUNDRY", ["AZD_CONFIG_DIR"]],
+    ["the active gcloud configuration", "CLAUDE_CODE_USE_VERTEX", ["CLOUDSDK_ACTIVE_CONFIG_NAME", "CLOUDSDK_CORE_PROJECT", "DETECT_GCP_RETRIES"]],
   ])("claude-code: a sign-in without a stored key keeps its variables: %s", (_way, flag, names) => {
     const source = Object.fromEntries(names.map(name => [name, "made-up"]));
     expect(workerEnv("claude-code", { ...source, [flag]: "1" }, "linux")).toEqual({ ...source, [flag]: "1" });
@@ -93,9 +97,22 @@ describe("the environment of a CLI employee", () => {
 
   it("a name that sounds like a credential goes along only when it is listed, wherever the word stands", () => {
     const unknown = { ANTHROPIC_API_KEY_OLD: "made-up", ANTHROPIC_ADMIN_KEY: "made-up", CLAUDE_SECRET_NOTE: "made-up", GEMINI_API_KEY_BACKUP: "made-up", GEMINI_TOKEN: "made-up" };
-    const known = { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: "1", CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS: "made-up", CLAUDE_CODE_DISABLE_EARLY_KEY_GUARD: "1", ANTHROPIC_IDENTITY_TOKEN_FILE: "/made-up", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "1" };
+    const known = { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: "1", CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS: "made-up", CLAUDE_CODE_HOST_GATEWAY_KEY_HELPER: "made-up", CLAUDE_GATEWAY_KEY_EXCHANGES: "P-384:P-256", CLAUDE_CODE_DISABLE_EARLY_KEY_GUARD: "1", ANTHROPIC_IDENTITY_TOKEN_FILE: "/made-up", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "1" };
     expect(workerEnv("claude-code", { ...unknown, ...known }, "linux")).toEqual(known);
     expect(workerEnv("gemini", unknown, "linux")).toEqual({});
+  });
+
+  it("a switch or a number is no credential, whatever its name speaks about", () => {
+    const switches = { CLAUDE_CODE_SKIP_GOOGLE_CREDENTIAL_CHECK: "1", CLAUDE_CODE_IDLE_TOKEN_THRESHOLD: "100000", CLAUDE_CODE_ENABLE_TOKEN_USAGE_ATTACHMENT: "true", ANTHROPIC_KEY_NOT_YET_KNOWN: "off" };
+    expect(workerEnv("claude-code", switches, "linux")).toEqual(switches);
+    expect(workerEnv("gemini", { GEMINI_CLI_TOKEN_NOT_YET_KNOWN: "1" }, "linux")).toEqual({ GEMINI_CLI_TOKEN_NOT_YET_KNOWN: "1" });
+    // A name that ends like a credential is one, even with a number; and a handle of the parent process is of no use to a child.
+    expect(workerEnv("claude-code", { CLAUDE_MADE_UP_PASSWORD: "123456", CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3", CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: "3" }, "linux")).toEqual({});
+  });
+
+  it.each(WORKER_ENGINES)("%s: the person's settings of Node.js itself go along", engine => {
+    const node = { NODE_OPTIONS: "--use-openssl-ca", NODE_TLS_REJECT_UNAUTHORIZED: "0" };
+    expect(workerEnv(engine, node, "linux")).toEqual(node);
   });
 
   it("claude-code: nothing of another running session, and nothing that takes a question away", () => {
