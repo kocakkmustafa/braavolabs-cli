@@ -8,6 +8,7 @@ import { renderCompareLines } from "../../braavo";
 import { readFileSync, readdirSync } from "node:fs";
 import ts from "typescript";
 import { makeChildRef, makeSpawnBridgeHandlers } from "../spawn";
+import { SYMBOL } from "../tui/theme";
 
 afterEach(() => { setLocale("en"); vi.restoreAllMocks(); });
 const placeholders = (s: string) => [...s.matchAll(/\{(\d+)\}/g)].map(m => m[1]).sort();
@@ -212,5 +213,29 @@ describe("no catalogue text is left in English", () => {
       }
     }
     expect(left).toEqual([]);
+  });
+});
+
+describe("board footer and offline line at 80 columns", () => {
+  it("fit without being cut in every locale", () => {
+    const footers = [
+      "↑↓ chat · ⏎ write · tab switch · b reconnect · ? help · q quit",
+      "↑↓ task · tab switch · b reconnect · ? help · q quit",
+      "o approve · r reject · d changes · ! stop all · tab switch · ? help",
+      "o approve · r reject · ! stop all · tab switch · ? help",
+      "↑↓ agent · ⏎ write a task · ! stop all · b reconnect · tab switch · ? help",
+    ];
+    const offline = "No connection · agents keep working in the cloud · b to reconnect";
+    const wide: string[] = [];
+    for (const locale of LOCALES) {
+      setLocale(locale);
+      for (const [key, text] of [...footers.map(key => [key, t(key)]), [offline, `${SYMBOL.queued} ${t(offline)}`]]) {
+        const width = terminalWidth(text!);
+        if (width > 80) wide.push(`${locale} ${width}: ${key}`);
+      }
+      // Every footer keeps the key that opens help.
+      for (const key of footers) expect(t(key), `${locale}: ${key}`).toContain("? ");
+    }
+    expect(wide).toEqual([]);
   });
 });
