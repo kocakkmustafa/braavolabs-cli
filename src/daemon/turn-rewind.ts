@@ -1,13 +1,14 @@
-import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { realPath } from "./real-place";
 import type { FileChange } from "./coder";
 
 const conflict = () => new Error("File or checkpoint changed. Stopped without continuing the turn.");
 
 function regular(path: string) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.nlink !== 1 || realpathSync(path) !== path)) throw conflict();
+  if (stat && (!stat.isFile() || stat.nlink !== 1 || realPath(path) !== path)) throw conflict();
   return stat;
 }
 
@@ -34,7 +35,7 @@ function publishLast(path: string, id: string) {
 /** Check the exact bytes again after each interactive decision. No directory
  * creation inside the project, link traversal, lossy UTF-8 or binary rollback. */
 export function currentText(path: string) {
-  if (realpathSync(dirname(path)) !== dirname(path)) throw conflict();
+  if (realPath(dirname(path)) !== dirname(path)) throw conflict();
   const stat = regular(path);
   if (!stat) return null;
   if (stat.size > 1_000_000) throw conflict();
@@ -67,7 +68,7 @@ export function replace(path: string, expected: string | null, next: string | nu
 
 export function rootIdentity(path: string) {
   const stat = lstatSync(path, { bigint: true });
-  if (!stat.isDirectory() || realpathSync(path) !== path) throw conflict();
+  if (!stat.isDirectory() || realPath(path) !== path) throw conflict();
   return stat.dev + "/" + stat.ino;
 }
 
@@ -87,7 +88,7 @@ export function pinDirectory(path: string) {
 export function turnJournal(root: string, dir: string, id: string) {
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw conflict();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const folder = realpathSync(dir);
+  const folder = realPath(dir);
   const rel = relative(root, folder);
   if (!rel.startsWith(".." + sep) || !lstatSync(dir).isDirectory()) throw conflict();
   const file = join(folder, id + ".jsonl");
@@ -100,7 +101,7 @@ export function turnJournal(root: string, dir: string, id: string) {
   const checkLog = () => {
     checkRoot();
     checkFolder();
-    if (realpathSync(dir) !== folder) throw conflict();
+    if (realPath(dir) !== folder) throw conflict();
     const stat = regular(file);
     if (!size) { if (stat) throw conflict(); return; }
     if (!stat || stat.size !== size || stat.dev !== identity?.dev || stat.ino !== identity?.ino ||

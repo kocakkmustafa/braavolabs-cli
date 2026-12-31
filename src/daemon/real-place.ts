@@ -1,4 +1,4 @@
-import { lstatSync, readlinkSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 /** As many links as a system follows for one name, and a longer way than any it opens. */
@@ -112,4 +112,18 @@ export function mayShareFolder(a: string, b: string): boolean {
 export function within(root: string, at: string): boolean {
   const r = relative(root, at);
   return r === "" || (!/^\.\.([/\\]|$)/.test(r) && !isAbsolute(r));
+}
+
+/**
+ * Where an existing path really is, for every other part of the program: the system's own answer, or its error (not there, a circle).
+ * Node's plain `realpathSync` puts a link together by its letters: behind a link `..` leads it elsewhere, and on some links it never ends.
+ * The name itself is tidied first, as the commands do with a folder that was typed: `undo` must find the folder the session was started in.
+ * The names stay as they were given where the system says that it is the same place: a Mac answers with the stored capitals,
+ * and saved sessions and the checks "is there a link on the way" compare names. `system` is there for the tests.
+ */
+export function realPath(p: string, system: (p: string) => string = realpathSync.native): string {
+  const at = resolve(p), real = system(at);
+  if (real === at) return real;
+  const kept = realPlace(at);
+  return kept !== undefined && system(kept) === real ? kept : real;
 }

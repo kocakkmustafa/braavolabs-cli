@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { realPath } from "./real-place";
 import { isSkillName, parseSkillFile } from "./skills";
 
 const MAX_BYTES = 256 * 1024;
@@ -30,7 +31,7 @@ export function projectText(root: string, folders: string[], file: string, prese
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== before.dev || stat.ino !== before.ino ||
-        stat.size > MAX_BYTES || realpathSync(path) !== path) return;
+        stat.size > MAX_BYTES || realPath(path) !== path) return;
     const current = lstatSync(path);
     if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino || current.nlink !== 1) return;
     const bytes = Buffer.alloc(stat.size + 1);
@@ -48,7 +49,7 @@ export function projectText(root: string, folders: string[], file: string, prese
 
 /** Inventory only. Never register directories or return prompt bodies, hooks or scripts. */
 export function inspectProject(project: string) {
-  const root = realpathSync(project);
+  const root = realPath(project);
   const instructions: { file: string; characters: number }[] = [];
   const skills: { file: string; name: string }[] = [];
   let limited = false;

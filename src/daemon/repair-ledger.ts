@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { realPath } from "./real-place";
 import { decideTurn, monthLimits, type CompanyBudget, type RepairSpendPolicy, type SpendLimit } from "./repair-spend";
 import { pullKey } from "./repair-state";
 import { pinDirectory } from "./turn-rewind";
@@ -22,7 +23,7 @@ export class CounterUnusable extends Error {}
 export function repairLedger(folder: string, root: string, pull: string) {
   const scope = "pull:" + digest(pullKey(pull));
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const dir = realpathSync(folder);
+  const dir = realPath(folder);
   const rel = relative(root, dir);
   if (rel !== ".." && !rel.startsWith(".." + sep)) throw new Error("Repair spend must be outside the checkout");
   const checkDir = pinDirectory(dir);
@@ -38,7 +39,7 @@ export function repairLedger(folder: string, root: string, pull: string) {
   const identity = () => {
     checkDir();
     const stat = lstatSync(path, { bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || !mine(stat) || realpathSync(path) !== path) throw new CounterUnusable("Unsafe repair spend");
+    if (!stat.isFile() || stat.nlink !== 1n || !mine(stat) || realPath(path) !== path) throw new CounterUnusable("Unsafe repair spend");
     return stat.dev + "/" + stat.ino;
   };
   const pinned = identity();

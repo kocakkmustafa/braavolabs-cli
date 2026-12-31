@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, lstatSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { realPath } from "./real-place";
 import { redact } from "../forge/relay-redaction";
 import { projectText } from "./project-formats";
 import { isSkillName } from "./skills";
@@ -42,7 +43,7 @@ function digest(text: string) {
 
 export function readCatalog(store: string, id: string) {
   if (!/^[a-f0-9]{64}$/.test(id) || !lstatSync(store).isDirectory()) throw invalid();
-  const text = projectText(realpathSync(store), [folder], id + ".json", true);
+  const text = projectText(realPath(store), [folder], id + ".json", true);
   if (!text || digest(text) !== id) throw invalid();
   const data = object(JSON.parse(text));
   const inventory = normalize(data.source, data.catalog, data.plugins, false);
@@ -53,7 +54,7 @@ export function readCatalog(store: string, id: string) {
 export function importCatalog(root: string, store: string, source: string) {
   if (source !== "claude" && source !== "codex") throw invalid();
   const parts = source === "claude" ? [".claude-plugin"] : [".agents", "plugins"];
-  const text = projectText(realpathSync(root), parts, "marketplace.json");
+  const text = projectText(realPath(root), parts, "marketplace.json");
   if (!text) throw invalid();
   const data = object(JSON.parse(text));
   const inventory = normalize(source, data.name, data.plugins, true);
@@ -61,7 +62,7 @@ export function importCatalog(root: string, store: string, source: string) {
   const id = digest(content);
   mkdirSync(store, { recursive: true, mode: 0o700 });
   if (!lstatSync(store).isDirectory()) throw invalid();
-  const dir = join(realpathSync(store), folder);
+  const dir = join(realPath(store), folder);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw invalid();
   const path = join(dir, id + ".json");
