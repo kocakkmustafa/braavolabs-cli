@@ -63,4 +63,21 @@ describe("board and help at 80 columns", () => {
     }
     expect(found).toEqual([]);
   });
+
+  // The approve and reject questions hold a title of any length, so English is the measure: the longest title
+  // with which the English line (question, yes and cancel) still fits must fit in every other language too.
+  it.each(["approve", "reject"] as const)("leaves the %s question as much room for the title as English does", kind => {
+    const fits = (length: number) => {
+      cut.clear();
+      const confirm = { kind, id: "p", label: "x".repeat(length), tool: "x", files: 1 };
+      renderBoard({ ...withData(initialBoard(true), DATA), splash: false, confirm }, { cols: 80, rows: 24 }, { color: false, light: false });
+      return ![...cut].some(line => line.includes("[esc]"));
+    };
+    setLocale("en");
+    let room = 0;
+    while (fits(room + 1)) room++;
+    expect(room).toBeGreaterThan(0);
+    const tooLong = LOCALES.filter(locale => { setLocale(locale); return !fits(room); });
+    expect(tooLong).toEqual([]);
+  });
 });
