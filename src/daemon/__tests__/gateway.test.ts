@@ -419,8 +419,10 @@ describe("money", () => {
   it("two at the same moment at the edge of the limit: only one leaves", async () => {
     await start(); const { token } = await give({ limitUsd: 2 });
     let go!: () => void; const wait = new Promise<void>(resolve => { go = resolve; }); provider.mockImplementation(async () => { await wait; return whole(); });
-    const both = Promise.all([post(token), post(token)]); await soon(() => expect(provider).toHaveBeenCalled()); go();
-    expect((await both).map(r => r.status).sort()).toEqual([200, 429]); expect(provider).toHaveBeenCalledTimes(1);
+    const answered: number[] = []; const both = [post(token), post(token)].map(async call => { answered.push((await call).status); });
+    // Both are decided while the first is still open: a call that comes after it was settled at its smaller real cost rightly fits.
+    await soon(() => expect(answered.length + provider.mock.calls.length).toBe(2)); go(); await Promise.all(both);
+    expect(answered).toEqual([429, 200]); expect(provider).toHaveBeenCalledTimes(1);
   });
 
   it("two processes at the edge: the file itself lets only one in", () => {
