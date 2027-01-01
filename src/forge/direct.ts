@@ -30,12 +30,13 @@ export function isDirectProvider(p: string): p is DirectProvider {
 /**
  * Documented defaults (as of writing) — pinned model IDs, not
  * "whatever is newest". Always overridable via --model. claude-3-5-sonnet is retired, so the
- * Anthropic default is the current Sonnet.
+ * Anthropic default is the current Sonnet. None may stand in retired-models.ts (a test). Groq names gpt-oss-20b as the
+ * successor of llama-3.1-8b-instant (console.groq.com/docs/deprecations).
  */
 export const DIRECT_DEFAULT_MODEL: Record<DirectProvider, string> = {
   anthropic: "claude-sonnet-5-5",
   openai: "gpt-6-luna",
-  groq: "llama-3.1-8b-instant",
+  groq: "openai/gpt-oss-20b",
 };
 
 export class DirectApiError extends Error {
