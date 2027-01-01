@@ -1459,7 +1459,8 @@ describe("read-only coding run comparison", () => {
   const prepare = (home: string) => {
     const folder = join(home, ".braavo", "checkpoints");
     for (const [side, id] of [["left", "alpha"], ["right", "beta"]]) {
-      const root = realpathSync(mkdirSync(join(home, side), { recursive: true })!);
+      mkdirSync(join(home, side), { recursive: true });
+      const root = realpathSync(join(home, side));
       const journal = turnJournal(root, folder, id);
       for (const [path, before, after] of [
         ["private-same", null, "one"], ["private-change", "old", side],

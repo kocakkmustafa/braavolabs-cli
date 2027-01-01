@@ -4,8 +4,10 @@ import { promisify } from "node:util";
 import { chmodSync, linkSync, readdirSync, truncateSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { repairLedger } from "../repair-ledger";
 import type { CompanyBudget, RepairSpendPolicy } from "../repair-spend";
+import { expectMode } from "../../test-support/platform";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -61,7 +63,7 @@ it("stores no repository or company name and keeps the file private", () => {
   const bytes = readFileSync(join(dir, FILE)).toString("latin1");
   expect(bytes).not.toContain("secretorg");
   expect(bytes).not.toContain("secretcompany");
-  expect(statSync(join(dir, FILE)).mode & 0o077).toBe(0);
+  expectMode(join(dir, FILE), 0o600);
 });
 
 it("refuses a folder inside the checkout, also through a link", () => {
@@ -121,7 +123,7 @@ it.skipIf(process.platform === "win32")("refuses a folder or counter others may 
 it("separate processes never spend the same remaining budget", async () => {
   const dir = temp(), root = temp();
   repairLedger(dir, root, "org/one#1").turn(customer, 1, null, false);
-  const script = `import { repairLedger } from ${JSON.stringify(join(__dirname, "../repair-ledger.ts"))};
+  const script = `import { repairLedger } from ${JSON.stringify(pathToFileURL(join(__dirname, "../repair-ledger.ts")).href)};
     const l = repairLedger(${JSON.stringify(dir)}, ${JSON.stringify(root)}, "org/one#" + process.argv[1]);
     let n = 0; for (let i = 0; i < 40; i++) if (l.turn({ route: "customer" }, 1, { companyId: "c", month: "2026-12", limitMicroUsd: 50, spentMicroUsd: 0 }, true).ok) n++;
     console.log(n);`;
