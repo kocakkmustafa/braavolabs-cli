@@ -52,10 +52,10 @@ export interface OllamaModel {
   name: string;
 }
 
-/** GET /api/tags — installed local models. */
+/** GET /api/tags — installed local models. `digests` is filled with the digest of each model that reports one. */
 export async function listOllamaModels(
   host: string,
-  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number } = {},
+  o: { fetchImpl?: FetchLike; signal?: AbortSignal; timeoutMs?: number; digests?: Map<string, string> } = {},
 ): Promise<string[]> {
   const fetchImpl = o.fetchImpl ?? (globalThis.fetch as FetchLike);
   return withRequestScope(o, async scope => {
@@ -76,9 +76,10 @@ export async function listOllamaModels(
   }
   // Only a valid empty list warrants suggesting a model download.
   if (!Array.isArray(body?.models) || body.error != null) throw invalid();
-  return body.models.map((model: { name?: unknown } | null) => {
+  return body.models.map((model: { name?: unknown; digest?: unknown } | null) => {
     const name = model?.name;
     if (typeof name !== "string" || !name.trim()) throw invalid();
+    if (typeof model?.digest === "string") o.digests?.set(name, model.digest);
     return name;
   });
   });
