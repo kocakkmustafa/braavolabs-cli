@@ -17,8 +17,14 @@ export const DEFAULT_OLLAMA_HOST = "http://localhost:11434";
 
 /** Resolve the Ollama base URL: explicit arg > OLLAMA_HOST env > default. */
 export function resolveOllamaHost(explicit?: string): string {
-  const raw = explicit ?? process.env.OLLAMA_HOST ?? DEFAULT_OLLAMA_HOST;
-  return raw.replace(/\/+$/, "");
+  const raw = (explicit ?? process.env.OLLAMA_HOST)?.trim() || DEFAULT_OLLAMA_HOST;
+  const host = raw.replace(/\/+$/, "");
+  if (host.includes("://")) return host;
+  // The short forms Ollama itself takes: "host", "host:port" and ":port".
+  const short = /^(\[[^\]]*\]|[^:/[\]]*)(:\d+)?$/.exec(host);
+  if (!short) return `http://${host}`;
+  const name = !short[1] || short[1] === "0.0.0.0" ? "127.0.0.1" : short[1];
+  return `http://${name}${short[2] ?? ":11434"}`;
 }
 
 export class OllamaUnreachableError extends Error {
