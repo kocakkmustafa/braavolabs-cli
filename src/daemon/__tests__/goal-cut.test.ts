@@ -12,7 +12,7 @@ import { runTask } from "../tasks";
 
 const GOAL = "gl_12345678-1234-4123-8123-123456789abc";
 const AGAIN = "cut off: the background program ended; run the goal again to go on";
-const CHECK = "cut off: the background program ended before a new plan; the earlier result still waits for its check";
+const CHECK = "cut off: the background program ended; the result still waits for its check";
 const STEP = "cut off: the background program ended";
 
 const sse = (text: string) => new Response([
@@ -246,6 +246,14 @@ describe("the budget after a cut", () => {
     await finished();
     expect(ledger().calling).toBeUndefined();
     expect(costs()).toHaveLength(4);
+  });
+
+  it("a call that broke off is counted once, and not again after the next start", async () => {
+    says();
+    model.mockRejectedValueOnce(new Error("connection lost"));
+    expect((await runGoal(store, GOAL, deps())).status).toBe("FAILED");
+    expect(ledger().calling).toBeUndefined();
+    expect(costs()).toEqual([{ agent_id: manager, run_id: GOAL, ...worst(asked()[0]!) }]);
   });
 });
 

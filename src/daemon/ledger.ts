@@ -33,7 +33,7 @@ export const MAX_REPLANS = 3;
 export const MAX_GOAL_TURNS = MAX_STEPS * 2 + MAX_REPLANS + 2;
 /** Notes of a goal that the end of the background program cut off. */
 const ENDED_NOTE = "cut off: the background program ended; run the goal again to go on";
-const ENDED_UNPLANNED_NOTE = "cut off: the background program ended before a new plan; the earlier result still waits for its check";
+const ENDED_UNPLANNED_NOTE = "cut off: the background program ended; the result still waits for its check";
 const UNVERIFIED = "independent verification required";
 export const UNVERIFIED_SUMMARY = "Unverified manager summary: ";
 /** Turns of the smallest round that can end with a new result: re-plan, one step, its check, the summary. */
