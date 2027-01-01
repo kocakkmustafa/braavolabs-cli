@@ -4,10 +4,12 @@ const scenario = process.env.GEMINI_CLI_FAKE_ACP_SCENARIO || "work";
 // "stubborn" (BRA-231): ignores SIGTERM and session/cancel, never leaves on stdin end, and starts a grandchild that also ignores SIGTERM;
 // the pids go to GEMINI_CLI_FAKE_ACP_PIDFILE. Only a SIGKILL of the whole process group ends it.
 if (scenario === "stubborn") process.on("SIGTERM", () => {});
+// With GEMINI_CLI_FAKE_ACP_DETACHED the grandchild does not end with its parent on Windows either (Node ties ordinary children to itself there).
 // BRA-364: safety net so a stubborn fixture can never outlive a failed or killed test run (only SIGKILL gets it earlier).
 if (scenario === "stubborn") setTimeout(() => process.kill(process.pid, "SIGKILL"), 60_000).unref();
 let buffer = "";
 let nextId = 1000;
+let prompted; // "polite": starts a grandchild as well, answers a cancel with "cancelled" and leaves when its input ends
 let signedIn = scenario !== "auth";
 const waiting = new Map();
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
@@ -63,8 +65,9 @@ async function prompt(id, params) {
     if (process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE, "prompt");
     return;
   }
-  if (scenario === "stubborn") {
-    const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);setTimeout(()=>process.kill(process.pid,'SIGKILL'),60000)"], { stdio: "ignore" });
+  if (scenario === "stubborn" || scenario === "polite") {
+    if (scenario === "polite") prompted = id;
+    const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);setTimeout(()=>process.kill(process.pid,'SIGKILL'),60000)"], { stdio: "ignore", detached: !!process.env.GEMINI_CLI_FAKE_ACP_DETACHED });
     if (process.env.GEMINI_CLI_FAKE_ACP_PIDFILE) require("node:fs").writeFileSync(process.env.GEMINI_CLI_FAKE_ACP_PIDFILE, `${process.pid} ${kid.pid}`);
     setInterval(() => {}, 1000);
     return;
@@ -99,6 +102,7 @@ process.stdin.on("data", (chunk) => {
     else if (m.method === "session/new" && scenario === "slownew") setTimeout(() => send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } }), 700); // BRA-231: Stop lands while session/new is in flight
     else if (m.method === "session/new") send(signedIn ? { jsonrpc: "2.0", id: m.id, result: { sessionId: "s1" } } : { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } });
     else if (m.method === "session/prompt") { if (process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE) require("node:fs").writeFileSync(process.env.GEMINI_CLI_FAKE_ACP_PROMPTFILE, "prompt"); void prompt(m.id, m.params); }
+    else if (m.method === "session/cancel" && scenario === "polite") send({ jsonrpc: "2.0", id: prompted, result: { stopReason: "cancelled" } });
     else if (m.method === "session/cancel") { if (scenario !== "stubborn" && scenario !== "slownew" && !process.env.GEMINI_CLI_FAKE_ACP_IGNORE_CANCEL) process.exit(0); }
   }
 });

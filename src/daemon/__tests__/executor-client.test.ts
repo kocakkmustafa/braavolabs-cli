@@ -484,6 +484,7 @@ describe("executor journal", () => {
     expect(() => effectJournal(join(dir, "j"))).toThrow(/not private/);
     expect(() => j.begin({ ...effect, effectId: effect.assignmentId })).toThrow(/not private/);
   });
+  // Links on Windows are of several kinds with rules of their own: these two are about the links of Unix.
   it.skipIf(process.platform === "win32")("refuses a linked journal folder, also when the folder above it is the link", () => {
     mkdirSync(join(dir, "elsewhere", "j"), { recursive: true, mode: 0o700 });
     symlinkSync(join(dir, "elsewhere", "j"), join(dir, "j"));

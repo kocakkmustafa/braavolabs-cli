@@ -40,6 +40,7 @@ const untouched = () => {
   expect(statSync(person).mode & 0o777).toBe(0o755);
 };
 
+// Each of these also looks at the rights of the two folders (0o700, 0o755), and Windows has no such bits.
 describe.skipIf(process.platform === "win32")("own codex home (MAL-10)", () => {
   it("is created with private rights, and a second start with codex's own login file passes", () => {
     expect(prepareCodexHome(own, homes)).toEqual({ home: realpathSync(own) });

@@ -75,7 +75,7 @@ describe("the system's question", () => {
     expect(await systemConfirm({ platform: "darwin", exec: say("unavailable") })(reason)).toBe("unavailable");
     const never = vi.fn(); expect(await systemConfirm({ platform: "linux", exec: never as never })(reason)).toBe("unavailable"); expect(never).not.toHaveBeenCalled();
   });
-  // The real system, told to show nothing: it must answer, and never with a yes.
+  // The real window of macOS (the question exists only there), told to show nothing: it must answer, and never with a yes.
   it.runIf(process.platform === "darwin")("the real way to the system answers without a window", async () => {
     expect(["no", "unavailable"]).toContain(await systemConfirm({ silent: true })("test"));
   }, 30_000);

@@ -54,6 +54,7 @@ function fakeChild(pid?: number) {
 }
 
 describe("spawn --bridge: a phone Stop ends the whole tree", () => {
+  // Only Linux shows the state of an ended process in /proc, and Windows keeps none.
   it.runIf(process.platform === "linux")("an ended process that nobody has collected yet counts as ended, a running one as alive (real processes)", async () => {
     // The shell starts a child and then becomes `sleep`, which never collects it: the zombie stays for as long as we like.
     // The child waits on fd 3 until we close it, and we close it only after the shell is gone, so the shell cannot collect it first.

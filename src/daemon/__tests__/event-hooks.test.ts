@@ -133,6 +133,7 @@ it("stops at approval cancellation before write hooks or writes", async () => {
   expect(existsSync(join(root, "new"))).toBe(false);
 });
 
+// With the real bubblewrap, which exists for Linux only.
 it.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/bwrap"))("checks real Linux event isolation with synthetic input", async () => {
   const { root, options } = fixture();
   const events = vi.fn();

@@ -1,4 +1,4 @@
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import path, { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 /** As many links as a system follows for one name, and a longer way than any it opens. */
@@ -6,6 +6,17 @@ const MAX_LINKS = 40;
 const MAX_WAY = 8_192;
 /** Windows takes both. */
 const SEPARATORS = sep === "\\" ? /[\\/]/ : "/";
+
+/** Names Windows gives to a device, in any folder and with any ending. */
+const DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)/i;
+/** Windows opens something else than this name says: it drops dots and blanks at the end, reads what follows a colon as a stream of the file, and knows its devices. */
+const readOtherwise = (part: string) => part !== "." && part !== ".." && (/[. :]$|:/.test(part) || DEVICE.test(part));
+/** The ones of them that can lead somewhere else: another name before the end that is dropped, a folder by its stream (`x::$INDEX_ALLOCATION`), a device. */
+const leadsAway = (part: string) => part !== "." && part !== ".." && (/[^ ][. ]+$|:\$/.test(part) || DEVICE.test(part));
+/** The form of the short names Windows makes up (`PACKAG~1.JSO`). An ordinary name can look like that too: only the disk can tell. */
+const SHORT = /~\d/;
+/** On Windows: may this name be another one of a file whose name is not known here? */
+export const mayMeanAnother = (part: string): boolean => readOtherwise(part) || SHORT.test(part);
 
 /**
  * What looking for places may cost, and what was already seen on the disk. One request makes one and uses it for all its names: the
@@ -33,7 +44,7 @@ function look(at: string, budget: PlaceBudget): string | boolean | null {
 /**
  * Where a path really is, also one that does not exist yet (a new file): part by part from the top, each link followed where it stands,
  * the way the system does it. From the first part that is not there on, the rest is taken as written: a new file would be made there.
- * undefined: not known. It leads in a circle, is too long, cannot be looked at, or the budget is used up. Such a place is in no folder, and no yes is for it.
+ * undefined: not known. It leads in a circle, is too long, cannot be looked at, is a name that Windows reads otherwise, or the budget is used up. Such a place is in no folder, and no yes is for it.
  */
 export function realPlace(p: string, budget = placeBudget()): string | undefined {
   return walk(resolve(p), budget);
@@ -47,6 +58,7 @@ function walk(path: string, budget: PlaceBudget): string | undefined {
   let at = parse(path).root, links = 0, length = path.length;
   if (length > MAX_WAY) return undefined;
   const todo = path.slice(at.length).split(SEPARATORS).reverse(); // the next part is the last one
+  if (sep === "\\" && todo.some(leadsAway)) return undefined;
   let own = todo.length; // so many of them come from the name, the ones behind them from links
   while (todo.length) {
     const part = todo.pop()!;
@@ -66,6 +78,7 @@ function walk(path: string, budget: PlaceBudget): string | undefined {
     if (isAbsolute(found)) at = parse(resolve(at, found)).root;
     const parts = (isAbsolute(found) ? found.slice(parse(found).root.length) : found).split(SEPARATORS);
     budget.work -= parts.length;
+    if (sep === "\\" && parts.some(leadsAway)) return undefined;
     for (let i = parts.length - 1; i >= 0; i--) todo.push(parts[i]!);
   }
   return at;
@@ -112,11 +125,39 @@ export function insideFolder(workdir: string, p: string, budget = placeBudget())
 
 /**
  * Could two absolute folders be the same one, or one lie in the other? The folder this program runs in plays no part. To keep two employees apart, so the other way round than `insideFolder`:
- * one shared place is enough, and a place that is not known may be shared.
+ * one shared place is enough, and a place that is not known may be shared. One folder can have several names (other capitals, a short name, a letter
+ * given to a folder or a share), so the system's own names are compared too. A share has as many names as its computer: two of them may be one.
  */
 export function mayShareFolder(a: string, b: string): boolean {
   const one = leadsTo(parse(a).root, a), two = leadsTo(parse(b).root, b);
-  return !one || !two || one.some(x => two.some(y => within(x, y) || within(y, x)));
+  if (!one || !two || (sep === "\\" && [a, b].some(p => p.slice(parse(p).root.length).split(SEPARATORS).some(readOtherwise)))) return true;
+  const touch = (x: string, y: string) => within(x, y) || within(y, x);
+  if (one.some(x => two.some(y => touch(x, y)))) return true;
+  try {
+    const finals = two.map(finalName);
+    if (sep === "\\" && [...one, ...two].some(shortButMissing)) return true;
+    const share = (x: string) => x.startsWith("\\\\");
+    return one.map(finalName).some(x => finals.some(y => touch(x, y) ||
+      (sep === "\\" && (share(x) || share(y)) && parse(x).root.toLowerCase() !== parse(y).root.toLowerCase())));
+  } catch { return true; }
+}
+
+/** Is there a part that looks like a short name and is not there (yet)? What it will mean cannot be told. */
+function shortButMissing(p: string): boolean {
+  const { root } = parse(p), parts = p.slice(root.length).split(SEPARATORS);
+  return parts.some((part, i) => SHORT.test(part) && !existsSync(join(root, ...parts.slice(0, i + 1))));
+}
+
+/**
+ * Is a name below this folder the one under which the system keeps the file, apart from capitals? For a file that is not there yet: could it be
+ * made under exactly this name? Windows opens one file by several names, and the rules for names hold only for its own. What cannot be told is a no.
+ * Elsewhere a name is what it says.
+ */
+export function isOwnName(root: string, rel: string): boolean {
+  if (sep !== "\\") return true;
+  const at = join(root, rel);
+  if (rel.split(SEPARATORS).some(readOtherwise)) return false;
+  try { return !shortButMissing(at) && finalName(at).toLowerCase() === join(finalName(root), rel).toLowerCase(); } catch { return false; }
 }
 
 /** The system's one name for a place, or for the nearest folder above it that is there. To compare two places, not to show or keep one. */

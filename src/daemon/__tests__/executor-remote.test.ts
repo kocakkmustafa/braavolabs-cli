@@ -111,6 +111,7 @@ describe("remote effect", () => {
   });
 
   // A harmless local program stands in for ssh and docker.
+  // Windows has no process groups, no `ps` to ask for them and no signals: an ended program shows an ordinary exit code there.
   it.skipIf(process.platform === "win32")("starts the program outside the terminal's process group and tells a kill from a missing program", async () => {
     const group = await spawnRemote(process.execPath, ["-e", "const p=require('child_process').execFileSync('ps',['-o','pgid=','-p',String(process.pid)]);console.log(process.pid+' '+String(p).trim());process.exit(3)"], remoteEnv());
     const [pid, pgid] = group.output.trim().split(" ");

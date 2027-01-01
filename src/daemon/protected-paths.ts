@@ -1,4 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { mayMeanAnother } from "./real-place";
 
 /**
  * Paths an unattended run (--yes, the "edits" approval policy) must never write on its own:
@@ -14,9 +15,10 @@ const PROTECTED_FILES = new Set([
   ".mcp.json", // agent/tool config can launch processes
 ]);
 
-/** True when `rel` (relative to the project root, any case on case-insensitive disks) is protected. */
-export function isProtectedPath(rel: string): boolean {
+/** True when `rel` (relative to the project root, any case on case-insensitive disks) is protected. On Windows also a name that may be another one of such a file. */
+export function isProtectedPath(rel: string, windows = sep === "\\"): boolean {
   const parts = rel.split(/[\\/]+/).filter(p => p && p !== ".").map(p => p.toLowerCase());
+  if (windows && parts.some(mayMeanAnother)) return true;
   if (parts.some(p => PROTECTED_DIRS.includes(p))) return true;
   const last = parts[parts.length - 1];
   return Boolean(last) && [...PROTECTED_FILES].some(f => f.toLowerCase() === last);

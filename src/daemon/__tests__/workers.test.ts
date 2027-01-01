@@ -217,6 +217,7 @@ describe("approval policy (3.1)", () => {
     expect(where).toBe(join(home, there));
   });
 
+  // Made by chance from names that go up behind links, which Windows tidies first: its rules are in windows-places.test.ts.
   it.skipIf(process.platform === "win32")("names every place where a program really makes the file, also when it makes missing folders first", () => {
     let seed = 7, away = 0, unknown = 0, made = 0;
     const pick = <T,>(from: T[]): T => { seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff; return from[(seed >> 8) % from.length]!; };

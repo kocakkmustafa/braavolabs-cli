@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { EXIT } from "../exit-codes";
-import { CTRL_C } from "../../test-support/platform";
+import { typedFolder } from "../../daemon/work-copy-cli";
+import { CTRL_C, WINDOWS } from "../../test-support/platform";
 
 // KOD-06 whole path with the compiled CLI in an isolated home and a throw-away repository. The provider is
 // scripted: one write (or none), then the end. Nothing real is reached.
@@ -89,7 +90,7 @@ it("two sessions started in one folder at the same time keep to their own copies
   expect(existsSync(join(first.root, "a.txt"))).toBe(true);
   // The line the session printed, typed as it stands.
   const hint = /undo: (braavo code undo .*)/.exec(ends.find(e => e.stderr.includes(first.id))!.stderr)![1];
-  expect(hint).toBe(`braavo code undo --session ${first.session} --dir '${first.root}'`);
+  expect(hint).toBe(`braavo code undo --session ${first.session} --dir ${WINDOWS ? `"${first.root}"` : `'${first.root}'`}`);
   const undone = braavo(at, ["code", "undo", "--session", first.session, "--dir", first.root]);
   expect(undone.status, undone.stderr).toBe(0);
   const removed = braavo(at, ["code", "--remove-copy", first.id, "--json"]);
@@ -196,3 +197,33 @@ it("switched off, there are no copies, and a session that asks for one does not 
   expect(braavo(at, CODE, { TEST_CONTENT: "work" }).status).toBe(0);
   expect(at.text()).toBe("work");
 }, 30000);
+
+it("a folder in a printed command is one argument for the shell it is typed into", () => {
+  expect(typedFolder("C:\\my app\\it's", "win32")).toBe(`"C:\\my app\\it's"`);
+  expect(typedFolder("C:\\a&b", "win32")).toBe(`"C:\\a&b"`);
+  expect(typedFolder("C:\\plain-1\\x", "win32")).toBe("C:\\plain-1\\x");
+  expect(typedFolder("/plain-1/x", "linux")).toBe("/plain-1/x");
+  // A backtick keeps what PowerShell would read in double quotes.
+  for (const [name, typed] of [["$(calc)", "`$(calc)"], ["$env:X y", "`$env:X y"], ["a`b", "a``b"], ["a\u201cb\u201dc\u201e", "a`\u201cb`\u201dc`\u201e"], ["it's $5", "it's `$5"], ["it\u2019s", "it\u2019s"], ["$a&b", "`$a&b"]] as const)
+    expect(typedFolder(`C:\\${name}`, "win32")).toBe(`"C:\\${typed}"`);
+  const names = ["my app", "it's", "it\u2019s", "a&b", "(x)", "a;b,c=d", "50% off", "x^y!z", "plain", "$HOME", "$(1+1)", "a`b", "it's $5", "$\u2018x\u2019", "a\u201cb\u201d", "$a&echo ran"];
+  const node = WINDOWS ? `"${process.execPath}"` : `'${process.execPath}'`;
+  const show = (folder: string) => `${node} -p "encodeURIComponent(process.argv[1])" -- ${typedFolder(folder)}`;
+  const folders = names.map(name => join(tmpdir(), name));
+  const read = (out: string) => out.trim().split(/\r?\n/).map(decodeURIComponent);
+  if (!WINDOWS) {
+    const r = spawnSync("/bin/sh", ["-c", folders.map(show).join("\n")], { encoding: "utf8" });
+    return expect(read(r.stdout), r.stderr).toEqual(folders);
+  }
+  for (const folder of folders.filter(name => !/[$`\u201c-\u201e]/.test(name))) {
+    const r = spawnSync("cmd.exe", ["/d", "/s", "/c", `"${show(folder)}"`], { encoding: "utf8", windowsVerbatimArguments: true });
+    expect(read(r.stdout), r.stderr).toEqual([folder]);
+  }
+  // cmd finds no such folder, but runs nothing beside the command.
+  const beside = spawnSync("cmd.exe", ["/d", "/s", "/c", `"${show(join(tmpdir(), "$a&echo ran"))}"`], { encoding: "utf8", windowsVerbatimArguments: true });
+  expect(read(beside.stdout), beside.stderr).toEqual([join(tmpdir(), "`$a&echo ran")]);
+  const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = folders.map(folder => `& ${show(folder)}`).join("\n");
+  const r = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8" });
+  expect(read(r.stdout), r.stderr).toEqual(folders);
+}, 60_000);

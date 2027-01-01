@@ -40,6 +40,7 @@ function pointsToItsOwnName() {
   return { work, other };
 }
 
+// How Unix goes through links: `..` behind a link goes up from where the link leads. Windows tidies the name first; its rules are in windows-places.test.ts.
 describe.skipIf(process.platform === "win32")("the real place of a path", () => {
   it("is found for a link that has its own name behind another link", async () => {
     const { work, other } = pointsToItsOwnName();

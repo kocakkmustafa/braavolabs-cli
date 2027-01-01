@@ -21,6 +21,7 @@ const frame = (stream: 1 | 2, text: string) => {
 };
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
+// The engine's socket is a file at a fixed place of Unix; Windows has none there, so this way is never taken on it.
 describe.skipIf(process.platform === "win32")("docker exec through the engine API", () => {
   let dir: string, socket: string, server: Server, calls: { path: string; body: any }[];
   const id = randomBytes(32).toString("hex"), web = randomBytes(32).toString("hex");

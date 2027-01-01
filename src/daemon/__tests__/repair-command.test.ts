@@ -338,6 +338,7 @@ it("leaves a merge the person began meanwhile alone", async () => {
   expect(existsSync(join(w.root, ".git", "MERGE_HEAD"))).toBe(true);
 });
 
+// Asks `ps` for process groups, which Windows does not have; a program cannot send itself a Ctrl-C there either.
 it.skipIf(process.platform === "win32")("a merge and its undo are out of reach of a Ctrl-C at the terminal, also of a second one", async () => {
   const w = world();
   const seen = join(temp(), "groups");

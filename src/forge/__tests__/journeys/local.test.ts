@@ -23,6 +23,7 @@ async function model(...turns: Reply[]) {
 }
 
 // CI installs bubblewrap and demands it, as for the coder's own sandbox tests.
+// A command needs a sandbox: macOS has one, Linux has bubblewrap, Windows none, so there no command runs.
 const sandbox = process.platform === "darwin" || spawnSync("bwrap", ["--ro-bind", "/", "/", "true"]).status === 0;
 if (!sandbox && process.env.BRAAVO_REQUIRE_BWRAP === "1") throw new Error("BRAAVO_REQUIRE_BWRAP=1 but bwrap cannot run here");
 

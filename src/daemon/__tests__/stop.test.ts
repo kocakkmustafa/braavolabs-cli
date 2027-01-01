@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { request } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
@@ -8,6 +9,7 @@ import { Daemon } from "../server";
 import { runTask } from "../tasks";
 import { DEFAULT_ADAPTERS, runWorkerTurn } from "../acp";
 import { ApprovalCenter, runWorkerTask, type WorkerDeps } from "../workers";
+import { WINDOWS } from "../../test-support/platform";
 import { RunRegistry, stopAuditText, stopEverything } from "../runs";
 
 // BRA-231 (MOB-07, BIL-06): Stop is a HARD stop in every mode. Every case below is "the work does not go on".
@@ -64,6 +66,28 @@ describe("hard stop of the vendor process tree (ACP)", () => {
     expect(Date.now() - t0).toBeLessThan(5_000);
     expect(await waitUntil(() => !alive(agentPid) && !alive(kidPid))).toBe(true);
   });
+
+  it.each([["ignores a Stop, at its first step", "stubborn", 50], ["obeys a Stop and leaves, before it is gone", "polite", 3_000]])("on Windows, without process groups, what an agent started ends with it: one that %s", async (_name, scenario, term) => {
+    const dir = mkdtempSync(join(tmpdir(), "braavo-stop-tree-")), pidFile = join(dir, "pids"), asked = join(dir, "asked");
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = scenario; process.env.GEMINI_CLI_FAKE_ACP_PIDFILE = pidFile; process.env.GEMINI_CLI_FAKE_ACP_DETACHED = "1";
+    closers.push(() => { delete process.env.GEMINI_CLI_FAKE_ACP_DETACHED; reapPidFile(pidFile); });
+    if (!WINDOWS) { // elsewhere a stand-in for the system's own program, which ends the tree of one process
+      mkdirSync(join(dir, "System32"));
+      writeFileSync(join(dir, "System32", "taskkill.exe"), `#!/bin/sh\necho "$@" >> '${asked}'\nkill -9 $(cat '${pidFile}')\n`, { mode: 0o755 });
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "win32" }); process.env.SystemRoot = dir;
+      closers.push(() => { Object.defineProperty(process, "platform", platform); delete process.env.SystemRoot; });
+    }
+    const ac = new AbortController();
+    const turn = runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "reject", by: "user" }), policy: "ask", signal: ac.signal,
+      stopGraceMs: { term, kill: 20_000 }, spawnImpl: (command, args, cwd) => spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env }) as ChildProcessWithoutNullStreams });
+    const [agentPid, kidPid] = await pids(pidFile);
+    expect(alive(agentPid) && alive(kidPid)).toBe(true);
+    ac.abort();
+    expect((await turn).stopReason).toBe("stopped");
+    expect(await waitUntil(() => !alive(agentPid) && !alive(kidPid))).toBe(true);
+    if (!WINDOWS) expect(readFileSync(asked, "utf8")).toBe(`/PID ${agentPid} /T /F\n`);
+  }, 15_000);
 
   it("negative: a Stop that lands while session/new is in flight never reaches session/prompt (the agent never sees the prompt)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-stop-new-"));
