@@ -244,6 +244,31 @@ describe("a coding job", () => {
     expect(existsSync(`${log}.whole`)).toBe(true);
   });
 
+  it.each(["phone", "hard stop", "daemon end"])("a stop after the end ends a job that stays on (%s)", async way => {
+    const { start, jobs, runs, stop, dropped, text } = setup();
+    const end = start(["copy", "deaf", "hold", DONE, "end", { type: "text", text: "over" }, "hang"]);
+    await until(() => text().includes("over"));
+    if (way === "phone") stop.abort(); else if (way === "hard stop") runs.stopAll(); else await jobs.close();
+    expect(await end).toContain("Spent: $0.5000 of $2.00");
+    expect(dropped).toEqual([]);
+  });
+
+  it("a stop that came while the copy was ended still ends a job that stays on after it", async () => {
+    const { start, stop, text } = setup();
+    const end = start([{ type: "text", text: "on" }, "copy", "deaf", "hold", "git works", "end", "hang"]);
+    await until(() => text().includes("on"));
+    stop.abort();
+    expect(await end).toContain("Spent: $0.5000 of $2.00");
+    expect(existsSync(`${log}.whole`)).toBe(true);
+  });
+
+  it("without a stop a job that stays on after its end is left to finish", async () => {
+    // "git works" stands for what still runs after the end, longer than the time from a stop to the force.
+    const said = await setup().start(["copy", "hold", DONE, "end", "git works"]);
+    expect(said).toMatch(/^Finished: Shop\n/);
+    expect(existsSync(`${log}.whole`)).toBe(true);
+  });
+
   it("the end of the daemon does not wait long for a copy that is being made, and leaves that job to finish alone", async () => {
     const { start, jobs, text } = setup({ leaveMs: 200 });
     const end = start([{ type: "text", text: "on" }, "deaf", "hold", "git works", "hang"]);

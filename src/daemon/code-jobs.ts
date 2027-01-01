@@ -169,7 +169,10 @@ export class CodeJobs {
         case "ask": return ask(message);
         case "done": done = message.stopReason; return;
         case "failed": failed = message.message; return;
-        case "end": end = message;
+        case "end":
+          // The copy is settled: from here a Stop may end a job that stays on, for one to send its usage reports.
+          end = message; holding = false;
+          if (signal.aborted) forceSoon();
       }
     });
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => { errors = (errors + chunk).slice(-4_000); });

@@ -73,6 +73,10 @@ daemon end a job. One that does not end within a few seconds is ended by force; 
 amount spent is not known and the summary names the cap instead. Only while git makes or
 ends the copy nothing is cut: the job ends right after it, so that no half copy stays.
 
+A job that has done its work can still be sending usage reports (`docs/usage-reports.md`).
+A Stop then ends it too. Reports not sent yet stay on the computer and go with the next
+run.
+
 When the daemon ends, it waits up to eight seconds for such a job, which otherwise
 finishes its copy alone and does no more, and up to three seconds for the relay to take
 the summaries. If the daemon is gone without an end of its own, its jobs end by
