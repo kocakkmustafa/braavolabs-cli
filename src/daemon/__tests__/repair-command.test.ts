@@ -10,13 +10,13 @@ import { repairArgs, repairCommand, type RepairDeps } from "../repair-command";
 import { repairRows } from "../../forge/locale-repair";
 import { startMerge, checkout, abandonMerge, unresolved, isFree } from "../repair-git";
 import { dropTyped, holdInterrupt } from "../repair-cli";
-import { WINDOWS } from "../../test-support/platform";
+import { removeFolder, WINDOWS } from "../../test-support/platform";
 
 /** The whole path of `braavo repair` with its switches ON: real git, engine, counters and outbox; GitHub, the platform and the model are synthetic. */
 // Real git processes: slow on a busy computer.
 vi.setConfig({ testTimeout: 60_000 });
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(async () => { for (const dir of dirs.splice(0)) await removeFolder(dir); });
 const temp = () => { const path = realpathSync(mkdtempSync(join(tmpdir(), "pr-repair-"))); dirs.push(path); return path; };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }).trim();
 

@@ -1,4 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { asWritten, insideFolder, leadsTo, mayShareFolder } from "../real-place";
+import { isThere } from "../search-links";
 
 // The rules for names on Windows, with its path module and a made-up disk, so that they are checked on every system.
 const disk = vi.hoisted(() => new Map<string, string | true>());
@@ -17,8 +19,6 @@ vi.mock("node:fs", async original => {
     statSync: (path: string) => at((/^[A-Za-z]:/.test(path) ? "" : "C:") + path.split(/[\\/]/).reduce<string[]>((way, part) => (part === ".." ? way.slice(0, -1) : [...way, part]), []).join("\\")),
   };
 });
-const { asWritten, insideFolder, leadsTo, mayShareFolder } = await import("../real-place");
-const { isThere } = await import("../search-links");
 
 const WORK = "C:\\work", stands = (path: string, link: string | true = true) => void disk.set(path.toLowerCase(), link);
 beforeEach(() => {

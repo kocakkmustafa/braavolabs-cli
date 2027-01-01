@@ -162,7 +162,7 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
     expect(log.indexOf("arg:-c")).toBeLessThan(forced);
     expect(forced).toBeLessThan(log.indexOf("arg:hello"));
     expect(log).toContain("key-passed"); // CODEX_API_KEY carries the key
-    expect(log).toContain(`home:${join(realpathSync(root), "home", ".braavo", "codex-home")}`);
+    expect(log).toContain(`home:${join(realpathSync.native(root), "home", ".braavo", "codex-home")}`);
     expect(log).not.toContain("sk-test-not-a-real-key");
     expect(readFileSync(join(personHome, "auth.json"), "utf8")).toBe(saved);
     expectMode(join(root, "home", ".braavo", "codex-home"), 0o700);
@@ -219,7 +219,7 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
     expect(started()).toBe("");
     const other = run(["spawn", "codex", "--quiet"], { ...KEY, CODEX_HOME: join(root, "home", "mine") });
     expect(other.status).toBe(0);
-    expect(started()).toContain(`home:${realpathSync(ownHome())}`);
+    expect(started()).toContain(`home:${realpathSync.native(ownHome())}`);
     const nested = run(["spawn", "codex", "--quiet"], { ...KEY, CODEX_HOME: ownHome(), BRAAVO_CODEX_HOME: ownHome() });
     expect(nested.status).toBe(0);
   });
@@ -227,7 +227,7 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
   it("--list looks at codex's version in the own home; with an unusable one it shows no version and starts nothing", () => {
     freshHomes();
     expect(run(["spawn", "--list"]).status).toBe(0);
-    expect(started()).toContain(`codex started\narg:--version\nhome:${realpathSync(ownHome())}\n`);
+    expect(started()).toContain(`codex started\narg:--version\nhome:${realpathSync.native(ownHome())}\n`);
     rmSync(marker);
     rmSync(ownHome(), { recursive: true });
     symlinkSync(personHome(), ownHome());
