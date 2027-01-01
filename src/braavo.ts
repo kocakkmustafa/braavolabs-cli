@@ -80,7 +80,7 @@ import {
 } from "./forge/media";
 import { callerGrantsCommand } from "./forge/caller-grants";
 import { callerIdentityEnabled } from "./forge/caller-proof";
-import { makeKeyStore } from "./forge/keys";
+import { keyName, makeKeyStore } from "./forge/keys";
 import {
   resolveOllamaHost,
   resolveOllamaModel,
@@ -2174,7 +2174,7 @@ async function main(): Promise<void> {
       const store = makeKeyStore();
       switch (sub) {
         case "add": {
-          const provider = positionals[1];
+          const provider = keyName(positionals[1] ?? "");
           if (!provider) usage("usage: braavo keys add <provider> [--key <secret>]");
           const secret = flag(flags, "key") ?? process.env.BRAAVO_KEY ?? (await promptHidden(t("{0} key: ", provider)));
           if (!secret) usage(t("No key provided."));
@@ -2198,7 +2198,7 @@ async function main(): Promise<void> {
           return;
         }
         case "rm": {
-          const provider = positionals[1];
+          const provider = keyName(positionals[1] ?? "");
           if (!provider) usage("usage: braavo keys rm <provider>");
           store.remove(provider);
           ui.ok(t("Removed {0} key.", provider));
@@ -2846,8 +2846,10 @@ async function main(): Promise<void> {
         return undefined;
       }).finally(async () => {
         await job?.hold();
-        copyStays = await copy?.end() ?? false;
-        await job?.end(copyStays, spend.spentUsd);
+        // The daemon holds its Stop back until it hears the end, also when closing the copy fails: the copy then stays.
+        copyStays = !!copy;
+        try { copyStays = await copy?.end() ?? false; }
+        finally { await job?.end(copyStays, spend.spentUsd); }
         saved?.close();
         // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
         if (reviewer || spend.budgetUsd !== null) { try { spend.write(checkpointDir, sessionId); } catch { /* best effort */ } }
@@ -3662,6 +3664,8 @@ async function main(): Promise<void> {
         const other = runningDaemon(paths);
         if (other) die(t("Daemon running · pid {0} · port {1}", other.pid, other.port));
         parkCutGoals(store, memory);
+        const { parkCutTasks } = await import("./daemon/tasks");
+        parkCutTasks(store);
         const { SkillRegistry } = await import("./daemon/skills");
         const { releaseRevoked } = await import("./daemon/skill-market");
         const skills = new SkillRegistry(`${CONFIG_DIR}/skills`, `${CONFIG_DIR}/skills.json`, r => releaseRevoked(`${CONFIG_DIR}/skills`, r));

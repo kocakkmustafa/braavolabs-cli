@@ -183,3 +183,23 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     if (store.getAgent(agent.id)?.status === "running") store.setAgentStatus(agent.id, "idle");
   }
 }
+
+/**
+ * Called once when the background program starts, before it takes any work, like `parkCutGoals`: a native employee's task
+ * runs only inside that program, so one that is RUNNING now was cut off with the one before. It is closed, and only a
+ * person opens it again. The record of a dispatch without an answer goes, so that the reopened task can run; goal steps
+ * and CLI employees' tasks are not touched here. Returns how many.
+ */
+export function parkCutTasks(store: DaemonStore, now: () => string = () => new Date().toISOString()): number {
+  let parked = 0;
+  for (const task of store.runningTasks()) {
+    const agent = task.assignee_agent_id ? store.getAgent(task.assignee_agent_id) : undefined;
+    if (task.origin === "goal" || agent?.engine !== "native") continue;
+    if (task.locked_by_run_id) store.withdrawTaskDispatch(task.id, task.locked_by_run_id);
+    store.updateTask(task.id, { status: "CANCELLED", note: ENDED_STEP_NOTE, endedAt: now(), lockedByRunId: null });
+    if (agent.status === "running") store.setAgentStatus(agent.id, "idle");
+    store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: task.title.slice(0, 120) });
+    parked++;
+  }
+  return parked;
+}

@@ -104,3 +104,41 @@ describe("fallback file store (non-macOS)", () => {
     expect(files.get(join("/home/.braavo", "keys.json"))).not.toContain("sk-abcd00001234wxyz");
   });
 });
+
+describe("a provider name typed with capitals", () => {
+  it.each(["darwin", "linux"] as const)("is stored, found and removed as the provider it names (%s)", platform => {
+    const { fs } = fakeFs();
+    const store = makeKeyStore({ platform, dir: "/home/.braavo", secrets: memorySecrets().backend, fs });
+    store.add("OpenAI", "sk-made-up-value-0001");
+    expect(store.list().map(e => e.provider)).toEqual(["openai"]);
+    expect(store.get("openai")).toBe("sk-made-up-value-0001");
+    expect(store.get("OpenAI")).toBe("sk-made-up-value-0001");
+    store.remove("OPENAI");
+    expect(store.list()).toEqual([]);
+    expect(store.get("openai")).toBeUndefined();
+  });
+
+  it.each(["darwin", "linux"] as const)("a key saved under capitals before is still found, and a new one replaces it (%s)", platform => {
+    const { fs, files } = fakeFs();
+    const kc = memorySecrets();
+    if (platform === "darwin") {
+      kc.backend.set(KEYCHAIN_SERVICE, "OpenAI", "sk-made-up-value-0002");
+      files.set(join("/home/.braavo", "keys-index.json"), JSON.stringify(["OpenAI"]));
+    } else files.set(join("/home/.braavo", "keys.json"), JSON.stringify({ OpenAI: "sk-made-up-value-0002" }));
+    const store = makeKeyStore({ platform, dir: "/home/.braavo", secrets: kc.backend, fs });
+    expect(store.get("openai")).toBe("sk-made-up-value-0002");
+    expect(store.list().map(e => e.provider)).toEqual(["openai"]);
+    store.add("openai", "sk-made-up-value-0003");
+    expect(store.list().map(e => e.provider)).toEqual(["openai"]);
+    expect(store.get("openai")).toBe("sk-made-up-value-0003");
+    expect(kc.items.has(kc.key(KEYCHAIN_SERVICE, "OpenAI"))).toBe(false);
+  });
+
+  it("leaves other names as typed", () => {
+    const { fs } = fakeFs();
+    const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", secrets: memorySecrets().backend, fs });
+    store.add("Webhook-AbC", "made-up");
+    expect(store.list().map(e => e.provider)).toEqual(["Webhook-AbC"]);
+    expect(store.get("webhook-abc")).toBeUndefined();
+  });
+});

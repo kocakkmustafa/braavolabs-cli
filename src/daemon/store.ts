@@ -702,6 +702,7 @@ export class DaemonStore {
       .run(runId, this.now(), this.now(), id) as { changes: number | bigint };
     return Number(r.changes) === 1;
   }
+  runningTasks(): TaskRow[] { return this.db.prepare("SELECT * FROM task WHERE status = 'RUNNING'").all() as unknown as TaskRow[]; }
   /** OPEN tasks with an assignee, highest priority and oldest first. */
   runnableTasks(limit = 10, exceptAgents: readonly string[] = []): TaskRow[] {
     return this.db.prepare(`SELECT t.* FROM task t JOIN agent a ON a.id = t.assignee_agent_id

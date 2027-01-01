@@ -147,4 +147,8 @@ describe("durable non-secret CLI owner", () => {
     expect(() => clearConfig(path)).toThrow(); expect(() => saveConfig(cfg, path)).toThrow();
     expect(readFileSync(path, "utf8")).toBe(contents); expect(marker()).toBe("{corrupt");
   });
+  it.each(["{corrupt", "{\"version\":2}"])("says which file is broken (%s)", contents => {
+    writeFileSync(`${path}.owner`, contents, { mode: 0o600 });
+    expect(() => loadConfig(path)).toThrow(`Invalid config session owner marker: ${path}.owner`);
+  });
 });

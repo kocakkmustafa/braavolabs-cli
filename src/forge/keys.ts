@@ -14,6 +14,7 @@
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { isAIProvider } from "../core/providers";
 import { CONFIG_DIR } from "./config";
 import { getSecretBackend, type SecretBackend } from "./secret-store";
 
@@ -25,6 +26,9 @@ export function maskKey(secret: string): string {
   if (s.length <= 8) return "…";
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
 }
+
+/** The name a key is kept under: lower case for a model provider, however it was typed; every other name as typed. */
+export const keyName = (name: string): string => isAIProvider(name.toUpperCase()) ? name.toLowerCase() : name;
 
 export interface KeyEntry {
   provider: string;
@@ -72,6 +76,34 @@ function defaultDeps(): KeyStoreDeps {
   };
 }
 
+/** One provider, one key: a name saved with capitals before is the same provider. */
+function anyCase(store: KeyStore, names: () => string[]): KeyStore {
+  const saved = (provider: string) => names().filter(n => keyName(n) === keyName(provider));
+  return {
+    secure: store.secure,
+    add(provider, secret) {
+      // The older spelling goes first, so that removing it can never take the new key along.
+      for (const name of saved(provider)) if (name !== keyName(provider)) store.remove(name);
+      store.add(keyName(provider), secret);
+    },
+    list() {
+      const entries = store.list();
+      const names = entries.map(e => e.provider);
+      return entries.filter(e => e.provider === keyName(e.provider) || !names.includes(keyName(e.provider)))
+        .map(e => ({ ...e, provider: keyName(e.provider) }));
+    },
+    remove(provider) {
+      for (const name of new Set([keyName(provider), ...saved(provider)])) store.remove(name);
+    },
+    get(provider) {
+      const found = store.get(keyName(provider));
+      if (found !== undefined) return found;
+      const older = saved(provider).find(name => name !== keyName(provider));
+      return older === undefined ? undefined : store.get(older);
+    },
+  };
+}
+
 export function makeKeyStore(partial: Partial<KeyStoreDeps> = {}): KeyStore {
   const deps: KeyStoreDeps = { ...defaultDeps(), ...partial };
   const isMac = deps.platform === "darwin";
@@ -99,7 +131,7 @@ export function makeKeyStore(partial: Partial<KeyStoreDeps> = {}): KeyStore {
   };
 
   if (isMac) {
-    return {
+    return anyCase({
       secure: true,
       add(provider, secret) {
         // setPassword upserts (updates if the item already exists).
@@ -137,11 +169,11 @@ export function makeKeyStore(partial: Partial<KeyStoreDeps> = {}): KeyStore {
           return undefined;
         }
       },
-    };
+    }, () => readJson<string[]>(indexPath, []));
   }
 
   // Fallback: plaintext file, locked to the owner.
-  return {
+  return anyCase({
     secure: false,
     add(provider, secret) {
       const map = readJson<Record<string, string>>(filePath, {});
@@ -161,5 +193,5 @@ export function makeKeyStore(partial: Partial<KeyStoreDeps> = {}): KeyStore {
       const map = readJson<Record<string, string>>(filePath, {});
       return map[provider];
     },
-  };
+  }, () => Object.keys(readJson<Record<string, string>>(filePath, {})));
 }
