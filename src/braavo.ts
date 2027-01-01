@@ -141,6 +141,7 @@ import {
   listServerTools,
   callServerTool,
   defaultMcpSpawn,
+  McpVariableError,
   McpTimeoutError,
   McpProtocolError,
   MCP_PROTOCOL_VERSION,
@@ -406,9 +407,11 @@ export function renderFixLines(ui: Ui, outcome: FixOutcome): string[] {
 function mcpFailure(error: unknown, call: boolean): string {
   if (error instanceof RangeError && error.message === t("timeoutMs must be a finite positive number no greater than 2147483647")) return error.message;
   if (error instanceof McpProtocolError) return t("MCP needs attention. Check that the server supports stdio and protocol {0}.", MCP_PROTOCOL_VERSION);
-  const message = error instanceof McpTimeoutError
+  if (error instanceof McpVariableError) return error.message;
+  const message = (error instanceof McpTimeoutError
     ? t("MCP needs attention. The server timed out. Check the server and timeout setting.")
-    : t("MCP needs attention. Check the server command and stdio protocol, then reconnect with braavo mcp tools <name>.");
+    : t("MCP needs attention. Check the server command and stdio protocol, then reconnect with braavo mcp tools <name>.")) + " " +
+    t("This MCP server gets only the basic variables of your terminal. If it needs another one, name it: braavo mcp add <name> --env <VARIABLE> -- <command>");
   return call ? message + " " + t("Check the outcome before repeating the call. The CLI did not retry it.") : message;
 }
 
@@ -420,7 +423,7 @@ export function renderMcpList(ui: Ui, cfg: McpConfig): string[] {
   const out = [ui.primary(`── ${t("mcp servers")} ──`)];
   for (const name of names) {
     const def = cfg[name];
-    out.push(`  ${ui.primary(name.padEnd(16))} ${ui.steel(`${def.command} ${def.args.join(" ")}`.trim())}`);
+    out.push(`  ${ui.primary(name.padEnd(16))} ${ui.steel(`${def.command} ${def.args.join(" ")}`.trim())}${def.env?.length ? ui.dim(`  --env ${def.env}`) : ""}`);
   }
   return out;
 }
@@ -1985,7 +1988,7 @@ async function main(): Promise<void> {
           const afterAdd = language.argv.slice(2); // tokens after "mcp add"
           const parsed = parseMcpAdd(afterAdd);
           if ("error" in parsed) usage(parsed.error);
-          const next = addMcpServer(loadMcpConfig(), parsed.name, parsed.command, parsed.args);
+          const next = addMcpServer(loadMcpConfig(), parsed.name, parsed.command, parsed.args, parsed.env);
           saveMcpConfig(next);
           ui.ok(`${t("Added MCP server {0}", parsed.name)} → ${parsed.command} ${parsed.args.join(" ")}`.trim());
           return;
@@ -2074,7 +2077,7 @@ async function main(): Promise<void> {
           return;
         }
         default:
-          usage("usage: braavo mcp add <name> -- <command> [args...] | list | rm <name> | tools <name> | call <name> <tool> [--json '<args>']");
+          usage("usage: braavo mcp add <name> [--env <VARIABLE>]... -- <command> [args...] | list | rm <name> | tools <name> | call <name> <tool> [--json '<args>']");
       }
       return;
     }

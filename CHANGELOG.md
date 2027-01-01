@@ -99,6 +99,7 @@ development history remains grouped by date.
   origin they had.
 
 ### Changed
+- `braavo mcp`: a configured tool server gets the basic variables of the terminal and the ones named for it, not all of them. Name one with `braavo mcp add <name> --env <VARIABLE> -- <command>` (add the server again to change it); only the name is stored. A named variable that is not set is reported before the server starts, and a failed start says how to name one.
 - A CLI employee's `edits` approval policy (automatic edits inside its folder) now
   applies only to work you typed yourself (a task you create, a chat). Work from
   any other source (goals, MCP clients, triggers, routines, the phone, anything
