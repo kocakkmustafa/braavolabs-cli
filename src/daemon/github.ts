@@ -143,10 +143,19 @@ const headers = (token?: string, etag?: string): Record<string, string> => ({
   ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(etag ? { "If-None-Match": etag } : {}),
 });
 
-function apiProblem(status: number, res: { headers: { get(n: string): string | null } }, repo: string, signedIn: boolean): Error {
+/** What a poll asks, and the repository permission that GitHub names for it ("Permissions required for GitHub Apps"). */
+type Needs = "Metadata: read-only" | "Actions: read-only";
+
+async function apiProblem(res: Awaited<ReturnType<FetchLike>>, repo: string, signedIn: boolean, needs: Needs): Promise<Error> {
+  const { status } = res;
   if (status === 401) return new Error("GitHub sign-in expired or was revoked: run `braavo github login`");
-  if (status === 404) return new Error(signedIn ? `${repo}: not found, or the Braavolabs GitHub App is not installed on it` : `${repo}: not found (a private repository needs \`braavo github login\`)`);
+  if (status === 404) return new Error(signedIn ? `${repo}: not found, or your GitHub App is not installed on it` : `${repo}: not found (a private repository needs \`braavo github login\`)`);
   if (status === 403 || status === 429) {
+    const said: unknown = await res.json().then(body => body?.message, () => undefined);
+    const reason = typeof said === "string" ? said.replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 200) : "";
+    const limited = status === 429 || !signedIn || res.headers.get("x-ratelimit-remaining") === "0" || !!res.headers.get("retry-after") || /rate limit/i.test(reason);
+    if (!limited && /not accessible by integration/i.test(reason)) return new Error(`${repo}: the GitHub App you signed in with lacks the repository permission ${needs}. Add it in the app's settings and accept it for the installation`);
+    if (!limited) return new Error(`${repo}: GitHub refused the request (403)${reason ? `: ${reason}` : ""}`);
     const reset = Number(res.headers.get("x-ratelimit-reset"));
     return new Error(`GitHub rate limit${reset ? ` until ${new Date(reset * 1000).toISOString().slice(11, 16)} UTC` : ""}${signedIn ? "" : " (signing in raises the limit)"}`);
   }
@@ -162,7 +171,7 @@ export async function pollRepo(repo: string, wanted: GithubEventName[], state: G
   const out: GithubEvent[] = [];
   const res = await fetchImpl(`${API}/repos/${repo}/events?per_page=100`, { headers: headers(token, state.etag) });
   if (res.status !== 304) {
-    if (res.status !== 200) throw apiProblem(res.status, res, repo, !!token);
+    if (res.status !== 200) throw await apiProblem(res, repo, !!token, "Metadata: read-only");
     const list = (await res.json()) as any[];
     const items = Array.isArray(list) ? list.filter(e => e && typeof e.id === "string") : [];
     const seen = new Set(state.seen ?? []);
@@ -182,7 +191,7 @@ export async function pollRepo(repo: string, wanted: GithubEventName[], state: G
   if (wanted.includes("workflow_run")) {
     const r = await fetchImpl(`${API}/repos/${repo}/actions/runs?status=completed&per_page=20`, { headers: headers(token, state.runsEtag) });
     if (r.status !== 304) {
-      if (r.status !== 200) throw apiProblem(r.status, r, repo, !!token);
+      if (r.status !== 200) throw await apiProblem(r, repo, !!token, "Actions: read-only");
       const runs = (((await r.json()) as any)?.workflow_runs ?? []) as any[];
       const keyOf = (run: any) => `${run.id}:${run.run_attempt ?? 1}`;
       const seen = new Set(state.runs ?? []);

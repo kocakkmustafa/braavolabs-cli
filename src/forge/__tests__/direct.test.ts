@@ -82,6 +82,10 @@ describe("directChat: groq", () => {
     expect(captured.headers.Authorization).toBe("Bearer gsk-secret");
     expect(res.content).toBe("hello from groq");
   });
+
+  it("defaults Groq to the small model that Groq's deprecations page recommends", () => {
+    expect(DIRECT_DEFAULT_MODEL.groq).toBe("openai/gpt-oss-20b");
+  });
 });
 
 describe("directChat errors", () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareCall } from "../../daemon/provider";
-import { DIRECT_DEFAULT_MODEL, directChat } from "../../forge/direct";
+import { DIRECT_DEFAULT_MODEL, DIRECT_PROVIDERS, directChat } from "../../forge/direct";
 import { LOCALES, setLocale, t } from "../../forge/locale";
 import { retiredModelRows } from "../../forge/locale-retired-model";
 import { observationText } from "../../forge/run-attribution";
@@ -119,11 +119,11 @@ describe("a model that its provider has ended", () => {
 });
 
 describe("the lists of this repository", () => {
-  it("suggested models and the OpenAI and Anthropic defaults are not ended ones", () => {
+  it("suggested models and the defaults of a direct question are not ended ones", () => {
     const suggested = Object.values(MODEL_TIERS).flat();
     expect(suggested.length).toBeGreaterThan(3);
     for (const { provider, model } of suggested) expect(isRetiredModel(provider, model), model).toBe(false);
-    for (const p of ["openai", "anthropic"] as const) expect(isRetiredModel(p, DIRECT_DEFAULT_MODEL[p]), p).toBe(false);
+    for (const p of DIRECT_PROVIDERS) expect(isRetiredModel(p, DIRECT_DEFAULT_MODEL[p]), p).toBe(false);
   });
 
   it("old and new direct defaults stay readable on the run's cost lines", () => {
