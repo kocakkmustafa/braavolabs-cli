@@ -104,6 +104,9 @@ development history remains grouped by date.
   new or unknown) always asks before an edit (BRA-247, default reject). Before,
   only trigger tasks were lowered to asking.
 - The board at 80 columns: a long approve or reject question takes the line above the keys, with yes and cancel below it, and a long title ends in `…`. The help screen lists its three commands below the label when one line does not hold both.
+- `braavo direct groq` asks `openai/gpt-oss-20b` when no `--model` is given. The computer tools of `braavo mcp serve`
+  (switch OFF) tell the agent that a click, a text or a key was sent and its effect not checked. The README describes the
+  GitHub sign-in with your own GitHub App (`BRAAVO_GITHUB_CLIENT_ID`).
 - A session with `--copy` that is refused after its copy was made also removes a copy in which git alone changed
   files, for example through a line-end setting of the project. Work a person made stays.
 - The README lists each runtime dependency and what it is used for, and the package description names them.
@@ -155,8 +158,8 @@ development history remains grouped by date.
   for new issues, pull requests, comments, reviews, releases, discussions and
   failed workflow runs. Polling (Events API with ETags) by default; `--webhook`
   gives the trigger an HMAC-checked address on the daemon and a one-time secret.
-  `braavo github login | status | logout` signs in with the Braavolabs GitHub
-  App's device flow; the token stays in the OS keychain.
+  `braavo github login | status | logout` signs in with the device flow of
+  your own GitHub App (`BRAAVO_GITHUB_CLIENT_ID`); the token stays in the OS keychain.
 - Slack triggers: `braavo company trigger add slack` turns mentions of your
   Slack app and direct messages to it into tasks over Socket Mode (no public
   address). The answer is posted to the thread only after you approve it.

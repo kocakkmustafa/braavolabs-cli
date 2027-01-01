@@ -147,6 +147,29 @@ describe("computer tools of braavo mcp serve (BIL-11)", () => {
     }
   });
 
+  it("tell the agent that an input was sent and its effect not checked, in the answer, in words and before the call", async () => {
+    const inputs = [["computer_click", click], ["computer_type", { app: NOTES, text: "Milk", revision: 7 }], ["computer_key", { app: NOTES, keys: "enter", revision: 7 }]] as const;
+    // An app version that does not name the reaction has not checked it either.
+    for (const answer of [{ ok: true, reaction: "not-checked" }, { ok: true }]) {
+      for (const [name, args] of inputs) {
+        const gate = await fakeGate(() => answer);
+        const result = await call(gate, name, args);
+        expect(result.isError, name).toBeUndefined();
+        const told = { ok: true, requestId: gate.acts()[0]!.requestId, result: { ok: true, reaction: "not-checked" } };
+        expect(result.structuredContent, name).toEqual(told);
+        expect(JSON.parse(result.content[0].text), name).toEqual(told);
+        expect(result.content.slice(1), name).toEqual([{ type: "text", text: expect.stringContaining("Whether it had any effect was not checked") }]);
+        expect(gate.acts(), name).toHaveLength(1);
+      }
+    }
+    for (const [name] of inputs) expect(COMPUTER_TOOLS.find(tool => tool.name === name)!.description).toContain('"reaction": "not-checked" means that the input was sent, not that it worked');
+    // Only an input is concerned.
+    const gate = await fakeGate(() => pictureAnswer);
+    for (const [name, args] of [["computer_session", {}], ["computer_screenshot", { app: NOTES }]] as const) {
+      expect(JSON.stringify(await call(gate, name, args)), name).not.toMatch(/reaction|not checked/);
+    }
+  });
+
   it("refuse arguments outside the schema before anything is sent", async () => {
     const gate = await fakeGate();
     const bad: Array<[string, unknown]> = [
@@ -223,6 +246,7 @@ describe("computer tools of braavo mcp serve (BIL-11)", () => {
       ["a success without an id", (r, c) => void c.end(`${JSON.stringify({ ...good(r), requestId: null })}\n`)],
       ["no result", (r, c) => void c.end(`${JSON.stringify({ ok: true, requestId: r.requestId })}\n`)],
       ["a result that is not ok", (r, c) => void c.end(`${JSON.stringify({ ...good(r), result: { ok: false } })}\n`)],
+      ["an undocumented reaction", (r, c) => void c.end(`${JSON.stringify({ ...good(r), result: { ok: true, reaction: "done" } })}\n`)],
       ["an undocumented code", (r, c) => void c.end(`${JSON.stringify({ ok: false, requestId: r.requestId, code: "later", reason: "x" })}\n`)],
       ["two answers", (r, c) => void c.end(`${JSON.stringify(good(r))}\n${JSON.stringify(good(r))}\n`)],
       ["the key", (r, c) => void c.end(`${JSON.stringify({ ok: false, requestId: r.requestId, code: "denied", reason: own.key })}\n`)],
