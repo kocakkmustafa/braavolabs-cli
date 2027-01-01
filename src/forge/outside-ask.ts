@@ -89,6 +89,14 @@ export function waitingLines(row: Row): string[] {
   return [...at("Waiting since {0}", row.createdAt), ...(isOutside(row) ? at("The program waits until {0}", row.expiresAt) : [])];
 }
 
+/** Why a question that was answered stands here again. Empty for every other card. */
+export function againLines(row: Row): string[] {
+  const code = words(row.askedAgain);
+  if (!code) return [];
+  return [code === "approver_right_lost" ? t("This was approved before, but the person, or the device they used, may no longer approve here. Nothing was done, so it is asked again.")
+    : t("This is asked again. The server gives a reason this version does not know: {0}", line(code))];
+}
+
 /** A card of our own agents: everything a person decides on. Every line that is not ours carries the mark. */
 function waitingText(row: Row, width?: number, kind = kindText(row)): string {
   const control = externalControl(row);
@@ -96,7 +104,7 @@ function waitingText(row: Row, width?: number, kind = kindText(row)): string {
   const amount = row.amountUsd === null || row.amountUsd === undefined ? null : Number(row.amountUsd);
   const said = (v: unknown) => words(v) ? [quoted(seen(v as string), width)] : [];
   const named = (label: string, v: unknown) => words(v) ? [`${label}:`, ...said(v)] : [];
-  return [...[control?.title ?? [kind, tool && line(tool)].filter(Boolean).join("  ")].filter(Boolean), ...waitingLines(row),
+  return [...[control?.title ?? [kind, tool && line(tool)].filter(Boolean).join("  ")].filter(Boolean), ...againLines(row), ...waitingLines(row),
     ...(amount === null ? [] : [t("Amount: {0}", Number.isFinite(amount) ? moneyText(amount) : line(row.amountUsd))]),
     ...(control ? [] : said(row.description)), ...said(own?.title), ...said(own?.body),
     ...named(t("Full target"), control?.target ?? escapeTarget(row)), ...named(t("Text from the agent"), row.additionalText),
@@ -138,7 +146,7 @@ export function cardText(row: Row, width?: number, kind?: string): string {
   const ask = outsideAsk(row);
   const head = [t("An outside program asks for an approval"), t("This is not a step of an agent.")];
   if (!ask) return [...head, t("It did not arrive here who asks or what. So it cannot be approved here. You can still deny it.")].join("\n");
-  return [...head, t("Nothing happens here. The program reads your answer and goes on by itself."), ...waitingLines(row),
+  return [...head, t("Nothing happens here. The program reads your answer and goes on by itself."), ...againLines(row), ...waitingLines(row),
     `${t("Outside program")}: ${ask.program} (${ask.platform})`, `${t("Its own words, not checked")}:`, quoted(ask.text, width)].join("\n");
 }
 
@@ -149,14 +157,14 @@ export const jsonCardText = (row: Row): string => cardText(row, Infinity, line(r
 export function shownRow(row: Row): Record<string, unknown> {
   const ask = outsideAsk(row);
   const waiting = waits(row) ? { openEnded: true, createdAt: line(row.createdAt), expiresAt: isOutside(row) && typeof row.expiresAt === "string" ? line(row.expiresAt) : null } : {};
-  return { id: line(row.id), runId: line(row.runId), type: line(row.type), readable: !noYes(row), ...waiting,
+  return { id: line(row.id), runId: line(row.runId), type: line(row.type), readable: !noYes(row), ...waiting, ...(words(row.askedAgain) ? { askedAgain: line(row.askedAgain) } : {}),
     ...(isOutside(row) ? ask ? { outsideAsk: ask } : {} : { description: seen(typeof row.description === "string" ? row.description : "") }) };
 }
 const MAX_LINE = 100;
 export function listText(rows: Row[], more: boolean, width?: number): string {
   if (!rows.length) return more ? t("More approvals are waiting than this list shows.") : t("No approvals waiting.");
   return [...rows.map(row => {
-    const ask = outsideAsk(row), id = line(row.id), since = waitingLines(row).map(said => `\n  ${said}`).join("");
+    const ask = outsideAsk(row), id = line(row.id), since = [...againLines(row), ...waitingLines(row)].map(said => `\n  ${said}`).join("");
     if (ask) return `${id}  ${t("An outside program asks for an approval")}: ${ask.program} (${ask.platform})${since}\n  ${t("Its own words, not checked")}:\n${quoted(ask.text, width ?? columns(process.stdout, process.stderr))}`;
     if (noYes(row)) return `${id}  ${cardText(row).split("\n").join("\n  ")}`;
     // The title stands alone here, so it names the target: two controls must not read alike.
