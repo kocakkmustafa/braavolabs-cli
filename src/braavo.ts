@@ -975,7 +975,13 @@ async function main(): Promise<void> {
       return;
     }
   }
-  const cfg = loadConfig();
+  let cfg: Config;
+  try { cfg = loadConfig(); }
+  catch (error) {
+    // The first run meets this before anything else: the folder, said in words.
+    if (cmd !== "setup" || !(error as NodeJS.ErrnoException).code) throw error;
+    die(t("Cannot use the folder {0}. Make sure it is a folder you can write to.", CONFIG_DIR));
+  }
   const requestedApi = flag(flags, "api");
   const allowCustomHost = flags["allow-custom-host"] === true;
   if (requestedApi || allowCustomHost) {
@@ -1316,9 +1322,13 @@ async function main(): Promise<void> {
       // say plainly what is there and what to do next. Reads key names only, never values.
       const { detectUserModels } = await import("./daemon/chat");
       const { suggestModel } = await import("./core/templates");
+      if (flags.host !== undefined && !flag(flags, "host")?.trim()) usage("usage: braavo setup [--check-local] [--host <url>] [--json]");
       const host = resolveOllamaHost(flag(flags, "host"));
       const live = runningDaemon(daemonPaths());
-      const keyNames = makeKeyStore().list().map(k => k.provider);
+      const { readSetupKeys } = await import("./forge/setup-keys");
+      const stored = readSetupKeys();
+      if ("badFile" in stored) die(t("Cannot read the key file {0}. Fix it or move it away, then add your keys again.", stored.badFile));
+      const { names: keyNames, unreadable } = stored;
       const sizes = has(flags, "check-local") ? new Map<string, number>() : undefined;
       const user = await detectUserModels(keyNames, { ollamaHost: host, sizes });
       const { assessLocal, explainFit } = await import("./forge/model-fit");
@@ -1332,19 +1342,30 @@ async function main(): Promise<void> {
       const eligible = fit ? { keys: user.keys, local: { OLLAMA: fit.recommended ? [fit.recommended] : [] } } : user;
       const suggestions = Object.fromEntries((["strong", "mid", "light", "analysis"] as const).map(tier => [tier, suggestModel(tier, eligible)]));
       const usable = Object.values(suggestions).some(x => x.status === "ok");
-      const data = { daemon: live ?? null, keys: keyNames, local: user.local, suggestions, usable, ...(fit && { fit }) };
+      // A stored key whose provider has no default model: the next step is to name one. The local
+      // runner does not call GOOGLE or CUSTOM (daemon/provider.ts), so no task command is named for them.
+      const needsModel = Object.values(suggestions).some(x => x.status === "model-required");
+      const unnamed = needsModel ? [...user.keys].find(p => !["OLLAMA", "LMSTUDIO", "GOOGLE", "CUSTOM"].includes(p)) : undefined;
+      const noRunner = needsModel && !unnamed ? [...user.keys].find(p => p === "GOOGLE" || p === "CUSTOM") : undefined;
+      // With no local model there is nothing the memory check can speak about.
+      const checked = fit && (fit.rows.length > 0 || user.local.LMSTUDIO.length > 0);
+      const data = { daemon: live ?? null, keys: keyNames, local: user.local, suggestions, usable, ...(unreadable.length && { unreadable }), ...(fit && { fit }) };
       emit(flags, data, () => {
         const ok = (b: boolean) => (b ? "✓" : "–");
         const out = [
           `${ok(Boolean(live))} ${live ? t("Daemon running · pid {0} · port {1}", live.pid, live.port) : `${t("Daemon is not running.")} braavo daemon start`}`,
           `${ok(keyNames.length > 0)} ${keyNames.length ? t("Keys: {0}", keyNames.join(", ")) : t("No keys yet: braavo keys add <provider>")}`,
+          ...(unreadable.length ? [`– ${t("Stored keys that cannot be read: {0}. Add them again: braavo keys add <provider>", unreadable.join(", "))}`] : []),
           ...(["OLLAMA", "LMSTUDIO"] as const).map(p => `${ok(user.local[p].length > 0)} ${user.local[p].length ? t("Local models ({0}): {1}", p === "OLLAMA" ? "Ollama" : "LM Studio", user.local[p].slice(0, 6).join(", ")) : t("{0} is not reachable or has no models", p === "OLLAMA" ? "Ollama" : "LM Studio")}`),
           ...(fit ? explainFit(fit, user.local.LMSTUDIO) : []),
           "", t("Suggested models"),
           ...Object.entries(suggestions).map(([tier, x]) => `  ${tier.padEnd(9)} ${x.status === "ok" ? `${x.provider}/${x.model}` : x.status === "model-required" ? `${x.provider}/? (--model)` : "—"}`),
           "",
-          fit && usable ? t("Estimate only. Select the model explicitly. Automatic selection is unchanged.") :
-          usable ? t("Next: {0}", live ? 'braavo company init "<name>" --watch <urls>' : "braavo daemon start") : fit ? t("No recommendation. Check memory and model capabilities.") : t("No usable model yet. Add a key or pull a local model: {0}", "braavo models pull qwen3:8b"),
+          checked && usable ? t("Estimate only. Select the model explicitly. Automatic selection is unchanged.") :
+          usable ? t("Next: {0}", live ? 'braavo company init "<name>" --watch <urls>' : "braavo daemon start") :
+          unnamed ? t("No model is picked for {0}. Name one when you run a task: {1}", unnamed, `braavo code <task> --model ${unnamed}/<model>`) :
+          noRunner ? t("Tasks on this computer cannot use a {0} key yet. Add another provider's key or pull a local model: {1}", noRunner, "braavo models pull qwen3:8b") :
+          checked ? t("No recommendation. Check memory and model capabilities.") : t("No usable model yet. Add a key or pull a local model: {0}", "braavo models pull qwen3:8b"),
         ];
         return out.join("\n");
       });

@@ -411,7 +411,7 @@ braavo local "..." --host http://192.168.1.50:11434
 
 - Talks to Ollama's native API: `GET /api/tags` to discover installed models, `POST /api/chat` (`stream:false`) for the completion.
 - `--model` picks the model; if omitted, braavo uses the first model returned by `/api/tags` (i.e. whatever you have installed — it never guesses a name that isn't there).
-- Base URL resolution: `--host` flag > `OLLAMA_HOST` env var > `http://localhost:11434`.
+- Base URL resolution: `--host` flag > `OLLAMA_HOST` env var > `http://localhost:11434`. The short forms `host`, `host:port` and `:port` work too.
 - If Ollama isn't running (or unreachable at the resolved host), braavo fails honestly: `Ollama not reachable — is it running?` — it does not retry silently or fabricate a response.
 
 ### monitor
@@ -480,7 +480,7 @@ braavo setup [--json]          # daemon, stored key names, Ollama / LM Studio mo
 braavo models pull qwen3:8b    # pull a model into your local Ollama (progress shown)
 ```
 
-Everything runs on your own keys or local models; `setup` tells you which of the two you have and what to do when you have neither.
+Everything runs on your own keys or local models; `setup` tells you which of the two you have and what to do when you have neither. Where a stored key has no default model it names the `--model` form, and it names a key file, a stored key or a settings folder it cannot use.
 
 ### code
 
