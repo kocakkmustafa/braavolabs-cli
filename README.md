@@ -6,10 +6,8 @@ Support: [support@yulalab.com](mailto:support@yulalab.com).
 
 ## Overview
 
-`braavo` is a single, near-dependency-free (Node 24.22.0+) CLI with two families of commands. The one
-runtime dependency is `zod`, used only by the opt-in companion relay bridge (`spawn --bridge`,
-see below) to validate the relay contract — every other command remains built on Node built-ins
-alone.
+`braavo` is a single CLI (Node 24.22.0+) with two families of commands and a short list of
+[runtime dependencies](#runtime-dependencies).
 
 **Council** — multi-model orchestration & BYOK keys
 - Compare models side-by-side (`ask`), route cheapest-capable-first (`cascade`)
@@ -45,8 +43,17 @@ pnpm build
 pnpm build && npm link
 ```
 
-`braavo` requires Node 24.22.0 or later and is near-dependency-free — `zod` is its one runtime dependency,
-used only by the opt-in `spawn --bridge` companion relay (see [spawn](#spawn)).
+`braavo` requires Node 24.22.0 or later.
+
+### Runtime dependencies
+
+Installing the package also installs these:
+
+- `@anthropic-ai/sdk`: calls to Anthropic made by the local daemon and `braavo code`.
+- `@napi-rs/keyring`: the operating system's credential store, for your saved sign-in and other
+  secrets (on macOS also your provider API keys).
+- `zod`: checks the shape of structured data, such as team files, signed skill bundles and the
+  messages of the companion relay (`spawn --bridge`).
 
 ## Quick Start
 
@@ -815,7 +822,7 @@ app with sealing. If the session cannot be sealed it is not started; there is no
 - **Read, parse, or scrape** the child's output for tokens, identity, or anything else — and never write that output to disk, telemetry, or any server. (`--bridge`, opt-in only, is the one deliberate exception: it relays a TEE'd, client-side-redacted copy of the output to a companion over the sealed relay — see above — but still never parses it for content, never writes it to disk, and the default, non-`--bridge` path is byte-for-byte unchanged.)
 - Touch OAuth **token/cookie files** (`~/.claude*`, `~/.codex*`, credentials, `auth.json`) — **not even to read them**. Binary discovery looks only at `PATH` and neutral bin dirs, never inside a vendor config directory. `spawn --list` reports *installed-or-not only*; it deliberately does **not** probe login state.
 - Impose directory isolation the user didn't ask for.
-- Add a runtime dependency to the default, opaque passthrough — that path stays dependency-free (Node built-ins only). `--bridge` is the one opt-in exception, adding `zod` to validate the relay contract (same trade-off the Braavolabs Desktop app made for its own companion bridge).
+- Add a runtime dependency to the default, opaque passthrough: the vendor program is started and passed through with Node built-ins only. As in other commands, braavo's saved sign-in is read through `@napi-rs/keyring`. `--bridge` is the one opt-in addition, using `zod` to validate the relay contract (same trade-off the Braavolabs Desktop app made for its own companion bridge).
 
 ### --repo (structured git context)
 
@@ -1231,7 +1238,7 @@ npm run lint
 
 - `braavo` is a single CLI covering two families of work: the multi-model **council** (ask/cascade/savings, BYOK keys, serverless local/direct, spawn, fix, MCP) and **pipeline** ops (runs, steering, handoffs, connections).
 - Config lives under `~/.braavo/`. The internal source directory is `src/forge/` — an implementation detail, not a product name.
-- One runtime dependency: `zod` validates the opt-in companion relay contract; other CLI paths use Node built-ins.
+- Runtime dependencies and what each one is for: see [Runtime dependencies](#runtime-dependencies).
 - Transparent token refresh on 401 (single retry) mirrors web/mobile behavior.
 - Self-host support: pass `--api <url>` at login time.
 

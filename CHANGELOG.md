@@ -100,6 +100,7 @@ development history remains grouped by date.
   only trigger tasks were lowered to asking.
 - A session with `--copy` that is refused after its copy was made also removes a copy in which git alone changed
   files, for example through a line-end setting of the project. Work a person made stays.
+- The README lists each runtime dependency and what it is used for, and the package description names them.
 
 ### Added
 - Stop reaches goals, routines and trigger polls too, and a phone Stop of `braavo spawn --bridge`
