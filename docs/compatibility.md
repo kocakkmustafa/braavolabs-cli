@@ -29,7 +29,7 @@ an older version.
 
 ## Versions
 
-| Package version | Database schema | Opens a database of schema |
+| Package version | Database schema | Made for database schema |
 | --- | --- | --- |
 | 0.1.0, 0.1.1 | no local database | none |
 | 1.1.0 | 11 | 11 or lower |
