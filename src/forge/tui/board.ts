@@ -8,7 +8,7 @@
  */
 import { getLocale, statusText, t } from "../locale";
 import { inspectHint } from "../approval-inspect";
-import { wrapTerminalText } from "../terminal-text";
+import { fitTerminalLine, terminalWidth, wrapTerminalText } from "../terminal-text";
 import type { TuiAgent, TuiTask } from "../company-tui";
 import { SYMBOL, fitLine, kindWord, lineWidth, logoLines, paint, sanitize, sanitizeText, shorten, statusSpans, wrapPlain, type Kind, type Line, type Span, type Theme } from "./theme";
 
@@ -342,6 +342,23 @@ function placeholder(state: BoardState): string {
   return "";
 }
 
+/**
+ * The question before an irreversible key, as [line above, line with the keys]. It stays one line while it fits.
+ * Else the question takes the notice line, a long title giving way, so that yes and cancel are never cut.
+ */
+function confirmLines(c: Confirm, cols: number, theme: Theme): [Line | null, Line] {
+  const keys: Line = [keyCap("⏎", theme, true), [` ${t("yes")}  `, "t2"], keyCap("esc", theme), [` ${t("cancel")}`, "t2"]];
+  const mark: Span = [`${SYMBOL.approval} `, "approval"];
+  const ask = (label: string) => c.kind === "stop-all" ? t("Pause {0} agents?", c.agentIds.length) : c.kind === "approve" ? t("Approve: {0}?", label) : t("Reject: {0}?", label);
+  const label = c.kind === "stop-all" ? "" : c.label;
+  const info = c.kind === "stop-all" ? "" : t("Tool {0} · {1} files", c.tool, c.files);
+  const one: Line = [mark, [info ? `${ask(label)} ${info}` : ask(label), "t1"], ["  "], ...keys];
+  if (lineWidth(one) <= cols) return [null, one];
+  const short = fitTerminalLine(label, Math.max(cols - lineWidth([mark]) - terminalWidth(ask("")), 1));
+  const before: Line = info ? [...fitLine([[info, "t2"]], Math.max(cols - lineWidth(keys) - 2, 0), false), ["  "]] : [];
+  return [[mark, [ask(short), "t1"]], [...before, ...keys]];
+}
+
 function bodyFrame(state: BoardState, size: { cols: number; rows: number }, theme: Theme, body: number): string[] {
   const { cols } = size;
   const rows = listRows(state.data, state.tab);
@@ -381,12 +398,10 @@ export function renderBoard(state: BoardState, size: { cols: number; rows: numbe
   out.push(paint(fitLine(tabsLine(state, cols, theme), cols, false), theme));
   out.push(state.online ? "" : paint(fitLine([[`${SYMBOL.queued} ${t("No connection · agents keep working in the cloud · b to reconnect")}`, "t2"]], cols, true, "card"), theme, "card"));
   out.push(...bodyFrame(state, size, theme, body));
-  out.push(paint(fitLine([[state.notice, "t2"]], cols, false), theme));
-  if (state.confirm) {
-    const c = state.confirm;
-    const question = c.kind === "stop-all" ? t("Pause {0} agents?", c.agentIds.length) : `${c.kind === "approve" ? t("Approve: {0}?", c.label) : t("Reject: {0}?", c.label)} ${t("Tool {0} · {1} files", c.tool, c.files)}`;
-    out.push(paint(fitLine([[`${SYMBOL.approval} `, "approval"], [question, "t1"], ["  "], keyCap("⏎", theme, true), [` ${t("yes")}  `, "t2"], keyCap("esc", theme), [` ${t("cancel")}`, "t2"]], cols, false), theme));
-  } else if (state.mode === "write") out.push(paint(fitLine([[`${t("To {0}", state.target?.name ?? "—")} `, "t3"], ["› ", "t3"], [state.input, "t1"], ["▌", "t3"]], cols, false), theme));
+  const [question, answer] = state.confirm ? confirmLines(state.confirm, cols, theme) : [null, null];
+  out.push(paint(fitLine(question ?? [[state.notice, "t2"]], cols, false), theme));
+  if (answer) out.push(paint(fitLine(answer, cols, false), theme));
+  else if (state.mode === "write") out.push(paint(fitLine([[`${t("To {0}", state.target?.name ?? "—")} `, "t3"], ["› ", "t3"], [state.input, "t1"], ["▌", "t3"]], cols, false), theme));
   else out.push(paint(fitLine([["› ", "t3"], [placeholder(state), "t4"]], cols, false), theme));
   out.push(paint(fitLine([[hintText(state), "t4"]], cols, false), theme));
   return out;
@@ -406,6 +421,21 @@ export function renderSplash(state: BoardState, size: { cols: number; rows: numb
   return out.map(l => paint(fitLine(l, cols, false), theme));
 }
 
+/** The commands of the help screen: on the label's line while they fit, else below it, and none is ever parted. */
+function commandLines(cols: number): Line[] {
+  const label = `${t("From the command line")}:`;
+  const commands = ["braavo company show", "braavo company approvals", "braavo chat"];
+  const all = commands.join(" · ");
+  if (terminalWidth(`${label} ${all}`) <= cols) return [[[`${label} `, "t3"], [all, "t2"]]];
+  const below: string[] = [];
+  for (const command of commands) {
+    const joined = `${below.at(-1)} · ${command}`;
+    if (below.length && terminalWidth(joined) <= cols) below[below.length - 1] = joined;
+    else below.push(`  ${command}`);
+  }
+  return [[[label, "t3"]], ...below.map(text => [[text, "t2"]] as Line)];
+}
+
 export function renderHelp(size: { cols: number; rows: number }, theme: Theme): string[] {
   const entry = (k: string, label: string): Line => [keyCap(k, theme), [` ${label}`, "t2"]];
   const nav: Line[] = [[[upper(t("Navigation")), "t4"]], entry("tab", t("Switch tab")), entry("↑↓", t("Move in the list")), entry("⏎", t("Open or write")), entry("esc", t("Back")), entry("b", t("Reconnect")), entry(",", t("Settings")), entry("q", t("Quit"))];
@@ -414,7 +444,9 @@ export function renderHelp(size: { cols: number; rows: number }, theme: Theme): 
   const rows: Line[] = [[["Braavolabs", "bold"], [`  · ${t("Shortcuts")}`, "t3"]], []];
   if (wide) for (let i = 0; i < Math.max(nav.length, act.length); i++) rows.push([...fitLine(nav[i] ?? [], 38), ...(act[i] ?? [])]);
   else rows.push(...nav, [], ...act);
-  rows.push([], [[`${t("From the command line")}: `, "t3"], ["braavo company show · braavo company approvals · braavo chat", "t2"]], [[t("Irreversible keys ask once more: ⏎ confirms, anything else cancels."), "t4"]]);
+  rows.push([], ...commandLines(size.cols), [[t("Irreversible keys ask once more: ⏎ confirms, anything else cancels."), "t4"]]);
+  // A narrow help is longer: blank lines give way, from the bottom, so that the last sentence stays on the screen.
+  for (let i = rows.length - 1; i > 0 && rows.length > size.rows; i--) if (!rows[i]!.length) rows.splice(i, 1);
   return rows.map(l => paint(fitLine(l, size.cols, false), theme));
 }
 
