@@ -122,10 +122,16 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
     expect(await waitUntil(() => !alive(kidPid), 1_500)).toBe(true); // the SIGTERM-ignoring grandchild is dead without any grace
   }, 20_000);
 
-  it("negative (r O2): on Windows there are no process groups — the child is not detached and a Stop ends it with child.kill, never a negative pid", async () => {
+  /** These are about process groups, with a made-up program: on Windows they look at the rule of the other systems. */
+  function as(platform: NodeJS.Platform) {
     const real = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { value: "win32" });
+    Object.defineProperty(process, "platform", { value: platform });
     cleanups.push(() => Object.defineProperty(process, "platform", real));
+  }
+  const withGroups = () => { if (process.platform === "win32") as("linux"); };
+
+  it("negative (r O2): on Windows there are no process groups — the child is not detached and a Stop ends it with child.kill, never a negative pid", async () => {
+    as("win32");
     const tr = transport(); const childRef = makeChildRef(); const killed: Array<[number, string]> = [];
     const killImpl = (pid: number, sig: NodeJS.Signals) => { killed.push([pid, sig]); };
     const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}, undefined, { killImpl, killGraceMs: 50 }));
@@ -145,6 +151,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
   });
 
   it("negative (r O2): a group signal that throws (not ESRCH on a gone group, but unsupported) falls back to child.kill", async () => {
+    withGroups();
     const tr = transport(); const childRef = makeChildRef();
     const killImpl = () => { throw new Error("EPERM-like"); };
     const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}, undefined, { killImpl, killGraceMs: 50 }));
@@ -158,6 +165,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
   });
 
   it("negative (r O1): SIGQUIT is forwarded to the group, and a braavo that exits any other way (process 'exit') sweeps the live child's group synchronously", async () => {
+    withGroups();
     const tr = transport(); const childRef = makeChildRef(); const killed: Array<[number, string]> = [];
     const killImpl = (pid: number, sig: NodeJS.Signals) => { killed.push([pid, sig]); };
     const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}, undefined, { killImpl }));
@@ -176,6 +184,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
   });
 
   it("negative (r D1): the second-press counter forgets after a few seconds — a Ctrl-C an hour later is a plain SIGINT again, two quick presses still escalate", async () => {
+    withGroups();
     vi.useFakeTimers();
     try {
       const tr = transport(); const childRef = makeChildRef(); const killed: Array<[number, string]> = [];
@@ -194,6 +203,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
   });
 
   it("a child with a pid is signalled as a GROUP (-pid): SIGTERM at once, SIGKILL after the grace, and the phone hears both steps", async () => {
+    withGroups();
     vi.useFakeTimers();
     try {
       const tr = transport(); const childRef = makeChildRef(); const phone: string[] = []; const killed: Array<[number, string]> = [];
@@ -223,6 +233,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
   });
 
   it("a child that leaves on SIGTERM alone is not announced as forced, and leftovers of its group are swept AT ONCE (no grace to wait for)", async () => {
+    withGroups();
     vi.useFakeTimers();
     try {
       const tr = transport(); const childRef = makeChildRef(); const phone: string[] = []; const killed: Array<[number, string]> = [];
@@ -242,6 +253,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
   });
 
   it("the spawn is its own process group (detached), so a group kill cannot hit braavo itself", async () => {
+    withGroups();
     const tr = transport(); const childRef = makeChildRef();
     const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}));
     const fake = fakeChild(5);
@@ -253,6 +265,7 @@ describe("spawn --bridge: a phone Stop ends the whole tree", () => {
   });
 
   it("the terminal's Ctrl-C / hangup still reaches the child's whole group (it left braavo's group), and the handlers are removed at exit", async () => {
+    withGroups();
     const tr = transport(); const childRef = makeChildRef(); const killed: Array<[number, string]> = [];
     const bridge = new RelayBridge(tr.t, makeSpawnBridgeHandlers(childRef, () => {}, undefined, { killImpl: (pid, sig) => { killed.push([pid, sig]); } }));
     const fake = fakeChild(99);

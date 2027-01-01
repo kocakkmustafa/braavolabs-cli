@@ -92,7 +92,8 @@ async function commandOutput(command: string): Promise<string> {
 }
 
 describe("the environment of what the coding agent runs", () => {
-  it.each([
+  // Windows has no sandbox for commands, so nothing is run there and there is no environment to look at.
+  it.skipIf(process.platform === "win32").each([
     { what: "a command", run: commandOutput, more: [] },
     { what: "a hook", run: async (c: string) => runHook(c, tmp(), "a.ts", "darwin").output, more: ["BRAAVO_FILE"] },
     {
