@@ -132,7 +132,7 @@ export function builtCli() {
 }
 
 export async function until<T>(read: () => T | undefined | false | Promise<T | undefined | false>, what: string): Promise<T> {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < (process.platform === "win32" ? 600 : 200); i++) { // starting git for the memory takes seconds there
     const found = await read();
     if (found) return found;
     await new Promise(r => setTimeout(r, 50));

@@ -1,3 +1,4 @@
+import { setImmediate as turnOfEvents } from "node:timers/promises";
 import { isAIProvider, LOCAL_PROVIDERS, type StreamEvent } from "../core/providers";
 import { credentialScope } from "./credential-scope";
 import { ProviderHttpError, streamAnthropic, streamOpenAICompatible, type AnthropicStreamingClient, type StreamRequest } from "../core/stream";
@@ -187,6 +188,9 @@ export function prepareCall(target: ProviderTarget, deps: ProviderDeps): Protect
     ok: true, mask: credentials.mask, effort,
     async *stream(request, signal) {
       let started = false;
+      // The program may have stood still just now (git writing the memory down): first it hears which connections were closed meanwhile.
+      // A call on such a one is lost, and a lost call is booked at its worst case.
+      await turnOfEvents();
       try {
         // EK1-06, OFF: personal data leaves as marks; the size below is the size of what leaves.
         const personal = modelText(credentials.protect({ ...request, maxTokens: deps.maxTokens ?? DEFAULT_MAX_TOKENS, ...extra }, target.model));

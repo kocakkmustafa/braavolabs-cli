@@ -174,7 +174,7 @@ describe("Stop reaches native (model-call) tasks too", () => {
       start(c) { init?.signal?.addEventListener("abort", () => { callAborted = true; c.error(new Error("aborted")); }); },
     }), { status: 200 }));
     const running = runTask(store, task.id, { keys: { get: () => "synthetic-test-secret" }, fetchImpl: fetchImpl as never, runs });
-    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    expect(await waitUntil(() => runs.size === 1 && fetchImpl.mock.calls.length === 1)).toBe(true);
     expect(stopEverything({ store, runs }, "phone").runs).toBe(1);
     expect(await running).toMatchObject({ outcome: "stopped" });
     expect(store.getTask(task.id)).toMatchObject({ status: "CANCELLED", note: "stopped by user" });
