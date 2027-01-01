@@ -1,16 +1,13 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { realPath } from "./real-place";
+import { isAbsolute, join, relative } from "node:path";
+import { beside, realPath } from "./real-place";
 import { insideRoot } from "./coder";
 import { accountRun, compareAccounts } from "./run-accounting";
 import { rootIdentity, textDigest } from "./turn-rewind";
 
 type Effect = { base: string | null; final: string; current: boolean };
 const refuse = (): never => { throw new Error("Invalid comparison"); };
-const separate = (a: string, b: string) => {
-  const rel = relative(a, b);
-  return isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep);
-};
+const separate = (a: string, b: string) => relative(a, b) === ".." || beside(a, b);
 
 function readText(path: string, max: number) {
   const stat = lstatSync(path);

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { realPath } from "./real-place";
-import { pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
+import { beside, realPath } from "./real-place";
+import { openToOthers, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
 import type { DraftKind } from "./review-draft";
 
 const refuse = (): never => { throw new Error("Local draft unavailable or superseded."); };
@@ -32,7 +32,7 @@ export function draftState(config: string, project: string, name: string) {
   const identity = rootIdentity(root);
   mkdirSync(config, { recursive: true, mode: 0o700 });
   const dir = realPath(config);
-  const outside = (a: string, b: string) => relative(a, b).startsWith(".." + sep) || relative(a, b) === "..";
+  const outside = (a: string, b: string) => beside(a, b) || relative(a, b) === "..";
   if (!outside(root, dir) || !outside(dir, root) || !lstatSync(config).isDirectory()) refuse();
   const pin = pinDirectory(dir);
   const path = join(dir, "local-drafts-v1.sqlite");
@@ -42,7 +42,7 @@ export function draftState(config: string, project: string, name: string) {
     pin();
     if (realPath(config) !== dir || realPath(project) !== root || rootIdentity(root) !== identity) refuse();
     const stat = lstatSync(path, { bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || realPath(path) !== path || (stat.mode & 0o077n)) refuse();
+    if (!stat.isFile() || stat.nlink !== 1n || realPath(path) !== path || openToOthers(stat.mode)) refuse();
     return stat.dev + "/" + stat.ino;
   };
   const original = check();

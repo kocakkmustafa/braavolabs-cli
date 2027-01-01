@@ -1,5 +1,5 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
-import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import path, { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 /** As many links as a system follows for one name, and a longer way than any it opens. */
 const MAX_LINKS = 40;
@@ -106,6 +106,27 @@ export function insideFolder(workdir: string, p: string, budget = placeBudget())
 export function mayShareFolder(a: string, b: string): boolean {
   const one = leadsTo(parse(a).root, a), two = leadsTo(parse(b).root, b);
   return !one || !two || one.some(x => two.some(y => within(x, y) || within(y, x)));
+}
+
+/** The system's one name for a place, or for the nearest folder above it that is there. */
+function finalName(p: string): string {
+  const up = resolve(p, "..");
+  try { return realpathSync.native(p); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT" || up === p) throw e; }
+  return join(finalName(up), relative(up, p));
+}
+
+/**
+ * Does the second place lie beside the first one, neither in it nor above it? On Windows there is no way from one drive to another:
+ * `relative` then answers with the whole second path. One folder can have several names (other capitals, a short name, a letter given to
+ * a folder), so this must hold for the names as they are and for the system's own names. The last two are there for the tests.
+ */
+export function beside(first: string, second: string, system: Pick<path.PlatformPath, "relative" | "isAbsolute" | "sep"> = path, final = finalName): boolean {
+  const apart = (a: string, b: string) => {
+    const way = system.relative(a, b);
+    return way.startsWith(".." + system.sep) || system.isAbsolute(way);
+  };
+  return apart(first, second) && apart(final(first), final(second));
 }
 
 /** Is the second real place in the first one? */

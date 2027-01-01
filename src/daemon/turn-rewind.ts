@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { realPath } from "./real-place";
+import { dirname, isAbsolute, join, sep } from "node:path";
+import { beside, realPath } from "./real-place";
 import type { FileChange } from "./coder";
 
 const conflict = () => new Error("File or checkpoint changed. Stopped without continuing the turn.");
@@ -72,6 +72,9 @@ export function rootIdentity(path: string) {
   return stat.dev + "/" + stat.ino;
 }
 
+/** Windows has no bits for others: Node shows 0o666 for every file there, and the access list of the person's own folder decides. */
+export const openToOthers = (mode: number | bigint) => process.platform !== "win32" && (Number(mode) & 0o077) !== 0;
+
 export function textDigest(text: string) {
   return createHash("sha256").update(text).digest("hex");
 }
@@ -89,8 +92,7 @@ export function turnJournal(root: string, dir: string, id: string) {
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw conflict();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const folder = realPath(dir);
-  const rel = relative(root, folder);
-  if (!rel.startsWith(".." + sep) || !lstatSync(dir).isDirectory()) throw conflict();
+  if (!beside(root, folder) || !lstatSync(dir).isDirectory()) throw conflict();
   const file = join(folder, id + ".jsonl");
   const last = join(folder, "last");
   const checkRoot = pinDirectory(root);
