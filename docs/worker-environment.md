@@ -58,6 +58,10 @@ More about Claude Code:
 
 Every way in this section was tried on 2026-12-31 on Linux with the real programs and invented values: `@zed-industries/claude-code-acp` 0.16.2 (with its own Claude Code and with 2.1.358) and `@google/gemini-cli` 0.74.1, started by the launch in `src/daemon/acp.ts`. macOS and Windows were not tried.
 
+## A tool server of `braavo mcp`
+
+A server added with `braavo mcp add` is no employee. It gets the variables under "Every employee" and the ones its entry names: `braavo mcp add <name> --env GITHUB_TOKEN -- <command>` (or `"env": ["GITHUB_TOKEN"]` in `~/.braavo/mcp.json`). Names only, never a value.
+
 ## Sources
 
 - Claude Code: https://code.claude.com/docs/en/env-vars, /network-config, /authentication, /amazon-bedrock, /google-vertex-ai, /microsoft-foundry, /claude-platform-on-aws; https://platform.claude.com/docs/en/manage-claude/wif-reference; the package `@zed-industries/claude-code-acp` 0.16.2 (`CLAUDE_CODE_EXECUTABLE`, `CLAUDE_CONFIG_DIR`, `MAX_THINKING_TOKENS`).

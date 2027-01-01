@@ -11,6 +11,8 @@ import { t, numberText } from "./locale";
  *   - Server config lives in ~/.braavo/mcp.json as { name: {command, args[]} }.
  *     The command is stored as an ARG ARRAY, never a joined string — so there is
  *     no shell and no injection seam when the server is later spawned.
+ *   - A server gets the system variables and the ones its `env` names (`--env NAME`), not the
+ *     whole environment of the terminal. Only names are stored, never a value.
  *   - The handshake is: initialize (request) → notifications/initialized (notify)
  *     → tools/list | tools/call. clientInfo identifies us as { name:"braavo" }.
  *   - The CLI discards child stderr. Only stdout carries JSON-RPC.
@@ -23,6 +25,7 @@ import { positiveTimeout } from "./request-scope";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { CONFIG_DIR } from "./config";
+import { systemEnv } from "../daemon/worker-env";
 
 export const MCP_PATH = join(CONFIG_DIR, "mcp.json");
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
@@ -37,6 +40,8 @@ const CLIENT_INFO = { name: "braavo", version: BRAAVO_VERSION };
 export interface McpServerDef {
   command: string;
   args: string[];
+  /** Names of further variables of the terminal that this server gets. */
+  env?: string[];
 }
 export type McpConfig = Record<string, McpServerDef>;
 
@@ -54,10 +59,10 @@ export function saveMcpConfig(cfg: McpConfig, path: string = MCP_PATH): void {
   writeFileSync(path, JSON.stringify(cfg, null, 2));
 }
 
-export function addMcpServer(cfg: McpConfig, name: string, command: string, args: string[]): McpConfig {
+export function addMcpServer(cfg: McpConfig, name: string, command: string, args: string[], env: string[] = []): McpConfig {
   // Store args as a discrete array — string-joining here would reintroduce a
   // shell-injection seam at spawn time.
-  return { ...cfg, [name]: { command, args: [...args] } };
+  return { ...cfg, [name]: { command, args: [...args], ...(env.length ? { env: [...env] } : {}) } };
 }
 
 export function removeMcpServer(cfg: McpConfig, name: string): McpConfig {
@@ -66,22 +71,35 @@ export function removeMcpServer(cfg: McpConfig, name: string): McpConfig {
   return next;
 }
 
-export type ParsedMcpAdd = { name: string; command: string; args: string[] } | { error: string };
+export type ParsedMcpAdd = { name: string; command: string; args: string[]; env?: string[] } | { error: string };
+
+const ADD_USAGE = "usage: braavo mcp add <name> [--env <VARIABLE>]... -- <command> [args...]";
+const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * Parse `braavo mcp add <name> -- <command> [args...]` from the tokens that
+ * Parse `braavo mcp add <name> [--env <VARIABLE>]... -- <command> [args...]` from the tokens that
  * follow "add" (i.e. [name, "--", command, ...args]). The "--" separator is
  * mandatory so the server command is never confused with braavo's own flags.
  */
 export function parseMcpAdd(afterAdd: string[]): ParsedMcpAdd {
   const name = afterAdd[0];
-  if (!name || name === "--") return { error: "usage: braavo mcp add <name> -- <command> [args...]" };
+  if (!name || name.startsWith("-")) return { error: ADD_USAGE };
   const dashIdx = afterAdd.indexOf("--");
   if (dashIdx < 0) return { error: t('missing "--" separator before the server command') };
   const command = afterAdd[dashIdx + 1];
   if (!command) return { error: t('no command after "--"') };
   const args = afterAdd.slice(dashIdx + 2);
-  return { name, command, args };
+  const env: string[] = [];
+  for (let i = 1; i < dashIdx; i++) {
+    const word = afterAdd[i];
+    // Anything else is a slip (`-e`, a second name): saved without it, the server would miss what was asked for.
+    if (word !== "--env" && !word.startsWith("--env=")) return { error: ADD_USAGE };
+    const variable = word === "--env" ? afterAdd[++i] : word.slice("--env=".length);
+    // A value is never taken and never repeated: it would stand in mcp.json and in the shell history.
+    if (!VARIABLE.test(variable)) return { error: ADD_USAGE };
+    env.push(variable);
+  }
+  return { name, command, args, ...(env.length ? { env } : {}) };
 }
 
 export class McpError extends Error {
@@ -94,6 +112,29 @@ export class McpError extends Error {
 }
 
 export class McpProtocolError extends McpError {}
+
+/** The server was not started: its configuration names a variable that is not set here. */
+export class McpVariableError extends McpError {
+  constructor(message: string, readonly variable?: string) { super(message); }
+}
+
+/** The names that an entry gives, for showing: a hand-written `NAME=value` is left out with its value. */
+export function mcpEnvNames(def: McpServerDef): string[] {
+  const named: unknown = def.env;
+  return Array.isArray(named) ? named.filter((name) => typeof name === "string" && VARIABLE.test(name)) : [];
+}
+
+/** What the server gets: the system names and the ones its configuration names. */
+export function mcpEnv(def: McpServerDef, source: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  const named: unknown = def.env ?? [];
+  if (!Array.isArray(named) || !named.every((name) => typeof name === "string" && VARIABLE.test(name)))
+    throw new McpVariableError(`mcp.json: "env": ["<VARIABLE>"]\n${ADD_USAGE}`);
+  const env = systemEnv(named, source, platform);
+  const there = new Set(Object.keys(env).map((name) => (platform === "win32" ? name.toUpperCase() : name)));
+  const missing = named.find((name: string) => !there.has(platform === "win32" ? name.toUpperCase() : name));
+  if (missing) throw new McpVariableError(t("{0} is not set in this terminal, and this MCP server asks for it. Set it, then try again.", missing), missing);
+  return env;
+}
 
 export class McpTimeoutError extends Error {
   constructor(method: string, ms: number) {
@@ -112,7 +153,7 @@ export interface McpChildLike {
   stopped?: Promise<void>;
 }
 
-export type McpSpawn = (command: string, args: string[]) => McpChildLike;
+export type McpSpawn = (command: string, args: string[], env: Record<string, string>) => McpChildLike;
 
 export interface McpClientOpts {
   timeoutMs: number;
@@ -243,7 +284,7 @@ export async function withMcpServer<T>(
   fn: (client: McpClient) => Promise<T>,
 ): Promise<T> {
   const timeoutMs = positiveTimeout(opts.timeoutMs, DEFAULT_MCP_TIMEOUT_MS);
-  const child = spawnImpl(def.command, def.args);
+  const child = spawnImpl(def.command, def.args, mcpEnv(def));
   const client = new McpClient(child, {
     timeoutMs,
     onStderr: opts.onStderr,
@@ -321,8 +362,8 @@ export async function callServerTool(
 }
 
 /** Default real spawn: node:child_process, pipes wired for line JSON-RPC. */
-export function defaultMcpSpawn(command: string, args: string[]): McpChildLike {
-  const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+export function defaultMcpSpawn(command: string, args: string[], env: Record<string, string>): McpChildLike {
+  const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env });
   let finish!: () => void;
   const stopped = new Promise<void>(resolve => { finish = resolve; });
   let force: NodeJS.Timeout | undefined;
