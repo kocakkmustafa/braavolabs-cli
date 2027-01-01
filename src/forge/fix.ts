@@ -17,7 +17,7 @@
  * The command runner and the LLM backend are injected so tests exercise both
  * the green short-circuit and the failure payload without a real shell or model.
  */
-import { spawnSync } from "node:child_process";
+import { tryProgram } from "./program";
 import { t } from "./locale";
 
 /** Steel note stamped ahead of every suggestion — braavo never auto-applies. */
@@ -54,7 +54,7 @@ export type FixOutcome =
 export function defaultRunCmd(cmd: string): RunResult {
   // Combined stream so the model sees stderr (where most test failures print)
   // alongside stdout. A signal-killed process has status null → treat as failure.
-  const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 });
+  const r = tryProgram("sh", ["-c", cmd], { encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 });
   const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   return { code: r.status ?? 1, output, ...(r.error ? { incomplete: true } : {}) };
 }

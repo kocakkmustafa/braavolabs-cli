@@ -2,14 +2,16 @@ import { turnJournal } from "../turn-rewind";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StreamEvent } from "../../core/providers";
 import { projectInstructions, runCoder, undoSession } from "../coder";
+import { finalName } from "../real-place";
 import { createWorkCopy, discardWorkCopy, inspectWorkCopy, removeWorkCopy, settleWorkCopy, workCopies, type WorkCopy } from "../work-copy";
+import { removeFolder } from "../../test-support/platform";
 
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(async () => { for (const dir of dirs.splice(0)) await removeFolder(dir); });
 function fixture() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "braavo-workers-")));
   dirs.push(base);
@@ -154,7 +156,8 @@ describe("copies the product makes", () => {
     const copies = join(f.main, "..", "copies");
     const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
       { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { PATH: process.env.PATH, HOME: join(f.main, ".."), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
-    const trees = () => git(f.main, "worktree", "list", "--porcelain").split("\n").filter(l => l.startsWith("worktree ")).map(l => l.slice(9));
+    /** As the system names them: git and the folder they were made in can have another name for the same place. */
+    const trees = () => git(f.main, "worktree", "list", "--porcelain").split("\n").filter(l => l.startsWith("worktree ")).map(l => finalName(resolve(l.slice(9))));
     /** As after a session that was killed: its process is gone, its record is not closed. */
     const orphan = (copy: WorkCopy) => {
       const file = join(copies, copy.id, "copy.json");
@@ -190,7 +193,7 @@ describe("copies the product makes", () => {
     expect(await settleWorkCopy(copies, one.copy)).toMatchObject({ state: "unsaved", files: 2, ignored: 0, commits: 0 });
     expect(undoSession(checkpointDir, "alpha", one.root).sort()).toEqual(["only-alpha.txt", "same.txt"]);
     expect(await removeWorkCopy(copies, one.copy.id)).toEqual({ state: "removed" });
-    expect(trees()).not.toContain(one.copy.root);
+    expect(trees()).not.toContain(finalName(one.copy.root));
     expect(read(two.root)).toBe("beta");
   });
 
@@ -198,7 +201,7 @@ describe("copies the product makes", () => {
     const { main, copies, git, trees } = project();
     const made = await Promise.all(Array.from({ length: 5 }, (_, i) => createWorkCopy(copies, main, `s${i}`)));
     expect(new Set(made.map(m => git(m.root, "rev-parse", "HEAD")))).toEqual(new Set([git(main, "rev-parse", "HEAD")]));
-    expect(trees()).toEqual(expect.arrayContaining(made.map(m => m.copy.root)));
+    expect(trees()).toEqual(expect.arrayContaining(made.map(m => finalName(m.copy.root))));
     expect(git(main, "branch", "--list")).toBe(git(main, "branch", "--show-current").replace(/^/, "* "));
     expect(await Promise.all(made.map(m => settleWorkCopy(copies, m.copy)))).toEqual(made.map(() => ({ state: "removed" })));
     expect(readdirSync(copies)).toEqual([]);
@@ -237,7 +240,7 @@ describe("copies the product makes", () => {
     expect(git(root, "status", "--porcelain")).toContain("crlf.txt"); // else this shows nothing
     expect(await discardWorkCopy(copies, copy)).toEqual({ state: "removed" });
     expect(readdirSync(copies)).toEqual([]);
-    expect(trees()).not.toContain(root);
+    expect(trees()).not.toContain(finalName(root));
   });
 
   it("does not discard a copy in which a person changed bytes that are no text", async () => {
@@ -299,7 +302,7 @@ describe("copies the product makes", () => {
     expect(await settleWorkCopy(copies, copy)).toMatchObject({ state: "unsaved", ...found });
     expect(await removeWorkCopy(copies, copy.id)).toMatchObject({ state: "unsaved", ...found });
     expect(readdirSync(root)).toEqual(files);
-    expect(trees()).toContain(root);
+    expect(trees()).toContain(finalName(root));
   });
 
   const made: typeof kept = [
@@ -318,7 +321,7 @@ describe("copies the product makes", () => {
     const files = readdirSync(root);
     expect(await discardWorkCopy(copies, copy)).not.toEqual({ state: "removed" });
     expect(readdirSync(root)).toEqual(files);
-    expect(trees()).toContain(root);
+    expect(trees()).toContain(finalName(root));
     expect(workCopies(copies)).toHaveLength(1);
   });
 
@@ -370,7 +373,7 @@ describe("copies the product makes", () => {
     expect(await removeWorkCopy(copies, copy.id)).toMatchObject({ state: "unsaved", commits: 1 });
     git(main, "branch", "found", work);
     expect(await removeWorkCopy(copies, copy.id)).toEqual({ state: "removed" });
-    expect(trees()).not.toContain(root);
+    expect(trees()).not.toContain(finalName(root));
   });
 
   it("does not follow a record to a folder that is not a copy", async () => {

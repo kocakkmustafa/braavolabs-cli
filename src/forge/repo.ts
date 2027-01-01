@@ -16,7 +16,7 @@ import { t } from "./locale";
  *
  * `git` is injectable so tests never shell out to a real repository.
  */
-import { execFileSync } from "node:child_process";
+import { runProgram } from "./program";
 
 /** Hard ceiling for the assembled context block (bytes ≈ chars). */
 export const REPO_CONTEXT_MAX = 4096;
@@ -28,7 +28,7 @@ export type GitRunner = (args: string[]) => string;
 
 export interface RepoDeps {
   cwd: string;
-  /** Injected git runner; defaults to `execFileSync("git", args, { cwd })`. */
+  /** Injected git runner; defaults to `runProgram("git", args, { cwd })`. */
   git?: GitRunner;
 }
 
@@ -37,7 +37,7 @@ export type RepoContext =
   | { ok: false; error: string };
 
 function defaultGit(cwd: string): GitRunner {
-  return (args) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  return (args) => runProgram("git", args, { cwd, encoding: "utf8" });
 }
 
 /**

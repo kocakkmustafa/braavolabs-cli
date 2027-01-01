@@ -98,6 +98,8 @@ export interface DaemonOptions {
   runs?: RunRegistry;
   /** Hard Stop (BRA-231): told after every `POST /stop` (the phone gets an audit line). A failing hook never breaks Stop. */
   onStop?: (result: import("./runs").StopResult) => void;
+  /** Ends the daemon the way a signal does. Given on Windows only, where a program cannot send one; the route answers 404 without it. */
+  onEnd?: () => void;
   /** Skills (plan 5.3); skill routes answer 404 without it. */
   skills?: SkillRegistry;
   /** Usage reports to the platform (EK2-02 d); usage routes answer 404 without it. `account` = who is signed in now. */
@@ -425,6 +427,12 @@ export class Daemon {
           // The work was stopped, but a gate that could not be saved is an ERROR for the caller: new work is NOT blocked (review r2 D1).
           if (result.gateError) throw new HttpError(503, `stop gate could not be saved (${result.gateError}); ${result.runs} running and ${result.approvals} approvals were stopped, but new work is NOT blocked. Run stop again.`);
           return this.json(res, 200, result);
+        }
+        case "POST /end": {
+          const end = this.o.onEnd;
+          if (!end) throw new HttpError(404, "not found");
+          res.once("finish", end);
+          return this.json(res, 202, { ending: true });
         }
         case "POST /resume":
           // The only way the gate opens again (a restart does not).

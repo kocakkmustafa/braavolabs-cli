@@ -201,7 +201,7 @@ describe("goals", () => {
     const state = { aborted: false };
     const fetchImpl = hang(state);
     const running = runGoal(store, goal.id, goalDeps(fetchImpl, vi.fn(), runs));
-    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    expect(await waitUntil(() => runs.size === 1 && fetchImpl.mock.calls.length === 1)).toBe(true);
     expect(stopEverything({ store, runs }, "phone").runs).toBe(1);
     expect((await running).status).toBe("WAITING");
     expect(state.aborted).toBe(true);
@@ -229,8 +229,9 @@ describe("routines", () => {
   it("negative: Stop while a routine's model call is in flight cancels the call and the run reports 'stopped'", async () => {
     const { store, rt, runs } = routineSetup();
     const state = { aborted: false };
-    const running = runRoutine(store, rt.id, { keys: { get: () => KEY }, fetchImpl: hang(state) as never, runs });
-    expect(await waitUntil(() => runs.size === 1)).toBe(true);
+    const fetchImpl = hang(state);
+    const running = runRoutine(store, rt.id, { keys: { get: () => KEY }, fetchImpl: fetchImpl as never, runs });
+    expect(await waitUntil(() => runs.size === 1 && fetchImpl.mock.calls.length === 1)).toBe(true);
     expect(stopEverything({ store, runs }, "phone").runs).toBe(1);
     expect((await running).outcome).toBe("stopped");
     expect(state.aborted).toBe(true);

@@ -1,10 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StreamEvent } from "../../core/providers";
 import { reviewChange } from "../coder";
 import { SessionSpend, SpendRefused } from "../review-spend";
+import { expectMode } from "../../test-support/platform";
 
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
@@ -148,7 +149,7 @@ describe("SessionSpend (KOD-10)", () => {
     const file = spend.write(join(dir, "cp"), "s/../1");
     expect(existsSync(file)).toBe(true);
     expect(file.startsWith(join(dir, "cp"))).toBe(true);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     const text = readFileSync(file, "utf8");
     const rec = JSON.parse(text);
     expect(rec.version).toBe("review-spend-v1");

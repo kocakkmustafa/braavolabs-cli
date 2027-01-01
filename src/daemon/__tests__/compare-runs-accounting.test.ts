@@ -13,7 +13,8 @@ const setup = () => {
   homes.push(home);
   const folder = join(home, "checkpoints");
   for (const [side, id] of [["left", "alpha"], ["right", "beta"]]) {
-    const root = realpathSync(mkdirSync(join(home, side), { recursive: true })!);
+    const root = join(home, side);
+    mkdirSync(root, { recursive: true });
     turnJournal(root, folder, id).apply({ path: "f", before: null, after: side, diff: "" });
   }
   return { folder, left: join(home, "left"), right: join(home, "right") };

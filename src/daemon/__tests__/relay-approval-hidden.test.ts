@@ -8,6 +8,7 @@ import { RelayApprovals, type ApprovalRelayBridge } from "../relay-approval";
 import { hiddenOf, hiddenOfText, markerText, SERVER_REDACT_MIRROR } from "../approval-hidden";
 import { redact } from "../../forge/relay-protocol";
 import { setLocale } from "../../forge/locale";
+import { SHORT_TMP } from "../../test-support/platform";
 
 // BRA-339: when the text shown on the phone hides something (the bridge filter changed it, the server filter would, or it was cut to a limit),
 // the phone is TOLD (a marker at the very end) and that request can no longer be approved from the phone (reject stays open).
@@ -27,7 +28,7 @@ class FakeBridge implements ApprovalRelayBridge {
 function setup() {
   const store = new DaemonStore(":memory:");
   closers.push(() => store.close());
-  const workdir = mkdtempSync("/tmp/b339");
+  const workdir = mkdtempSync(join(SHORT_TMP, "b339"));
   writeFileSync(join(workdir, "notes.md"), "old\n");
   const co = store.createCompany({ name: "Acme" });
   const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });

@@ -33,6 +33,7 @@ import {
   skillFolders,
   writeDraft,
 } from "../from-run";
+import { WINDOWS } from "../../test-support/platform";
 
 let pins: { active: string; standby: string } | null = null; // null: what this build ships with
 vi.mock("../../daemon/skill-registry-pins", async (original) => {
@@ -1161,8 +1162,11 @@ describe("signing and writing", () => {
     mkdirSync(join(home, "skills", "four"));
     symlinkSync(join(root, "four", "skill", "SKILL.md"), join(home, "skills", "four", "SKILL.md"));
     refused(join(root, "four"));
-    refused(join("/System/Volumes/Data", home, "skills", "a"), [join(home, "skills")]);
-    refused(join(root, "real", "a"), [join("/System/Volumes/Data", root, "real")]);
+    if (!WINDOWS) {
+      // Another spelling macOS has; before a drive letter it is no path at all.
+      refused(join("/System/Volumes/Data", home, "skills", "a"), [join(home, "skills")]);
+      refused(join(root, "real", "a"), [join("/System/Volumes/Data", root, "real")]);
+    }
     // A broken link in a skills folder does not block other places.
     symlinkSync("bad", join(home, "skills", "bad"));
     expect(existsSync(writeDraft(join(root, "three"), live, d))).toBe(true);
@@ -1197,8 +1201,10 @@ describe("signing and writing", () => {
     const refused = (out: string) => expect(() => writeDraft(out, live, d)).toThrow(/outside the skills folders/);
     refused(join(root, "STRASSE"));
     refused(join(root, "deep"));
-    refused(`/.nofollow${join(root, "live", "a")}`);
-    refused(`/.nofollow${join(root, "deep")}`);
+    if (!WINDOWS) {
+      refused(`/.nofollow${join(root, "live", "a")}`);
+      refused(`/.nofollow${join(root, "deep")}`);
+    }
     expect(readdirSync(root)).toEqual(["live"]);
   });
 
@@ -1208,7 +1214,7 @@ describe("signing and writing", () => {
       vi.restoreAllMocks();
     });
     it.each([
-      ["the home folder", ".claude/skills", (dir: string) => vi.stubEnv("HOME", dir)],
+      ["the home folder", ".claude/skills", (dir: string) => void vi.stubEnv("HOME", dir).stubEnv("USERPROFILE", dir)],
       ["the current folder", ".codex/skills", (dir: string) => vi.spyOn(process, "cwd").mockReturnValue(dir)],
       ["CLAUDE_CONFIG_DIR", "skills", (dir: string) => vi.stubEnv("CLAUDE_CONFIG_DIR", dir)],
       ["CODEX_HOME", "skills", (dir: string) => vi.stubEnv("CODEX_HOME", dir)],
@@ -1431,9 +1437,12 @@ describe("checkDraft", () => {
 
   it("prints no control characters of a received folder", async () => {
     const { dir } = await written();
-    writeFileSync(join(dir, "e\u001b[2Jvil"), "x");
-    expect(() => checkDraft(dir)).toThrow("not part of the draft: e [2Jvil");
-    rmSync(join(dir, "e\u001b[2Jvil"));
+    if (!WINDOWS) {
+      // Windows has no control characters in the name of a file.
+      writeFileSync(join(dir, "e\u001b[2Jvil"), "x");
+      expect(() => checkDraft(dir)).toThrow("not part of the draft: e [2Jvil");
+      rmSync(join(dir, "e\u001b[2Jvil"));
+    }
     rebuild(dir, "provenance.json", (text) => text.replace("b".repeat(40), `${"b".repeat(39)}\u009b`));
     expect(() => checkDraft(dir)).toThrow(/not a skill draft/);
     for (const [from, to] of [
@@ -1466,8 +1475,8 @@ describe("checkDraft", () => {
   });
 
   it.each([
-    ["SKILL.md.draft", "skill/SKILL.md.draft"],
-    ["provenance.json", "skill/provenance.json"],
+    ["SKILL.md.draft", join("skill", "SKILL.md.draft")],
+    ["provenance.json", join("skill", "provenance.json")],
   ])("finds an edit of %s", async (file, named) => {
     const { dir } = await written();
     edit(join(dir, "skill", file), (text) => `${text} `);

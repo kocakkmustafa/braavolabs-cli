@@ -3,7 +3,7 @@ import { effectiveConfig } from "../../test-support/effective-config";
 /** Real config disk transactions; rename failures are injected at the filesystem boundary. */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const fault = vi.hoisted(() => ({ renameTarget: "" }));
@@ -15,6 +15,7 @@ vi.mock("node:fs", async importOriginal => {
   } };
 });
 import { captureConfigOwner, clearConfig, commitLoginIfCurrent, DEFAULT_API, loadConfig, saveConfig, saveConfigIfCurrent, type Config } from "../config";
+import { expectMode } from "../../test-support/platform";
 let directory = ""; let path = "";
 const cfgA = (): Config => ({ apiUrl: DEFAULT_API, token: "A-old", refreshToken: "A-refresh-old", defaultCompany: "company-A", allowCustomHost: false });
 const pair = { token: "A-new", refreshToken: "A-refresh-new" };
@@ -35,9 +36,9 @@ describe("durable non-secret CLI owner", () => {
     expect(Object.keys(loadConfig(path)).sort()).toEqual(Object.keys(cfgA()).sort());
     expect(Object.keys(JSON.parse(marker())).sort()).toEqual(["nonce", "version"]);
     expect(marker()).not.toContain("A-old"); expect(marker()).not.toContain("A-refresh-old");
-    expect(statSync(directory).mode & 0o777).toBe(0o700);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(statSync(`${path}.owner`).mode & 0o777).toBe(0o600);
+    expectMode(directory, 0o700);
+    expectMode(path, 0o600);
+    expectMode(`${path}.owner`, 0o600);
     clearConfig(path);
     expect(existsSync(path)).toBe(false); expect(files()).toEqual(["config.json.owner"]);
     expect(JSON.parse(marker()).nonce).not.toBe(owner.nonce);

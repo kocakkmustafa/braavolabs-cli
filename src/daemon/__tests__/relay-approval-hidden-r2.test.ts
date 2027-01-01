@@ -5,6 +5,7 @@ import { DaemonStore } from "../store";
 import { ApprovalCenter } from "../workers";
 import { RelayApprovals, type ApprovalRelayBridge } from "../relay-approval";
 import type { ApprovalSummary } from "../approval-summary";
+import { SHORT_TMP } from "../../test-support/platform";
 
 // BRA-339 r2: the two real gaps of the second review (what is decided on is the WHOLE card text, and the client rule, not only the server mirror)
 // plus a test for each of the three escaped mutations that stay on the safe side (marker count/place, no wrong Allow button).
@@ -23,7 +24,7 @@ class FakeBridge implements ApprovalRelayBridge {
 function setup(agentName = "Codex") {
   const store = new DaemonStore(":memory:");
   closers.push(() => store.close());
-  const workdir = mkdtempSync("/tmp/b339r");
+  const workdir = mkdtempSync(join(SHORT_TMP, "b339r"));
   writeFileSync(join(workdir, "notes.md"), "old\n");
   const co = store.createCompany({ name: "Acme" });
   const created = store.createAgent({ companyId: co.id, name: agentName, role: "engineer", provider: "ACP", model: "codex", engine: "codex" });

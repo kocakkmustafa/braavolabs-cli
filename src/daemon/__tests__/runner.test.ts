@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonStore } from "../store";
 import { runRoutine } from "../runner";
@@ -181,7 +182,7 @@ describe("launchd agent", () => {
     };
     const plan = install(o, deps);
     expect(plan).toEqual(planInstall(o, deps));
-    expect(plan.path).toBe(`/h/Library/LaunchAgents/${LAUNCHD_LABEL}.plist`);
+    expect(plan.path).toBe(join("/h", "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`));
     expect(calls).toEqual([["launchctl", "bootstrap", "gui/501", plan.path]]);
 
     install(o, deps);
@@ -200,7 +201,6 @@ describe("web preflight (market analyst)", () => {
   async function scenario(keys: Record<string, string>) {
     const { mkdtempSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
     const root = mkdtempSync(join(tmpdir(), "braavo-web-"));
     const { store, co, rt } = setup({ provider: "GROQ", model: "openai/gpt-oss-20b" }, { type: "web", urls: ["https://rival.example/pricing"], notify: ["price", "plans", "promo"] });
     let price = "$49";

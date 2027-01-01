@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { PROVIDER_RULES, SURFACE_RULES, acpSurface } from "../../core/subscription-policy";
 import { WORKER_ENGINES, runWorkerTurn, type WorkerEngine } from "../acp";
 import { workerEnv } from "../worker-env";
+import { WINDOWS } from "../../test-support/platform";
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -33,6 +34,9 @@ const OWN: Record<WorkerEngine, Record<string, string>> = {
   gemini: { GEMINI_API_KEY: "made-up", GOOGLE_API_KEY: "made-up", GOOGLE_GENAI_USE_VERTEXAI: "true", GOOGLE_CLOUD_LOCATION: "made-up", GEMINI_CLI_HOME: "/made-up", GEMINI_MODEL: "made-up", ...GOOGLE },
 };
 
+/** Windows has one variable for HTTPS_PROXY and https_proxy, under the name it was first given. */
+const named = (name: string) => (WINDOWS ? name.toUpperCase() : name);
+
 /** Starts a real child through the default launch and returns the environment it saw. */
 async function seenByChild(engine: WorkerEngine): Promise<Record<string, string>> {
   const dir = mkdtempSync(join(tmpdir(), "braavo-worker-env-"));
@@ -40,7 +44,8 @@ async function seenByChild(engine: WorkerEngine): Promise<Record<string, string>
   writeFileSync(script, `require("node:fs").writeFileSync("seen.json", JSON.stringify(process.env));`);
   await runWorkerTurn({ engine, command: process.execPath, args: [script], cwd: dir, prompt: "p", policy: "ask", onEvent: () => {}, ask: async () => ({ decision: "reject", by: "user" }), timeoutMs: 10_000 })
     .catch(() => undefined); // it ends without an answer; only what it saw matters
-  return JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
+  const seen = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8")) as Record<string, string>;
+  return Object.fromEntries(Object.entries(seen).map(([name, value]) => [named(name), value]));
 }
 
 describe("the environment of a CLI employee", () => {
@@ -49,8 +54,8 @@ describe("the environment of a CLI employee", () => {
     for (const [name, value] of Object.entries(given)) if (name !== "TMPDIR") vi.stubEnv(name, value);
     const seen = await seenByChild(engine);
     expect(seen).toMatchObject({ ...OWN[engine], HOME: SYSTEM.HOME, PATH: SYSTEM.PATH, LANG: SYSTEM.LANG, HTTPS_PROXY: SYSTEM.HTTPS_PROXY, NODE_EXTRA_CA_CERTS: SYSTEM.NODE_EXTRA_CA_CERTS, NODE_OPTIONS: SYSTEM.NODE_OPTIONS });
-    const wanted = new Set([...Object.keys(SYSTEM), ...Object.keys(OWN[engine])]);
-    expect(Object.keys(given).filter(name => !wanted.has(name) && name in seen)).toEqual([]);
+    const wanted = new Set([...Object.keys(SYSTEM), ...Object.keys(OWN[engine])].map(named));
+    expect(Object.keys(given).filter(name => !wanted.has(named(name)) && named(name) in seen)).toEqual([]);
   });
 
   it.each(WORKER_ENGINES)("%s: every variable that opens the own-key gate also reaches the program", engine => {

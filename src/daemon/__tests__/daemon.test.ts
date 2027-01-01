@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
 import { firstFireAt, intervalMs, planTick, TICK_MS } from "../scheduler";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
-import { daemonPaths, ensureToken, readState, runningDaemon, writeState } from "../lifecycle";
+import { askToEnd, daemonPaths, ensureToken, readState, runningDaemon, writeState } from "../lifecycle";
+import { expectMode } from "../../test-support/platform";
 
 const dirs: string[] = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), "braavo-daemon-")); dirs.push(d); return d; };
@@ -19,6 +20,33 @@ afterEach(async () => {
 const H = 3_600_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 const T0 = Date.parse("2026-10-31T00:00:00.000Z");
+
+describe("ending the daemon", () => {
+  const start = async (onEnd?: () => void) => {
+    const paths = daemonPaths(tmp()), store = new DaemonStore(":memory:");
+    const daemon = new Daemon({ store, token: ensureToken(paths), version: "t", ...(onEnd ? { onEnd } : {}) });
+    const port = await daemon.listen(0);
+    closers.push(async () => { await daemon.close(); store.close(); });
+    return { paths, daemon, live: { pid: 4_242, port, startedAt: "", version: "t" } };
+  };
+
+  it("asks it at its own address on Windows, where a signal would cut it off", async () => {
+    const onEnd = vi.fn(), kill = vi.fn(), { live, paths } = await start(onEnd);
+    await askToEnd(live, paths, "win32", kill);
+    await vi.waitFor(() => expect(onEnd).toHaveBeenCalledTimes(1));
+    expect(kill).not.toHaveBeenCalled();
+    const other = await fetch(`http://127.0.0.1:${live.port}/v1/end`, { method: "POST", headers: { Authorization: "Bearer x" } });
+    expect(other.status).toBe(401);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the signal everywhere else, and when it does not answer", async () => {
+    const kill = vi.fn(), { live, paths } = await start();
+    await askToEnd(live, paths, "linux", kill);
+    await askToEnd(live, paths, "win32", kill); // one without the route
+    expect(kill.mock.calls).toEqual([[4_242, "SIGTERM"], [4_242, "SIGTERM"]]);
+  });
+});
 
 describe("scheduler", () => {
   it("accepts the supported RRULE subset with a 15 minute floor", () => {
@@ -70,7 +98,7 @@ describe("store", () => {
     const dir = tmp(); const path = join(dir, "braavo.db");
     const store = new DaemonStore(path); closers.push(() => store.close());
     expect(store.schemaVersion()).toBe(17);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expectMode(path, 0o600);
     const company = store.createCompany({ name: "YULA Lab" });
     const ceo = store.createAgent({ companyId: company.id, name: "CEO", role: "ceo", provider: "ANTHROPIC", model: "claude-opus-5-5", effort: "medium" });
     const analyst = store.createAgent({ companyId: company.id, name: "Analyst", role: "market", provider: "OLLAMA", model: "qwen", reportsToAgentId: ceo.id });
@@ -94,7 +122,7 @@ describe("lifecycle files", () => {
     const token = ensureToken(paths);
     expect(token.length).toBeGreaterThanOrEqual(32);
     expect(ensureToken(paths)).toBe(token);
-    expect(statSync(paths.token).mode & 0o777).toBe(0o600);
+    expectMode(paths.token, 0o600);
     writeState(paths, { pid: 999_999_999, port: 1, startedAt: "x", version: "0" });
     expect(readState(paths)?.pid).toBe(999_999_999);
     expect(runningDaemon(paths)).toBeUndefined(); // dead pid → stale file removed

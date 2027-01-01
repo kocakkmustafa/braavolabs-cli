@@ -9,6 +9,7 @@ import { EXIT } from "../exit-codes";
 import { runPlaceRows } from "../locale-run-place";
 import { quoted } from "../outside-ask";
 import { runHost } from "../run-place";
+import { CTRL_C, expectSelfKilled } from "../../test-support/platform";
 
 // This fixture executes the actual compiled CLI with an isolated home and
 // scripted fetch. It cannot reach a provider, a real config, or the keychain.
@@ -50,7 +51,7 @@ if (scripted[0]?.interruptApproval || scripted[0]?.reply || scripted[0]?.answers
       if (scripted[0].answers) return setImmediate(() => answer(scripted[0].answers.shift() ?? ""));
       if (scripted[0].reply) return setImmediate(() => answer(scripted[0].reply));
       pending = setTimeout(() => process.exit(99), 1500);
-      setImmediate(() => process.kill(process.pid, "SIGINT"));
+      setImmediate(() => ${CTRL_C});
     };
     rl.close = () => { clearTimeout(pending); rl.emit("close"); };
     return rl;
@@ -64,7 +65,7 @@ globalThis.setTimeout = (fn, ms, ...args) => {
   if (interruptWatchBackoff && ms === 3000) {
     interruptWatchBackoff = false;
     const timer = setTimer(fn, ms, ...args);
-    setImmediate(() => process.kill(process.pid, "SIGINT"));
+    setImmediate(() => ${CTRL_C});
     return timer;
   }
   return setTimer(fn, ms === 2000 || ms === 3000 ? 1 : ms, ...args);
@@ -90,7 +91,7 @@ globalThis.fetch = async (url, init = {}) => {
       clearTimeout(keepAlive);
       fs.writeFileSync(process.env.BRAAVO_TEST_ABORTED, "aborted"); reject(init.signal.reason);
     }, {once:true});
-    setImmediate(() => process.kill(process.pid, "SIGINT"));
+    setImmediate(() => ${CTRL_C});
   });
   if (step.sse) return new Response(step.sse, { headers: { "Content-Type": "text/event-stream" } });
   if (step.offline) throw new TypeError("synthetic offline");
@@ -790,7 +791,7 @@ describe("workspace-bound undo", () => {
   it("requires fresh protected review before changing any file in a mixed session", () => {
     const { root, journal, undo, file } = setup();
     mkdirSync(join(root, "nested"));
-    const path = "nested/package.json";
+    const path = join("nested", "package.json"); // as the coder writes it down, with the separator of the system
     journal.apply({ path, before: null, after: "private value", diff: "" })("keep");
     for (const result of [undo(selected), undo([...selected, "--yes"]), undo(selected, [{ reply: "no" }])]) {
       expect(result.status).not.toBe(0);
@@ -800,7 +801,7 @@ describe("workspace-bound undo", () => {
     }
     const ok = undo(selected, [{ reply: "yes" }]);
     expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stderr).toContain(path);
+    expect(ok.stderr).toContain(JSON.stringify(path)); // the changes are listed as JSON
     expect(readFileSync(file, "utf8")).toBe("first");
     expect(existsSync(join(root, path))).toBe(false);
   });
@@ -1061,7 +1062,7 @@ describe("private local coding evidence", () => {
     const home = mkdtempSync(join(buildRoot, "paired-"));
     prepare(home);
     const first = run(save, [{ ...reviewed, crash: "linked" }], false, undefined, home);
-    expect(first.signal).toBe("SIGKILL");
+    expectSelfKilled(first);
     const opened = run(reopen, [], false, undefined, home);
     expect(opened.status, opened.stderr).toBe(0);
     expect(JSON.parse(opened.stdout).edits).toBe(1);
@@ -1086,7 +1087,7 @@ describe("private local coding evidence", () => {
     expect(execute(save, [reviewed, done]).status).toBe(0);
     const revision = JSON.parse(execute(reopen).stdout).revision;
     const rewind = [...reopen, "--rewind", revision];
-    expect(execute(rewind, [{ crash }]).signal).toBe("SIGKILL");
+    expectSelfKilled(execute(rewind, [{ crash }]));
     const again = execute(reopen);
     expect(again.status, again.stderr).toBe(0);
     expect(again.calls).toHaveLength(2);
@@ -1520,7 +1521,8 @@ describe("read-only coding run comparison", () => {
   const prepare = (home: string) => {
     const folder = join(home, ".braavo", "checkpoints");
     for (const [side, id] of [["left", "alpha"], ["right", "beta"]]) {
-      const root = realpathSync(mkdirSync(join(home, side), { recursive: true })!);
+      mkdirSync(join(home, side), { recursive: true });
+      const root = realpathSync(join(home, side));
       const journal = turnJournal(root, folder, id);
       for (const [path, before, after] of [
         ["private-same", null, "one"], ["private-change", "old", side],

@@ -20,7 +20,8 @@ import { t, numberText } from "./locale";
  *
  * child spawn is injectable so tests drive a mock stdio server end-to-end.
  */
-import { spawn } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { startProgram } from "./program";
 import { positiveTimeout } from "./request-scope";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -363,7 +364,7 @@ export async function callServerTool(
 
 /** Default real spawn: node:child_process, pipes wired for line JSON-RPC. */
 export function defaultMcpSpawn(command: string, args: string[], env: Record<string, string>): McpChildLike {
-  const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env });
+  const child = startProgram(command, args, { stdio: ["pipe", "pipe", "pipe"], env }) as ChildProcessWithoutNullStreams;
   let finish!: () => void;
   const stopped = new Promise<void>(resolve => { finish = resolve; });
   let force: NodeJS.Timeout | undefined;

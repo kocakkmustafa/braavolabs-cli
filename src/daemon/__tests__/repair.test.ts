@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { repairSession, type PullSnapshot } from "../repair";
 import type { CompanyBudget, RepairSpendPolicy } from "../repair-spend";
 import type { StreamEvent } from "../../core/providers";
+import { WINDOWS } from "../../test-support/platform";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -154,13 +155,15 @@ it("persists a reduced limit below usage without refunding earlier calls", async
 
 it.each(["repair-lock.sqlite", "repair-v1.sqlite"])("refuses replaced %s during approval and after restart", async name => {
   const { run, checkpointDir, approve, restart, contents } = setup();
+  const path = join(checkpointDir, name);
+  const swap = () => { renameSync(path, path + ".old"); writeFileSync(path, ""); };
   approve.mockImplementationOnce(async () => {
-    const path = join(checkpointDir, name);
-    renameSync(path, path + ".old");
-    writeFileSync(path, "");
-    return true;
+    // Windows itself lets nobody move a database that is in use, so there it can only be swapped between two sessions.
+    if (WINDOWS) expect(swap).toThrow(/EBUSY|EPERM|EACCES/); else swap();
+    return !WINDOWS;
   });
   expect((await run([[edit("unsafe")]])).reason).toBe("stopped");
+  if (WINDOWS) swap();
   await expect(restart()([[edit("retry")]])).rejects.toThrow();
   expect(contents()).toBe("start");
 });

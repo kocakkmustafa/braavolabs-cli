@@ -1,6 +1,6 @@
 // EK1-06: models for other tools on this computer. Synthetic provider and platform; real loopback listeners, no other network.
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import { memorySecrets } from "../../test-support/memory-secrets";
 import { executorStub, tenantId, token as stubToken, userId } from "./executor-stub";
+import { expectMode } from "../../test-support/platform";
 
 const NAME = "llama-3.3-70b-versatile"; const MODEL = `GROQ/${NAME}`;
 const claims = (tenantId: string, userId = "u1") => `x.${Buffer.from(JSON.stringify({ tenantId, userId })).toString("base64url")}.${randomUUID()}`;
@@ -245,7 +246,7 @@ describe("giving", () => {
   it("keeps only a digest, in a file of the owner, and no text of a call", async () => {
     await start(); const { token, access } = await give(); await (await post(token)).json();
     expect(address!.calls(access.id)).toMatchObject([{ model: MODEL, usd: 0.024, state: "done", inputTokens: 20, outputTokens: 4 }]);
-    expect(statSync(accessFile(dir)).mode & 0o777).toBe(0o600);
+    expectMode(accessFile(dir), 0o600);
     const bytes = readdirSync(dir).map(f => readFileSync(join(dir, f)).toString("latin1")).join("");
     expect(bytes).toContain("Editor");
     for (const hidden of [token, token.slice(13), secret, "private sentence", "hello"]) expect(bytes).not.toContain(hidden);

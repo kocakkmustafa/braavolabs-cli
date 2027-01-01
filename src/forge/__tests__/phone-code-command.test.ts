@@ -84,7 +84,7 @@ const until = async <T>(get: () => T | undefined | false | null, what: () => unk
 
 function home(switches: Record<string, string> = ON) {
   const dir = mkdtempSync(join(build, "home-")); const project = join(dir, "my app");
-  const env = (extra: Record<string, string> = {}) => ({ PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", HOME: dir, TEST_HOME: dir, GIT_CONFIG_NOSYSTEM: "1", BRAAVO_NO_KEYCHAIN: "1", NODE_OPTIONS: `--require "${preload}"`, ...switches, ...extra });
+  const env = (extra: Record<string, string> = {}) => ({ PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", HOME: dir, TEST_HOME: dir, GIT_CONFIG_NOSYSTEM: "1", BRAAVO_NO_KEYCHAIN: "1", NODE_OPTIONS: `--require "${preload.replace(/\\/g, "/")}"`, ...switches, ...extra });
   mkdirSync(join(dir, ".braavo"), { mode: 0o700 }); mkdirSync(project);
   const put = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value), { mode: 0o600 });
   put(".braavo/keys.json", { groq: randomUUID() });
@@ -230,7 +230,7 @@ it("a stop from the phone ends the job, a second one runs only after it, and the
   // The change is made; what the chat says about it is still on its way.
   await until(() => at.copies().filter(path => path.endsWith("a.txt") && readFileSync(join(at.dir, ".braavo-copies", path), "utf8") === "work").length === 2);
   const gone = new Promise(resolve => daemon.once("close", resolve));
-  daemon.kill("SIGTERM"); await gone;
+  expect(at.braavo(["daemon", "stop"]).status).toBe(0); await gone;
   const last = at.answers().at(-1)!;
   expect(at.answers()).toHaveLength(3);
   expect(last).toMatch(/^Stopped: shop\n/); expect(last).toContain("The work lies in copy ");

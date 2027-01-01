@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import type { AgentRow, DaemonStore } from "./store";
 import type { Hide } from "./acp";
+import { runProgram } from "../forge/program";
 import { dot, fromBlob, hashText, rrf, toBlob, type Embedder } from "./vectors";
 
 /**
@@ -393,7 +393,7 @@ export class CompanyMemory {
   /** Commit the memory folder (4.2). Silent when git is missing or nothing changed. */
   commit(message: string): void {
     if (this.opts.git === false) return;
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Braavo", "-c", "user.email=memory@braavo.local", "-c", "commit.gpgsign=false", ...args], { cwd: this.root, stdio: "ignore", timeout: 10_000 });
+    const git = (...args: string[]) => runProgram("git", ["-c", "user.name=Braavo", "-c", "user.email=memory@braavo.local", "-c", "commit.gpgsign=false", ...args], { cwd: this.root, stdio: "ignore", timeout: 10_000 });
     try {
       if (this.gitReady === null) {
         mkdirSync(this.root, { recursive: true, mode: 0o700 });

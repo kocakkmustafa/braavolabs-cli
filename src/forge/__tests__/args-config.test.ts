@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, it, expect } from "vitest";
 import { dirname, join } from "node:path";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { parseArgs } from "../../braavo";
 import { loadConfig, saveConfig, DEFAULT_API, type Config } from "../config";
+import { expectMode } from "../../test-support/platform";
 
 describe("parseArgs", () => {
   it("splits subcommand, positionals and --flag value pairs", () => {
@@ -66,6 +67,6 @@ describe("config round-trip", () => {
     writeFileSync(target, "{}", { mode: 0o644 });
     chmodSync(target, 0o644);
     saveConfig({ apiUrl: "https://braavolabs.com/api/v1", token: "secret" }, target);
-    expect(statSync(target).mode & 0o777).toBe(0o600);
+    expectMode(target, 0o600);
   });
 });

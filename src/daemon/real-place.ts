@@ -1,9 +1,11 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
-import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import path, { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 /** As many links as a system follows for one name, and a longer way than any it opens. */
 const MAX_LINKS = 40;
 const MAX_WAY = 8_192;
+/** Windows takes both. */
+const SEPARATORS = sep === "\\" ? /[\\/]/ : "/";
 
 /**
  * What looking for places may cost, and what was already seen on the disk. One request makes one and uses it for all its names: the
@@ -44,7 +46,7 @@ export function realPlace(p: string, budget = placeBudget()): string | undefined
 function walk(path: string, budget: PlaceBudget): string | undefined {
   let at = parse(path).root, links = 0, length = path.length;
   if (length > MAX_WAY) return undefined;
-  const todo = path.slice(at.length).split(sep).reverse(); // the next part is the last one
+  const todo = path.slice(at.length).split(SEPARATORS).reverse(); // the next part is the last one
   let own = todo.length; // so many of them come from the name, the ones behind them from links
   while (todo.length) {
     const part = todo.pop()!;
@@ -62,17 +64,25 @@ function walk(path: string, budget: PlaceBudget): string | undefined {
     length += found.length + 1;
     if (++links > MAX_LINKS || at.length + length > MAX_WAY) return undefined;
     if (isAbsolute(found)) at = parse(resolve(at, found)).root;
-    const parts = (isAbsolute(found) ? found.slice(parse(found).root.length) : found).split(sep === "\\" ? /[\\/]/ : "/");
+    const parts = (isAbsolute(found) ? found.slice(parse(found).root.length) : found).split(SEPARATORS);
     budget.work -= parts.length;
     for (let i = parts.length - 1; i >= 0; i--) todo.push(parts[i]!);
   }
   return at;
 }
 
-/** The name as it was given, from the top on, with every `..` still in it. */
-export const asWritten = (workdir: string, p: string) => (isAbsolute(p) ? p : `${isAbsolute(workdir) ? workdir : resolve(workdir)}${sep}${p}`);
+/** The name as it was given, from the top on, with every `..` still in it. On Windows a name can leave out the drive, or name only that (`C:x`). */
+export function asWritten(workdir: string, p: string): string {
+  const from = isAbsolute(workdir) ? workdir : resolve(workdir), { root } = parse(p);
+  if (!root) return `${from}${sep}${p}`;
+  if (sep === "/") return p;
+  return isAbsolute(p) ? `${parse(resolve(from, root)).root}${p.slice(root.length)}` : `${resolve(from, root)}${sep}${p.slice(root.length)}`;
+}
 
-/** The folder a program really is in when it is started in this one: the system goes there by the folder as it is written. undefined: not known. */
+/** Does the name go up (`..`) somewhere? */
+const goesUp = (p: string) => p.split(SEPARATORS).includes("..");
+
+/** The folder a program really is in when it is started in this one: the system goes there by the folder as it is written, Windows by the tidied name. undefined: not known. */
 export function startsIn(workdir: string, budget = placeBudget()): string | undefined {
   return sep === "/" ? walk(asWritten(workdir, "."), budget) : realPlace(workdir, budget);
 }
@@ -80,6 +90,7 @@ export function startsIn(workdir: string, budget = placeBudget()): string | unde
 /**
  * Where a name leads that was given for the working folder, from where the program started there really is. Behind a link `..` has two meanings: the system goes up from where the link leads,
  * a program that tidies the name first goes up from the link. Which one the agent's program does is not known, so both places count.
+ * On Windows the system itself tidies first, but programs that go part by part are there too, such as the shell that comes with Git.
  * undefined: one of them is not known.
  */
 export function leadsTo(workdir: string, p: string, budget = placeBudget()): string[] | undefined {
@@ -87,7 +98,7 @@ export function leadsTo(workdir: string, p: string, budget = placeBudget()): str
   if (from === undefined) return undefined;
   const tidied = realPlace(resolve(from, p), budget);
   if (tidied === undefined) return undefined;
-  if (sep !== "/" || !p.split("/").includes("..")) return [tidied]; // Windows itself tidies a name first
+  if (!goesUp(p)) return [tidied];
   const written = walk(asWritten(from, p), budget);
   if (written === undefined) return undefined;
   return written === tidied ? [tidied] : [tidied, written];
@@ -106,6 +117,27 @@ export function insideFolder(workdir: string, p: string, budget = placeBudget())
 export function mayShareFolder(a: string, b: string): boolean {
   const one = leadsTo(parse(a).root, a), two = leadsTo(parse(b).root, b);
   return !one || !two || one.some(x => two.some(y => within(x, y) || within(y, x)));
+}
+
+/** The system's one name for a place, or for the nearest folder above it that is there. To compare two places, not to show or keep one. */
+export function finalName(p: string): string {
+  const up = resolve(p, "..");
+  try { return realpathSync.native(p); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT" || up === p) throw e; }
+  return join(finalName(up), relative(up, p));
+}
+
+/**
+ * Does the second place lie outside the first one? On Windows there is no way from one drive to another:
+ * `relative` then answers with the whole second path. One folder can have several names (other capitals, a short name, a letter given to
+ * a folder), so this must hold for the names as they are and for the system's own names. The last two are there for the tests.
+ */
+export function outside(first: string, second: string, system: Pick<path.PlatformPath, "relative" | "isAbsolute" | "sep"> = path, final = finalName): boolean {
+  const apart = (a: string, b: string) => {
+    const way = system.relative(a, b);
+    return way === ".." || way.startsWith(".." + system.sep) || system.isAbsolute(way);
+  };
+  return apart(first, second) && apart(final(first), final(second));
 }
 
 /** Is the second real place in the first one? */

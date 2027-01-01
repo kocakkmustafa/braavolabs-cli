@@ -29,12 +29,13 @@
  * exec / spawn / fs / paths are injectable so tests never touch a real binary,
  * a real keychain, or the real filesystem.
  */
-import { spawn as nodeSpawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync as fsExistsSync } from "node:fs";
 import { homedir } from "node:os";
 import { SpawnOutput } from "./spawn-output";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "./locale";
+import { findProgram, runProgram, startProgram } from "./program";
 import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
 import type { ReceiptOutcome } from "./relay-protocol";
 import { BRAAVO_VERSION } from "./mcp";
@@ -100,9 +101,11 @@ export interface FindDeps {
   which: (bin: string) => string | undefined;
   existsSync: (p: string) => boolean;
   home: string;
+  platform: NodeJS.Platform;
 }
 
 function defaultWhich(bin: string): string | undefined {
+  if (process.platform === "win32") return findProgram(bin); // Windows has no `which`
   try {
     // execFile (arg array) — no shell, so `bin` is never interpolated into a command line.
     const out = execFileSync("which", [bin], { encoding: "utf8", timeout: 3_000, maxBuffer: 64 * 1024 }).trim();
@@ -117,6 +120,7 @@ function defaultFindDeps(partial: Partial<FindDeps> = {}): FindDeps {
     which: partial.which ?? defaultWhich,
     existsSync: partial.existsSync ?? ((p) => fsExistsSync(p)),
     home: partial.home ?? homedir(),
+    platform: partial.platform ?? process.platform,
   };
 }
 
@@ -130,7 +134,11 @@ export function findBinary(vendor: SpawnVendor, partial: Partial<FindDeps> = {})
   const viaPath = deps.which(VENDOR_SPECS[vendor].bin);
   if (viaPath) return viaPath;
   for (const p of knownPaths(vendor, deps.home)) {
-    if (deps.existsSync(p)) return p;
+    if (deps.platform === "win32") {
+      // Only the person's own folders: on Windows anyone may make a folder such as C:\opt.
+      const found = p.startsWith(`${deps.home}/`) ? findProgram(p, { exists: deps.existsSync }) : undefined;
+      if (found) return found;
+    } else if (deps.existsSync(p)) return p;
   }
   return undefined;
 }
@@ -160,7 +168,7 @@ export function spawnVendor(
   args: string[],
   o: { cwd?: string; spawnImpl?: SpawnImpl } = {},
 ): Promise<number> {
-  const spawnImpl = o.spawnImpl ?? (nodeSpawn as unknown as SpawnImpl);
+  const spawnImpl = o.spawnImpl ?? (startProgram as unknown as SpawnImpl);
   const cwd = o.cwd ?? process.cwd();
   return new Promise((resolve, reject) => {
     const child = spawnImpl(binPath, args, { stdio: "inherit", cwd });
@@ -506,7 +514,7 @@ export function spawnVendorBridged(
   args: string[],
   o: SpawnVendorBridgedOptions,
 ): Promise<number> {
-  const spawnImpl = o.spawnImpl ?? (nodeSpawn as unknown as SpawnImplBridged);
+  const spawnImpl = o.spawnImpl ?? (startProgram as unknown as SpawnImplBridged);
   const cwd = o.cwd ?? process.cwd();
   const { bridge, childRef } = o;
 
@@ -682,14 +690,14 @@ export interface ProbeDeps extends Partial<FindDeps> {
 }
 
 function defaultRunVersion(path: string, args: string[]): string {
-  return execFileSync(path, args, { encoding: "utf8" }).trim();
+  return runProgram(path, args, { encoding: "utf8" }).trim();
 }
 
 /** MAL-10: codex writes into its home even for `--version`, so this look uses the own home too (none usable: no version). */
 function codexVersion(path: string, args: string[]): string {
   const own = prepareCodexHome(CODEX_OWN_HOME, personCodexHomes());
   if (own.problem !== undefined) return "";
-  return execFileSync(path, args, { encoding: "utf8", env: { ...process.env, ...codexHomeEnv(own.home) } }).trim();
+  return runProgram(path, args, { encoding: "utf8", env: { ...process.env, ...codexHomeEnv(own.home) } }).trim();
 }
 
 /**

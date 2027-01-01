@@ -1,5 +1,5 @@
 import { type Dirent, lstatSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { asWritten, placeBudget, leadsTo, realPlace, startsIn, within } from "./real-place";
 
 /**
@@ -125,7 +125,13 @@ export function searchLeaves(workdir: string, bases: string[], pattern: string, 
 /** Is there a file or folder with exactly this name? A place with a wildcard in it that is not there may be a pattern. */
 export function isThere(workdir: string, place: string): boolean {
   try {
-    statSync(asWritten(workdir, place)); // a tool that writes a pattern out does it before it goes up with `..`
+    const whole = asWritten(workdir, place);
+    statSync(whole); // a tool that writes a pattern out does it before it goes up with `..`
+    // Windows drops what stands before a `..` without a look, so there each way up to one is looked at by itself.
+    if (sep === "\\") {
+      const parts = whole.split(/[\\/]/);
+      for (const [i, part] of parts.entries()) if (part === "..") statSync(parts.slice(0, i).join(sep) + sep);
+    }
     return true;
   } catch {
     return false;

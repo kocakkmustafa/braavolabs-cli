@@ -10,6 +10,7 @@ import { apiExecutorRequest, executorKeyStore, type ExecutorIdentity } from "../
 import { remoteEffects } from "../executor-remote";
 import { RemoteExecGate } from "../remote-exec-authority";
 import { executorStub, keyPair, tenantId, token, userId, type ExecutorStub } from "./executor-stub";
+import { WINDOWS } from "../../test-support/platform";
 
 // Every negative case is "the command does not run and nothing is settled".
 const HASH = "ab".repeat(32);
@@ -478,6 +479,7 @@ describe("executor journal", () => {
     expect(j.begin(effect)).toBe(true);
     expect(j.begin(effect)).toBe(false);
     expect(JSON.parse(readFileSync(join(dir, "j", effect.effectId + ".begun"), "utf8"))).toEqual(effect);
+    if (WINDOWS) return; // no such bits there: the folder is as private as the person's own folder it lies in
     chmodSync(join(dir, "j"), 0o755);
     expect(() => effectJournal(join(dir, "j"))).toThrow(/not private/);
     expect(() => j.begin({ ...effect, effectId: effect.assignmentId })).toThrow(/not private/);

@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
   renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { realPath } from "./real-place";
+import { outside, realPath } from "./real-place";
 import { reviewRestore } from "./restore-review";
 import { insideRoot, type FileChange } from "./coder";
-import { currentText, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
+import { currentText, openToOthers, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
 
 const conflict = (): never => { throw new Error("Review history or files changed. Reopen and inspect the session."); };
 const message = z.strictObject({ role: z.enum(["user", "assistant"]), content: z.string() });
@@ -29,6 +29,7 @@ function fileId(path: string) {
 }
 
 function sync(path: string) {
+  if (process.platform === "win32") return; // a folder cannot be opened for sync there
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
@@ -81,13 +82,13 @@ export function savedReview(config: string, project: string, id: string, create:
   const root = realPath(project);
   const checkRoot = pinDirectory(root);
   const folder = join(config, "reviews");
-  const outside = (a: string, b: string) => relative(a, b).startsWith(".." + sep);
-  if (!outside(root, folder) || !outside(config, root)) conflict();
+  const beside = (a: string, b: string) => outside(a, b) && relative(a, b) !== "..";
+  if (!beside(root, folder) || !beside(config, root)) conflict();
   if (lstatSync(config, { throwIfNoEntry: false }) && !lstatSync(config).isDirectory()) conflict();
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const dir = realPath(folder);
-  if (!outside(root, dir) || !outside(realPath(config), root) || !lstatSync(folder).isDirectory()) conflict();
-  if (lstatSync(dir).mode & 0o077) conflict();
+  if (!beside(root, dir) || !beside(realPath(config), root) || !lstatSync(folder).isDirectory()) conflict();
+  if (openToOthers(lstatSync(dir).mode)) conflict();
   const pin = pinDirectory(dir);
   const scope = textDigest(id);
   const binding = textDigest(JSON.stringify([scope, root, rootIdentity(root)]));
@@ -97,7 +98,7 @@ export function savedReview(config: string, project: string, id: string, create:
     catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; }
     const identity = () => {
       const s = lstatSync(path, { bigint: true });
-      if (!s.isFile() || s.nlink !== 1n || realPath(path) !== path || (s.mode & 0o077n)) conflict();
+      if (!s.isFile() || s.nlink !== 1n || realPath(path) !== path || openToOthers(s.mode)) conflict();
       return s.dev + "/" + s.ino;
     };
     const first = identity();

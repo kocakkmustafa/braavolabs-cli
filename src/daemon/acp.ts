@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { isManagedAuthority } from "./managed-decision";
 import { existsSync, readFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import { isThere, searchBudget, searchLeaves } from "./search-links";
 import { readBudget, spellsParent } from "./search-parent";
 import { TurnLog, type ApprovalSummary } from "./approval-summary";
 import { workerEnv } from "./worker-env";
+import { startProgram } from "../forge/program";
 
 export { insideFolder } from "./real-place";
 
@@ -340,7 +341,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   if (t.signal?.aborted) return { stopReason: "stopped", text: "" }; // Stopped before it began: no process is started
   // Own process group (POSIX), so stopping the agent also stops the processes it started.
   const group = process.platform !== "win32";
-  const child = (t.spawnImpl ?? ((cmd, args, cwd) => spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: t.env ?? workerEnv(t.engine), detached: group })))(t.command, t.args, cwd);
+  const child = (t.spawnImpl ?? ((cmd, args, cwd) => startProgram(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: t.env ?? workerEnv(t.engine), detached: group }) as ChildProcessWithoutNullStreams))(t.command, t.args, cwd);
   const killTree = (signal: NodeJS.Signals) => {
     try { if (group && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
   };

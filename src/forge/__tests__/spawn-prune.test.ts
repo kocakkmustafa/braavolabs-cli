@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { listRuns, pruneRuns, reconcileRuns, RunTurns, runSpawnRunsCommand, serveRunControl, type RunSnapshot } from "../spawn-turns";
+import { controlAddress, listRuns, pruneRuns, reconcileRuns, RunTurns, runSpawnRunsCommand, serveRunControl, type RunSnapshot } from "../spawn-turns";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { while (cleanups.length) { try { cleanups.pop()!(); } catch { /* gone */ } } });
@@ -73,7 +73,7 @@ describe("reconcileRuns: a SIGKILLed braavo", () => {
     const ctl = await serveRunControl(live, dir);
     cleanups.push(() => ctl.close());
     // a second process that owns a run socket, then dies without a word
-    const addr = join(dir, `${rid(9)}.sock`);
+    const addr = controlAddress(dir, rid(9));
     const script = join(dir, "owner.js");
     writeFileSync(script, 'const net=require("node:net");net.createServer((s)=>s.end("{}\\n")).listen(process.argv[2],()=>process.send("up"));setInterval(()=>{},1000);');
     const child = fork(script, [addr], { stdio: ["ignore", "ignore", "ignore", "ipc"] });

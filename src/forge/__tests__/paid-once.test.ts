@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ApiError, apiFetch, cascade, mediaGenerate, startCompare } from "../client";
@@ -7,6 +7,7 @@ import type { Config } from "../config";
 import { setLocale } from "../locale";
 import { paidOnceSettings } from "../paid-once";
 import { refusalWords } from "../request-words";
+import { expectMode } from "../../test-support/platform";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const { dir, pauseMs } = paidOnceSettings;
@@ -46,8 +47,8 @@ describe("one command is paid once", () => {
     await expect(ask("a")).rejects.toThrow("fetch failed");
     expect(waiting()).toHaveLength(1);
     expect(waiting()[0]).toMatch(/_0$/);
-    expect(statSync(join(dir, waiting()[0]!)).mode & 0o777).toBe(0o600);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expectMode(join(dir, waiting()[0]!), 0o600);
+    expectMode(dir, 0o700);
     await ask("b");
     await ask("a");
     expect(waiting()).toEqual([]);

@@ -123,7 +123,7 @@ import {
   type CheckOutcome,
   type MonitorDef,
 } from "./forge/monitor";
-import { daemonPaths, ensureToken, runningDaemon, writeState, clearState } from "./daemon/lifecycle";
+import { askToEnd, daemonPaths, ensureToken, runningDaemon, writeState, clearState } from "./daemon/lifecycle";
 import { collectRepoContext, prependRepoContext } from "./forge/repo";
 import {
   SUGGESTION_NOTE,
@@ -3767,6 +3767,8 @@ async function main(): Promise<void> {
             return (await (await import("./daemon/work-copy")).removeWorkCopy(copies, id))?.state === "removed";
           },
         }) : undefined;
+        let end!: () => void;
+        const ended = new Promise<void>(resolve => { end = resolve; });
         daemon = new Daemon({
           ...(codeJobs ? { codeJobs } : {}),
           ...(localAddress ? { localAddress } : {}), localAddressClosed: !localAddress && process.env.BRAAVO_LOCAL_ADDRESS === "1", endAccess: async why => (await import("./daemon/gateway-store")).endAllAccess(paths.dir, why),
@@ -3780,6 +3782,7 @@ async function main(): Promise<void> {
             ownerGrant ? ownerGrant(assignmentId, requestId) : "unavailable" as const } : {}),
           // BRA-231: the phone hears that the computer was stopped (a redacted audit line, like every other relay line).
           onStop: r => relayAudit?.(stopAuditText(r)),
+          ...(process.platform === "win32" ? { onEnd: () => end() } : {}),
           runRoutine: (routineId, info) => runRoutine(store, routineId, { keys, usage: usageFor(store.getRoutine(routineId)?.company_id), gate: gateFor(store.getRoutine(routineId)?.company_id), notify, memory, skills, runs }, info.signal),
           runTask: async taskId => {
             const result = await runTask(store, taskId, { keys, usage: usageFor(store.getTask(taskId)?.company_id), gate: gateFor(store.getTask(taskId)?.company_id), notify, memory, skills, browser, worker, runs });
@@ -3854,7 +3857,7 @@ async function main(): Promise<void> {
           if (sealed) {
             const wait = new AbortController();
             const stopWaiting = () => wait.abort();
-            process.once("SIGTERM", stopWaiting); process.once("SIGINT", stopWaiting);
+            process.once("SIGTERM", stopWaiting); process.once("SIGINT", stopWaiting); void ended.then(stopWaiting);
             const options = await import("./forge/relay-sealed-setup").then(m => m.openSealedRelayWhenReachable(cfg, CONFIG_DIR, line => console.log(line),
               delayS => console.error(t("Relay unavailable; retrying in {0}s", delayS)), wait.signal)).catch((error: Error) => die(error.message));
             process.off("SIGTERM", stopWaiting); process.off("SIGINT", stopWaiting);
@@ -3913,7 +3916,7 @@ async function main(): Promise<void> {
         }
         await new Promise<void>(resolve => {
           const stop = () => resolve();
-          process.once("SIGTERM", stop); process.once("SIGINT", stop);
+          process.once("SIGTERM", stop); process.once("SIGINT", stop); void ended.then(stop);
         });
         daemon.endQuestions(); // while the phone can still hear of it
         await endCode();
@@ -3945,7 +3948,7 @@ async function main(): Promise<void> {
       if (sub === "stop") {
         const live = runningDaemon(paths);
         if (!live) { emit(flags, { running: false }, () => t("Daemon is not running.")); return; }
-        process.kill(live.pid, "SIGTERM");
+        await askToEnd(live, paths);
         for (let i = 0; i < 150 && runningDaemon(paths); i++) await new Promise(r => setTimeout(r, 100)); // a paid call is settled first, up to 10 s
         const left = runningDaemon(paths);
         if (left?.pid === live.pid) { emit(flags, { running: true, ...left }, () => t("Daemon running · pid {0} · port {1}", left.pid, left.port)); process.exitCode = 1; return; }

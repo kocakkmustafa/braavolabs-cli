@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
-import { realPath } from "./real-place";
+import { join } from "node:path";
+import { outside, realPath } from "./real-place";
 import { pinDirectory } from "./turn-rewind";
 
 export function pullKey(pull: string) {
@@ -33,8 +33,7 @@ export function repairStore(folder: string, root: string, pull: string) {
   const scope = digest(pullKey(pull));
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const dir = realPath(folder);
-  const rel = relative(root, dir);
-  if (rel !== ".." && !rel.startsWith(".." + sep)) throw new Error("Repair state must be outside the checkout");
+  if (!outside(root, dir)) throw new Error("Repair state must be outside the checkout");
   const checkDir = pinDirectory(dir);
   const lockPath = join(dir, "repair-lock.sqlite");
   const path = join(dir, "repair-v1.sqlite");

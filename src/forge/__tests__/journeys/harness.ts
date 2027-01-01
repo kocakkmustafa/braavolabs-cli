@@ -12,6 +12,10 @@ import { join } from "node:path";
 const PRELOAD = `
 const os = require("node:os");
 os.homedir = () => process.env.HOME;
+// The keychain of this computer stays out of the tests, and on a Mac the command line keeps keys nowhere else. So the made-up computer
+// keeps them the way a Linux one does, whatever it runs on.
+const keys = require("node:path").join(__dirname, "dist", "forge", "keys.js"), { makeKeyStore } = require(keys);
+require(keys).makeKeyStore = deps => makeKeyStore({ platform: "linux", ...deps });
 const real = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url);
@@ -128,7 +132,7 @@ export function builtCli() {
 }
 
 export async function until<T>(read: () => T | undefined | false | Promise<T | undefined | false>, what: string): Promise<T> {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < (process.platform === "win32" ? 600 : 200); i++) { // starting git for the memory takes seconds there
     const found = await read();
     if (found) return found;
     await new Promise(r => setTimeout(r, 50));

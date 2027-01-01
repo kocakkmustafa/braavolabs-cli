@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { controlRequest, listRuns, RunTurns, serveRunControl } from "../spawn-turns";
+import { expectMode, WINDOWS } from "../../test-support/platform";
 
 // MOB-07 review fixes: unconfirmed writes, queue bound, control channel hardening, record shape checks.
 const dirs: string[] = [];
@@ -167,9 +168,9 @@ describe("control channel", () => {
 
   it("is owner-only and answers status for its own run only", async () => {
     const { t, c, dir } = await serve();
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
-    expect(statSync(c.address).mode & 0o777).toBe(0o600);
-    expect(statSync(join(dir, `${t.runId}.jsonl`)).mode & 0o777).toBe(0o600);
+    expectMode(dir, 0o700);
+    if (!WINDOWS) expectMode(c.address, 0o600); // a pipe there, not a file
+    expectMode(join(dir, `${t.runId}.jsonl`), 0o600);
     expect(await controlRequest(c.address, { op: "status", runId: t.runId })).toMatchObject({ ok: true, run: { runId: t.runId } });
     expect(await controlRequest(c.address, { op: "status", runId: "run_0000000000000000" })).toMatchObject({ ok: false });
     c.close();

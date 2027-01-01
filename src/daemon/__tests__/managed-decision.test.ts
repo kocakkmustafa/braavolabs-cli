@@ -15,6 +15,7 @@ import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import { runTask } from "../tasks";
 import { ApprovalCenter, effectivePolicy, type WorkerDeps } from "../workers";
+import { removeFolder, WINDOWS } from "../../test-support/platform";
 
 // ENT-11: on a managed computer only the organization's signed yes to exactly this question lets an agent go on.
 
@@ -27,7 +28,7 @@ const closers: Array<() => unknown> = [];
 /** What an agent in these tests is to say, in a file: Linux takes no single argument of 128 KiB or more, macOS does. */
 const scriptFile = (...values: unknown[]) => {
   const dir = mkdtempSync(join(tmpdir(), "braavo-managed-said-")), file = join(dir, "said.json");
-  closers.push(() => rmSync(dir, { recursive: true, force: true }));
+  closers.push(() => removeFolder(dir));
   writeFileSync(file, JSON.stringify(values));
   return file;
 };
@@ -454,7 +455,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   /** A working folder with a link to a folder outside, one to a file outside, and one that stays inside. */
   const linked = () => {
     const top = mkdtempSync(join(tmpdir(), "braavo-managed-links-")), cwd = join(top, "work");
-    closers.push(() => rmSync(top, { recursive: true, force: true }));
+    closers.push(() => removeFolder(top));
     for (const dir of ["outside/deep", "work/src/lib", "work/sub", "work/clean/a"]) mkdirSync(join(top, dir), { recursive: true });
     for (const file of ["outside/secret.txt", "work/src/a.ts", "work/clean/a/b.ts"]) writeFileSync(join(top, file), "x");
     symlinkSync(join(top, "outside"), join(cwd, "link"), "junction");
@@ -517,14 +518,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
   it("judges every name from the folder where the agent really works", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "braavo-managed-start-")));
-    closers.push(() => rmSync(home, { recursive: true, force: true }));
+    closers.push(() => removeFolder(home));
     for (const dir of ["data/app/src/lib", "data/current", "x/proj/way", "other/in", "other/proj/src"]) mkdirSync(join(home, dir), { recursive: true });
     for (const file of ["data/current/secret.txt", "other/secret.txt", "other/proj/src/a.ts"]) writeFileSync(join(home, file), "x");
     symlinkSync("data/app", join(home, "current")); // a folder that is a link
     symlinkSync("src/lib", join(home, "data/app/sub"));
     symlinkSync("../other/in", join(home, "x/link"));
     symlinkSync("..", join(home, "other/proj/way"));
-    const link = join(home, "current"), up = `${home}/x/link/../proj`; // the second one is other/proj
+    const link = join(home, "current"), up = WINDOWS ? join(home, "x/up") : `${home}/x/link/../proj`; // the second one is other/proj
+    symlinkSync("../other/proj", join(home, "x/up")); // Windows tidies the folder a program is started in, so there a plain link leads to it
     for (const [cwd, path, there] of [[link, "sub/../../current/secret.txt", "data/app"], [link, "../current/secret.txt", "data/app"], [up, "way/secret.txt", "other/proj"]] as const) {
       for (const managed of [false, true]) {
         const at: string[] = [];
@@ -546,8 +548,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     const turn = async (call: object, managed: boolean) => {
       const point = (to: string) => { rmSync(link); symlinkSync(to, link); }, folders: string[] = [];
       point("data/app");
-      const { asked } = await play({ before: [{ update: { ...said, toolCallId: "t0" } }], ask: { ...read, locations: [{ path: "src" }], ...call } }, managed, link, undefined, { folders, onEvent: () => { if (readlinkSync(link) === "data/app") point("data/new"); } });
-      expect(readlinkSync(link)).toBe("data/new");
+      const { asked } = await play({ before: [{ update: { ...said, toolCallId: "t0" } }], ask: { ...read, locations: [{ path: "src" }], ...call } }, managed, link, undefined, { folders, onEvent: () => { if (readlinkSync(link) === join("data", "app")) point("data/new"); } });
+      expect(readlinkSync(link)).toBe(join("data", "new"));
       expect(folders).toEqual(asked ? [join(home, "data/app")] : []); // the question is for the folder of the start too
       return asked;
     };
@@ -563,7 +565,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
   it("judges a name to its last letter, and refuses one that is longer than a question shows", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "braavo-managed-long-"))), cwd = join(home, "work");
-    closers.push(() => rmSync(home, { recursive: true, force: true }));
+    closers.push(() => removeFolder(home));
     for (const dir of ["work/.git", "work/src", "out"]) mkdirSync(join(home, dir), { recursive: true });
     symlinkSync("../out", join(cwd, "way"));
     /** A name of so many letters that means `end`. */
@@ -585,10 +587,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   }, 60_000);
 
   it("has one budget for the places a search names and for the places it goes to", async () => {
-    const cwd = linked(), deep = join(cwd, "d/".repeat(250)), names = ["way", "way/", "way/.", "./way", "./way/"];
+    // The real name: on a Mac the folder for made-up files lies behind a link, and each of the links below would count that one too.
+    const cwd = realpathSync(linked()), deep = join(cwd, "d/".repeat(250)), names = ["way", "way/", "way/.", "./way", "./way/"];
     mkdirSync(join(deep, "end"), { recursive: true });
-    for (let i = 0; i < 38; i++) symlinkSync(join(deep, i < 37 ? `m${i + 1}` : "end"), join(deep, `m${i}`));
-    symlinkSync(join(deep, "m0"), join(cwd, "way"));
+    for (let i = 0; i < 38; i++) symlinkSync(join(deep, i < 37 ? `m${i + 1}` : "end"), join(deep, `m${i}`), "dir");
+    symlinkSync(join(deep, "m0"), join(cwd, "way"), "dir");
     const search = (paths: string[]) => play({ ask: { toolCallId: "t1", kind: "search", title: "x", locations: paths.map(path => ({ path })), rawInput: { pattern: "*.ts" } } }, true, cwd);
     const budget = placeBudget(), whole = budget.work;
     for (const name of names) leadsTo(cwd, name, budget);

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +12,7 @@ import { accountLines } from "../../forge/run-accounts-view";
 import { checkRuns, startRun, type CheckedRun } from "../code-accounts";
 import type { CallOutcome } from "../provider";
 import { accountRun, compareAccounts } from "../run-accounting";
+import { expectMode } from "../../test-support/platform";
 
 const jwt = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.y`;
 const env = { BRAAVO_USAGE_REPORTS: "1" };
@@ -45,8 +46,10 @@ async function record(task: string, outcomes: Array<CallOutcome | undefined>, o:
   const id = randomUUID(); const run = startRun(dir, id, task, load, { env, fetchImpl })!;
   for (const outcome of outcomes) { const end = run.sink.begin({ provider: o.provider ?? "GROQ", model: o.model ?? "m" }); if (outcome) end!(outcome, o.whole ?? true); }
   if (o.finish !== false) await run.finish(never, o.completed ?? true);
+  else open.push(run);
   return id;
 }
+const open: { finish(signal: AbortSignal, completed: boolean): Promise<unknown> }[] = [];
 const check = async (a: string, b = a) => (await checkRuns(dir, [a, b], load, { env, fetchImpl }))!;
 const reason = async (id: string) => (await check(id))[0].reason;
 
@@ -55,7 +58,7 @@ beforeEach(() => {
   cfg = { apiUrl: "https://braavolabs.com/api/v1", token: jwt({ tenantId: "tenant", userId: "owner" }), defaultCompany: "cmp_1" } as Config;
   stored = new Map(); requests = []; down = false; pageSize = 100; alter = page => page;
 });
-afterEach(() => { setLocale("en"); rmSync(join(dir, ".."), { recursive: true, force: true }); });
+afterEach(async () => { for (const run of open.splice(0)) await run.finish(never, false); setLocale("en"); rmSync(join(dir, ".."), { recursive: true, force: true }); });
 
 it("does nothing at all while the switch is off", async () => {
   for (const value of [undefined, "", "0", "true"]) {
@@ -83,7 +86,7 @@ it("sends the task only as a digest that nobody without this computer's file can
   const id = await record("Fix the tests", [used]);
   const callId = [...stored.keys()][0];
   expect(callId).toMatch(new RegExp(`^r1\\.${id}\\.[a-f0-9]{32}\\.[a-f0-9-]{36}$`));
-  expect(statSync(join(dir, "run-accounts.db")).mode & 0o777).toBe(0o600);
+  expectMode(join(dir, "run-accounts.db"), 0o600);
   expect(readFileSync(join(dir, "run-accounts.db")).toString("latin1") + JSON.stringify([...stored])).not.toContain("Fix the tests");
   const task = callId.split(".")[2]; dir = join(dir, "other-computer");
   await record("Fix the tests", [used]);

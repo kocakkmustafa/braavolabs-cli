@@ -18,8 +18,9 @@ const pairing = ["PAIR", "REVIEW", fingerprint, "APPROVE", "fresh", "CHECK"];
 const text = "1. Read\n2. Sign ğ\n";
 const digest = createHash("sha256").update(text).digest("hex");
 let dirs: string[];
+const stores: { close(): void }[] = [];
 beforeEach(() => { dirs = ["cfg", "work", "file"].map(n => mkdtempSync(join(tmpdir(), "kod07-" + n + "-"))); });
-afterEach(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
+afterEach(() => { for (const store of stores.splice(0)) store.close(); for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
 
 type Answer = string | (() => string);
 type Review = { approvalId: string; revision: string; decision?: "APPROVED" | "REJECTED" | "INVALIDATED"; at?: number };
@@ -28,6 +29,7 @@ function fixture(answers: Answer[] = ["first", ...pairing], body = text) {
   const file = join(files, "plan.txt");
   writeFileSync(file, body);
   const store = draftState(config, work, "feature");
+  stores.push(store); // Windows removes no folder with an open database in it
   const revision = store.begin("PLAN");
   store.finish("PLAN", revision, body);
   const approvalId = randomUUID();
