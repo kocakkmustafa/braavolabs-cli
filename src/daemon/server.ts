@@ -46,6 +46,8 @@ import type { EndedWhy } from "./gateway-store";
  * scheduler or the API.
  */
 
+/** How long the end waits for the goal it cut off to write itself down; the next start parks one that did not. */
+const GOAL_END_MS = 10_000;
 const MAX_BODY_BYTES = 256 * 1024;
 /** History import carries whole conversations (desktop localStorage migration). */
 const MAX_IMPORT_BODY_BYTES = 16 * 1024 * 1024;
@@ -195,9 +197,10 @@ export class Daemon {
   async close(): Promise<void> {
     this.lifetime.abort();
     if (this.timer) clearInterval(this.timer);
-    for (const res of this.subscribers) res.end();
     // The end takes the open questions along, and with them the runs that wait for an answer: they would never end by themselves.
-    await Promise.allSettled(this.endQuestions().map(id => this.working.get(id)));
+    const waiting = this.endQuestions().map(id => this.working.get(id));
+    await Promise.allSettled([...waiting, this.endGoal()]);
+    for (const res of this.subscribers) res.end();
     await new Promise<void>(resolve => this.server.close(() => resolve()));
   }
 
@@ -206,6 +209,16 @@ export class Daemon {
     this.ending = true;
     for (const id of this.o.approvals?.end() ?? []) { this.o.runs?.stopTask(id, PROGRAM_ENDED); this.ended.add(id); }
     return [...this.ended];
+  }
+
+  /** Ends the model call the running goal waits for, and waits until the goal is parked with its used turns and spend. */
+  private async endGoal(): Promise<void> {
+    const { runs, store } = this.o; const id = this.goalBusy;
+    if (!id || !runs?.stopTask(id, PROGRAM_ENDED)) return;
+    for (const task of store.goalTasks(id)) if (task.status === "RUNNING") runs.stopTask(task.id, PROGRAM_ENDED);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.goalRun, new Promise(resolve => { timer = setTimeout(resolve, GOAL_END_MS); })]);
+    clearTimeout(timer);
   }
 
   emit(event: DaemonEvent): void {
@@ -266,6 +279,7 @@ export class Daemon {
 
   /** One goal at a time: the budget and the turn cap are counted for one running goal. */
   private goalBusy: string | null = null;
+  private goalRun: Promise<unknown> = Promise.resolve();
   private goalBusyText(goalId: string): string {
     const goal = this.o.store.getGoal(goalId);
     const tasks = new Set(this.o.store.goalTasks(goalId).map(task => task.id));
@@ -299,10 +313,12 @@ export class Daemon {
     if (!goal) throw new HttpError(404, "goal not found");
     if (!this.o.runGoal) throw new HttpError(404, "goals are not enabled on this daemon");
     if (store.stoppedAt()) throw new HttpError(409, "stopped by the user; resume first (braavo company resume)");
+    if (this.ending) throw new HttpError(409, "the background program is ending; start it again first");
     if (this.goalBusy) throw new HttpError(409, this.goalBusyText(this.goalBusy));
     if (goal.status === "DONE" || goal.status === "RUNNING") throw new HttpError(409, `goal is ${goal.status}`);
     this.goalBusy = id;
     const run = this.o.runGoal(id, missing).catch(() => undefined).finally(() => { this.goalBusy = null; this.emit({ type: "goal.changed", goalId: id, companyId: goal.company_id }); });
+    this.goalRun = run;
     const current = store.getGoal(id)!;
     // A goal that could not go on was left as it was; only the answer of the run says why.
     if (missing !== undefined && current.status !== "RUNNING") throw new HttpError(409, (await run)?.note || "goal waiting");
