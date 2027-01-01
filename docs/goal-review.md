@@ -2,8 +2,9 @@
 
 Off by default. Start the daemon with `BRAAVO_GOAL_FINISH=1`. The platform checks the
 budget too, so finishing also needs `BRAAVO_USAGE_REPORTS=1` and a linked company
-([usage-reports.md](usage-reports.md)). The installed service (`braavo daemon install`)
-takes neither switch over.
+([usage-reports.md](usage-reports.md)). `braavo daemon install` writes both switches into
+the LaunchAgent when they are set during the install; an agent installed before keeps what
+it had until it is installed again.
 
 When the manager's plan is done, a goal waits (`WAITING`, "independent verification
 required"). The manager's own word never finishes it.

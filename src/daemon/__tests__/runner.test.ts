@@ -149,6 +149,22 @@ describe("launchd agent", () => {
     expect(plain).toBe(renderPlist(o));
   });
 
+  it("keeps the computer-execution and goal-finishing switches in the written service, each only when it is set", () => {
+    const written = (env: Record<string, string>, relay = false) => {
+      const files = new Map<string, string>();
+      const plan = install({ ...o, relay, ...serviceSwitches(env) }, { home: "/Users/a", uid: 501, exec: () => {}, mkdir: () => {}, exists: () => false, writeFile: (path, data) => { files.set(path, data); } });
+      return [...files.get(plan.path)!.matchAll(/<key>(BRAAVO_\w+)<\/key>\s*<string>1<\/string>/g)].map(m => m[1]);
+    };
+    // Neither depends on the relay.
+    for (const relay of [false, true]) {
+      expect(written({}, relay)).toEqual([]);
+      expect(written({ BRAAVO_EXECUTOR: "1" }, relay)).toEqual(["BRAAVO_EXECUTOR"]);
+      expect(written({ BRAAVO_GOAL_FINISH: "1" }, relay)).toEqual(["BRAAVO_GOAL_FINISH"]);
+      expect(written({ BRAAVO_EXECUTOR: "1", BRAAVO_GOAL_FINISH: "1" }, relay)).toEqual(["BRAAVO_EXECUTOR", "BRAAVO_GOAL_FINISH"]);
+    }
+    for (const value of ["0", "true", ""]) expect(written({ BRAAVO_EXECUTOR: value, BRAAVO_GOAL_FINISH: value })).toEqual([]);
+  });
+
   it("points at Homebrew's version-free node link so upgrades do not break the agent", () => {
     expect(stableNodePath("/opt/homebrew/Cellar/node/26.9.0/bin/node", p => p === "/opt/homebrew/bin/node")).toBe("/opt/homebrew/bin/node");
     expect(stableNodePath("/usr/local/Cellar/node@24/24.22.0/bin/node", p => p === "/usr/local/bin/node")).toBe("/usr/local/bin/node");

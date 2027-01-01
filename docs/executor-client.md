@@ -17,6 +17,10 @@ only. Contract: platform `packages/api/src/modules/run/executor-contract.md`.
 
 `run` exits 0 only when the server recorded this exact success.
 
+`braavo daemon install` writes `BRAAVO_EXECUTOR` into the LaunchAgent when it is set
+during the install; an agent installed before keeps what it had until it is installed
+again.
+
 ## Before a command starts, all of this must hold
 
 1. The key is enrolled for this API, tenant and user. Without a working OS

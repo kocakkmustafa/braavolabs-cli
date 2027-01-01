@@ -107,6 +107,8 @@ development history remains grouped by date.
 - A session with `--copy` that is refused after its copy was made also removes a copy in which git alone changed
   files, for example through a line-end setting of the project. Work a person made stays.
 - The README lists each runtime dependency and what it is used for, and the package description names them.
+- Background program: `braavo daemon install` keeps `BRAAVO_EXECUTOR` and `BRAAVO_GOAL_FINISH` when they are
+  on during the install.
 
 ### Added
 - Stop reaches goals, routines and trigger polls too, and a phone Stop of `braavo spawn --bridge`
