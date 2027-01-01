@@ -83,7 +83,7 @@ const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 export function parseMcpAdd(afterAdd: string[]): ParsedMcpAdd {
   const name = afterAdd[0];
-  if (!name || name === "--") return { error: ADD_USAGE };
+  if (!name || name.startsWith("-")) return { error: ADD_USAGE };
   const dashIdx = afterAdd.indexOf("--");
   if (dashIdx < 0) return { error: t('missing "--" separator before the server command') };
   const command = afterAdd[dashIdx + 1];
@@ -92,7 +92,8 @@ export function parseMcpAdd(afterAdd: string[]): ParsedMcpAdd {
   const env: string[] = [];
   for (let i = 1; i < dashIdx; i++) {
     const word = afterAdd[i];
-    if (word !== "--env" && !word.startsWith("--env=")) continue;
+    // Anything else is a slip (`-e`, a second name): saved without it, the server would miss what was asked for.
+    if (word !== "--env" && !word.startsWith("--env=")) return { error: ADD_USAGE };
     const variable = word === "--env" ? afterAdd[++i] : word.slice("--env=".length);
     // A value is never taken and never repeated: it would stand in mcp.json and in the shell history.
     if (!VARIABLE.test(variable)) return { error: ADD_USAGE };
@@ -115,6 +116,12 @@ export class McpProtocolError extends McpError {}
 /** The server was not started: its configuration names a variable that is not set here. */
 export class McpVariableError extends McpError {
   constructor(message: string, readonly variable?: string) { super(message); }
+}
+
+/** The names that an entry gives, for showing: a hand-written `NAME=value` is left out with its value. */
+export function mcpEnvNames(def: McpServerDef): string[] {
+  const named: unknown = def.env;
+  return Array.isArray(named) ? named.filter((name) => typeof name === "string" && VARIABLE.test(name)) : [];
 }
 
 /** What the server gets: the system names and the ones its configuration names. */

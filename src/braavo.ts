@@ -144,8 +144,10 @@ import {
   McpVariableError,
   McpTimeoutError,
   McpProtocolError,
+  mcpEnvNames,
   MCP_PROTOCOL_VERSION,
   type McpConfig,
+  type McpServerDef,
   type McpTool,
   type McpCallResult,
 } from "./forge/mcp";
@@ -404,14 +406,16 @@ export function renderFixLines(ui: Ui, outcome: FixOutcome): string[] {
 }
 
 // ── mcp (P-C4) renderers ──────────────────────────────────────────────────────
-function mcpFailure(error: unknown, call: boolean): string {
+const mcpEnvHint = () => t("This MCP server gets only the basic variables of your terminal. If it needs another one, name it: braavo mcp add <name> --env <VARIABLE> -- <command>");
+
+function mcpFailure(error: unknown, call: boolean, name: string, def: McpServerDef): string {
   if (error instanceof RangeError && error.message === t("timeoutMs must be a finite positive number no greater than 2147483647")) return error.message;
-  if (error instanceof McpProtocolError) return t("MCP needs attention. Check that the server supports stdio and protocol {0}.", MCP_PROTOCOL_VERSION);
-  if (error instanceof McpVariableError) return error.message;
+  if (error instanceof McpProtocolError) return t("MCP needs attention. Check that the server supports stdio and protocol {0}.", MCP_PROTOCOL_VERSION) +
+    (mcpEnvNames(def).length ? "" : " " + mcpEnvHint());
+  if (error instanceof McpVariableError) return error.variable ? error.message : `${name}: ${error.message}`;
   const message = (error instanceof McpTimeoutError
     ? t("MCP needs attention. The server timed out. Check the server and timeout setting.")
-    : t("MCP needs attention. Check the server command and stdio protocol, then reconnect with braavo mcp tools <name>.")) + " " +
-    t("This MCP server gets only the basic variables of your terminal. If it needs another one, name it: braavo mcp add <name> --env <VARIABLE> -- <command>");
+    : t("MCP needs attention. Check the server command and stdio protocol, then reconnect with braavo mcp tools <name>.")) + " " + mcpEnvHint();
   return call ? message + " " + t("Check the outcome before repeating the call. The CLI did not retry it.") : message;
 }
 
@@ -423,7 +427,7 @@ export function renderMcpList(ui: Ui, cfg: McpConfig): string[] {
   const out = [ui.primary(`── ${t("mcp servers")} ──`)];
   for (const name of names) {
     const def = cfg[name];
-    out.push(`  ${ui.primary(name.padEnd(16))} ${ui.steel(`${def.command} ${def.args.join(" ")}`.trim())}${def.env?.length ? ui.dim(`  --env ${def.env}`) : ""}`);
+    out.push(`  ${ui.primary(name.padEnd(16))} ${ui.steel(`${def.command} ${def.args.join(" ")}`.trim())}${mcpEnvNames(def).map((variable) => ui.dim(`  --env ${variable}`)).join("")}`);
   }
   return out;
 }
@@ -2042,7 +2046,7 @@ async function main(): Promise<void> {
             for (const line of renderMcpTools(ui, name, tools)) console.log(line);
           } catch (e) {
             spin.stop();
-            die(mcpFailure(e, false));
+            die(mcpFailure(e, false, name, def));
           }
           return;
         }
@@ -2069,10 +2073,14 @@ async function main(): Promise<void> {
             });
             spin.stop();
             for (const line of renderMcpCallResult(ui, result)) console.log(line);
-            if (result.isError) process.exitCode = 1;
+            if (result.isError) {
+              process.exitCode = 1;
+              // A server that starts without its key often says so only here.
+              if (!mcpEnvNames(def).length) console.error(ui.dim(mcpEnvHint()));
+            }
           } catch (e) {
             spin.stop();
-            die(mcpFailure(e, true));
+            die(mcpFailure(e, true, name, def));
           }
           return;
         }

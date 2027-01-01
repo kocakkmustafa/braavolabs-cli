@@ -870,6 +870,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("MCP needs attention");
     expect(result.stderr).toContain(mode === "timeout" ? "timed out" : "Check the server command");
+    expect(result.stderr).toContain("--env <VARIABLE>");
     expect(result.stderr + result.stdout).not.toContain("private");
     expect(result.calls).toEqual([]);
   });
@@ -901,6 +902,66 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("sample");
     expect(result.stderr).not.toContain("private");
+  });
+});
+
+describe("the variables of a local MCP server", () => {
+  const hint = "braavo mcp add <name> --env <VARIABLE>";
+  const file = (home: string) => join(home, ".braavo", "mcp.json");
+  const entry = (env: unknown, mode = "healthy") => (home: string) => {
+    mkdirSync(join(home, ".braavo"));
+    writeFileSync(file(home), JSON.stringify({ demo: { command: process.execPath, args: ["server.cjs", mode], ...(env ? { env } : {}) } }));
+    writeFileSync(join(home, "server.cjs"), `
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line);
+  if (!id) return;
+  const result = process.argv[2] === "old" ? { protocolVersion: "1999-01-01" }
+    : method === "initialize" ? { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "fixture" } }
+    : { content: [{ type: "text", text: "401" }], isError: true };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+});`);
+  };
+
+  it("saves the names that were asked for", () => {
+    let home = "";
+    const result = run(["mcp", "add", "demo", "--env", "DB_TOKEN", "--", "serve", "x"], [], false, h => { home = h; });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(file(home), "utf8"))).toEqual({ demo: { command: "serve", args: ["x"], env: ["DB_TOKEN"] } });
+  });
+
+  it.each([["demo", "-e", "DB_TOKEN"], ["demo", "--evn", "DB_TOKEN"], ["demo", "second"], ["--env", "DB_TOKEN", "demo"]])("saves nothing on %s %s", (...words) => {
+    let home = "";
+    const result = run(["mcp", "add", ...words, "--", "serve"], [], false, h => { home = h; });
+    expect(result.status).toBe(EXIT.USAGE);
+    expect(result.stderr).toContain("braavo mcp add <name>");
+    expect(existsSync(file(home))).toBe(false);
+  });
+
+  it("lists names, never a hand-written value", () => {
+    const result = run(["mcp", "list"], [], false, entry(["DB_TOKEN", "DB_HOST=private"]));
+    expect(result.stdout).toContain("--env DB_TOKEN");
+    expect(result.stdout).not.toContain("private");
+  });
+
+  it("names a variable that is not set, and the entry whose list cannot be read", () => {
+    expect(run(["mcp", "tools", "demo"], [], false, entry(["DB_TOKEN"])).stderr).toContain("DB_TOKEN is not set in this terminal");
+    const shape = run(["mcp", "tools", "demo"], [], false, entry({ DB_TOKEN: "private" }));
+    expect(shape.status).toBe(1);
+    expect(shape.stderr).toContain("demo: mcp.json");
+    expect(shape.stderr).not.toContain("private");
+  });
+
+  it.each(["healthy", "old"])("says how to name a variable when a server without one reports an error (%s)", mode => {
+    const result = run(["mcp", "call", "demo", "sample"], [], false, entry(undefined, mode));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(hint);
+    expect(result.stdout).not.toContain(hint);
+  });
+
+  it.each(["healthy", "old"])("does not say it to a server that has its variable (%s)", mode => {
+    const result = run(["mcp", "call", "demo", "sample"], [], false, entry(["PATH"], mode));
+    expect(result.status).toBe(1);
+    expect(result.stderr).not.toContain(hint);
   });
 });
 

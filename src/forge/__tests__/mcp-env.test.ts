@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { addMcpServer, callServerTool, defaultMcpSpawn, listServerTools, mcpEnv, McpVariableError, parseMcpAdd, type McpServerDef } from "../mcp";
+import { addMcpServer, callServerTool, defaultMcpSpawn, listServerTools, mcpEnv, mcpEnvNames, McpVariableError, parseMcpAdd, type McpServerDef } from "../mcp";
 
 // A stand-in server whose tools are named after the variables it received; no value leaves it.
 const SERVER = `
@@ -76,9 +76,17 @@ describe("braavo mcp add --env", () => {
     expect(addMcpServer({}, "db", "serve", [], ["DB_TOKEN"]).db).toEqual({ command: "serve", args: [], env: ["DB_TOKEN"] });
     expect(addMcpServer({}, "db", "serve", []).db).toEqual({ command: "serve", args: [] });
   });
-  it.each([["--env", "DB_TOKEN=invented-value"], ["--env=DB_TOKEN=invented-value"], ["--env"], ["--env", "1A"]])("refuses %s %s without repeating it", (...words) => {
+  it.each([["--env", "DB_TOKEN=invented-value"], ["--env=DB_TOKEN=invented-value"], ["--env"], ["--env", "1A"], ["-e", "DB_TOKEN"], ["--evn", "DB_TOKEN"], ["--env", "DB_TOKEN", "second"]])("refuses %s %s without repeating it", (...words) => {
     const parsed = parseMcpAdd(["db", ...words, "--", "serve"]);
     expect(parsed).toEqual({ error: expect.stringContaining("--env <VARIABLE>") });
     expect(JSON.stringify(parsed)).not.toContain("invented-value");
+  });
+  it("takes no flag for the name", () => {
+    expect(parseMcpAdd(["--env", "DB_TOKEN", "db", "--", "serve"])).toEqual({ error: expect.stringContaining("<name>") });
+    expect(parseMcpAdd(["-e", "--", "serve"])).toEqual({ error: expect.stringContaining("<name>") });
+  });
+  it("keeps only valid names of a hand-written entry for showing", () => {
+    expect(mcpEnvNames({ command: "x", args: [], env: ["DB_TOKEN", "DB_HOST=invented-value"] })).toEqual(["DB_TOKEN"]);
+    expect(mcpEnvNames({ command: "x", args: [], env: "DB=invented-value" } as unknown as McpServerDef)).toEqual([]);
   });
 });
