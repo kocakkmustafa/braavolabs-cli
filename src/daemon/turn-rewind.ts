@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, isAbsolute, join, sep } from "node:path";
-import { beside, realPath } from "./real-place";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { outside, realPath } from "./real-place";
 import type { FileChange } from "./coder";
 
 const conflict = () => new Error("File or checkpoint changed. Stopped without continuing the turn.");
@@ -92,7 +92,7 @@ export function turnJournal(root: string, dir: string, id: string) {
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw conflict();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const folder = realPath(dir);
-  if (!beside(root, folder) || !lstatSync(dir).isDirectory()) throw conflict();
+  if (!outside(root, folder) || relative(root, folder) === ".." || !lstatSync(dir).isDirectory()) throw conflict();
   const file = join(folder, id + ".jsonl");
   const last = join(folder, "last");
   const checkRoot = pinDirectory(root);

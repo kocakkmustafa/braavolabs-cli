@@ -1,13 +1,12 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import { beside, realPath } from "./real-place";
+import { outside, realPath } from "./real-place";
 import { insideRoot } from "./coder";
 import { accountRun, compareAccounts } from "./run-accounting";
 import { rootIdentity, textDigest } from "./turn-rewind";
 
 type Effect = { base: string | null; final: string; current: boolean };
 const refuse = (): never => { throw new Error("Invalid comparison"); };
-const separate = (a: string, b: string) => relative(a, b) === ".." || beside(a, b);
 
 function readText(path: string, max: number) {
   const stat = lstatSync(path);
@@ -80,8 +79,8 @@ export function compareRuns(dir: string, a: string, leftDir: string, b: string, 
   const folder = realPath(dir);
   const left = realPath(leftDir);
   const right = realPath(rightDir);
-  if (!lstatSync(dir).isDirectory() || !separate(left, right) || !separate(right, left) ||
-      !separate(left, folder) || !separate(right, folder) || !separate(folder, left) || !separate(folder, right) || rootIdentity(left) === rootIdentity(right)) refuse();
+  if (!lstatSync(dir).isDirectory() || !outside(left, right) || !outside(right, left) ||
+      !outside(left, folder) || !outside(right, folder) || !outside(folder, left) || !outside(folder, right) || rootIdentity(left) === rootIdentity(right)) refuse();
   const first = inspect(folder, a, left);
   const second = inspect(folder, b, right);
   const shared = { same: 0, different: 0, differentBase: 0, unverified: 0 };

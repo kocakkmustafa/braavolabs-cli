@@ -1,8 +1,8 @@
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { beside, realPath } from "./real-place";
+import { join } from "node:path";
+import { outside, realPath } from "./real-place";
 import { insideRoot, type FileChange } from "./coder";
 import { currentText, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
 
@@ -58,7 +58,6 @@ export function codeSession(folder: string, project: string, id: string, task: s
   const key = authority && completionKey(authority);
   const root = realPath(project);
   const checkRoot = pinDirectory(root);
-  const outside = (a: string, b: string) => relative(a, b) === ".." || beside(a, b);
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || !outside(root, folder) || !outside(folder, root)) refuse();
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const base = realPath(folder);

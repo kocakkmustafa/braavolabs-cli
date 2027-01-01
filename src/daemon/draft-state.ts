@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { beside, realPath } from "./real-place";
+import { outside, realPath } from "./real-place";
 import { openToOthers, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
 import type { DraftKind } from "./review-draft";
 
@@ -32,7 +32,6 @@ export function draftState(config: string, project: string, name: string) {
   const identity = rootIdentity(root);
   mkdirSync(config, { recursive: true, mode: 0o700 });
   const dir = realPath(config);
-  const outside = (a: string, b: string) => beside(a, b) || relative(a, b) === "..";
   if (!outside(root, dir) || !outside(dir, root) || !lstatSync(config).isDirectory()) refuse();
   const pin = pinDirectory(dir);
   const path = join(dir, "local-drafts-v1.sqlite");

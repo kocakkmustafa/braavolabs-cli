@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { beside, realPath } from "./real-place";
+import { join } from "node:path";
+import { outside, realPath } from "./real-place";
 import { decideTurn, monthLimits, type CompanyBudget, type RepairSpendPolicy, type SpendLimit } from "./repair-spend";
 import { pullKey } from "./repair-state";
 import { pinDirectory } from "./turn-rewind";
@@ -24,7 +24,7 @@ export function repairLedger(folder: string, root: string, pull: string) {
   const scope = "pull:" + digest(pullKey(pull));
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const dir = realPath(folder);
-  if (relative(root, dir) !== ".." && !beside(root, dir)) throw new Error("Repair spend must be outside the checkout");
+  if (!outside(root, dir)) throw new Error("Repair spend must be outside the checkout");
   const checkDir = pinDirectory(dir);
   const path = join(dir, "repair-spend-v1.sqlite");
   const marker = join(dir, "repair-spend-v1.identity");

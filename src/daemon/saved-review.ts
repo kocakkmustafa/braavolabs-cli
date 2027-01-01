@@ -4,7 +4,7 @@ import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, lin
 import { dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { beside, realPath } from "./real-place";
+import { outside, realPath } from "./real-place";
 import { reviewRestore } from "./restore-review";
 import { insideRoot, type FileChange } from "./coder";
 import { currentText, openToOthers, pinDirectory, rootIdentity, textDigest } from "./turn-rewind";
@@ -82,6 +82,7 @@ export function savedReview(config: string, project: string, id: string, create:
   const root = realPath(project);
   const checkRoot = pinDirectory(root);
   const folder = join(config, "reviews");
+  const beside = (a: string, b: string) => outside(a, b) && relative(a, b) !== "..";
   if (!beside(root, folder) || !beside(config, root)) conflict();
   if (lstatSync(config, { throwIfNoEntry: false }) && !lstatSync(config).isDirectory()) conflict();
   mkdirSync(folder, { recursive: true, mode: 0o700 });

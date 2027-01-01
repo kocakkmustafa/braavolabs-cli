@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { realPath } from "./real-place";
+import { basename, join, resolve } from "node:path";
+import { finalName, outside, realPath } from "./real-place";
 import { checkout, git } from "./repair-git";
 
 /**
@@ -45,10 +45,6 @@ const ID = /^[a-f0-9]{8}$/;
 const DAY_MS = 86_400_000;
 const BEGUN = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"];
 
-const within = (outer: string, inner: string) => {
-  const rel = relative(outer, inner);
-  return rel === "" || !(isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep));
-};
 const must = async (cwd: string, args: string[]) => {
   const { code, out } = await git(cwd, args);
   if (code !== 0) throw new Error(`git ${args[0]} failed`);
@@ -71,7 +67,7 @@ export async function createWorkCopy(copies: string, dir: string, session: strin
   if (!at) throw new WorkCopyRefused("no_checkout");
   mkdirSync(copies, { recursive: true, mode: 0o700 });
   const folder = realPath(copies);
-  if (within(at.root, folder)) throw new WorkCopyRefused("inside");
+  if (!outside(at.root, folder)) throw new WorkCopyRefused("inside");
   const from = base ?? at.head;
   // git never removes a worktree with submodules by itself, and the copy would hold them empty.
   if ((await must(at.root, ["ls-tree", "-r", from])).split("\n").some(line => line.startsWith("160000 "))) throw new WorkCopyRefused("submodules");
@@ -86,7 +82,8 @@ export async function createWorkCopy(copies: string, dir: string, session: strin
   if (made.code === 0) {
     copy.gitDir = (await must(copy.root, ["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
     save(folder, copy);
-    const root = join(copy.root, relative(at.root, copy.project));
+    // Asked of git: the name it has for the project can be another one than the folder was given by.
+    const root = resolve(copy.root, (await must(copy.project, ["rev-parse", "--show-prefix"])).replace(/\r?\n$/, ""));
     // A link in the commit can lead out of the copy from any part of the way, not only from the last.
     if (placeOrNull(root) === root && lstatSync(root).isDirectory()) return { copy, root, uncommitted: !at.clean };
     await discardWorkCopy(copies, copy);
@@ -152,13 +149,13 @@ export async function inspectWorkCopy(copy: WorkCopy, own = false): Promise<Copy
     if (!gitDir) return { state: there ? "unknown" : "gone" };
     if (!there) {
       if (!existsSync(gitDir)) return { state: "gone" };
-      if (resolve(readFileSync(join(gitDir, "gitdir"), "utf8").trim()) !== join(root, ".git")) return { state: "unknown" };
+      if (finalName(resolve(readFileSync(join(gitDir, "gitdir"), "utf8").trim())) !== finalName(join(root, ".git"))) return { state: "unknown" };
       const commits = await looseCommits(copy, gitDir);
       return commits ? { state: "unsaved", files: 0, ignored: 0, commits, open: false } : { state: "gone" };
     }
     // Without its own .git the folder would be read as part of whatever checkout lies around it.
-    const said = async (what: string) => realPath((await must(root, ["rev-parse", what])).replace(/\r?\n$/, ""));
-    if (!there.isDirectory() || await said("--show-toplevel") !== realPath(root) || await said("--absolute-git-dir") !== realPath(gitDir)) return { state: "unknown" };
+    const said = async (what: string) => realpathSync.native((await must(root, ["rev-parse", what])).replace(/\r?\n$/, ""));
+    if (!there.isDirectory() || await said("--show-toplevel") !== realpathSync.native(root) || await said("--absolute-git-dir") !== realpathSync.native(gitDir)) return { state: "unknown" };
     const changed = parts(await must(root, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"]));
     const ignored = changed.filter(entry => entry.startsWith("!!")).length;
     // A person can tell git not to look at a file: status then says nothing about it.
@@ -208,7 +205,9 @@ async function remove(copies: string, copy: WorkCopy, own: boolean, force = fals
   if (!force && found.state !== "saved" && found.state !== "gone") return found;
   if (copy.gitDir && existsSync(copy.gitDir)) {
     // Without force git looks once more by itself and refuses when a file changed since.
-    const { code } = await git(copy.gitDir, ["--git-dir", join(copy.gitDir, "..", ".."), "worktree", "remove", ...(force ? ["--force"] : []), copy.root]).catch(() => ({ code: -1 }));
+    // Not from its own folder in the repository: git removes that one too, and Windows removes no folder a program stands in.
+    const repository = join(copy.gitDir, "..", "..");
+    const { code } = await git(repository, ["--git-dir", repository, "worktree", "remove", ...(force ? ["--force"] : []), copy.root]).catch(() => ({ code: -1 }));
     if (code !== 0) return { state: "unknown" };
   }
   if (existsSync(copy.root)) return { state: "unknown" };

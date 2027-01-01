@@ -4,7 +4,7 @@ import { join, posix, win32 } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WINDOWS } from "../../test-support/platform";
 import { draftState } from "../draft-state";
-import { beside } from "../real-place";
+import { outside } from "../real-place";
 import { savedReview } from "../saved-review";
 
 // What Windows answers differently: no way from one drive to another, 0o666 for every file, and no folder that can be opened for sync.
@@ -13,25 +13,25 @@ const cleanup: (() => void)[] = [];
 afterEach(() => { Object.defineProperty(process, "platform", real); while (cleanup.length) cleanup.pop()!(); });
 const same = (p: string) => p;
 
-describe("a place beside another one", () => {
+describe("a place outside another one", () => {
   it.each<[string, string, boolean]>([
     ["D:\\work\\shop", "C:\\Users\\a\\.braavo\\checkpoints", true], ["C:\\Users\\a\\shop", "C:\\Users\\a\\.braavo", true],
-    ["C:\\shop", "C:\\shop", false], ["C:\\shop", "C:\\shop\\.braavo", false], ["C:\\shop", "c:\\SHOP\\.braavo", false], ["C:\\Users\\a", "C:\\Users", false],
-  ])("on Windows: %s and %s", (first, second, apart) => expect(beside(first, second, win32, same)).toBe(apart));
+    ["C:\\shop", "C:\\shop", false], ["C:\\shop", "C:\\shop\\.braavo", false], ["C:\\shop", "c:\\SHOP\\.braavo", false], ["C:\\Users\\a", "C:\\Users", true],
+  ])("on Windows: %s and %s", (first, second, apart) => expect(outside(first, second, win32, same)).toBe(apart));
 
   it("is asked for the system's own names too: one folder can have several", () => {
     const final = (p: string) => p.replace("S:\\", "C:\\work\\").replace("RUNNER~1", "runneradmin");
-    expect(beside("S:\\shop", "C:\\work\\shop\\.braavo", win32, final)).toBe(false);
-    expect(beside("S:\\shop", "C:\\work\\other", win32, final)).toBe(true);
-    expect(beside("C:\\Users\\RUNNER~1\\shop", "C:\\Users\\runneradmin\\shop\\.braavo", win32, final)).toBe(false);
-    expect(beside("/a/Shop", "/a/shop/.braavo", posix, p => p.toLowerCase())).toBe(false);
+    expect(outside("S:\\shop", "C:\\work\\shop\\.braavo", win32, final)).toBe(false);
+    expect(outside("S:\\shop", "C:\\work\\other", win32, final)).toBe(true);
+    expect(outside("C:\\Users\\RUNNER~1\\shop", "C:\\Users\\runneradmin\\shop\\.braavo", win32, final)).toBe(false);
+    expect(outside("/a/Shop", "/a/shop/.braavo", posix, p => p.toLowerCase())).toBe(false);
   });
 
   it("also of a folder that is not there yet", () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), "beside-")));
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "outside-")));
     cleanup.push(() => rmSync(base, { recursive: true, force: true }));
-    expect(beside(join(base, "shop"), join(base, "home", "reviews"))).toBe(true);
-    expect(beside(join(base, "shop"), join(base, "shop", "reviews"))).toBe(false);
+    expect(outside(join(base, "shop"), join(base, "home", "reviews"))).toBe(true);
+    expect(outside(join(base, "shop"), join(base, "shop", "reviews"))).toBe(false);
   });
 });
 
