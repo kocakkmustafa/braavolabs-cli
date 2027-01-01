@@ -15,7 +15,7 @@ import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import { runTask } from "../tasks";
 import { ApprovalCenter, effectivePolicy, type WorkerDeps } from "../workers";
-import { removeFolder } from "../../test-support/platform";
+import { removeFolder, WINDOWS } from "../../test-support/platform";
 
 // ENT-11: on a managed computer only the organization's signed yes to exactly this question lets an agent go on.
 
@@ -525,7 +525,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     symlinkSync("src/lib", join(home, "data/app/sub"));
     symlinkSync("../other/in", join(home, "x/link"));
     symlinkSync("..", join(home, "other/proj/way"));
-    const link = join(home, "current"), up = `${home}/x/link/../proj`; // the second one is other/proj
+    const link = join(home, "current"), up = WINDOWS ? join(home, "x/up") : `${home}/x/link/../proj`; // the second one is other/proj
+    symlinkSync("../other/proj", join(home, "x/up")); // Windows tidies the folder a program is started in, so there a plain link leads to it
     for (const [cwd, path, there] of [[link, "sub/../../current/secret.txt", "data/app"], [link, "../current/secret.txt", "data/app"], [up, "way/secret.txt", "other/proj"]] as const) {
       for (const managed of [false, true]) {
         const at: string[] = [];
@@ -586,10 +587,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   }, 60_000);
 
   it("has one budget for the places a search names and for the places it goes to", async () => {
-    const cwd = linked(), deep = join(cwd, "d/".repeat(250)), names = ["way", "way/", "way/.", "./way", "./way/"];
+    // The real name: on a Mac the folder for made-up files lies behind a link, and each of the links below would count that one too.
+    const cwd = realpathSync(linked()), deep = join(cwd, "d/".repeat(250)), names = ["way", "way/", "way/.", "./way", "./way/"];
     mkdirSync(join(deep, "end"), { recursive: true });
-    for (let i = 0; i < 38; i++) symlinkSync(join(deep, i < 37 ? `m${i + 1}` : "end"), join(deep, `m${i}`));
-    symlinkSync(join(deep, "m0"), join(cwd, "way"));
+    for (let i = 0; i < 38; i++) symlinkSync(join(deep, i < 37 ? `m${i + 1}` : "end"), join(deep, `m${i}`), "dir");
+    symlinkSync(join(deep, "m0"), join(cwd, "way"), "dir");
     const search = (paths: string[]) => play({ ask: { toolCallId: "t1", kind: "search", title: "x", locations: paths.map(path => ({ path })), rawInput: { pattern: "*.ts" } } }, true, cwd);
     const budget = placeBudget(), whole = budget.work;
     for (const name of names) leadsTo(cwd, name, budget);

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
@@ -12,6 +12,7 @@ import { DEFAULT_ADAPTERS, insideFolder, loadAdapters, policyDecision, runWorker
 import { symlinkSync } from "node:fs";
 import { ApprovalCenter, effectivePolicy, runWorkerTask, type WorkerDeps } from "../workers";
 import { CompanyMemory } from "../memory";
+import { WINDOWS } from "../../test-support/platform";
 
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
 const closers: Array<() => Promise<void> | void> = [];
@@ -81,7 +82,8 @@ describe("approval policy (3.1)", () => {
       expect(realPlace(join(work, path))).toBeUndefined();
       expect(insideFolder(work, path)).toBe(false);
     }
-    expect(realPlace("/")).toBe("/");
+    const top = parse(work).root;
+    expect(realPlace(top)).toBe(top);
   });
 
   it("a deep path that is not there takes about as long as a short one", () => {
@@ -97,7 +99,7 @@ describe("approval policy (3.1)", () => {
 
   it("a link that grows, a long row of links and a very long path end at once and are refused", () => {
     const work = mkdtempSync(join(tmpdir(), "braavo-grow-"));
-    const tail = "x/".repeat(1_900) + "x";
+    const tail = "x/".repeat(480) + "x"; // a Mac takes no longer text for a link
     symlinkSync(`grow/${tail}`, join(work, "grow"));
     for (let i = 0; i < 60; i++) { symlinkSync(`row${i + 1}/x`, join(work, `row${i}`)); symlinkSync(`long${i + 1}/${tail}`, join(work, `long${i}`)); }
     const start = performance.now();
@@ -181,7 +183,7 @@ describe("approval policy (3.1)", () => {
     const start = process.cwd(), gone = mkdtempSync(join(tmpdir(), "braavo-pair-"));
     try { // where the daemon itself runs plays no part, also when that cannot be told
       process.chdir(gone);
-      rmSync(gone, { recursive: true });
+      if (!WINDOWS) rmSync(gone, { recursive: true }); // Windows keeps a folder that a program stands in
       expect(mayShareFolder(work, other)).toBe(false);
       expect(mayShareFolder(work, join(work, "else"))).toBe(true);
     } finally { process.chdir(start); }
@@ -189,18 +191,19 @@ describe("approval policy (3.1)", () => {
 
   it("a working folder is the place it leads to, and one that is not known holds nothing", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "braavo-base-")));
-    for (const dir of ["x/proj", "other/in", "other/proj/src"]) mkdirSync(join(home, dir), { recursive: true });
+    for (const dir of ["x/proj/src", "other/in", "other/proj/src"]) mkdirSync(join(home, dir), { recursive: true });
     writeFileSync(join(home, "other/proj/src/a.ts"), "x");
     symlinkSync("../other/in", join(home, "x/link"));
-    const up = `${home}/x/link/../proj`; // other/proj
-    expect(startsIn(up)).toBe(join(home, "other/proj"));
+    const up = `${home}/x/link/../proj`; // other/proj; Windows tidies the folder a program is started in
+    const [there, aside] = WINDOWS ? ["x/proj", "other/proj"] : ["other/proj", "x/proj"];
+    expect(startsIn(up)).toBe(join(home, there));
     expect(insideFolder(up, "src/a.ts")).toBe(true);
-    expect(policyDecision("ask", "read", ["src/a.ts", join(home, "other/proj/b.ts")], up)).toBe("allow");
-    expect(policyDecision("ask", "read", [join(home, "x/proj/b.ts")], up)).toBe("ask");
+    expect(policyDecision("ask", "read", ["src/a.ts", join(home, there, "b.ts")], up)).toBe("allow");
+    expect(policyDecision("ask", "read", [join(home, aside, "b.ts")], up)).toBe("ask");
     expect(searchLeaves(up, ["."], "src/*")).toBe(false);
-    for (let i = 0; i < 3; i++) symlinkSync((i < 2 ? `far${i + 1}/` : "other/") + "./".repeat(2_000), join(home, `far${i}`)); // the system opens it, but it is longer than what is followed
+    for (let i = 0; i < 12; i++) symlinkSync((i < 11 ? `far${i + 1}/` : "other/") + "./".repeat(450), join(home, `far${i}`), "dir"); // longer than what is followed
     const far = join(home, "far0");
-    expect(existsSync(far)).toBe(true);
+    if (process.platform === "linux") expect(existsSync(far)).toBe(true); // and Linux opens it; a Mac itself takes no way this long
     expect(startsIn(far)).toBeUndefined();
     for (const name of ["a.ts", join(home, "other/a.ts")]) {
       expect(leadsTo(far, name)).toBeUndefined();
@@ -211,7 +214,7 @@ describe("approval policy (3.1)", () => {
     expect(started).toBe(0);
     let where = "";
     await expect(runWorkerTurn({ engine: "gemini", command: process.execPath, args: [], cwd: up, prompt: "x", policy: "ask", onEvent: () => {}, ask: async () => ({ decision: "reject", by: "user" }), spawnImpl: (_command, _args, cwd) => { where = cwd; throw new Error("started"); } })).rejects.toThrow("started");
-    expect(where).toBe(join(home, "other/proj"));
+    expect(where).toBe(join(home, there));
   });
 
   it.skipIf(process.platform === "win32")("names every place where a program really makes the file, also when it makes missing folders first", () => {
@@ -248,19 +251,29 @@ describe("approval policy (3.1)", () => {
   it("a place that cannot be looked at is not known, and neither is a way up from what is not there", () => {
     const work = realpathSync(mkdtempSync(join(tmpdir(), "braavo-far-"))), other = realpathSync(mkdtempSync(join(tmpdir(), "braavo-else-")));
     writeFileSync(join(other, "secret.txt"), "x");
-    const folders = (n: number) => Array.from({ length: n }, () => "f".repeat(200)).join("/");
-    const start = process.cwd();
-    try { // one step after the other: the whole way is longer than the system takes in one call
-      mkdirSync(join(work, folders(19)), { recursive: true });
-      process.chdir(join(work, folders(19)));
-      mkdirSync(folders(3), { recursive: true });
-      symlinkSync(folders(3), "b");
-      process.chdir(folders(3));
-      symlinkSync(other, "c");
-    } finally { process.chdir(start); }
-    symlinkSync(folders(19), join(work, "a"));
-    expect(realPlace(join(work, "a/b/c/secret.txt"))).toBeUndefined();
-    for (const policy of ["ask", "edits", "readonly"] as const) expect(policyDecision(policy, "read", ["a/b/c/secret.txt"], work)).toBe("reject");
+    const part = Array.from({ length: 4 }, () => "f".repeat(200)).join("/"), far = "b/".repeat(6) + "c/secret.txt";
+    if (WINDOWS) {
+      // Node gives Windows the long form of a name, and that is taken up to 32,767 letters: this place is known, and outside.
+      const deep = join(work, ...Array.from({ length: 6 }, () => part));
+      mkdirSync(deep, { recursive: true });
+      for (let i = 0; i < 6; i++) symlinkSync(join(...part.split("/")), join(work, ...Array.from({ length: i }, () => part), "b"), "dir");
+      symlinkSync(other, join(deep, "c"), "dir");
+      expect(realPlace(join(work, far))).toBe(join(other, "secret.txt"));
+      for (const [policy, verdict] of [["ask", "ask"], ["edits", "ask"], ["readonly", "reject"]] as const) expect(policyDecision(policy, "read", [far], work)).toBe(verdict);
+    } else {
+      const start = process.cwd();
+      try { // one step after the other: the whole way is longer than the system takes in one call
+        process.chdir(work);
+        for (let i = 0; i < 6; i++) {
+          mkdirSync(part, { recursive: true });
+          symlinkSync(part, "b");
+          process.chdir(part);
+        }
+        symlinkSync(other, "c");
+      } finally { process.chdir(start); }
+      expect(realPlace(join(work, far))).toBeUndefined();
+      for (const policy of ["ask", "edits", "readonly"] as const) expect(policyDecision(policy, "read", [far], work)).toBe("reject");
+    }
     symlinkSync(other, join(work, "away"));
     symlinkSync("missing/../away", join(work, "up"));
     expect(realPlace(join(work, "up/secret.txt"))).toBeUndefined();

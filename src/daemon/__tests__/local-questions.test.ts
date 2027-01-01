@@ -99,16 +99,18 @@ describe("before a yes acts, what it was for is looked at again", () => {
   it.each([["read", "a.md"], ["read", "new.md"], ["edit", "new.md"], ["edit", "a.md"]])("no yes is for a place that takes too much to find (%s %s), nobody is asked for one", async (tool, name) => {
     const { store, workdir, agent, center, waiting } = setup();
     for (const at of ["one", "two"]) { mkdirSync(join(workdir, at)); writeFileSync(join(workdir, at, "a.md"), "a"); }
-    const long = Array.from({ length: 6 }, () => "f".repeat(200)).join("/"), deep = join(workdir, long);
+    const long = Array.from({ length: 4 }, () => "f".repeat(200)).join("/"), deep = join(workdir, long);
     mkdirSync(join(deep, "x"), { recursive: true });
-    for (let i = 0; i < 36; i++) symlinkSync("x/../".repeat(800) + (i < 35 ? `b${i + 1}` : "turn"), join(deep, `b${i}`));
-    symlinkSync(join(workdir, "one"), join(deep, "turn"));
-    symlinkSync(join(deep, "b0"), join(workdir, "docs"));
-    for (const policy of ["ask", "edits", "readonly"] as const) expect(policyDecision(policy, tool, [`docs/${name}`], workdir)).toBe("reject");
-    const answer = center.ask(agent, "t1", { ...EDIT, tool, paths: [`docs/${name}`] });
+    for (let i = 0; i < 36; i++) symlinkSync("x/../".repeat(200) + (i < 35 ? `b${i + 1}` : "turn"), join(deep, `b${i}`), "dir");
+    symlinkSync(join(workdir, "one"), join(deep, "turn"), "dir");
+    symlinkSync(join(deep, "b0"), join(workdir, "docs"), "dir");
+    const paths = Array.from({ length: 6 }, () => `docs/${name}`); // once is within the budget of a request, six times is not
+    expect(policyDecision("ask", "read", paths.slice(0, 1), workdir)).toBe("allow");
+    for (const policy of ["ask", "edits", "readonly"] as const) expect(policyDecision(policy, tool, paths, workdir)).toBe("reject");
+    const answer = center.ask(agent, "t1", { ...EDIT, tool, paths });
     const [id] = waiting();
     rmSync(join(deep, "turn"));
-    symlinkSync(join(workdir, "two"), join(deep, "turn"));
+    symlinkSync(join(workdir, "two"), join(deep, "turn"), "dir");
     expect(center.decide(id, "allow")).toBe(false);
     expect(await answer).toMatchObject({ decision: "reject" });
     expect(store.getApproval(id)).toMatchObject({ status: "expired" });
