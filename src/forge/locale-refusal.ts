@@ -399,7 +399,7 @@ export const refusalRows = [
     "Bu çalıştırmanın işi yapıldı ve ücretli olmuş olabilir. Sondaki bütçe kontrolünden geçemediği için çalıştırma başarısız sayılıyor. Herhangi bir şeyi yeniden başlatmadan önce sonuçlarına bakın.",
     "El trabajo de esta ejecución se realizó y puede haber costado dinero. No pasó el control del presupuesto al final, por eso la ejecución cuenta como fallida. Mira sus resultados antes de volver a iniciar algo.",
     "O trabalho desta execução foi feito e pode ter custado dinheiro. Ela não passou na verificação do orçamento no final, por isso conta como falha. Veja os resultados antes de iniciar algo de novo.",
-    "Die Arbeit dieses Laufs wurde ausgeführt und kann Geld gekostet haben. Die Budgetprüfung am Ende wurde nicht bestanden, deshalb gilt der Lauf als fehlgeschlagen. Sieh dir die Ergebnisse an, bevor du etwas erneut starten.",
+    "Die Arbeit dieses Laufs wurde ausgeführt und kann Geld gekostet haben. Die Budgetprüfung am Ende wurde nicht bestanden, deshalb gilt der Lauf als fehlgeschlagen. Sieh dir die Ergebnisse an, bevor du etwas erneut startest.",
     "Le travail de cette exécution a été effectué et a pu coûter de l’argent. Le contrôle du budget à la fin n’a pas été validé, l’exécution est donc considérée comme échouée. Regardez ses résultats avant de relancer quoi que ce soit.",
     "この実行の作業は行われており、費用がかかっている可能性があります。最後の予算確認を通らなかったため、実行は失敗として扱われます。何かをもう一度開始する前に、結果を確認してください。",
     "نُفّذ عمل هذا التشغيل وربما ترتبت عليه تكلفة. لم يجتز فحص الميزانية في النهاية، لذلك يُعد التشغيل فاشلًا. اطّلع على نتائجه قبل بدء أي شيء من جديد.",
