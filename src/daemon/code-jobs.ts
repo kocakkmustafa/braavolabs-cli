@@ -172,6 +172,8 @@ export class CodeJobs {
         case "end":
           // The copy is settled: from here a Stop may end a job that stays on, for one to send its usage reports.
           end = message; holding = false;
+          // A time to force that ran while held must not cut what the job writes next: it starts again here.
+          clearTimeout(force); force = undefined;
           if (signal.aborted) forceSoon();
       }
     });
