@@ -40,7 +40,7 @@ globalThis.fetch = async (url, init = {}) => {
   const at = new URL(url);
   if (at.hostname === "127.0.0.1" && !["11434", "1234"].includes(at.port)) return real(url, init);
   if (at.host === "braavolabs.com" && at.pathname.endsWith("/relay/sessions")) return Response.json({ sessionId: "s1" });
-  if (at.host === "braavolabs.com" && at.pathname.endsWith("/events")) { fs.appendFileSync(join(HOME, "events"), init.body + "\\n"); return Response.json({}); }
+  if (at.host === "braavolabs.com" && at.pathname.endsWith("/events")) { await new Promise(r => setTimeout(r, 30)); fs.appendFileSync(join(HOME, "events"), init.body + "\\n"); return Response.json({}); }
   if (at.host === "braavolabs.com" && at.pathname.endsWith("/commands")) {
     let sent = 0; let timer;
     return new Response(new ReadableStream({ start(c) {
@@ -253,6 +253,22 @@ it("a job whose daemon was killed ends by itself", async () => {
   at.untouched();
 }, 60000);
 
+it("a stop while the copy is being made leaves no half copy behind", async () => {
+  const at = home();
+  writeFileSync(join(at.project, ".gitattributes"), "a.txt filter=slow\n"); at.git("add", ".gitattributes"); at.git("commit", "-qm", "filter");
+  at.git("config", "filter.slow.smudge", "sleep 4; cat");
+  at.allow();
+  await at.daemon();
+  at.phone({ type: "steer", message: "/code shop go" });
+  await until(() => at.copies().some(path => path.endsWith(".gitattributes")));
+  at.phone({ type: "kill" });
+  expect(await at.answered()).toMatch(/^Stopped: shop\nNo file was changed\.\nSpent: \S+ of \$2\.00$/);
+  expect(at.copies()).toEqual([]);
+  expect(at.git("worktree", "list").split("\n")).toHaveLength(1);
+  expect(at.started()).toEqual([]);
+  expect(readFileSync(join(at.project, "a.txt"), "utf8")).toBe("original");
+}, 60000);
+
 it("a project is allowed only by a person at a terminal who was told what it means, with a cap and in a checkout", () => {
   const at = home();
   const list = () => JSON.parse(at.braavo(["code", "--phone-list", "--json"]).stdout).projects;
@@ -265,6 +281,7 @@ it("a project is allowed only by a person at a terminal who was told what it mea
   }
   expect(at.braavo(add).stderr).toContain("needs a person at a terminal");
   expect(at.braavo([...add, "--dir", at.dir], "y").stderr).toContain("needs a git checkout");
+  for (const model of ["NOPE/x", "GOOGLE/x", "ANTHROPIC/x"]) for (const option of ["--model", "--review-model"]) expect(at.braavo([...add, option, model], "y").stderr, model).toMatch(/not supported|no anthropic key/);
   for (const answer of ["", "n", "yes please"]) expect(at.braavo(add, answer).status).not.toBe(0);
   expect(list()).toEqual([]);
   const yes = at.braavo(add, "y");

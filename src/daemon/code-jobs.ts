@@ -30,11 +30,14 @@ export interface CodeJobDeps {
   command: readonly string[];
   waitMs?: number;
   graceMs?: number;
+  /** How long the end of this program waits for a job in which git still works. */
+  leaveMs?: number;
 }
 
 export const ANSWER_WAIT_MS = 10 * 60_000;
 /** From a Stop to the end by force. */
 const GRACE_MS = 2_500;
+const LEAVE_MS = 8_000;
 const MAX_LISTED = 30;
 
 const list = (items: readonly string[]) => items.length > MAX_LISTED ? `${items.slice(0, MAX_LISTED).join(", ")} … (+${items.length - MAX_LISTED})` : items.join(", ");
@@ -53,7 +56,7 @@ function killTree(child: ChildProcess): void {
 }
 
 export class CodeJobs {
-  private readonly busy = new Map<string, { stop: () => void; ended: Promise<unknown> }>();
+  private readonly busy = new Map<string, { stop: () => void; leave: () => void; ended: Promise<unknown> }>();
   private readonly waiting = new Map<string, Waiting>();
   private closed = false;
 
@@ -76,12 +79,14 @@ export class CodeJobs {
     return !!question;
   }
 
-  /** This program ends, and its jobs with it. */
+  /** This program ends, and its jobs with it. One that still makes or ends its copy may finish that alone: it does no more, and takes an unused copy away. */
   async close(): Promise<void> {
     this.closed = true;
     const all = [...this.busy.values()];
     for (const job of all) job.stop();
+    const late = setTimeout(() => { for (const job of all) job.leave(); }, this.deps.leaveMs ?? LEAVE_MS);
     await Promise.allSettled(all.map(job => job.ended));
+    clearTimeout(late);
   }
 
   /** Runs one job to its end. Resolves with the text for the phone; `out` gets what the job says on the way. */
@@ -96,13 +101,13 @@ export class CodeJobs {
     catch { return no(t("The folder of {0} is no longer there. Allow the project again on your computer.", project.name)); }
     const run = this.deps.runs.register("code-job");
     if (run.signal.aborted || this.closed) { run.end(); return no(t("Everything is stopped on this computer. Resume first: braavo company resume")); }
-    const own = new AbortController();
-    const ended = this.run(project, task, out, AbortSignal.any([signal, run.signal, own.signal]));
-    this.busy.set(project.root, { stop: () => own.abort(), ended });
+    const own = new AbortController(); const left = new AbortController();
+    const ended = this.run(project, task, out, AbortSignal.any([signal, run.signal, own.signal]), left.signal);
+    this.busy.set(project.root, { stop: () => own.abort(), leave: () => left.abort(), ended });
     try { return await ended; } finally { this.busy.delete(project.root); run.end(); }
   }
 
-  private async run(project: PhoneProject, task: string, out: (text: string) => void, signal: AbortSignal): Promise<string> {
+  private async run(project: PhoneProject, task: string, out: (text: string) => void, signal: AbortSignal, left: AbortSignal): Promise<string> {
     const { capUsd, model, reviewModel, root } = project;
     const [program, ...script] = this.deps.command;
     const child = spawn(program, [...script, "code", "--phone-job", "--dir", root, "--copy", "--yes", "--shell", "--budget", String(capUsd),
@@ -140,12 +145,18 @@ export class CodeJobs {
       try { this.deps.notify?.(t("A coding job asks"), line); } catch { /* best effort */ }
     };
 
+    // While git makes or ends the copy nothing is ended by force; what a stop still has to end then waits until that is done.
+    let holding = false; let force: NodeJS.Timeout | undefined;
+    const forceSoon = () => { force ??= setTimeout(() => { force = undefined; if (!holding) killTree(child); }, this.deps.graceMs ?? GRACE_MS); };
+
     child.on("message", raw => {
       const message = raw as FromJob;
       switch (message.type) {
         case "ready": return tell({ type: "order", task });
+        case "hold": holding = true; return tell({ type: "held" });
         case "copy":
-          copy = message.id;
+          copy = message.id; holding = false;
+          if (signal.aborted) forceSoon();
           return out(`${t("Coding job started in {0}, up to {1}. It works in a copy of the last commit.", project.name, moneyText(capUsd))}${
             message.uncommitted ? ` ${t("Changes in your folder that are not committed are not in the copy.")}` : ""}\n`);
         case "text": said += message.text; return out(message.text);
@@ -163,16 +174,20 @@ export class CodeJobs {
     });
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => { errors = (errors + chunk).slice(-4_000); });
 
-    let force: NodeJS.Timeout | undefined;
     const stop = () => {
       for (const question of mine) question.settle(false);
       tell({ type: "stop" });
-      force ??= setTimeout(() => killTree(child), this.deps.graceMs ?? GRACE_MS);
+      forceSoon();
     };
     signal.addEventListener("abort", stop, { once: true });
     if (signal.aborted) stop();
     const code = await new Promise<number | null>(resolve => {
       child.once("close", resolve);
+      left.addEventListener("abort", () => {
+        if (child.connected) child.disconnect();
+        child.stderr!.destroy(); child.unref();
+        resolve(null);
+      }, { once: true });
       child.once("error", error => { failed ??= error.message.slice(0, 200); if (!child.pid) resolve(null); });
     });
     clearTimeout(force);

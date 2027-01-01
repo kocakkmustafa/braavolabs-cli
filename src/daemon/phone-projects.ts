@@ -1,6 +1,6 @@
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 
 /**
  * KOD-02: the projects a message from the phone may start a coding job in. Written only by the terminal
@@ -31,7 +31,7 @@ function read(file: string): PhoneProject | null {
     if (!lstatSync(file).isFile()) return null;
     const { version, name, root, capUsd, model, reviewModel } = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     const choice = (value: unknown) => value === undefined || (typeof value === "string" && MODEL_CHOICE.test(value));
-    if (version !== 1 || typeof name !== "string" || !PROJECT_NAME.test(name) || !file.endsWith(`${name.toLowerCase()}.json`) ||
+    if (version !== 1 || typeof name !== "string" || !PROJECT_NAME.test(name) || basename(file) !== `${name.toLowerCase()}.json` ||
         typeof root !== "string" || !isAbsolute(root) || !validCap(capUsd) || !choice(model) || !choice(reviewModel)) return null;
     return { name, root, capUsd, ...(model ? { model: model as string } : {}), ...(reviewModel ? { reviewModel: reviewModel as string } : {}) };
   } catch { return null; }

@@ -1,13 +1,15 @@
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { CONFIG_DIR } from "../forge/config";
-import { DaemonClient, DaemonRequestError } from "../forge/daemon-client";
+import { DaemonClient, DaemonRequestError, parseModelFlag } from "../forge/daemon-client";
+import { makeKeyStore } from "../forge/keys";
 import { moneyText, t } from "../forge/locale";
 import { emit } from "../forge/output";
 import { PHONE_CODE_SYNTAX } from "../forge/phone-code-syntax";
 import { ANSWER_WAIT_MS, type OpenQuestion } from "./code-jobs";
 import { daemonPaths, ensureToken, runningDaemon } from "./lifecycle";
 import { MODEL_CHOICE, phoneProject, phoneProjects, PROJECT_NAME, removePhoneProject, savePhoneProject, validCap } from "./phone-projects";
+import { prepareCall } from "./provider";
 import { realPath } from "./real-place";
 import { checkout } from "./repair-git";
 
@@ -62,6 +64,12 @@ export async function phoneCodeCommand(argv: readonly string[], usage: (message:
     const capUsd = Number(given?.get("--budget") ?? NaN);
     const model = given?.get("--model"); const reviewModel = given?.get("--review-model");
     if (!given || !validCap(capUsd) || [model, reviewModel].some(m => m !== undefined && !MODEL_CHOICE.test(m))) return usage(USAGE);
+    // What no session could start with is said here, not in every job.
+    const keys = makeKeyStore();
+    for (const choice of [model, reviewModel]) {
+      const call = choice === undefined ? undefined : prepareCall(parseModelFlag(choice)!, { keys });
+      if (call && !call.ok) return die(call.message);
+    }
     let root: string;
     try { root = realPath(resolve(given.get("--dir") ?? process.cwd())); } catch { return die(t("This folder cannot be found. Nothing was changed.")); }
     if (!await checkout(root)) return die(t("A work copy needs a git checkout with at least one commit. Nothing was started."));

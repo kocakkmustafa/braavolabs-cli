@@ -2724,6 +2724,7 @@ async function main(): Promise<void> {
         }
       }) : undefined;
       // Last, so that nothing above can end the command and leave a copy behind.
+      if (copying) await job?.hold();
       const copy = copying ? await (await import("./daemon/work-copy-cli")).openWorkCopy(root, sessionId, line => console.error(credentials.mask(line)), die) : undefined;
       if (copy) {
         root = copy.root;
@@ -2801,6 +2802,7 @@ async function main(): Promise<void> {
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
       }).finally(async () => {
+        await job?.hold();
         copyStays = await copy?.end() ?? false;
         await job?.end(copyStays, spend.spentUsd);
         saved?.close();

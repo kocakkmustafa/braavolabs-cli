@@ -11,9 +11,10 @@ import { RunRegistry } from "../runs";
 let base: string; let dir: string; let root: string; let log: string; let stub: string;
 const STUB = `
 const fs = require("node:fs"); const { spawn } = require("node:child_process");
-const LOG = process.env.STUB_LOG; let deaf = false; let asksLate = false; let n = 0; const answers = new Map();
+const LOG = process.env.STUB_LOG; let deaf = false; let asksLate = false; let held; let n = 0; const answers = new Map();
 const send = m => new Promise(r => process.send(m, () => r()));
 process.on("message", async m => {
+  if (m.type === "held") return held();
   if (m.type === "answer") return answers.get(m.n)(m.yes);
   if (m.type === "stop" && asksLate) { deaf = true; asksLate = false; const yes = await new Promise(r => { answers.set(++n, r); send({ type: "ask", n, question: { kind: "change", path: "late.ts", diff: "" } }); });
     fs.appendFileSync(LOG + ".late", String(yes)); await send({ type: "end", stays: true, spentUsd: 0 }); process.exit(0); }
@@ -28,6 +29,8 @@ process.on("message", async m => {
     else if (step === "asks late") asksLate = true;
     else if (step === "asks and dies") { await send({ type: "ask", n: 99, question: { kind: "change", path: "last.ts", diff: "" } }); process.exit(4); }
     else if (step === "killed") { process.stderr.write("GROQ/m · folder\\n", () => process.kill(process.pid, "SIGKILL")); return; }
+    else if (step === "hold") { const known = new Promise(r => { held = r; }); await send({ type: "hold" }); await known; }
+    else if (step === "git works") { await new Promise(r => setTimeout(r, 900)); fs.writeFileSync(LOG + ".whole", String(process.pid)); }
     else if (step === "hang") { setInterval(() => {}, 1000); return; }
     else if (step === "child") { const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }); fs.writeFileSync(LOG + ".pid", String(c.pid)); await send({ type: "text", text: "child" }); }
     else if (step.ask) { const i = ++n; const yes = new Promise(r => answers.set(i, r)); await send({ type: "ask", n: i, question: step.ask }); await send({ type: "text", text: "answer " + await yes + ". " }); }
@@ -84,7 +87,7 @@ describe("the allowed projects", () => {
     const good = { version: 1, name: "x", root, capUsd: 1 };
     const put = (value: unknown) => writeFileSync(join(dir, "x.json"), typeof value === "string" ? value : JSON.stringify(value));
     put(good); expect(phoneProject(dir, "x")).not.toBeNull();
-    for (const bad of [{ ...good, version: 2 }, { ...good, name: "y" }, { ...good, name: "../x" }, { ...good, root: "my app" }, { ...good, root: undefined }, { ...good, capUsd: undefined },
+    for (const bad of [{ ...good, version: 2 }, { ...good, name: "y" }, { ...good, name: "shop" }, { ...good, name: "../x" }, { ...good, root: "my app" }, { ...good, root: undefined }, { ...good, capUsd: undefined },
       { ...good, capUsd: 0 }, { ...good, capUsd: -1 }, { ...good, capUsd: "5" }, { ...good, capUsd: null }, { ...good, model: "--yes" }, { ...good, reviewModel: 5 }, "{", "null"]) {
       put(bad);
       expect(phoneProject(dir, "x"), JSON.stringify(bad)).toBeNull();
@@ -228,6 +231,25 @@ describe("a coding job", () => {
     expect(said).toContain("Spent: not known, at most $2.00");
     await until(() => !alive(pid));
     expect(dropped).toEqual(["abcd1234"]);
+  });
+
+  it.each([["being made", ["deaf", "hold", "git works", "copy", "hang"]], ["ended", ["copy", "deaf", "hold", "git works", "end"]]])("a stop does not cut the copy while it is %s", async (_when, steps) => {
+    const { start, stop, text } = setup();
+    const end = start([{ type: "text", text: "on" }, ...steps]);
+    await until(() => text().includes("on"));
+    stop.abort();
+    expect(await end).toMatch(/^Stopped: Shop\n/);
+    expect(existsSync(`${log}.whole`)).toBe(true);
+  });
+
+  it("the end of the daemon does not wait long for a copy that is being made, and leaves that job to finish alone", async () => {
+    const { start, jobs, text } = setup({ leaveMs: 200 });
+    const end = start([{ type: "text", text: "on" }, "deaf", "hold", "git works", "hang"]);
+    await until(() => text().includes("on"));
+    const from = Date.now(); await jobs.close();
+    expect(Date.now() - from).toBeLessThan(800);
+    expect(await end).toBe("Stopped: Shop");
+    process.kill(Number(await until(() => existsSync(`${log}.whole`) && readFileSync(`${log}.whole`, "utf8"))), "SIGKILL");
   });
 
   it("says how a job ended that did not finish, and names a copy only while it is there", async () => {

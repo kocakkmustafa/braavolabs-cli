@@ -70,10 +70,13 @@ what was spent, and the copy the work lies in. A copy with nothing in it is remo
 
 A Stop, a hard stop of the computer (`docs/DAEMON-CHAT.md` §2) and the end of the
 daemon end a job. One that does not end within a few seconds is ended by force; then the
-amount spent is not known and the summary names the cap instead. The daemon waits up
-to three seconds for the relay to take the summaries before it ends. If it is gone
-without an end of its own, the job ends by itself; a command that runs then first comes
-to its end, at most two minutes.
+amount spent is not known and the summary names the cap instead. Only while git makes or
+ends the copy nothing is cut: the job ends right after it, so that no half copy stays.
+
+When the daemon ends, it waits up to eight seconds for such a job, which otherwise
+finishes its copy alone and does no more, and up to three seconds for the relay to take
+the summaries. If the daemon is gone without an end of its own, its jobs end by
+themselves; a command that runs then first comes to its end, at most two minutes.
 
 ## Local address
 

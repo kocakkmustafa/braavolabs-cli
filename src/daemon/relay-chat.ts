@@ -159,7 +159,6 @@ export class RelayChat {
     this.closing = true;
     this.hurry();
     await close();
-    if (!jobs.length) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([Promise.allSettled(jobs), new Promise(resolve => { timer = setTimeout(resolve, this.options.lastWordsMs ?? LAST_WORDS_MS); })]);
     clearTimeout(timer);
