@@ -8,6 +8,7 @@ import { redact } from "../../forge/relay-protocol";
 import { t as tr, setLocale } from "../../forge/locale";
 import { hiddenOf } from "../approval-hidden";
 import { approvalRows } from "../../forge/locale-approval";
+import { SHORT_TMP } from "../../test-support/platform";
 
 // BRA-350: the five low findings left by BRA-339 (phone approval lines).
 
@@ -26,7 +27,7 @@ class FakeBridge implements ApprovalRelayBridge {
 function setup() {
   const store = new DaemonStore(":memory:");
   closers.push(() => store.close());
-  const workdir = mkdtempSync("/tmp/b350");
+  const workdir = mkdtempSync(join(SHORT_TMP, "b350"));
   writeFileSync(join(workdir, "notes.md"), "old\n");
   const co = store.createCompany({ name: "Acme" });
   const created = store.createAgent({ companyId: co.id, name: "Codex", role: "engineer", provider: "ACP", model: "codex", engine: "codex" });
