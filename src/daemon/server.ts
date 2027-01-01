@@ -297,12 +297,14 @@ export class Daemon {
     const tasks = store.goalTasks(id);
     const ledger = goal.ledger ? JSON.parse(goal.ledger) : null;
     const waiting = ledger?.awaitingVerification === true;
+    // A step cut off after its call had left is part of a review only where a checked goal can be finished.
+    const cutSteps: string[] = this.o.goalFinish && Array.isArray(ledger?.cutSteps) ? ledger.cutSteps : [];
     // With usage reports on, the review is bound to a posture the platform can check (docs/usage-reports.md).
     if (this.o.usage) {
-      const text = waiting ? reviewPosture(store, goal, tasks, this.o.usage.outbox) : null;
+      const text = waiting ? reviewPosture(store, goal, tasks, this.o.usage.outbox, undefined, cutSteps) : null;
       return { goal: { ...goal, ledger, reviewBudget: text, reviewBudgetHash: text && postureHash(text) }, tasks };
     }
-    return { goal: { ...goal, ledger, reviewBudgetHash: waiting ? reviewBudget(store, goal, tasks) : null }, tasks };
+    return { goal: { ...goal, ledger, reviewBudgetHash: waiting ? reviewBudget(store, goal, tasks, undefined, cutSteps) : null }, tasks };
   }
   private goalFinishing(): () => Config {
     if (!this.o.goalFinish) throw new HttpError(404, t("Finishing or continuing a checked goal is off. Start the daemon with {0}.", "BRAAVO_GOAL_FINISH=1"));

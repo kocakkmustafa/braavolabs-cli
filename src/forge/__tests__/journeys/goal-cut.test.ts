@@ -35,7 +35,7 @@ it("a goal goes on after a kill and after a stop, a running one is left alone, a
     await ok("company", "init", "Made Up", "--templates", "ceo");
     await ok("company", "set", "General Manager", "--model", "OLLAMA/made-up");
     const goal = JSON.parse(await ok("company", "goal", "add", "Launch the page", "--run", "--json")) as { id: string };
-    const shown = async () => JSON.parse(await ok("company", "goal", "show", goal.id, "--json")) as { status: string; note: string | null; result: string | null; ledger: { awaitingVerification?: boolean; turns: number } };
+    const shown = async () => JSON.parse(await ok("company", "goal", "show", goal.id, "--json")) as { status: string; note: string | null; result: string | null; reviewBudgetHash: string | null; ledger: { awaitingVerification?: boolean; turns: number } };
     const waits = () => until(async () => { const g = await shown(); return g.status === "WAITING" && g; }, "a goal that waits");
     await asked(2); // the step is out
 
@@ -56,7 +56,7 @@ it("a goal goes on after a kill and after a stop, a running one is left alone, a
     turns.push(modelTurn("A draft"), met, modelTurn("The page is drafted."));
     await ok("company", "goal", "run", goal.id);
     const done = await waits();
-    expect(done).toMatchObject({ result: expect.stringContaining("The page is drafted."), ledger: { awaitingVerification: true, turns: 5 } });
+    expect(done).toMatchObject({ result: expect.stringContaining("The page is drafted."), reviewBudgetHash: expect.stringMatching(/^[a-f0-9]{64}$/), ledger: { awaitingVerification: true, turns: 5 } });
     await asked(5);
 
     await ok("company", "goal", "run", goal.id, "--again", "The prices are missing");
