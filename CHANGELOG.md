@@ -44,6 +44,7 @@ development history remains grouped by date.
   only: no file content, diff text or test output. It is the agent's own report and the card says so; the approval
   itself is bound to the same action as before. Shown on the phone card, in the "approve on your computer" line and
   in `GET /v1/companies/:id/approvals` (new `summary` field). Needs no new phone app version.
+- `braavo models --check-local` shows the result of our tool-call test beside a local model's declaration, for a model whose name and digest match a row of the table; `--json` gives it as `toolCallTest`. The table is still empty, so nothing new shows today.
 
 ### Fixed
 - The nightly memory consolidation works on new journal entries only: a night without one asks no model and archives nothing. What is written into a journal while the model works on the summary stays in it, and an entry changed in that time is left for the next night. Without a model the line that names the archive stands once in the journal.
