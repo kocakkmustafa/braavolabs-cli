@@ -1,4 +1,4 @@
-import { realPath } from "./real-place";
+import { isOwnName, realPath } from "./real-place";
 import { RunEvidence, type LocalReport } from "./run-evidence";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -104,7 +104,7 @@ const MAX_INSTRUCTIONS = 20_000;
 
 // ─── Paths ──────────────────────────────────────────────────────────────
 
-/** Resolve a model-supplied path inside root; refuses escapes, symlinks out of root and .git. */
+/** Resolve a model-supplied path inside root; refuses escapes, symlinks out of root, .git and, on Windows, a second name of a file. */
 export function insideRoot(root: string, p: unknown): string {
   if (typeof p !== "string" || !p.trim() || p.includes("\0")) throw new Error("path is required");
   const realRoot = realPath(root);
@@ -122,6 +122,7 @@ export function insideRoot(root: string, p: unknown): string {
       throw new Error("path leaves the project or is linked to another file");
     }
   }
+  if (rel && !isOwnName(realRoot, rel)) throw new Error("path leaves the project or is linked to another file");
   return abs;
 }
 

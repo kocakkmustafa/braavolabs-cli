@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { isManagedAuthority } from "./managed-decision";
 import { existsSync, readFileSync } from "node:fs";
+import { killTree } from "./process-tree";
 import { isProtectedIn } from "./protected-paths";
 import { insideFolder, placeBudget, leadsTo, startsIn, within, type PlaceBudget } from "./real-place";
 import { isThere, searchBudget, searchLeaves } from "./search-links";
@@ -342,10 +343,12 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
   // Own process group (POSIX), so stopping the agent also stops the processes it started.
   const group = process.platform !== "win32";
   const child = (t.spawnImpl ?? ((cmd, args, cwd) => startProgram(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: t.env ?? workerEnv(t.engine), detached: group }) as ChildProcessWithoutNullStreams))(t.command, t.args, cwd);
-  const killTree = (signal: NodeJS.Signals) => {
+  const signalAll = (signal: NodeJS.Signals) => {
+    // Without groups what the agent started is found only while the agent itself still runs, and any signal ends it at once: so already the first one ends all.
+    if (!group && child.pid) { if ((child.exitCode ?? child.signalCode ?? null) === null) killTree(child); return; }
     try { if (group && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
   };
-  const kill = () => killTree("SIGTERM");
+  const kill = () => signalAll("SIGTERM");
   let stopped = false;
   let nextId = 1;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
@@ -581,7 +584,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     timedOut = true;
     if (sessionId) send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     setTimeout(kill, 2_000).unref();
-    setTimeout(() => killTree("SIGKILL"), 4_000).unref();
+    setTimeout(() => signalAll("SIGKILL"), 4_000).unref();
   };
   // The user's Stop: cancel, then SIGTERM, then SIGKILL of the group, and the turn ends as "stopped" even if the process lingers.
   const grace = t.stopGraceMs ?? { term: 500, kill: 2_500 };
@@ -590,7 +593,7 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     stopped = true;
     if (sessionId) send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     setTimeout(kill, grace.term).unref();
-    setTimeout(() => killTree("SIGKILL"), grace.kill).unref();
+    setTimeout(() => signalAll("SIGKILL"), grace.kill).unref();
     setTimeout(() => { for (const p of pending.values()) p.reject(new AcpError("stopped")); pending.clear(); }, grace.kill + 1_000).unref();
   };
   clock.start(stop);

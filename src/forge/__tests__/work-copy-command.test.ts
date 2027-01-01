@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { EXIT } from "../exit-codes";
-import { CTRL_C } from "../../test-support/platform";
+import { typedFolder } from "../../daemon/work-copy-cli";
+import { CTRL_C, WINDOWS } from "../../test-support/platform";
 
 // KOD-06 whole path with the compiled CLI in an isolated home and a throw-away repository. The provider is
 // scripted: one write (or none), then the end. Nothing real is reached.
@@ -89,7 +90,7 @@ it("two sessions started in one folder at the same time keep to their own copies
   expect(existsSync(join(first.root, "a.txt"))).toBe(true);
   // The line the session printed, typed as it stands.
   const hint = /undo: (braavo code undo .*)/.exec(ends.find(e => e.stderr.includes(first.id))!.stderr)![1];
-  expect(hint).toBe(`braavo code undo --session ${first.session} --dir '${first.root}'`);
+  expect(hint).toBe(`braavo code undo --session ${first.session} --dir ${WINDOWS ? `"${first.root}"` : `'${first.root}'`}`);
   const undone = braavo(at, ["code", "undo", "--session", first.session, "--dir", first.root]);
   expect(undone.status, undone.stderr).toBe(0);
   const removed = braavo(at, ["code", "--remove-copy", first.id, "--json"]);
@@ -196,3 +197,15 @@ it("switched off, there are no copies, and a session that asks for one does not 
   expect(braavo(at, CODE, { TEST_CONTENT: "work" }).status).toBe(0);
   expect(at.text()).toBe("work");
 }, 30000);
+
+it("a folder in a printed command is one argument for the shell it is typed into", () => {
+  expect(typedFolder("C:\\my app\\it's", "win32")).toBe(`"C:\\my app\\it's"`);
+  expect(typedFolder("C:\\a&b", "win32")).toBe(`"C:\\a&b"`);
+  expect(typedFolder("C:\\plain-1\\x", "win32")).toBe("C:\\plain-1\\x");
+  expect(typedFolder("/plain-1/x", "linux")).toBe("/plain-1/x");
+  for (const name of ["my app", "it's", "a&b", "(x)", "a;b,c=d", "50% $HOME", "x^y!z", "plain"]) {
+    const folder = join(tmpdir(), name), show = `${WINDOWS ? `"${process.execPath}"` : `'${process.execPath}'`} -p "process.argv[1]" -- ${typedFolder(folder)}`;
+    const r = WINDOWS ? spawnSync("cmd.exe", ["/d", "/s", "/c", `"${show}"`], { encoding: "utf8", windowsVerbatimArguments: true }) : spawnSync("/bin/sh", ["-c", show], { encoding: "utf8" });
+    expect(r.stdout.trimEnd(), name + r.stderr).toBe(folder);
+  }
+});

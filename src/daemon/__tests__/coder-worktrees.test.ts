@@ -243,6 +243,23 @@ describe("copies the product makes", () => {
     expect(trees()).not.toContain(finalName(root));
   });
 
+  it("on Windows discards a copy in which git changed a committed program, and keeps one a person changed", async () => {
+    const { main, copies, git } = lineEnds(project());
+    git(main, "config", "core.fileMode", "false"); git(main, "update-index", "--cacheinfo", `100755,${git(main, "rev-parse", "HEAD:crlf.txt")},crlf.txt`); git(main, "commit", "-qm", "program");
+    /** Windows keeps no mark for a program: there this changes nothing. */
+    const fresh = async () => { const made = await createWorkCopy(copies, main, "s"); chmodSync(join(made.root, "crlf.txt"), 0o644); return made; };
+    const { copy, root } = await fresh();
+    expect(git(root, "ls-files", "-s", "crlf.txt")).toMatch(/^100755 /);
+    expect(git(root, "status", "--porcelain")).toContain("crlf.txt"); // else this shows nothing
+    expect(await discardWorkCopy(copies, copy, "win32")).toEqual({ state: "removed" });
+    expect(readdirSync(copies)).toEqual([]);
+    const mine = await fresh();
+    writeFileSync(join(mine.root, "crlf.txt"), "a\r\nb\r\nwork\r\n");
+    expect(await discardWorkCopy(copies, mine.copy, "win32")).toMatchObject({ state: "unsaved", files: 1 });
+    const other = await fresh();
+    expect(await discardWorkCopy(copies, other.copy, "linux")).toMatchObject({ state: "unsaved", files: 1 }); // elsewhere the mark is part of the file
+  });
+
   it("does not discard a copy in which a person changed bytes that are no text", async () => {
     const { main, copies, git } = lineEnds(project());
     writeFileSync(join(main, "bytes.bin"), Buffer.from([0xfe])); git(main, "add", "bytes.bin"); git(main, "commit", "-qm", "bytes");
@@ -274,6 +291,7 @@ describe("copies the product makes", () => {
     record(25); expect(await removeWorkCopy(copies, copy.id)).toEqual({ state: "removed" });
   });
 
+  // Windows allows no line break in a name.
   it.skipIf(process.platform === "win32")("removes the copy of a project with a line break in its name", async () => {
     const { main, copies } = project();
     const odd = join(main, "..", "two\nlines"); renameSync(main, odd);
@@ -314,7 +332,9 @@ describe("copies the product makes", () => {
     ["a file git was told not to look at", (root, git) => { git("update-index", "--assume-unchanged", "same.txt"); writeFileSync(join(root, "same.txt"), "work"); }, { files: 2 }],
     ["the old content put back over a commit on a branch", (root, git) => { git("switch", "-qc", "taken"); writeFileSync(join(root, "same.txt"), "work"); git("commit", "-qm", "w", "same.txt"); writeFileSync(join(root, "same.txt"), "original"); }, { files: 2 }],
   ];
-  it.skipIf(process.platform === "win32").each(made)("does not discard a copy with %s", async (_name, change) => {
+  // Windows keeps no mark for a program: such a change does not exist there.
+  const possible = made.filter(([name]) => process.platform !== "win32" || name !== "a file made a program");
+  it.each(possible)("does not discard a copy with %s", async (_name, change) => {
     const { main, copies, git, trees } = lineEnds(project());
     const { copy, root } = await createWorkCopy(copies, main, "s");
     change(root, (...args) => git(root, ...args));

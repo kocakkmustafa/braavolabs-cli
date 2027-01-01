@@ -176,7 +176,7 @@ function forget(folder: string, id: string) {
  * Is every change git shows one it made itself while writing the copy, for example through a line-end setting
  * of the project? Then each such file holds exactly what git writes for the commit, with the same mode.
  */
-async function asGitWroteIt(copy: WorkCopy): Promise<boolean> {
+async function asGitWroteIt(copy: WorkCopy, platform: NodeJS.Platform): Promise<boolean> {
   const found = await inspectWorkCopy(copy, true);
   if (found.state !== "unsaved" || found.ignored || found.commits || found.open) return false;
   try {
@@ -192,7 +192,9 @@ async function asGitWroteIt(copy: WorkCopy): Promise<boolean> {
       const file = lstatSync(join(root, path));
       const mode = (await must(root, ["ls-tree", base, "--", `:(literal)${path}`])).slice(0, 6);
       // A link has a mode of its own in the commit, so it never passes.
-      if (mode !== (file.mode & 0o100 ? "100755" : "100644")) return false;
+      // Windows keeps no mark for a program, and git compares none there: only the commit says it.
+      const own = platform === "win32" && file.isFile() ? ["100755", "100644"] : [file.mode & 0o100 ? "100755" : "100644"];
+      if (!own.includes(mode)) return false;
       const written = await git(root, ["cat-file", "--filters", `${base}:${path}`], undefined, "latin1");
       if (written.code !== 0 || written.out !== readFileSync(join(root, path), "latin1")) return false;
     }
@@ -223,8 +225,8 @@ export async function settleWorkCopy(copies: string, copy: WorkCopy) {
 }
 
 /** The end of a copy no session ever ran in: what git changed while making it is not work to keep. */
-export async function discardWorkCopy(copies: string, copy: WorkCopy) {
-  if (await asGitWroteIt(copy) && (await remove(copies, copy, true, true)).state === "removed") return { state: "removed" as const };
+export async function discardWorkCopy(copies: string, copy: WorkCopy, platform: NodeJS.Platform = process.platform) {
+  if (await asGitWroteIt(copy, platform) && (await remove(copies, copy, true, true)).state === "removed") return { state: "removed" as const };
   return settleWorkCopy(copies, copy);
 }
 

@@ -4,6 +4,7 @@ const scenario = process.env.GEMINI_CLI_FAKE_ACP_SCENARIO || "work";
 // "stubborn" (BRA-231): ignores SIGTERM and session/cancel, never leaves on stdin end, and starts a grandchild that also ignores SIGTERM;
 // the pids go to GEMINI_CLI_FAKE_ACP_PIDFILE. Only a SIGKILL of the whole process group ends it.
 if (scenario === "stubborn") process.on("SIGTERM", () => {});
+// With GEMINI_CLI_FAKE_ACP_DETACHED the grandchild does not end with its parent on Windows either (Node ties ordinary children to itself there).
 // BRA-364: safety net so a stubborn fixture can never outlive a failed or killed test run (only SIGKILL gets it earlier).
 if (scenario === "stubborn") setTimeout(() => process.kill(process.pid, "SIGKILL"), 60_000).unref();
 let buffer = "";
@@ -64,7 +65,7 @@ async function prompt(id, params) {
     return;
   }
   if (scenario === "stubborn") {
-    const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);setTimeout(()=>process.kill(process.pid,'SIGKILL'),60000)"], { stdio: "ignore" });
+    const kid = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000);setTimeout(()=>process.kill(process.pid,'SIGKILL'),60000)"], { stdio: "ignore", detached: !!process.env.GEMINI_CLI_FAKE_ACP_DETACHED });
     if (process.env.GEMINI_CLI_FAKE_ACP_PIDFILE) require("node:fs").writeFileSync(process.env.GEMINI_CLI_FAKE_ACP_PIDFILE, `${process.pid} ${kid.pid}`);
     setInterval(() => {}, 1000);
     return;
