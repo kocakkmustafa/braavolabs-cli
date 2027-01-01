@@ -87,11 +87,13 @@ describe("the allowed projects", () => {
     const good = { version: 1, name: "x", root, capUsd: 1 };
     const put = (value: unknown) => writeFileSync(join(dir, "x.json"), typeof value === "string" ? value : JSON.stringify(value));
     put(good); expect(phoneProject(dir, "x")).not.toBeNull();
-    for (const bad of [{ ...good, version: 2 }, { ...good, name: "y" }, { ...good, name: "shop" }, { ...good, name: "../x" }, { ...good, root: "my app" }, { ...good, root: undefined }, { ...good, capUsd: undefined },
+    for (const bad of [{ ...good, version: 2 }, { ...good, name: "y" }, { ...good, name: "../x" }, { ...good, root: "my app" }, { ...good, root: undefined }, { ...good, capUsd: undefined },
       { ...good, capUsd: 0 }, { ...good, capUsd: -1 }, { ...good, capUsd: "5" }, { ...good, capUsd: null }, { ...good, model: "--yes" }, { ...good, reviewModel: 5 }, "{", "null"]) {
       put(bad);
       expect(phoneProject(dir, "x"), JSON.stringify(bad)).toBeNull();
     }
+    writeFileSync(join(dir, "xshop.json"), JSON.stringify({ ...good, name: "shop" }));
+    expect(phoneProject(dir, "xshop")).toBeNull();
     expect(phoneProjects(dir).map(p => p.name)).toEqual(["Shop"]);
     writeFileSync(join(base, "elsewhere.json"), JSON.stringify(good)); rmSync(join(dir, "x.json")); symlinkSync(join(base, "elsewhere.json"), join(dir, "x.json"));
     expect(phoneProject(dir, "x")).toBeNull();

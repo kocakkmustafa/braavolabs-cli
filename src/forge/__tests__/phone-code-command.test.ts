@@ -40,7 +40,7 @@ globalThis.fetch = async (url, init = {}) => {
   const at = new URL(url);
   if (at.hostname === "127.0.0.1" && !["11434", "1234"].includes(at.port)) return real(url, init);
   if (at.host === "braavolabs.com" && at.pathname.endsWith("/relay/sessions")) return Response.json({ sessionId: "s1" });
-  if (at.host === "braavolabs.com" && at.pathname.endsWith("/events")) { await new Promise(r => setTimeout(r, 30)); fs.appendFileSync(join(HOME, "events"), init.body + "\\n"); return Response.json({}); }
+  if (at.host === "braavolabs.com" && at.pathname.endsWith("/events")) { await new Promise(r => setTimeout(r, 60)); fs.appendFileSync(join(HOME, "events"), init.body + "\\n"); return Response.json({}); }
   if (at.host === "braavolabs.com" && at.pathname.endsWith("/commands")) {
     let sent = 0; let timer;
     return new Response(new ReadableStream({ start(c) {
@@ -221,7 +221,8 @@ it("a stop from the phone ends the job, a second one runs only after it, and the
   await until(() => !alive(at.started()[0].pid), () => "the job lives");
   at.phone({ type: "steer", message: "/code shop once more" });
   const second = await until(() => at.started()[1]);
-  await until(() => at.output().split("Changed: a.txt").length === 3);
+  // The change is made; what the chat says about it is still on its way.
+  await until(() => at.copies().filter(path => path.endsWith("a.txt") && readFileSync(join(at.dir, ".braavo-copies", path), "utf8") === "work").length === 2);
   const gone = new Promise(resolve => daemon.once("close", resolve));
   daemon.kill("SIGTERM"); await gone;
   const last = at.answers().at(-1)!;
