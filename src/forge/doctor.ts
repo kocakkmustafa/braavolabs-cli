@@ -105,6 +105,24 @@ function checkSandbox(): Check {
   return check("sandbox", "warn", "{0} — no supported sandbox; local execution is unsandboxed", platform);
 }
 
+/** DGR-02: what the next daemon start would do with the local database. Reads only. */
+export async function checkLocalDatabase(): Promise<Check> {
+  // Loaded late: other commands do not open SQLite.
+  const { inspectDatabase, MIGRATIONS } = await import("../daemon/store");
+  const { daemonPaths } = await import("../daemon/lifecycle");
+  const path = daemonPaths().db;
+  const found = inspectDatabase(path);
+  const name = "local database";
+  switch (found.state) {
+    case "none": return check(name, "ok", "none yet; the daemon creates it at its first start");
+    case "current": return check(name, "ok", "schema {0}, matches this version", found.from);
+    case "upgrade": return check(name, "warn", "schema {0}; the next daemon start upgrades it to {1}. Before that, stop the daemon and copy {2} with its -wal and -shm files", found.from, MIGRATIONS.length, path);
+    case "newer": return check(name, "fail", "{0} was written by a newer version (this one reads up to schema {1}). Keep the file; update braavo or restore a backup", path, MIGRATIONS.length);
+    case "unrecognised": return check(name, "fail", "{0} is not a database this version knows (it reads up to schema {1}). Keep the file and restore a backup", path, MIGRATIONS.length);
+    case "unreadable": return check(name, "warn", "{0} could not be read: {1}", path, found.reason);
+  }
+}
+
 export async function runDoctor(cfg: Config, fetchImpl?: typeof fetch): Promise<Check[]> {
   return [
     check("config dir", existsSync(CONFIG_DIR) ? "ok" : "warn", "{0}", CONFIG_DIR),
@@ -114,5 +132,6 @@ export async function runDoctor(cfg: Config, fetchImpl?: typeof fetch): Promise<
     await checkApiReachable(cfg, fetchImpl),
     checkMcpServers(),
     checkSandbox(),
+    await checkLocalDatabase(),
   ];
 }

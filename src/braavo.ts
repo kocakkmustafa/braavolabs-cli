@@ -39,7 +39,7 @@ import { workCopiesEnabled } from "./forge/work-copy-syntax";
 import { reasonWords, runReason, withListReasons } from "./forge/refusal";
 import { lostReason, lostWords, outcomeOf, refusalWords, withOutcome, withRunOutcome } from "./forge/request-words";
 import { CostOfferError, runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
-import { runDoctor, humanDoctorCheck } from "./forge/doctor";
+import { runDoctor, humanDoctorCheck, checkLocalDatabase } from "./forge/doctor";
 import { verifyEvidenceChain, humanChainReason } from "./forge/audit";
 import { memoryAskOn, RUN_MEMORY_SYNTAX } from "./forge/memory-consent";
 import { makeUi, Ui } from "./forge/ui";
@@ -3836,6 +3836,9 @@ async function main(): Promise<void> {
       if (sub === "start") {
         const live = runningDaemon(paths);
         if (live) { emit(flags, live, () => t("Daemon running · pid {0} · port {1}", live.pid, live.port)); return; }
+        // DGR-02: a database this version refuses is named here, not only in the log.
+        const database = await checkLocalDatabase();
+        if (database.status === "fail") die(humanDoctorCheck(database).detail);
         const { openSync, mkdirSync } = await import("node:fs");
         const { spawn } = await import("node:child_process");
         mkdirSync(paths.dir, { recursive: true, mode: 0o700 });

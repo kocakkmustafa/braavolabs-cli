@@ -223,6 +223,42 @@ function reference(version: number) {
   return expected.get(version);
 }
 
+/** The applied steps of a database, or null when its history or structure is not one this binary wrote. */
+function appliedSteps(db: DatabaseSync): number | "newer" | null {
+  const history = db.prepare("SELECT type, sql FROM sqlite_schema WHERE name = 'schema_migrations'").get();
+  if (history?.type !== "table" || history.sql !== historySql) return null;
+  const rows = db.prepare("SELECT version FROM schema_migrations ORDER BY version LIMIT ?").all(MIGRATIONS.length + 1);
+  if (rows.some((row, i) => row.version !== i + 1)) return null;
+  if (rows.length > MIGRATIONS.length) return "newer";
+  return structure(db) === reference(rows.length) ? rows.length : null;
+}
+
+const isEmpty = (db: DatabaseSync) => !db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get();
+
+export type DatabaseState =
+  | { state: "none" | "newer" | "unrecognised" }
+  | { state: "current" | "upgrade"; from: number }
+  | { state: "unreadable"; reason: string };
+
+/** What opening this database would do (DGR-02). Reads only: nothing is created, upgraded or repaired. */
+export function inspectDatabase(path: string): DatabaseState {
+  if (!existsSync(path)) return { state: "none" };
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000; BEGIN");
+    if (isEmpty(db)) return { state: "none" };
+    const from = appliedSteps(db);
+    if (from === "newer") return { state: "newer" };
+    if (from === null) return { state: "unrecognised" };
+    return { state: from < MIGRATIONS.length ? "upgrade" : "current", from };
+  } catch (error) {
+    // 11 = SQLITE_CORRUPT, 26 = SQLITE_NOTADB: no version of the program can open such a file.
+    const { errcode, message } = error as Error & { errcode?: number };
+    return errcode === 11 || errcode === 26 ? { state: "unrecognised" } : { state: "unreadable", reason: message };
+  } finally { db?.close(); }
+}
+
 export class DaemonStore {
   /** User price overrides (~/.braavo/prices.json); built-in prices cover Anthropic and local runtimes. */
   priceOverrides: PriceOverrides = {};
@@ -248,13 +284,9 @@ export class DaemonStore {
     const db = this.db;
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()) db.exec(historySql);
-      const history = db.prepare("SELECT type, sql FROM sqlite_schema WHERE name = 'schema_migrations'").get();
-      if (history?.type !== "table" || history.sql !== historySql) throw new Error("invalid migration history");
-      const rows = db.prepare("SELECT version FROM schema_migrations ORDER BY version LIMIT ?").all(MIGRATIONS.length + 1);
-      const from = rows.length;
-      if (from > MIGRATIONS.length || rows.some((row, i) => row.version !== i + 1) ||
-          structure(db) !== reference(from)) throw new Error("incompatible");
+      if (isEmpty(db)) db.exec(historySql);
+      const from = appliedSteps(db);
+      if (typeof from !== "number") throw new Error("incompatible");
       const applied: number[] = [];
       for (let i = from; i < MIGRATIONS.length; i++) {
         db.exec(MIGRATIONS[i]);

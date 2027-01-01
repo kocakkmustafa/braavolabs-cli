@@ -461,13 +461,9 @@ opening the local database. `localSchema` contains only `from`, `to` and the ord
 `applied` version numbers. This starts the daemon normally. Back up the stopped
 database and its side files before upgrading.
 
-| Local SQLite schema | Startup behavior |
-| --- | --- |
-| Empty | Initialize through version 16 |
-| Matching versions 1–15 | Apply missing steps in one transaction |
-| Matching version 16 | Open without replaying migrations |
-| Newer, incomplete history or unexpected structure | Refuse startup. Preserve the original and use the matching CLI or a verified backup |
-| Migration step fails | Roll back the whole batch and stop |
+`braavo doctor` says before that, without changing anything, what the next start does with
+this database. Which version reads which database, what each step adds and how to go back:
+[docs/compatibility.md](docs/compatibility.md).
 
 - Local API on `127.0.0.1` only, random port, bearer token in `~/.braavo/daemon/token` (`0600`); browser origins and foreign `Host` headers are refused.
 - Data in `~/.braavo/braavo.db` (SQLite, WAL, owner-only): companies, agents with reporting lines, tasks, routines and their execution ledger, conversations (full-text search), costs and activity.
