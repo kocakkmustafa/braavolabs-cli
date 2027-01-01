@@ -53,3 +53,6 @@ jobs:
       - name: Whole test suite on this system
         if: runner.os == 'Linux' || github.event_name == 'workflow_dispatch'
         run: pnpm test
+        # As in ci.yml: on Linux a missing sandbox fails the tests instead of skipping them.
+        env:
+          BRAAVO_REQUIRE_BWRAP: ${{ runner.os == 'Linux' && '1' || '' }}

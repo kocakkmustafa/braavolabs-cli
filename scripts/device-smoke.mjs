@@ -57,7 +57,12 @@ if (listed.out.includes("sk-test-not-a-real-key")) {
   failed++;
   console.log("FAILED: the key list shows the whole key");
 }
-console.log(`  store: ${/plaintext file/.test(listed.out) ? "protected file" : "system credential store"}`);
+const inFile = /plaintext file/.test(listed.out);
+console.log(`  store: ${inFile ? "protected file" : "system credential store"}`);
+if (inFile && process.platform === "darwin") {
+  failed++;
+  console.log("FAILED: on macOS the key belongs in the Keychain, not in a file");
+}
 await check("remove the key", "keys rm openai", /Removed openai key/);
 await check("ask a local model", `local "hello" --model tiny:latest --host ${host}`, /device-answer-42/);
 await check("add a tool server", `mcp add device -- node "${server}"`, /device/);
