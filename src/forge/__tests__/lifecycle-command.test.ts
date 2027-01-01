@@ -801,7 +801,7 @@ describe("workspace-bound undo", () => {
     }
     const ok = undo(selected, [{ reply: "yes" }]);
     expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stderr).toContain(path);
+    expect(ok.stderr).toContain(JSON.stringify(path)); // the changes are listed as JSON
     expect(readFileSync(file, "utf8")).toBe("first");
     expect(existsSync(join(root, path))).toBe(false);
   });

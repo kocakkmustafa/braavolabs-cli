@@ -6,11 +6,12 @@ import { randomUUID } from "node:crypto";
 import { DEFAULT_ADAPTERS, policyDecision, runWorkerTurn, type WorkerTurn } from "../acp";
 import { RelayApprovals } from "../relay-approval";
 import { RunRegistry } from "../runs";
+import { mayShareFolder, startsIn } from "../real-place";
 import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import type { TaskRunResult } from "../tasks";
 import { ApprovalCenter, runWorkerTask } from "../workers";
-import { removeFolder } from "../../test-support/platform";
+import { removeFolder, WINDOWS } from "../../test-support/platform";
 
 /** Questions of CLI employees on this computer have no time limit: what must not go wrong because of it. */
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
@@ -298,7 +299,12 @@ describe("the daemon goes on while a question waits", () => {
     for (const dir of [join(away, "in"), join(away, "proj"), join(top, "proj")]) mkdirSync(dir);
     symlinkSync(join(away, "in"), join(top, "link"));
     symlinkSync("proj", join(top, "turned"));
-    for (const [one, two] of [[join(top, "turned"), join(top, "proj")], [`${top}/link/../proj`, `${top}/link/../proj`], [`${top}/link/../proj`, join(away, "proj")], [join(top, "proj"), `${top}/link/../proj`]]) {
+    // Where the first employee really stands: its program is started in the place that was worked out, so nothing is left open. Windows tidies
+    // the name of a folder before it goes there; every other system goes up from where the link leads.
+    const [stands, apart] = WINDOWS ? [join(top, "proj"), join(away, "proj")] : [join(away, "proj"), join(top, "proj")];
+    expect(startsIn(`${top}/link/../proj`)).toBe(stands);
+    expect(mayShareFolder(stands, apart)).toBe(false);
+    for (const [one, two] of [[join(top, "turned"), join(top, "proj")], [`${top}/link/../proj`, `${top}/link/../proj`], [`${top}/link/../proj`, stands], [join(top, "proj"), `${top}/link/../proj`]]) {
       const s = setup();
       const asking = s.hire("First", one!), same = s.hire("Second", two!), other = s.hire("Other folder", folder());
       const { daemon, started, run, task } = await daemonWith(s);
