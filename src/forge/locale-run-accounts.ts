@@ -229,7 +229,7 @@ export const runAccountRows = [
   ],
   [
     "not every call has been reported. Sign in, choose a company with braavo use, and compare again.",
-    "her çağrı bildirilmedi. Oturum aç, braavo use ile bir şirket seç ve yeniden karşılaştır.",
+    "her çağrı bildirilmedi. Oturum açın, braavo use ile bir şirket seçin ve yeniden karşılaştırın.",
     "no se informaron todas las llamadas. Inicia sesión, elige una empresa con braavo use y compara de nuevo.",
     "nem todas as chamadas foram informadas. Entre, escolha uma empresa com braavo use e compare de novo.",
     "nicht alle Aufrufe wurden gemeldet. Melde dich an, wähle mit braavo use eine Firma und vergleiche erneut.",
@@ -245,7 +245,7 @@ export const runAccountRows = [
   ],
   [
     "sign in with the account that reported the run.",
-    "çalışmayı bildiren hesapla oturum aç.",
+    "çalışmayı bildiren hesapla oturum açın.",
     "inicia sesión con la cuenta que informó la ejecución.",
     "entre com a conta que informou a execução.",
     "melde dich mit dem Konto an, das den Lauf gemeldet hat.",
