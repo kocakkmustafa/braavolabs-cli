@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { apiFetch } from "../../forge/client";
 import type { Config } from "../../forge/config";
 import { prepareCall, type CallOutcome, type UsageSink } from "../provider";
 import { accountOf, UsageOutbox, usageReportsEnabled } from "../usage-outbox";
+import { expectMode } from "../../test-support/platform";
 
 const jwt = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.y`;
 const TOKEN = jwt({ tenantId: "tenant", userId: "owner" });
@@ -73,7 +74,7 @@ it("is off unless the flag is exactly 1", () => {
 
 it("reports a call once, owner-only on disk, and counts it only after the server confirmed it", async () => {
   link(); done();
-  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expectMode(file, 0o600);
   expect(status()).toMatchObject({ reported: 0, notReported: 1 });
   expect(await flush()).toBe(1);
   expect(status()).toMatchObject({ reported: 1, notReported: 0, list: [] });

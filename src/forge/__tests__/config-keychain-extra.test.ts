@@ -1,6 +1,6 @@
 /** YENI-19 r2 extra guards: fallback file mode, service names, disabled backend, pair deletion, fallback warning text. */
 import "../../test-support/no-real-keychain";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { memorySecrets } from "../../test-support/memory-secrets";
 import { loadConfig, loadConfigStrict, resetSessionKeychainState, saveConfig, SESSION_KEYCHAIN_SERVICE } from "../config";
 import { KEYCHAIN_SERVICE } from "../keys";
 import { getSecretBackend, KeychainDisabledError, setSecretBackend } from "../secret-store";
+import { expectMode } from "../../test-support/platform";
 
 let dir = "";
 let path = "";
@@ -26,7 +27,7 @@ describe("keychain extra guards", () => {
     setSecretBackend(memorySecrets({ broken: true }).backend);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     saveConfig({ ...base, token: "T", refreshToken: "R" }, path);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expectMode(path, 0o600);
   });
 
   it("service names are fixed and distinct", () => {

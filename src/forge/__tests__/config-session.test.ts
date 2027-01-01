@@ -1,7 +1,7 @@
 import "../../test-support/no-real-keychain";
 import { effectiveConfig } from "../../test-support/effective-config";
 /** Actual config I/O redirected only to an owned synthetic path; never ~/.braavo. */
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Config } from "../config";
@@ -20,6 +20,7 @@ vi.mock("../config", async (importOriginal) => {
 });
 import { apiFetch } from "../client";
 import { clearConfig, saveConfig, saveConfigIfCurrent } from "../config";
+import { expectMode } from "../../test-support/platform";
 
 let directory = "";
 beforeEach(() => {
@@ -70,7 +71,7 @@ describe("CLI persisted session ownership across config instances", () => {
       : init.headers.Authorization === "Bearer A-new" ? resp(200, { ok: true }) : resp(401, {}));
     expect(await apiFetch("/billing/savings", { cfg, fetchImpl })).toEqual({ ok: true });
     expect(effectiveConfig(fixture.path)).toMatchObject({ token: "A-new", refreshToken: "A-refresh-new" });
-    expect(statSync(fixture.path).mode & 0o777).toBe(0o600);
+    expectMode(fixture.path, 0o600);
     expect(readdirSync(directory).sort()).toEqual(["config.json", "config.json.owner"]);
   });
 

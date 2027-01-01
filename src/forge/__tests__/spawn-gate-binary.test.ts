@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-codes";
 import { LOCALES } from "../locale";
+import { expectMode } from "../../test-support/platform";
 
 // MAL-10 / EK4-03: the command gate of `braavo spawn`, proven on the BUILT entry point with fake vendor programs on
 // PATH (no real vendor binary, no key value used, nothing leaves the machine). A refused surface exits 3 and never
@@ -152,7 +153,7 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
     expect(log).toContain(`home:${join(realpathSync(root), "home", ".braavo", "codex-home")}`);
     expect(log).not.toContain("sk-test-not-a-real-key");
     expect(readFileSync(join(personHome, "auth.json"), "utf8")).toBe(saved);
-    expect(statSync(join(root, "home", ".braavo", "codex-home")).mode & 0o777).toBe(0o700);
+    expectMode(join(root, "home", ".braavo", "codex-home"), 0o700);
   });
 
   it("adds nothing for claude, and refuses a caller that sets the login method itself", () => {

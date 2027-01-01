@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { request } from "node:http";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonStore } from "../store";
@@ -10,6 +10,7 @@ import { ChatService } from "../chat";
 import { Daemon } from "../server";
 import { runTask } from "../tasks";
 import { agentSlug, chunks, CompanyMemory, departmentOf, scopeOf, withMemory } from "../memory";
+import { expectMode } from "../../test-support/platform";
 
 // BRA-293 r2: a deterministic way to put an outside write into the gap right after OUR file write (no sleep, no real race):
 // the real write happens first, then the hook (one-shot) runs. Everything else in this file sees the plain filesystem.
@@ -87,7 +88,7 @@ describe("scope tree (4.1)", () => {
     memory.write(co.id, "company.md", "hello");
     const file = join(root, co.id, "company.md");
     expect(readFileSync(file, "utf8")).toBe("hello\n");
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     expect(memory.read(co.id, "notes/none.md")).toBeNull();
     expect(memory.list(co.id).map(d => [d.path, d.scope])).toEqual([["company.md", "company"]]);
   });

@@ -10,13 +10,14 @@ import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import type { TaskRunResult } from "../tasks";
 import { ApprovalCenter, runWorkerTask } from "../workers";
+import { removeFolder } from "../../test-support/platform";
 
 /** Questions of CLI employees on this computer have no time limit: what must not go wrong because of it. */
 const FAKE = join(__dirname, "fixtures", "fake-acp-agent.cjs");
-const closers: Array<() => void> = [];
-afterEach(() => { vi.useRealTimers(); while (closers.length) closers.pop()!(); });
+const closers: Array<() => unknown> = [];
+afterEach(async () => { vi.useRealTimers(); while (closers.length) await closers.pop()!(); });
 
-const folder = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "braavo-local-"))); closers.push(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+const folder = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "braavo-local-"))); closers.push(() => removeFolder(dir)); return dir; };
 function setup() {
   const store = new DaemonStore(":memory:");
   closers.push(() => store.close());

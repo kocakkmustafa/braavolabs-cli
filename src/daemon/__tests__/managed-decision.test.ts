@@ -15,6 +15,7 @@ import { Daemon } from "../server";
 import { DaemonStore } from "../store";
 import { runTask } from "../tasks";
 import { ApprovalCenter, effectivePolicy, type WorkerDeps } from "../workers";
+import { removeFolder } from "../../test-support/platform";
 
 // ENT-11: on a managed computer only the organization's signed yes to exactly this question lets an agent go on.
 
@@ -27,7 +28,7 @@ const closers: Array<() => unknown> = [];
 /** What an agent in these tests is to say, in a file: Linux takes no single argument of 128 KiB or more, macOS does. */
 const scriptFile = (...values: unknown[]) => {
   const dir = mkdtempSync(join(tmpdir(), "braavo-managed-said-")), file = join(dir, "said.json");
-  closers.push(() => rmSync(dir, { recursive: true, force: true }));
+  closers.push(() => removeFolder(dir));
   writeFileSync(file, JSON.stringify(values));
   return file;
 };
@@ -454,7 +455,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   /** A working folder with a link to a folder outside, one to a file outside, and one that stays inside. */
   const linked = () => {
     const top = mkdtempSync(join(tmpdir(), "braavo-managed-links-")), cwd = join(top, "work");
-    closers.push(() => rmSync(top, { recursive: true, force: true }));
+    closers.push(() => removeFolder(top));
     for (const dir of ["outside/deep", "work/src/lib", "work/sub", "work/clean/a"]) mkdirSync(join(top, dir), { recursive: true });
     for (const file of ["outside/secret.txt", "work/src/a.ts", "work/clean/a/b.ts"]) writeFileSync(join(top, file), "x");
     symlinkSync(join(top, "outside"), join(cwd, "link"), "junction");
@@ -517,7 +518,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
   it("judges every name from the folder where the agent really works", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "braavo-managed-start-")));
-    closers.push(() => rmSync(home, { recursive: true, force: true }));
+    closers.push(() => removeFolder(home));
     for (const dir of ["data/app/src/lib", "data/current", "x/proj/way", "other/in", "other/proj/src"]) mkdirSync(join(home, dir), { recursive: true });
     for (const file of ["data/current/secret.txt", "other/secret.txt", "other/proj/src/a.ts"]) writeFileSync(join(home, file), "x");
     symlinkSync("data/app", join(home, "current")); // a folder that is a link
@@ -563,7 +564,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
 
   it("judges a name to its last letter, and refuses one that is longer than a question shows", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "braavo-managed-long-"))), cwd = join(home, "work");
-    closers.push(() => rmSync(home, { recursive: true, force: true }));
+    closers.push(() => removeFolder(home));
     for (const dir of ["work/.git", "work/src", "out"]) mkdirSync(join(home, dir), { recursive: true });
     symlinkSync("../out", join(cwd, "way"));
     /** A name of so many letters that means `end`. */

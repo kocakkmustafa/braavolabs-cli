@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { RelayBridge } from "../../forge/relay-bridge";
 import { RelayCommandStore, RelaySessionStore } from "../relay-session-store";
+import { expectMode } from "../../test-support/platform";
 
 const dir = () => mkdtempSync(join(tmpdir(), "braavo-relay-session-"));
 const file = () => join(dir(), "relay-session.json");
@@ -15,7 +16,7 @@ describe("RelaySessionStore", () => {
     expect(store.load()).toBeNull();
     store.save("sess_abc", 7);
     expect(store.load()).toEqual({ sessionId: "sess_abc", commandSeq: 7 });
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expectMode(path, 0o600);
   });
 
   it("a session saved for one API is never resumed for another", () => {
@@ -78,7 +79,7 @@ describe("RelayCommandStore (relay commands v2)", () => {
     expect(again).toHaveLength(250);
     expect(again.at(-1)).toEqual(["kill cmd_90000001", null]);
     expect(again.at(-2)).toEqual(["steer cmd_00000259", { outcome: "written" }]);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expectMode(path, 0o600);
     store.clear();
     expect(new RelayCommandStore(path).load()).toEqual([]);
   });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyClaudeHook, defaultSettingsPath, HOOK_COMMAND, runHookReport, runSpawnHookCommand } from "../spawn-hooks";
 import { RunTurns, serveRunControl } from "../spawn-turns";
+import { expectMode } from "../../test-support/platform";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { while (cleanups.length) { try { cleanups.pop()!(); } catch { /* gone */ } } });
@@ -20,7 +21,7 @@ describe("Claude Code hook installer", () => {
     expect(s.hooks.SessionStart).toHaveLength(1);
     expect(s.hooks.SessionStart[0].hooks[0]).toMatchObject({ type: "command", command: HOOK_COMMAND });
     expect(applyClaudeHook(p, "status").message).toContain("is installed");
-    expect(statSync(p).mode & 0o777).toBe(0o600);
+    expectMode(p, 0o600);
     expect(applyClaudeHook(p, "uninstall")).toMatchObject({ ok: true, changed: true });
     expect(read(p)).toEqual({});
   });
@@ -33,7 +34,7 @@ describe("Claude Code hook installer", () => {
     const shared = read(p);
     shared.hooks.SessionStart[0].hooks.push({ type: "command", command: HOOK_COMMAND }); // someone merged it into their entry
     writeFileSync(p, JSON.stringify(shared));
-    expect(statSync(p).mode & 0o777).toBe(0o640);
+    expectMode(p, 0o640);
     applyClaudeHook(p, "uninstall");
     const s = read(p);
     expect(s.model).toBe("x");

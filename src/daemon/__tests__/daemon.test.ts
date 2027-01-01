@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
@@ -7,6 +7,7 @@ import { firstFireAt, intervalMs, planTick, TICK_MS } from "../scheduler";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
 import { daemonPaths, ensureToken, readState, runningDaemon, writeState } from "../lifecycle";
+import { expectMode } from "../../test-support/platform";
 
 const dirs: string[] = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), "braavo-daemon-")); dirs.push(d); return d; };
@@ -70,7 +71,7 @@ describe("store", () => {
     const dir = tmp(); const path = join(dir, "braavo.db");
     const store = new DaemonStore(path); closers.push(() => store.close());
     expect(store.schemaVersion()).toBe(17);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expectMode(path, 0o600);
     const company = store.createCompany({ name: "YULA Lab" });
     const ceo = store.createAgent({ companyId: company.id, name: "CEO", role: "ceo", provider: "ANTHROPIC", model: "claude-opus-5-5", effort: "medium" });
     const analyst = store.createAgent({ companyId: company.id, name: "Analyst", role: "market", provider: "OLLAMA", model: "qwen", reportsToAgentId: ceo.id });
@@ -94,7 +95,7 @@ describe("lifecycle files", () => {
     const token = ensureToken(paths);
     expect(token.length).toBeGreaterThanOrEqual(32);
     expect(ensureToken(paths)).toBe(token);
-    expect(statSync(paths.token).mode & 0o777).toBe(0o600);
+    expectMode(paths.token, 0o600);
     writeState(paths, { pid: 999_999_999, port: 1, startedAt: "x", version: "0" });
     expect(readState(paths)?.pid).toBe(999_999_999);
     expect(runningDaemon(paths)).toBeUndefined(); // dead pid → stale file removed

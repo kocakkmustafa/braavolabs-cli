@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -25,6 +25,7 @@ import {
   type MonitorState,
 } from "../monitor";
 import type { BrowseDeps, PinnedTransport } from "../../daemon/browse";
+import { expectMode } from "../../test-support/platform";
 
 const dirs: string[] = [];
 function tempStore() {
@@ -188,7 +189,7 @@ describe("monitor check (model-free preflight)", () => {
 
     expect(store.readLedger(d.id).map(e => e.outcome)).toEqual(["first", "no-change", "changed"]);
     expect(store.readLedger(d.id)[2].kinds).toEqual(["price", "plans", "promo"]);
-    expect(statSync(join(dir, d.id, "state.json")).mode & 0o777).toBe(0o600);
+    expectMode(join(dir, d.id, "state.json"), 0o600);
   });
 
   it("text mode reports wording changes the structural kinds ignore", async () => {
