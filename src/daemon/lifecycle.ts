@@ -49,6 +49,20 @@ export function isAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
+/**
+ * Asks a running daemon to end: it settles what it is doing first. On Windows a signal to another program only cuts it off,
+ * so there the daemon is asked at its own address, and cut off only when it does not answer.
+ */
+export async function askToEnd(live: DaemonState, paths: DaemonPaths, platform: NodeJS.Platform = process.platform, kill: (pid: number, signal: NodeJS.Signals) => unknown = process.kill): Promise<void> {
+  if (platform === "win32") {
+    try {
+      const res = await fetch(`http://127.0.0.1:${live.port}/v1/end`, { method: "POST", headers: { Authorization: `Bearer ${ensureToken(paths)}` }, signal: AbortSignal.timeout(3_000) });
+      if (res.ok) return;
+    } catch { /* it does not answer */ }
+  }
+  kill(live.pid, "SIGTERM");
+}
+
 /** Live daemon state, or undefined (stale state files are removed). */
 export function runningDaemon(paths: DaemonPaths): DaemonState | undefined {
   const state = readState(paths);

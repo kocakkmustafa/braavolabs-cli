@@ -6,7 +6,7 @@ import { request } from "node:http";
 import { firstFireAt, intervalMs, planTick, TICK_MS } from "../scheduler";
 import { DaemonStore } from "../store";
 import { Daemon } from "../server";
-import { daemonPaths, ensureToken, readState, runningDaemon, writeState } from "../lifecycle";
+import { askToEnd, daemonPaths, ensureToken, readState, runningDaemon, writeState } from "../lifecycle";
 import { expectMode } from "../../test-support/platform";
 
 const dirs: string[] = [];
@@ -20,6 +20,33 @@ afterEach(async () => {
 const H = 3_600_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 const T0 = Date.parse("2026-10-31T00:00:00.000Z");
+
+describe("ending the daemon", () => {
+  const start = async (onEnd?: () => void) => {
+    const paths = daemonPaths(tmp()), store = new DaemonStore(":memory:");
+    const daemon = new Daemon({ store, token: ensureToken(paths), version: "t", ...(onEnd ? { onEnd } : {}) });
+    const port = await daemon.listen(0);
+    closers.push(async () => { await daemon.close(); store.close(); });
+    return { paths, daemon, live: { pid: 4_242, port, startedAt: "", version: "t" } };
+  };
+
+  it("asks it at its own address on Windows, where a signal would cut it off", async () => {
+    const onEnd = vi.fn(), kill = vi.fn(), { live, paths } = await start(onEnd);
+    await askToEnd(live, paths, "win32", kill);
+    await vi.waitFor(() => expect(onEnd).toHaveBeenCalledTimes(1));
+    expect(kill).not.toHaveBeenCalled();
+    const other = await fetch(`http://127.0.0.1:${live.port}/v1/end`, { method: "POST", headers: { Authorization: "Bearer x" } });
+    expect(other.status).toBe(401);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the signal everywhere else, and when it does not answer", async () => {
+    const kill = vi.fn(), { live, paths } = await start();
+    await askToEnd(live, paths, "linux", kill);
+    await askToEnd(live, paths, "win32", kill); // one without the route
+    expect(kill.mock.calls).toEqual([[4_242, "SIGTERM"], [4_242, "SIGTERM"]]);
+  });
+});
 
 describe("scheduler", () => {
   it("accepts the supported RRULE subset with a 15 minute floor", () => {
