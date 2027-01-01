@@ -59,3 +59,29 @@ it("starts a program that is installed here", async () => {
     expect(JSON.parse(said)).toEqual(args);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
+
+// The batch file that comes with Node for npx, word for word (npm 10 and 11); npm.cmd is the same with "npm" for "npx".
+const ofNode = (tool: "npm" | "npx") => {
+  const TOOL = tool.toUpperCase();
+  return [
+    ":: Created by npm, please don't edit manually.", "@ECHO OFF", "", "SETLOCAL", "",
+    'SET "NODE_EXE=%~dp0\\node.exe"', 'IF NOT EXIST "%NODE_EXE%" (', '  SET "NODE_EXE=node"', ")", "",
+    'SET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"',
+    `SET "${TOOL}_CLI_JS=%~dp0\\node_modules\\npm\\bin\\${tool}-cli.js"`,
+    `FOR /F "delims=" %%F IN ('CALL "%NODE_EXE%" "%NPM_PREFIX_JS%"') DO (`,
+    `  SET "NPM_PREFIX_${TOOL}_CLI_JS=%%F\\node_modules\\npm\\bin\\${tool}-cli.js"`, ")",
+    `IF EXIST "%NPM_PREFIX_${TOOL}_CLI_JS%" (`, `  SET "${TOOL}_CLI_JS=%NPM_PREFIX_${TOOL}_CLI_JS%"`, ")", "",
+    `"%NODE_EXE%" "%${TOOL}_CLI_JS%" %*`, "",
+  ].join("\r\n");
+};
+
+it.each(["npm", "npx"] as const)("%s of Node itself starts the script beside it", tool => {
+  const file = `C:\\Program Files\\nodejs\\${tool}.cmd`;
+  expect(behindBatch(file, ofNode(tool))).toEqual({ command: process.execPath, args: [`C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\${tool}-cli.js`] });
+});
+
+it("a batch file that only looks like the one of Node is not started", () => {
+  const file = "C:\\tools\\npx.cmd";
+  expect(behindBatch(file, ofNode("npx").replace("%*", "%* & other"))).toBeUndefined();
+  expect(behindBatch(file, ofNode("npx").replace('SET "NPX_CLI_JS=%~dp0\\', 'SET "NPX_CLI_JS=%TEMP%\\'))).toBeUndefined();
+});

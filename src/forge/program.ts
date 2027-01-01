@@ -45,6 +45,13 @@ export function behindBatch(file: string, text: string): Program | undefined {
     if (script[0].startsWith('"%_prog%"') && !/SET "?_prog=node"?\s/i.test(text)) return undefined; // another interpreter
     return { command: process.execPath, args: [...script[1].split(/\s+/).filter(Boolean), win32.join(win32.dirname(file), script[2])] };
   }
+  // The npm.cmd and npx.cmd that come with Node have a form of their own. They may also take a newer npm of the person's own folder;
+  // here it is always the one beside them.
+  const own = /^"%NODE_EXE%" "%(NP[MX]_CLI_JS)%" %\*\s*$/m.exec(text);
+  if (own) {
+    const beside = new RegExp(String.raw`^SET "${own[1]}=%~dp0\\([^"%]+)"`, "m").exec(text);
+    return beside ? { command: process.execPath, args: [win32.join(win32.dirname(file), beside[1])] } : undefined;
+  }
   const program = new RegExp(String.raw`^@?\s*${target}`, "im").exec(text);
   return program && kindOf(program[1]) === ".exe" ? { command: win32.join(win32.dirname(file), program[1]), args: [] } : undefined;
 }
