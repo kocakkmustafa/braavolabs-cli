@@ -445,6 +445,8 @@ export function renderHelp(size: { cols: number; rows: number }, theme: Theme): 
   if (wide) for (let i = 0; i < Math.max(nav.length, act.length); i++) rows.push([...fitLine(nav[i] ?? [], 38), ...(act[i] ?? [])]);
   else rows.push(...nav, [], ...act);
   rows.push([], ...commandLines(size.cols), [[t("Irreversible keys ask once more: ⏎ confirms, anything else cancels."), "t4"]]);
+  // A narrow help is longer: blank lines give way, from the bottom, so that the last sentence stays on the screen.
+  for (let i = rows.length - 1; i > 0 && rows.length > size.rows; i--) if (!rows[i]!.length) rows.splice(i, 1);
   return rows.map(l => paint(fitLine(l, size.cols, false), theme));
 }
 

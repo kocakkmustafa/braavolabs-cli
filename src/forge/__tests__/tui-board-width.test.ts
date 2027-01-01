@@ -89,6 +89,18 @@ describe("board and help at 80 columns", () => {
     }
   });
 
+  it("shortens a long tool name so that both keys stay whole, in every locale", () => {
+    for (const locale of LOCALES) {
+      setLocale(locale);
+      const confirm = { kind: "approve" as const, id: "p", label: "x", tool: "長".repeat(30), files: 1234 };
+      const screen = renderBoard({ ...withData(initialBoard(true), DATA), splash: false, confirm }, { cols: 80, rows: 24 }, { color: false, light: false });
+      const keys = screen.at(-2)!.trimEnd();
+      expect(keys, locale).toMatch(/長+…/);
+      expect(keys.endsWith(`[⏎] ${t("yes")}  [esc] ${t("cancel")}`), `${locale} ${keys}`).toBe(true);
+      expect(terminalWidth(keys), locale).toBeLessThanOrEqual(80);
+    }
+  });
+
   it("keeps the keys of the stop-all question whole on a narrow screen, in every locale", () => {
     for (const locale of LOCALES) {
       setLocale(locale);
@@ -104,8 +116,11 @@ describe("board and help at 80 columns", () => {
   it("names the three commands of the help screen whole, in every locale", () => {
     for (const locale of LOCALES) {
       setLocale(locale);
-      for (const cols of [80, 60]) {
+      for (const cols of [80, 62, 61, 60, 48, 40]) {
         const screen = renderBoard({ ...withData(initialBoard(true), DATA), splash: false, overlay: "help" }, { cols, rows: 24 }, { color: false, light: false });
+        // A terminal of 24 rows draws no 25th line: the last sentence has to be among them.
+        expect(screen.length, `${locale} ${cols}`).toBeLessThanOrEqual(24);
+        expect(screen.at(-1), `${locale} ${cols}`).toContain(real(t("Irreversible keys ask once more: ⏎ confirms, anything else cancels.")).slice(0, 12));
         for (const command of ["braavo company show", "braavo company approvals", "braavo chat"]) expect(screen.some(line => line.includes(command)), `${locale} ${cols} ${command}`).toBe(true);
         expect(screen.join("\n"), `${locale} ${cols}`).toContain(real(t("From the command line")));
       }
