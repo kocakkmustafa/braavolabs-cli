@@ -38,7 +38,7 @@ it.each<[string, (dir: string) => unknown]>([
   ["the look at a repository", dir => collectRepoContext({ cwd: dir })],
   ["the git of repair and work copies", dir => git(dir, ["status"])],
   ["the git of the memory", dir => new CompanyMemory(dir, {} as never).commit("x")],
-  ["a server of MCP", () => defaultMcpSpawn("server", [])],
+  ["a server of MCP", () => defaultMcpSpawn("server", [], {})],
   ["the test command of fix", () => defaultRunCmd("true")],
   ["the voice", () => speak("hello", { command: speechCommand("win32", () => true) })],
   ["the version of an employee", () => probeVendor("claude", { which: () => "claude" })],

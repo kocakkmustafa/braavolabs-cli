@@ -864,6 +864,9 @@ A **dependency-free Model Context Protocol stdio client**. Register MCP servers,
 # server command + args, stored as a discrete array (no shell, no injection).
 braavo mcp add fs -- npx -y @modelcontextprotocol/server-filesystem /tmp
 
+# A server that needs a variable of yours gets it by name; the value is not stored.
+braavo mcp add github --env GITHUB_TOKEN -- npx -y my-github-server
+
 braavo mcp list                       # registered servers
 braavo mcp rm fs                      # remove one
 
@@ -887,7 +890,8 @@ API. Missing or changed scope, session, revision or restrictions leave no
 result. This snapshot only describes a restriction at read time. It grants
 no access, accepts no package declarations and never contacts a tool server.
 
-- **Config** lives in `~/.braavo/mcp.json` as `{ "<name>": { "command": "...", "args": [...] } }`. The command is always an **argument array** — never a joined string — so there is no shell-injection seam when the server is later spawned.
+- **Config** lives in `~/.braavo/mcp.json` as `{ "<name>": { "command": "...", "args": [...], "env": ["NAME"] } }`. The command is always an **argument array** — never a joined string — so there is no shell-injection seam when the server is later spawned.
+- **Environment:** the server gets the basic variables of your terminal (path, home folder, language, temporary files, proxy, certificates; the list under "Every employee" in [docs/worker-environment.md](docs/worker-environment.md)) and the ones you name with `--env NAME`. Only the name is stored, the value is read from the terminal at each start. A named variable that is not set is reported and the server is not started. A proxy address can hold a password; the server gets it as it stands.
 - **Handshake:** `initialize` (protocolVersion `2024-11-05`, `clientInfo: { name: "braavo" }`) → `notifications/initialized` → `tools/list` | `tools/call`.
 - **Timeout:** every request has a timeout (default **10s**, override with `--timeout <ms>`) so a wedged server can't hang the CLI.
 - Each invocation opens a fresh stdio session. If the server disconnects, times out or returns a malformed response, the CLI exits with an error. Check the registered command and protocol, then reconnect with `braavo mcp tools <name>`.

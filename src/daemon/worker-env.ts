@@ -107,10 +107,21 @@ const NEEDS: Readonly<Record<WorkerEngine, Needs>> = {
 
 export const isOn = (v: string | undefined) => typeof v === "string" && /^(?:1|true|yes|on)$/i.test(v.trim());
 
+/** Windows knows a variable in any case. */
+const nameOn = (platform: NodeJS.Platform) => (key: string) => (platform === "win32" ? key.toUpperCase() : key);
+
+/** The system names and the ones given: for a program that is no employee, as a configured MCP server (forge/mcp.ts). */
+export function systemEnv(also: readonly string[] = [], source: Env = process.env, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  const nameOf = nameOn(platform);
+  const names = new Set([...SYSTEM, ...(platform === "win32" ? WINDOWS : []), ...also.map(nameOf)]);
+  return Object.fromEntries(Object.entries(source).filter((entry): entry is [string, string] =>
+    entry[1] !== undefined && (names.has(nameOf(entry[0])) || LOCALE.test(nameOf(entry[0])))));
+}
+
 /** The part of `source` that the program of this engine gets. Every other variable stays with the daemon. */
 export function workerEnv(engine: WorkerEngine, source: Env = process.env, platform: NodeJS.Platform = process.platform): Record<string, string> {
   const windows = platform === "win32";
-  const nameOf = (key: string) => (windows ? key.toUpperCase() : key);
+  const nameOf = nameOn(platform);
   const needs = NEEDS[engine];
   const on = new Set(Object.keys(source).filter(key => isOn(source[key])).map(nameOf));
   const clouds = (needs.clouds ?? []).filter(cloud => cloud.flags.some(flag => on.has(flag)));
