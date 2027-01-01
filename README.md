@@ -575,7 +575,9 @@ For parallel jobs, prepare separate, non-nested Git worktrees and pass a differe
 `--dir` to each agent. Use one writer per worktree and keep shell and hooks off.
 The CLI edits the directories you select. It does not create, reserve or remove
 worktrees, except with `BRAAVO_WORK_COPIES=1` (off by default): `--copy` then gives
-the session a work copy of its own ([docs/work-copies.md](docs/work-copies.md)). Use the printed session ID for undo. Bare `code undo` uses the global
+the session a work copy of its own ([docs/work-copies.md](docs/work-copies.md)). With
+`BRAAVO_PHONE_CODE=1` as well (off by default) a message from the phone can start a session in a project you
+allowed for it ([docs/phone-code.md](docs/phone-code.md)). Use the printed session ID for undo. Bare `code undo` uses the global
 last checkpoint across all jobs and refuses it if it belongs to another
 working directory. To select a different project supply both `--session`
 and `--dir`. Protected paths such as nested package manifests require a

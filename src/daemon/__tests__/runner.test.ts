@@ -139,6 +139,11 @@ describe("launchd agent", () => {
     expect(names({ BRAAVO_CALLER_IDENTITY: "1" })).toEqual(["BRAAVO_CALLER_IDENTITY"]);
     expect(names({ BRAAVO_MODEL_TEXT_MASKING: "1", BRAAVO_LOCAL_ADDRESS: "1", BRAAVO_SKILL_STORE: "1", BRAAVO_USAGE_REPORTS: "1", BRAAVO_SPEND_HOLDS: "1", BRAAVO_CALLER_IDENTITY: "1" }))
       .toEqual(["BRAAVO_MODEL_TEXT_MASKING", "BRAAVO_LOCAL_ADDRESS", "BRAAVO_SKILL_STORE", "BRAAVO_USAGE_REPORTS", "BRAAVO_SPEND_HOLDS", "BRAAVO_CALLER_IDENTITY"]);
+    // Coding jobs from the phone (KOD-02) exist only with the relay and with work copies.
+    const withRelay = (env: Record<string, string>) => [...renderPlist({ ...o, relay: true, ...serviceSwitches(env) }).matchAll(/<key>(BRAAVO_\w+)<\/key>\s*<string>1<\/string>/g)].map(m => m[1]);
+    expect(withRelay({ BRAAVO_PHONE_CODE: "1", BRAAVO_WORK_COPIES: "1" })).toEqual(["BRAAVO_PHONE_CODE", "BRAAVO_WORK_COPIES"]);
+    for (const env of [{ BRAAVO_PHONE_CODE: "1" }, { BRAAVO_WORK_COPIES: "1" }, { BRAAVO_PHONE_CODE: "true", BRAAVO_WORK_COPIES: "1" }] as Record<string, string>[]) expect(withRelay(env)).toEqual([]);
+    expect(names({ BRAAVO_PHONE_CODE: "1", BRAAVO_WORK_COPIES: "1" })).toEqual([]);
     // Only exactly "1" is on, and no value of the environment is written down.
     const plain = renderPlist({ ...o, ...serviceSwitches({ BRAAVO_USAGE_REPORTS: "true", BRAAVO_SPEND_HOLDS: "0", BRAAVO_CALLER_IDENTITY: "", BRAAVO_KEY: "invented-value", ANTHROPIC_API_KEY: "invented-value" }) });
     expect(plain).toBe(renderPlist(o));

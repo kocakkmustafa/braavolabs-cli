@@ -117,6 +117,8 @@ existing cloud relay. The relay protocol is unchanged, so no platform deploy is 
   - `/findings [role]` shows the latest findings memory;
   - `/run <routine name>` runs a routine now: `running` when it starts, its result and `idle` when it ends;
   - `/pause <agent>` and `/resume <agent>` change an agent's state (name, role or id).
+- `BRAAVO_PHONE_CODE=1` (off by default): `/code` lists the projects this computer allows, `/code <project> <task>`
+  starts a coding job in one of them, and `kill` ends it too (`docs/phone-code.md`).
 - `kill` aborts the in-flight turn and every routine started with `/run` in this chat. It never stops a scheduled
   routine, and the daemon and its relay session keep running. For a routine the answer says stopped, stopped before the end
   with what was already saved (memory consolidation), not stopped (it had

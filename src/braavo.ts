@@ -36,6 +36,7 @@ import { cardText, findWaiting, jsonCardText, listText, listWaiting, noYes, outs
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
 import { workCopiesEnabled } from "./forge/work-copy-syntax";
+import { phoneCodeEnabled } from "./forge/phone-code-syntax";
 import { reasonWords, runReason, withListReasons } from "./forge/refusal";
 import { pauseReason, pauseReasons } from "./forge/pause-reason";
 import { lostReason, lostWords, outcomeOf, refusalWords, withOutcome, withRunOutcome } from "./forge/request-words";
@@ -749,6 +750,10 @@ async function main(): Promise<void> {
   // KOD-06, OFF: without the switch these are flags `code` does not know.
   if (cmd === "code" && workCopiesEnabled() && language.argv.some(a => /^--(copies|remove-copy)(=|$)/.test(a))) {
     return (await import("./daemon/work-copy-cli")).workCopiesCommand(language.argv, usage, die);
+  }
+  // KOD-02, OFF: the same.
+  if (cmd === "code" && phoneCodeEnabled() && language.argv.some(a => /^--phone-(add|list|remove|questions|answer)(=|$)/.test(a))) {
+    return (await import("./daemon/phone-code-cli")).phoneCodeCommand(language.argv, usage, die);
   }
   const riskView = flags["risk-labels"] === true;
   if (Object.keys(flags).some(k => k === "risk-labels" || k.startsWith("risk-labels="))) {
@@ -2586,7 +2591,10 @@ async function main(): Promise<void> {
         emit(flags, { restored }, () => t("File undo does not restore dialogue or reverse shell and hook effects.") + "\n" + (restored.length ? t("Reverted {0} file(s): {1}", restored.length, restored.join(", ")) : t("Nothing to undo.")));
         return;
       }
-      const task = positionals.join(" ").trim();
+      // KOD-02, OFF: a session the local daemon started for the phone. Its task comes from there, its questions go there.
+      const job = phoneCodeEnabled() && flags["phone-job"] !== undefined
+        ? await (await import("./daemon/code-job-child")).openCodeJob(() => usage(codeUsage)) : undefined;
+      const task = (job?.task ?? positionals.join(" ")).trim();
       if (!task) usage(codeUsage);
       let root = resolve(flag(flags, "dir") ?? process.cwd());
       // KOD-06: with the switch off a session that asks for its own copy is refused, never run in the person's folder.
@@ -2646,6 +2654,7 @@ async function main(): Promise<void> {
       const controller = new AbortController();
       const interrupt = () => controller.abort();
       process.once("SIGINT", interrupt);
+      job?.onStop(interrupt);
       const askApproval = (question: string, review = false) => new Promise<string>((resolve, reject) => {
         controller.signal.throwIfAborted();
         const rl = createInterface({ input: process.stdin, output: promptOutput });
@@ -2681,6 +2690,7 @@ async function main(): Promise<void> {
           return false;
         }
         if (applyAll && mayAutoApply(change)) return true;
+        if (job) return job.ask({ kind: "change", path: change.path, diff: change.diff, ...(change.review ? { review: change.review } : {}) });
         if (!interactive) {
           if (!warned) { warned = true; console.error(applyAll ? t("A protected path or risky change needs a human in a terminal; --yes does not cover it.") : t("Writes need confirmation: run in a terminal or pass --yes.")); }
           return false;
@@ -2693,6 +2703,7 @@ async function main(): Promise<void> {
       // FK-15: sandboxed commands; each one is asked in the terminal, --yes never covers them.
       let warnedShell = false;
       const approveCommand = async (command: string): Promise<boolean> => {
+        if (job) return job.ask({ kind: "command", command });
         if (!interactive) { if (!warnedShell) { warnedShell = true; console.error(t("Commands need confirmation in a terminal.")); } return false; }
         const answer = await askApproval(`\n${t("File undo cannot reverse this command or its side effects.")}\n$ ${command}\n${t("Run this command in the sandbox? [y]es / [n]o")} `);
         return /^y/i.test(answer.trim());
@@ -2713,9 +2724,11 @@ async function main(): Promise<void> {
         }
       }) : undefined;
       // Last, so that nothing above can end the command and leave a copy behind.
+      if (copying) await job?.hold();
       const copy = copying ? await (await import("./daemon/work-copy-cli")).openWorkCopy(root, sessionId, line => console.error(credentials.mask(line)), die) : undefined;
       if (copy) {
         root = copy.root;
+        void job?.copy(copy.id, copy.uncommitted);
         // The copy's own file, as it is committed.
         if (eventHooks) try { eventHooks = (await import("./daemon/event-hooks")).loadEventHooks(CONFIG_DIR, root, flags["project-events"] === true); }
         catch (error) { await copy.end(true); throw error; }
@@ -2777,17 +2790,21 @@ async function main(): Promise<void> {
         root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task : task,
         call, draft, plan: has(flags, "plan"), maxTurns, approve, checkpointDir, sessionId, signal: controller.signal,
         onEvent: evidence ? undefined : ev => {
+          job?.event(ev, text => credentials.mask(text));
           if (ev.type === "change" && ev.applied) edited = true;
           if (ev.type === "text") { if (!draft) process.stdout.write(ev.text); }
           else if (ev.type === "tool") console.error(color(243, 243, credentials.mask(`· ${ev.name} ${ev.summary}`)));
         },
       }).catch(error => {
+        void job?.failed(credentials.mask((error as Error).message));
         if (saved && controller.signal.aborted) throw new CommandInterruptedError(t("Review interrupted. Check the saved session before continuing."));
         if (!evidence && !session && !store) throw error;
         process.exitCode = controller.signal.aborted || error instanceof CommandInterruptedError ? EXIT.INTERRUPTED : EXIT.GENERAL;
         return undefined;
       }).finally(async () => {
+        await job?.hold();
         copyStays = await copy?.end() ?? false;
+        await job?.end(copyStays, spend.spentUsd);
         saved?.close();
         // KOD-10: result record (budget, spend per role, reviewer verdicts); no key, diff or prompt.
         if (reviewer || spend.budgetUsd !== null) { try { spend.write(checkpointDir, sessionId); } catch { /* best effort */ } }
@@ -3693,7 +3710,16 @@ async function main(): Promise<void> {
           store, runs, keys, usageFor, link: companyId => outbox?.getLink(companyId), dir: paths.dir, notify,
           onChange: companyId => daemon?.emit({ type: "company.changed", companyId }), log: line => console.error(line),
         });
+        // KOD-02, OFF: coding jobs a phone message starts in the projects this computer allowed (docs/phone-code.md).
+        const codeJobs = phoneCodeEnabled() && has(flags, "relay") ? new (await import("./daemon/code-jobs")).CodeJobs({
+          dir: (await import("./daemon/phone-code-cli")).projectsDir(), runs, managed: !!managed, notify: notifyLocal, command: [process.execPath, process.argv[1]],
+          dropCopy: async id => {
+            const copies = (await import("./daemon/work-copy-cli")).copiesDir();
+            return (await (await import("./daemon/work-copy")).removeWorkCopy(copies, id))?.state === "removed";
+          },
+        }) : undefined;
         daemon = new Daemon({
+          ...(codeJobs ? { codeJobs } : {}),
           ...(localAddress ? { localAddress } : {}), localAddressClosed: !localAddress && process.env.BRAAVO_LOCAL_ADDRESS === "1", endAccess: async why => (await import("./daemon/gateway-store")).endAllAccess(paths.dir, why),
           interactiveGithub: { keys, config: cfg },
           store, token, version, chat, memory, skills, browser, approvals, runs, triggers, runGoal: goals,
@@ -3745,6 +3771,7 @@ async function main(): Promise<void> {
         console.log(t("Daemon running · pid {0} · port {1}", process.pid, port));
         // Opt-in phone chat over the cloud relay (docs/DAEMON-CHAT.md §4); outbound connections only.
         let relayStop: (() => Promise<void>) | undefined;
+        let endCode = async () => { await codeJobs?.close(); };
         if (has(flags, "relay")) {
           requireAuth(cfg);
           onSessionEnded(ended => { if (ended === cfg) console.error(ui.fail(`${new SessionEndedError().message}. ${t("After signing in, start the daemon again.")}`)); });
@@ -3755,6 +3782,7 @@ async function main(): Promise<void> {
           const receipts = process.env.BRAAVO_RELAY_RECEIPTS === "1";
           const relayChat = new RelayChat(chat, store, {
             receipts,
+            ...(codeJobs ? { code: codeJobs } : {}),
             defaultModel: async () => {
               const mid = (await chat.models()).suggestions.mid;
               return mid.status === "ok" ? { provider: mid.provider, model: mid.model } : undefined;
@@ -3795,6 +3823,7 @@ async function main(): Promise<void> {
             onRegistered: () => { relayChat.registered(); showWaiting?.(); pushSnapshot(); },
           });
           relayChat.attach(bridge);
+          if (codeJobs) endCode = () => relayChat.endCode(() => codeJobs.close());
           // BRA-228: CLI employees' approvals go to the phone, and its approve/reject settles only those (session-bound, once).
           const { RelayApprovals } = await import("./daemon/relay-approval");
           const relayApprovals = new RelayApprovals(approvals, bridge, !!pairOwner);
@@ -3838,6 +3867,7 @@ async function main(): Promise<void> {
           process.once("SIGTERM", stop); process.once("SIGINT", stop);
         });
         daemon.endQuestions(); // while the phone can still hear of it
+        await endCode();
         await relayStop?.();
         await localAddress?.close();
         await daemon.close(); outbox?.close(); store.close(); clearState(paths);

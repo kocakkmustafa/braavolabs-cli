@@ -90,6 +90,8 @@ export interface DaemonOptions {
   goalFinish?: () => Config;
   /** CLI employees' approval queue (plan 3.1); approval routes answer 404 without it. */
   approvals?: ApprovalCenter;
+  /** KOD-02: coding jobs from the phone; what they ask is answered here. The routes answer 404 without it. */
+  codeJobs?: Pick<import("./code-jobs").CodeJobs, "questions" | "answer">;
   /** Hard Stop (BRA-231): the registry the runs register in; the same instance must be given to `runTask`. */
   runs?: RunRegistry;
   /** Hard Stop (BRA-231): told after every `POST /stop` (the phone gets an audit line). A failing hook never breaks Stop. */
@@ -654,6 +656,16 @@ export class Daemon {
           const decided = store.getApproval(approval.id)!;
           this.emit({ type: "approval.decided", approvalId: approval.id, companyId: decided.company_id, status: decided.status });
           return this.json(res, 200, { approval: { ...decided, paths: JSON.parse(decided.paths) } });
+        }
+        case "GET /code-questions":
+          if (!this.o.codeJobs) throw new HttpError(404, "not found");
+          return this.json(res, 200, { questions: this.o.codeJobs.questions() });
+        case "POST /code-questions/:id": {
+          if (!this.o.codeJobs) throw new HttpError(404, "not found");
+          const { yes } = await readJson(req);
+          if (typeof yes !== "boolean") throw new HttpError(400, "yes must be true or false");
+          if (!this.o.codeJobs.answer(id, yes)) throw new HttpError(404, t("This question no longer waits. Nothing was decided."));
+          return this.json(res, 200, { id, yes });
         }
         case "GET /templates":
           return this.json(res, 200, { templates: AGENT_TEMPLATES.map(t => ({ id: t.id, names: t.names, role: t.role, domain: t.domain, reportsTo: t.reportsTo, tier: t.tier, effort: t.effort, routines: t.routines.map(r => ({ key: r.key, names: r.names, rrule: r.rrule, preflight: r.preflight.type })) })) });

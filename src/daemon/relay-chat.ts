@@ -32,8 +32,12 @@ export interface RelayChatOptions {
   /** Company commands from the phone (/company, /findings, /run, /pause, /resume); text answer or undefined if not one.
    *  `signal` comes with /run only: a Stop from the phone aborts it. */
   company?: (command: string, arg: string, signal?: AbortSignal) => Promise<string | undefined>;
+  /** KOD-02, OFF: `/code` from the phone (docs/phone-code.md). Without it that is an ordinary message. */
+  code?: { projects(): string; start(project: string, task: string, out: (text: string) => void, signal: AbortSignal): Promise<string> };
   /** How long a Stop waits for a routine to end before it says that the result is not known yet. */
   stopWaitMs?: number;
+  /** How long the end of the program waits for the relay to take the summaries of its coding jobs. */
+  lastWordsMs?: number;
   /** Relay commands v2 (BRAAVO_RELAY_RECEIPTS=1): a Stop is answered with its receipt at once, not after the wait above. */
   receipts?: boolean;
 }
@@ -44,6 +48,11 @@ type Tell = (outcome: ReceiptOutcome) => void;
 const SOURCE = "relay";
 const MAX_SUMMARY = 4000;
 const STOP_WAIT_MS = 10_000;
+/** Kept of what a coding job says while the chat answers something else. */
+const MAX_HELD = 20_000;
+const MAX_LINE = 4_000;
+/** How long the end of this program waits for the relay to take the last words of its coding jobs. */
+const LAST_WORDS_MS = 3_000;
 
 const summary = (text: string) => {
   const trimmed = text.trim();
@@ -56,9 +65,16 @@ export class RelayChat {
   private queue: Promise<void> = Promise.resolve();
   private current?: string;
   // Reserve synchronously, before discovery can yield to another phone command.
-  private turn?: { id: string; cancelled: boolean; sending?: string };
+  private turn?: { id: string; cancelled: boolean; sending?: string; ended: Promise<void> };
   // MOB-07: routines this chat started with /run and that have not ended. Only these are stopped by its Stop.
   private readonly runs = new Set<{ ac: AbortController; ended: Promise<void>; stopping: boolean }>();
+  /** Whose output the phone read last, so that two coding jobs at once can be told apart. */
+  private speaker?: object;
+  /** Coding jobs whose summary has not reached the relay yet. */
+  private readonly codes = new Set<Promise<void>>();
+  private closing = false;
+  private hurry!: () => void;
+  private readonly hurried = new Promise<void>(resolve => { this.hurry = resolve; });
   private nextModel?: { provider: string; model: string };
 
   constructor(private readonly chat: ChatService, private readonly store: DaemonStore, private readonly options: RelayChatOptions) {
@@ -125,14 +141,58 @@ export class RelayChat {
     return this.runs.size ? said : this.post(b => b.setStatus("idle"));
   }
 
-  /** /run: "running" from the start, so the phone offers Stop for as long as the routine runs, also after the chat is opened again. */
-  private async runRoutine(name: string): Promise<void> {
+  /** /run and /code: "running" from the start, so the phone offers Stop for as long as the routine runs, also after the chat is opened again. */
+  private runRoutine(name: string): Promise<void> {
+    return this.runWork(signal => this.options.company!("run", name, signal));
+  }
+
+  /** /code: what the job says is output, as with an answer. While the chat answers a message it is held back, so that the two never mix. */
+  private runCode(project: string, task: string): Promise<void> {
+    const told = this.tellCode(project, task).finally(() => { this.codes.delete(told); });
+    this.codes.add(told);
+    return told;
+  }
+
+  /** This program ends: `close` ends the jobs, and the phone still hears how, also in the middle of an answer. */
+  async endCode(close: () => Promise<void>): Promise<void> {
+    const jobs = [...this.codes];
+    this.closing = true;
+    this.hurry();
+    await close();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.allSettled(jobs), new Promise(resolve => { timer = setTimeout(resolve, this.options.lastWordsMs ?? LAST_WORDS_MS); })]);
+    clearTimeout(timer);
+  }
+
+  private async tellCode(project: string, task: string): Promise<void> {
+    const job = {}; let held = "";
+    // Whole lines: what the relay hides in a text it can only find when it is not parted.
+    const flush = (rest = false) => {
+      const upTo = rest || held.length > MAX_LINE ? held.length : held.lastIndexOf("\n") + 1;
+      if (!upTo || (this.turn && !this.closing)) return;
+      const chunk = (this.speaker === job ? "" : `\n[${project}]\n`) + held.slice(0, upTo);
+      held = held.slice(upTo); this.speaker = job;
+      this.post(b => b.emitOutput(chunk));
+    };
+    const timer = setInterval(() => flush(), this.options.flushMs ?? 250);
+    try {
+      await this.runWork(async signal => {
+        const end = await this.options.code!.start(project, task, text => { held = (held + text).slice(-MAX_HELD); }, signal);
+        // Its last words come before its summary, and both after an answer that is being given.
+        while (held && this.turn && !this.closing) await Promise.race([this.turn.ended, this.hurried]);
+        flush(true);
+        return end;
+      });
+    } finally { clearInterval(timer); }
+  }
+
+  private async runWork(work: (signal: AbortSignal) => Promise<string | undefined>): Promise<void> {
     let ended!: () => void;
     const run = { ac: new AbortController(), ended: new Promise<void>(resolve => { ended = resolve; }), stopping: false };
     this.runs.add(run);
     this.post(b => b.setStatus("running"));
     let text: string;
-    try { text = (await this.options.company!("run", name, run.ac.signal)) ?? "error: unknown command"; }
+    try { text = (await work(run.ac.signal)) ?? "error: unknown command"; }
     catch (error) { text = `error: ${(error as Error).message.slice(0, 300)}`; }
     this.runs.delete(run);
     ended();
@@ -164,6 +224,13 @@ export class RelayChat {
       try { return respond((await this.options.company(companyCmd[1], (companyCmd[2] ?? "").trim())) ?? "error: unknown command"); }
       catch (error) { return respond(`error: ${(error as Error).message.slice(0, 300)}`); }
     }
+    const code = this.options.code && /^\/code(?:\s+(\S+)(?:\s+([\s\S]+))?)?$/.exec(message);
+    if (code) {
+      tell("written");
+      if (code[1]) return this.runCode(code[1], code[2] ?? "");
+      const text = this.options.code!.projects();
+      return this.turn ? this.post(b => b.emitAgentTurn(summary(text))) : this.reply(text);
+    }
     if (this.turn) {
       // Never change conversation or report idle under the active turn.
       tell("refused_busy");
@@ -180,8 +247,10 @@ export class RelayChat {
       return this.reply(`Model: ${choice.provider}/${choice.model}`);
     }
 
-    const turn: NonNullable<RelayChat["turn"]> = { id: `chat-${randomUUID()}`, cancelled: false };
+    let ended!: () => void;
+    const turn: NonNullable<RelayChat["turn"]> = { id: `chat-${randomUUID()}`, cancelled: false, ended: new Promise<void>(resolve => { ended = resolve; }) };
     this.turn = turn;
+    this.speaker = undefined;
     this.bridge?.emitTurn?.(turn.id);
     try {
       if (!this.current || !this.store.getConversation(this.current)) {
@@ -225,6 +294,7 @@ export class RelayChat {
         this.turn = undefined;
         this.bridge?.emitTurn?.(null);
       }
+      ended();
     }
   }
 }
