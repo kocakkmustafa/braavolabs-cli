@@ -131,7 +131,7 @@ describe("braavo spawn command gate (built CLI)", { timeout: 30000 }, () => {
     expect(refused.stderr).toContain("aboneliğiyle oturum açma Braavolabs’ta kullanılamıyor");
     expect(refused.stderr).not.toContain("subscription sign-in is not available");
     const list = run(["--lang", "de", "spawn", "--list"]);
-    expect(list.stdout).toContain("Anmeldung: Ihr eigenes Anthropic (Claude)-Abonnement");
+    expect(list.stdout).toContain("Anmeldung: dein eigenes Anthropic (Claude)-Abonnement");
     expect(list.stdout).toContain("keine Abo-Anmeldung für OpenAI (ChatGPT / Codex)");
   });
 
