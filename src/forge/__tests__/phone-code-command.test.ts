@@ -51,6 +51,12 @@ globalThis.fetch = async (url, init = {}) => {
       init.signal?.addEventListener("abort", () => { clearInterval(timer); try { c.error(init.signal.reason); } catch {} });
     }, cancel() { clearInterval(timer); } }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
   }
+  if (at.host === "braavolabs.com" && at.pathname.endsWith("/spend/usage-reports")) {
+    fs.appendFileSync(join(HOME, "reports"), init.body + "\\n");
+    // A platform that never answers, and a request that no time limit ends: only the end of the process does.
+    if (fs.existsSync(join(HOME, "silent"))) return new Promise(() => { setInterval(() => {}, 1000); });
+    return Response.json({ status: "recorded", costMicros: null }, { status: 201 });
+  }
   if (at.host !== "api.groq.com") return new Response("{}", { status: 404 });
   const body = JSON.parse(init.body);
   if (body.model === "reader") return say({ content: JSON.stringify(JSON.stringify(body.messages).includes("danger") ? { verdict: "risky", reason: "drops a table" } : { verdict: "ok", reason: "fine" }) }, "stop");
@@ -230,6 +236,30 @@ it("a stop from the phone ends the job, a second one runs only after it, and the
   expect(last).toMatch(/^Stopped: shop\n/); expect(last).toContain("The work lies in copy ");
   expect(at.ends()).toEqual(["agent-turn", "ended"]);
   await until(() => !alive(second.pid));
+  at.untouched();
+}, 60000);
+
+it("a stop after the end of a job ends it while it still sends usage reports, and the next run sends them", async () => {
+  const at = home({ ...ON, BRAAVO_USAGE_REPORTS: "1" });
+  const token = `x.${Buffer.from(JSON.stringify({ tenantId: "t1", userId: "u1" })).toString("base64url")}.x`;
+  writeFileSync(join(at.dir, ".braavo", "config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token, defaultCompany: "c1" }));
+  writeFileSync(join(at.dir, "silent"), "");
+  at.allow();
+  at.plan(write("a.txt", "work"));
+  await at.daemon();
+  const sent = () => (existsSync(join(at.dir, "reports")) ? readFileSync(join(at.dir, "reports"), "utf8").split("\n").filter(Boolean).map(l => (JSON.parse(l) as { callId: string }).callId) : []);
+  at.phone({ type: "steer", message: "/code shop go" });
+  const held = (await until(() => sent()[0], () => at.output()));
+  expect(at.answers()).toEqual([]);
+  const { pid } = at.started()[0];
+  at.phone({ type: "kill" });
+  expect(await at.answered()).toMatch(/^Stopped: shop\nChanged files \(1\): a\.txt\nSpent: \$\S+ of \$2\.00\n/);
+  await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, () => "the job lives");
+  rmSync(join(at.dir, "silent"));
+  at.phone({ type: "steer", message: "/code shop again" });
+  expect(await at.answered(2)).toMatch(/^Finished: shop\n/);
+  // The report that was on its way goes again under the same id.
+  expect(sent().filter(id => id === held)).toHaveLength(2);
   at.untouched();
 }, 60000);
 

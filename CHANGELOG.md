@@ -66,6 +66,7 @@ development history remains grouped by date.
   its line, in quotes or in a setting, or that holds a digit or a sign. It lets through words of letters in the middle of a
   sentence, a value under 4 characters (6 for a key, secret or token), sizes, placeholders, describing words (`required`) and
   names in code (`config.password`), so read a draft before you send it.
+- Coding jobs from the phone: a Stop also ends a job that stays on after its work, for one while it sends usage reports. Reports not sent yet stay on the computer and go with the next run.
 - `braavo skills search|info|install|update|recover` now stop with a clear message before any network request while
   community skills are switched off (YENI-29, EK3-01; `BRAAVO_SKILL_STORE`, off), and those commands are left out of
   `braavo skills` usage. The daemon's daily revocation check waits for the same switch; `check` works for whoever

@@ -11,10 +11,11 @@ import { RunRegistry } from "../runs";
 let base: string; let dir: string; let root: string; let log: string; let stub: string;
 const STUB = `
 const fs = require("node:fs"); const { spawn } = require("node:child_process");
-const LOG = process.env.STUB_LOG; let deaf = false; let asksLate = false; let held; let n = 0; const answers = new Map();
+const LOG = process.env.STUB_LOG; let deaf = false; let asksLate = false; let held; let n = 0; const answers = new Map(); let onStop; const stopped = new Promise(r => { onStop = r; });
 const send = m => new Promise(r => process.send(m, () => r()));
 process.on("message", async m => {
   if (m.type === "held") return held();
+  if (m.type === "stop") onStop();
   if (m.type === "answer") return answers.get(m.n)(m.yes);
   if (m.type === "stop" && asksLate) { deaf = true; asksLate = false; const yes = await new Promise(r => { answers.set(++n, r); send({ type: "ask", n, question: { kind: "change", path: "late.ts", diff: "" } }); });
     fs.appendFileSync(LOG + ".late", String(yes)); await send({ type: "end", stays: true, spentUsd: 0 }); process.exit(0); }
@@ -31,6 +32,9 @@ process.on("message", async m => {
     else if (step === "killed") { process.stderr.write("GROQ/m · folder\\n", () => process.kill(process.pid, "SIGKILL")); return; }
     else if (step === "hold") { const known = new Promise(r => { held = r; }); await send({ type: "hold" }); await known; }
     else if (step === "git works") { await new Promise(r => setTimeout(r, 900)); fs.writeFileSync(LOG + ".whole", String(process.pid)); }
+    else if (step === "stopped") await stopped;
+    else if (step.wait) await new Promise(r => setTimeout(r, step.wait));
+    else if (step === "record") fs.writeFileSync(LOG + ".record", "written");
     else if (step === "hang") { setInterval(() => {}, 1000); return; }
     else if (step === "child") { const c = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }); fs.writeFileSync(LOG + ".pid", String(c.pid)); await send({ type: "text", text: "child" }); }
     else if (step.ask) { const i = ++n; const yes = new Promise(r => answers.set(i, r)); await send({ type: "ask", n: i, question: step.ask }); await send({ type: "text", text: "answer " + await yes + ". " }); }
@@ -241,6 +245,41 @@ describe("a coding job", () => {
     await until(() => text().includes("on"));
     stop.abort();
     expect(await end).toMatch(/^Stopped: Shop\n/);
+    expect(existsSync(`${log}.whole`)).toBe(true);
+  });
+
+  it.each(["phone", "hard stop", "daemon end"])("a stop after the end ends a job that stays on (%s)", async way => {
+    const { start, jobs, runs, stop, dropped, text } = setup();
+    const end = start(["copy", "deaf", "hold", DONE, "end", { type: "text", text: "over" }, "hang"]);
+    await until(() => text().includes("over"));
+    if (way === "phone") stop.abort(); else if (way === "hard stop") runs.stopAll(); else await jobs.close();
+    expect(await end).toContain("Spent: $0.5000 of $2.00");
+    expect(dropped).toEqual([]);
+  });
+
+  it("a stop that came while the copy was ended still ends a job that stays on after it", async () => {
+    const { start, stop, text } = setup();
+    const end = start([{ type: "text", text: "on" }, "copy", "deaf", "hold", "git works", "end", "hang"]);
+    await until(() => text().includes("on"));
+    stop.abort();
+    expect(await end).toContain("Spent: $0.5000 of $2.00");
+    expect(existsSync(`${log}.whole`)).toBe(true);
+  });
+
+  it("a stop that came while the copy was ended leaves the whole time to force, counted from the end", async () => {
+    const { start, stop, text } = setup({ graceMs: 2_000 });
+    // The end comes 1.5 s after the stop, and what the job writes then is done 1.2 s later: after 2 s from the stop, within 2 s from the end.
+    const end = start(["copy", "deaf", "hold", { type: "text", text: "on" }, "stopped", { wait: 1_500 }, "end", { wait: 1_200 }, "record", "hang"]);
+    await until(() => text().includes("on"));
+    stop.abort();
+    expect(await end).toContain("Spent: $0.5000 of $2.00");
+    expect(existsSync(`${log}.record`)).toBe(true);
+  }, 20_000);
+
+  it("without a stop a job that stays on after its end is left to finish", async () => {
+    // "git works" stands for what still runs after the end, longer than the time from a stop to the force.
+    const said = await setup().start(["copy", "hold", DONE, "end", "git works"]);
+    expect(said).toMatch(/^Finished: Shop\n/);
     expect(existsSync(`${log}.whole`)).toBe(true);
   });
 
