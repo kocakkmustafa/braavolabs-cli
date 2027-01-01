@@ -22,11 +22,19 @@ globalThis.fetch = (input, init) => {
   return real(process.env.JOURNEY_WORLD + "/outside/" + url.host + url.pathname + url.search, init)
     .then(res => Object.defineProperty(res, "url", { value: url.href }));
 };
+// Two programs started at the same moment: the first look at the other one's state finds nothing yet.
+if (process.env.JOURNEY_EARLY_LOOK) {
+  const fs = require("node:fs"), read = fs.readFileSync; let early = true;
+  fs.readFileSync = (path, ...rest) => {
+    if (early && String(path).endsWith("state.json")) { early = false; throw new Error("not there yet"); }
+    return read(path, ...rest);
+  };
+}
 if (process.env.JOURNEY_TERMINAL) for (const s of [process.stdin, process.stdout, process.stderr]) s.isTTY = true;
 `;
 
 export interface Call { method: string; path: string; body: any; auth: string }
-export interface Reply { status?: number; body?: unknown; stream?: unknown[] }
+export interface Reply { status?: number; body?: unknown; stream?: unknown[]; /** The answer begins and never ends. */ hold?: true }
 export type Route = (call: Call) => Reply | undefined;
 
 export interface World { url: string; api: string; calls: Call[]; close(): Promise<void> }
@@ -42,6 +50,7 @@ export async function world(route: Route): Promise<World> {
       const call = { method: req.method!, path: req.url!, body, auth: String(req.headers.authorization ?? req.headers["x-api-key"] ?? "") };
       calls.push(call);
       const reply = route(call) ?? { status: 404, body: { error: "not in this world" } };
+      if (reply.hold) { res.writeHead(200, { "content-type": "text/event-stream" }); res.flushHeaders(); return; }
       if (reply.stream) {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.end(reply.stream.map(part => `data: ${JSON.stringify(part)}\n\n`).join("") + "data: [DONE]\n\n");

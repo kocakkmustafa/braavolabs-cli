@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { t } from "../forge/locale";
 import type { AgentRow, DaemonStore, GoalRow, GoalVerification } from "./store";
 import type { CompanyMemory } from "./memory";
-import { GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, goalSpendBlock, unknownUsage } from "./goal-spend";
+import { GoalBlocked, GoalBudgetStop, ENDED_STEP_NOTE, STOPPED_BUDGET, goalSpendBlock, unknownUsage } from "./goal-spend";
 import { modelTextBytes } from "../core/model-text";
 import { collectStream } from "../core/stream";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../forge/request-scope";
 import { goalProvider, prepareCall, refusedUnbilled, SpendHoldRefused, type ProviderDeps } from "./provider";
 import { held } from "./spend-holds";
+import { PROGRAM_ENDED } from "./runs";
 
 /**
  * The manager's ledger (plan 4.5, Magentic-One's orchestrator pattern).
@@ -30,6 +31,9 @@ export const MAX_REPLANS = 3;
 // One plan, one delegation and assessment per step, replans and summary.
 // Interrupted and failed attempts consume the same finite local allowance.
 export const MAX_GOAL_TURNS = MAX_STEPS * 2 + MAX_REPLANS + 2;
+/** Notes of a goal that the end of the background program cut off. */
+const ENDED_NOTE = "cut off: the background program ended; run the goal again to go on";
+const ENDED_UNPLANNED_NOTE = "cut off: the background program ended before a new plan; the earlier result still waits for its check";
 const UNVERIFIED = "independent verification required";
 export const UNVERIFIED_SUMMARY = "Unverified manager summary: ";
 /** Turns of the smallest round that can end with a new result: re-plan, one step, its check, the summary. */
@@ -45,8 +49,9 @@ export interface ProgressEntry {
 /** `finalizing`: the manager decided to finish (a step was `done`/`finish`, or the plan ran out). Saved BEFORE the summary call, so a Stop that cuts it resumes at the summary instead of running the steps it decided against. */
 /** `assessDue`: the last progress entry is written but the manager has not judged it yet (the step finished, the check was cut by Stop). A resume asks the check again BEFORE any step, on the same entry. */
 /** `missing`: what the person said was still missing after a result, oldest first; `missingFrom`: the steps before the last of these no longer count as "met". */
+/** `calling`: the model call that is out now. Written before it leaves and taken back once it is booked, so a start after a cut can book it. */
 /** `verification`: set once, together with DONE (goal-verification.ts, finishGoal). */
-export interface Ledger extends TaskLedger { missing?: string[]; missingFrom?: number; verification?: GoalVerification; turns: number; awaitingVerification?: boolean; progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean; assessDue?: boolean }
+export interface Ledger extends TaskLedger { missing?: string[]; missingFrom?: number; verification?: GoalVerification; calling?: { agentId: string; inputBytes: number; taskId?: string }; turns: number; awaitingVerification?: boolean; progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean; assessDue?: boolean }
 
 export const emptyLedger = (): Ledger => ({ turns: 0, facts: [], assumptions: [], plan: [], progress: [], stalls: 0 });
 
@@ -164,9 +169,10 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   const gate = deps.runs?.register("goal", goal.id);
   const STOPPED_NOTE = "stopped by the user; run the goal again after resume";
   if (gate?.signal.aborted) { gate.end(); return wait(STOPPED_NOTE); }
+  const stopNote = () => (gate?.signal.reason !== PROGRAM_ENDED ? STOPPED_NOTE : unplanned ? ENDED_UNPLANNED_NOTE : ENDED_NOTE);
   const stopped = () => gate?.signal.aborted === true || store.stoppedAt() !== null;
   const recheck = (agent: AgentRow, inputBytes = 0) => {
-    if (stopped()) throw new GoalBlocked(STOPPED_NOTE);
+    if (stopped()) throw new GoalBlocked(stopNote());
     check(manager, agent.id === manager.id ? inputBytes : 0);
     if (agent.id !== manager.id) check(agent, inputBytes);
   };
@@ -174,6 +180,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     recheck(agent, inputBytes);
     if (ledger.turns >= MAX_GOAL_TURNS) throw new GoalBlocked("goal turn limit reached");
     ledger.turns++;
+    if (inputBytes) ledger.calling = { agentId: agent.id, inputBytes };
     store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) });
   };
   /** A call that was held back is not an attempt: waiting for budget never uses up the goal's turns. */
@@ -187,11 +194,13 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     try {
       r = await collectStream(call.stream({ system, messages: [{ role: "user", content: user }] }, gate ? AbortSignal.any([timeout, gate.signal]) : timeout));
     } catch (error) {
+      delete ledger.calling;
       if (error instanceof SpendHoldRefused) { giveBack(); throw new GoalBudgetStop(error.message); } // WAITING, never a failed goal
       if (!refusedUnbilled(error)) charge(unknownUsage(manager, inputBytes)); throw error;
     } // a broken stream may still have been billed; a refusal before any output was not
+    delete ledger.calling;
     charge(r.inputTokens || r.outputTokens ? r : unknownUsage(manager, inputBytes)); // no usage report is never zero spend
-    if (stopped()) throw new GoalBlocked(STOPPED_NOTE);
+    if (stopped()) throw new GoalBlocked(stopNote());
     return r.text;
   };
   function save(g: GoalRow, l: Ledger, status: string, note: string | null, result?: string | null): GoalRunResult {
@@ -204,7 +213,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
 
 
   /** Park the goal where it is: WAITING keeps the ledger, and running it again continues from the last finished step. */
-  const halt = (): GoalRunResult => save(goal, ledger, "WAITING", STOPPED_NOTE);
+  const halt = (): GoalRunResult => save(goal, ledger, "WAITING", stopNote());
   // Going on is a re-plan with the person's words. Once the new plan is there, they stay in the ledger for every later run.
   if (missing !== undefined) ledger = { ...ledger, awaitingVerification: false, finalizing: false, assessDue: false, replanDue: true, stalls: 0, missing: [...(ledger.missing ?? []), missing], missingFrom: ledger.progress.length };
   const brief = `Goal: ${goal.title}${goal.body ? `\n\n${goal.body}` : ""}\n\nTeam:\n${teamRoster(team, deps.skills)}${ledger.missing?.length ? `\n\nThe user looked at an earlier result and said what was still missing (oldest first):\n${ledger.missing.map(m => `- ${m}`).join("\n")}` : ""}`;
@@ -218,7 +227,9 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     try { check(manager, modelTextBytes(REPLAN_SYSTEM, replanText())); }
     catch (e) { gate?.end(); if (e instanceof GoalBlocked) return wait(e.message); throw e; }
   }
-  store.updateGoal(goal.id, { status: "RUNNING", note: null, ...(missing !== undefined ? { ledger: JSON.stringify(ledger) } : {}) });
+  // A stalled goal needs a new plan first, also when this run is cut off before it has one.
+  if (goal.status === "STALLED" && ledger.plan.length) ledger.replanDue = true;
+  store.updateGoal(goal.id, { status: "RUNNING", note: null, ledger: JSON.stringify(ledger) });
   deps.onChange?.(goal.id);
 
   try {
@@ -292,7 +303,11 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
         body: `${pending.instruction}\n\nPart of the goal: ${goal.title}${results.length ? `\n\nResults so far:\n${results.join("\n\n").slice(-6_000)}` : ""}`,
       });
       store.setTaskGoal(task.id, goal.id);
-      const run = await deps.runTask(task.id, (inputBytes?: number) => recheck(assignee, inputBytes));
+      const run = await deps.runTask(task.id, (inputBytes?: number) => {
+        recheck(assignee, inputBytes);
+        if (inputBytes) { ledger.calling = { agentId: assignee.id, inputBytes, taskId: task.id }; store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) }); }
+      });
+      delete ledger.calling;
       // No goal-linked task stays OPEN (nothing runs it later: a goal task only runs through its goal); a stopped or budget-stopped step is planned again on resume; a waiting or skipped one stays recorded as a failed step.
       const left = store.getTask(task.id);
       if (left?.status === "OPEN") store.updateTask(task.id, { status: "CANCELLED", note: `step did not run${run.note ? `: ${run.note}` : ""}`.slice(0, 300), endedAt: now() });
@@ -336,6 +351,46 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
   } finally {
     gate?.end();
   }
+}
+
+/**
+ * Called once when the background program starts, before it takes any work: goals run only inside that program, so a goal
+ * that is RUNNING now was cut off with the one before. It waits again, with everything it had: `goal run` goes on from
+ * the last finished step, and a goal that was going on with something missing but had no new plan yet is ready for its
+ * check, with its earlier result. Returns how many.
+ */
+export function parkCutGoals(store: DaemonStore, memory?: CompanyMemory, now: () => string = () => new Date().toISOString()): number {
+  const cut = store.runningGoals();
+  for (const goal of cut) {
+    let ledger: Ledger | null = null;
+    try { ledger = goal.ledger ? JSON.parse(goal.ledger) : null; } catch { /* kept as it is; the run says so */ }
+    const calling = ledger?.calling;
+    /** Whether the call was billed is not known: its worst case is charged, as for any cut call. */
+    const book = (runId: string) => {
+      const agent = store.getAgent(calling!.agentId);
+      if (agent) store.recordCost({ companyId: goal.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, ...unknownUsage(agent, calling!.inputBytes) });
+    };
+    for (const task of store.goalTasks(goal.id)) {
+      // An OPEN step with an end time was reopened by a person.
+      if (task.status !== "RUNNING" && !(task.status === "OPEN" && !task.ended_at)) continue;
+      if (task.locked_by_run_id && calling?.taskId === task.id) book(task.locked_by_run_id);
+      store.updateTask(task.id, { status: "CANCELLED", note: ENDED_STEP_NOTE, endedAt: now(), lockedByRunId: null });
+      if (task.assignee_agent_id && store.getAgent(task.assignee_agent_id)?.status === "running") store.setAgentStatus(task.assignee_agent_id, "idle");
+    }
+    if (calling && !calling.taskId) book(goal.id);
+    let note = ENDED_NOTE;
+    if (ledger) {
+      delete ledger.calling;
+      // Going on, before the new plan: the same put-back as in `save`.
+      if (ledger.missing?.length && ledger.replanDue && ledger.missingFrom === ledger.progress.length) {
+        ledger = { ...ledger, awaitingVerification: true, finalizing: true, replanDue: false, missing: ledger.missing.slice(0, -1) };
+        note = ENDED_UNPLANNED_NOTE;
+      }
+    }
+    store.updateGoal(goal.id, { status: "WAITING", note, ...(ledger ? { ledger: JSON.stringify(ledger) } : {}) });
+    try { if (ledger) memory?.write(goal.company_id, `notes/goal-${goal.id.replace(/^gl_/, "").slice(0, 8)}.md`, ledgerMarkdown({ ...goal, status: "WAITING" }, ledger, goal.result), goal.manager_agent_id, "goal"); } catch { /* memory is a mirror */ }
+  }
+  return cut.length;
 }
 
 export const newGoalId = () => `gl_${randomUUID()}`;

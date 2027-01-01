@@ -9,8 +9,9 @@ import type { RunnerDeps } from "./runner";
 import { withMemory } from "./memory";
 import { UNTRUSTED_NOTE, untrusted, urlsIn } from "./browse";
 import { runWorkerTask } from "./workers";
-import { BUDGET_STOP_NOTE, GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, unknownUsage, USER_STOP_NOTE } from "./goal-spend";
+import { BUDGET_STOP_NOTE, ENDED_STEP_NOTE, GoalBlocked, GoalBudgetStop, STOPPED_BUDGET, unknownUsage, USER_STOP_NOTE } from "./goal-spend";
 import { held } from "./spend-holds";
+import { PROGRAM_ENDED } from "./runs";
 
 /**
  * Tasks (plan 2.3): one-off work for one agent, outside routines and pipelines.
@@ -159,9 +160,10 @@ export async function runTask(store: DaemonStore, taskId: string, deps: RunnerDe
     return done ? { outcome: "done" } : { outcome: "failed", note: "empty answer" };
   } catch (error) {
     if (run?.signal.aborted) {
-      store.updateTask(task.id, { status: "CANCELLED", note: USER_STOP_NOTE, endedAt: now(), lockedByRunId: null });
+      const note = run.signal.reason === PROGRAM_ENDED ? ENDED_STEP_NOTE : USER_STOP_NOTE;
+      store.updateTask(task.id, { status: "CANCELLED", note, endedAt: now(), lockedByRunId: null });
       store.activity({ companyId: task.company_id, actor: agent.id, verb: "task-stopped", objectType: "task", objectId: task.id, summary: title.slice(0, 120) });
-      return { outcome: "stopped", note: USER_STOP_NOTE };
+      return { outcome: "stopped", note };
     }
     if (error instanceof GoalBudgetStop) { // the worker-side budget check stopped the call before it was sent: not a failed step
       store.updateTask(task.id, { status: "CANCELLED", note: `${BUDGET_STOP_NOTE}: ${error.message}`.slice(0, 300), endedAt: now(), lockedByRunId: null });

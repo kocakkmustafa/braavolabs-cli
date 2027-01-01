@@ -194,7 +194,7 @@ function withStopped(variant: "unsent" | "cost" | "result" | "other-note" | "onl
   return s;
 }
 
-const CLOSED = ["stopped by budget: goal budget used", "stopped by user", "not started: goal or agent unavailable", "not run: goal or agent unavailable"];
+const CLOSED = ["stopped by budget: goal budget used", "stopped by user", "not started: goal or agent unavailable", "not run: goal or agent unavailable", "cut off: the background program ended"];
 it.each(CLOSED)("review skips a task closed before its call: %s", note => {
   const s = withStopped("unsent", note);
   try {

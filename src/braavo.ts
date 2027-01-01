@@ -3632,6 +3632,11 @@ async function main(): Promise<void> {
             return s.embedModel ? vectors.ollamaEmbedder(s.embedModel, { host: s.ollamaHost }) : null;
           },
         });
+        // Goals of the program before this one: nothing runs them any more. Asked again, for two starts at the same moment.
+        const { parkCutGoals } = await import("./daemon/ledger");
+        const other = runningDaemon(paths);
+        if (other) die(t("Daemon running · pid {0} · port {1}", other.pid, other.port));
+        parkCutGoals(store, memory);
         const { SkillRegistry } = await import("./daemon/skills");
         const { releaseRevoked } = await import("./daemon/skill-market");
         const skills = new SkillRegistry(`${CONFIG_DIR}/skills`, `${CONFIG_DIR}/skills.json`, r => releaseRevoked(`${CONFIG_DIR}/skills`, r));
