@@ -548,8 +548,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     const turn = async (call: object, managed: boolean) => {
       const point = (to: string) => { rmSync(link); symlinkSync(to, link); }, folders: string[] = [];
       point("data/app");
-      const { asked } = await play({ before: [{ update: { ...said, toolCallId: "t0" } }], ask: { ...read, locations: [{ path: "src" }], ...call } }, managed, link, undefined, { folders, onEvent: () => { if (readlinkSync(link) === "data/app") point("data/new"); } });
-      expect(readlinkSync(link)).toBe("data/new");
+      const { asked } = await play({ before: [{ update: { ...said, toolCallId: "t0" } }], ask: { ...read, locations: [{ path: "src" }], ...call } }, managed, link, undefined, { folders, onEvent: () => { if (readlinkSync(link) === join("data", "app")) point("data/new"); } });
+      expect(readlinkSync(link)).toBe(join("data", "new"));
       expect(folders).toEqual(asked ? [join(home, "data/app")] : []); // the question is for the folder of the start too
       return asked;
     };
