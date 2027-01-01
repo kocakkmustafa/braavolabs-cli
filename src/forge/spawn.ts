@@ -35,7 +35,7 @@ import { homedir } from "node:os";
 import { SpawnOutput } from "./spawn-output";
 import { StringDecoder } from "node:string_decoder";
 import { t } from "./locale";
-import { findProgram, programFor, startProgram } from "./program";
+import { findProgram, runProgram, startProgram } from "./program";
 import type { RelayBridge, BridgeHandlers } from "./relay-bridge";
 import type { ReceiptOutcome } from "./relay-protocol";
 import { BRAAVO_VERSION } from "./mcp";
@@ -690,16 +690,14 @@ export interface ProbeDeps extends Partial<FindDeps> {
 }
 
 function defaultRunVersion(path: string, args: string[]): string {
-  const program = programFor(path, args);
-  return execFileSync(program.command, program.args, { encoding: "utf8" }).trim();
+  return runProgram(path, args, { encoding: "utf8" }).trim();
 }
 
 /** MAL-10: codex writes into its home even for `--version`, so this look uses the own home too (none usable: no version). */
 function codexVersion(path: string, args: string[]): string {
   const own = prepareCodexHome(CODEX_OWN_HOME, personCodexHomes());
   if (own.problem !== undefined) return "";
-  const program = programFor(path, args);
-  return execFileSync(program.command, program.args, { encoding: "utf8", env: { ...process.env, ...codexHomeEnv(own.home) } }).trim();
+  return runProgram(path, args, { encoding: "utf8", env: { ...process.env, ...codexHomeEnv(own.home) } }).trim();
 }
 
 /**

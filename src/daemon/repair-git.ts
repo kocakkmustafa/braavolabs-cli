@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { realPath } from "./real-place";
 import { parseRepo } from "./github";
+import { startProgram } from "../forge/program";
 
 /**
  * The few git calls of `braavo repair`, all in the checkout the user named.
@@ -28,7 +28,7 @@ const gitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter
  */
 export function git(cwd: string, args: string[], signal?: AbortSignal, encoding: BufferEncoding = "utf8"): Promise<{ code: number; out: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", [...SAFE, ...args], { cwd, env: gitEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+    const child = startProgram("git", [...SAFE, ...args], { cwd, env: gitEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
       ...(signal ? { signal, timeout: 120_000 } : { detached: true }) });
     const out: Buffer[] = [];
     let size = 0;

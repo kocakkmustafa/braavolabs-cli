@@ -1,9 +1,10 @@
-import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess, type ExecFileSyncOptions, type ExecFileSyncOptionsWithStringEncoding, type SpawnOptions, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { win32 } from "node:path";
 
 /**
- * How a program that a person installed is started on Windows.
+ * How a program that is not part of braavo is started on Windows: git, an employee, an MCP server. Every start by a bare name goes
+ * through here.
  *
  * npm installs a program there as `name.cmd`, a batch file that only starts Node with the real script. Node does not start batch files
  * without a command interpreter, and with one the arguments (a task's text) would be read as commands. So the batch file npm writes is
@@ -62,8 +63,22 @@ export function programFor(command: string, args: readonly string[], deps: Progr
   return win32.isAbsolute(command) ? asked : { command: win32.join(win32.dirname(process.execPath), command), args: [...args] };
 }
 
-/** `spawn` for a program that a person installed. */
+/** `spawn` for such a program. */
 export function startProgram(command: string, args: readonly string[], options: SpawnOptions): ChildProcess {
   const program = programFor(command, args);
   return spawn(program.command, program.args, options);
+}
+
+/** `execFileSync` for such a program. */
+export function runProgram(command: string, args: readonly string[], options: ExecFileSyncOptionsWithStringEncoding): string;
+export function runProgram(command: string, args: readonly string[], options: ExecFileSyncOptions): string | Buffer;
+export function runProgram(command: string, args: readonly string[], options: ExecFileSyncOptions): string | Buffer {
+  const program = programFor(command, args);
+  return execFileSync(program.command, program.args, options);
+}
+
+/** `spawnSync` for such a program. */
+export function tryProgram(command: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding) {
+  const program = programFor(command, args);
+  return spawnSync(program.command, program.args, options);
 }

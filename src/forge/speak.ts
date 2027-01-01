@@ -6,7 +6,8 @@
  * dictation (macOS: press Fn twice) — a command-line program cannot ask for speech
  * recognition permission itself.
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
+import { findProgram, startProgram } from "./program";
 
 export interface SpeechCommand { cmd: string; args: string[] }
 
@@ -21,7 +22,8 @@ export function speechCommand(platform: NodeJS.Platform = process.platform, exis
 }
 
 function onPath(cmd: string): boolean {
-  const probe = process.platform === "win32" ? spawnSync("where", [cmd], { stdio: "ignore" }) : spawnSync("/bin/sh", ["-c", 'command -v "$1" >/dev/null', "sh", cmd], { stdio: "ignore" });
+  if (process.platform === "win32") return findProgram(cmd) !== undefined;
+  const probe = spawnSync("/bin/sh", ["-c", 'command -v "$1" >/dev/null', "sh", cmd], { stdio: "ignore" });
   return probe.status === 0;
 }
 
@@ -46,7 +48,7 @@ export function speak(text: string, o: { command?: SpeechCommand | null; spawnIm
   const command = o.command === undefined ? speechCommand() : o.command;
   const words = speakable(text);
   if (!command || !words) return Promise.resolve(false);
-  const child = (o.spawnImpl ?? ((cmd, args) => spawn(cmd, args, { stdio: ["pipe", "ignore", "ignore"] })))(command.cmd, command.args);
+  const child = (o.spawnImpl ?? ((cmd, args) => startProgram(cmd, args, { stdio: ["pipe", "ignore", "ignore"] })))(command.cmd, command.args);
   return new Promise(resolve => {
     const stop = () => child.kill();
     o.signal?.addEventListener("abort", stop, { once: true });
