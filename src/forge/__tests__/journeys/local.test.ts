@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT } from "../../exit-codes";
 import { builtCli, modelTurn, until, world, type Reply, type World } from "./harness";
+import { installProgram } from "../../../test-support/platform";
 
 let cli: ReturnType<typeof builtCli>;
 let open: World | undefined;
@@ -119,9 +120,8 @@ describe("journey: a CLI employee asks, the person decides (J13, J06, J07)", () 
     const at = await model();
     const pc = cli.computer(at), work = folder();
     // The made-up agent stands in for the provider's own program, installed at another path under its own name.
-    const program = join(folder(), "gemini");
     const agent = join(process.cwd(), "src/daemon/__tests__/fixtures/fake-acp-agent.cjs");
-    writeFileSync(program, `#!${process.execPath}\nrequire(${JSON.stringify(agent)});\n`, { mode: 0o755 });
+    const program = installProgram(folder(), "gemini", `require(${JSON.stringify(agent)});\n`);
     writeFileSync(join(pc.home, ".braavo", "adapters.json"), JSON.stringify({ gemini: { command: program, args: ["--acp"] } }));
     const braavo = async (...args: string[]) => {
       const result = await pc.run(args);

@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import { RelayBridge, type RelayTransport } from "../relay-bridge";
 import { CodexAppServerAdapter, codexIdsFromLine } from "../spawn-codex-adapter";
 import { makeChildRef, makeSpawnBridgeHandlers, spawnVendorBridged } from "../spawn";
 import { RunTurns } from "../spawn-turns";
+import { installProgram } from "../../test-support/platform";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { while (cleanups.length) { try { cleanups.pop()!(); } catch { /* gone */ } } });
@@ -107,9 +108,7 @@ describe("official ids reach the run record", () => {
 
 describe("end to end: a fake codex through spawn --bridge", () => {
   async function run(root: string, args: string[], body: string) {
-    const bin = join(root, "fake-codex");
-    writeFileSync(bin, `#!${process.execPath}\n${body}`);
-    chmodSync(bin, 0o755);
+    const bin = installProgram(root, "fake-codex", body);
     const dir = join(root, "runs");
     const turns = new RunTurns({ program: "codex", dir });
     const t: RelayTransport = { async register() { return { sessionId: "s" }; }, async postEvent() {}, subscribeCommands() { return () => {}; } };

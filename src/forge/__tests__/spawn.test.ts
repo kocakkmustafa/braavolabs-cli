@@ -75,7 +75,7 @@ describe("findBinary — discovery order (rule b)", () => {
   it("returns the PATH hit first and does NOT consult the filesystem", () => {
     const existsSync = vi.fn(() => true);
     const which = vi.fn(() => "/opt/homebrew/bin/claude");
-    const path = findBinary("claude", { which, existsSync, home: "/home/u" });
+    const path = findBinary("claude", { which, existsSync, home: "/home/u", platform: "linux" });
     expect(path).toBe("/opt/homebrew/bin/claude");
     expect(which).toHaveBeenCalledWith("claude");
     expect(existsSync).not.toHaveBeenCalled(); // PATH won → no fs probing at all
@@ -85,14 +85,14 @@ describe("findBinary — discovery order (rule b)", () => {
     const which = vi.fn(() => undefined);
     // Only ~/.local/bin/codex exists.
     const existsSync = vi.fn((p: string) => p === "/home/u/.local/bin/codex");
-    const path = findBinary("codex", { which, existsSync, home: "/home/u" });
+    const path = findBinary("codex", { which, existsSync, home: "/home/u", platform: "linux" });
     expect(path).toBe("/home/u/.local/bin/codex");
   });
 
   it("returns undefined when the binary is nowhere (drives the fallback, rule g)", () => {
     const which = vi.fn(() => undefined);
     const existsSync = vi.fn(() => false);
-    expect(findBinary("claude", { which, existsSync, home: "/home/u" })).toBeUndefined();
+    expect(findBinary("claude", { which, existsSync, home: "/home/u", platform: "linux" })).toBeUndefined();
   });
 
   it("never stats a token/cookie file while searching (rule d)", () => {
@@ -102,8 +102,8 @@ describe("findBinary — discovery order (rule b)", () => {
       probed.push(p);
       return false;
     });
-    findBinary("claude", { which, existsSync, home: "/home/u" });
-    findBinary("codex", { which, existsSync, home: "/home/u" });
+    findBinary("claude", { which, existsSync, home: "/home/u", platform: "linux" });
+    findBinary("codex", { which, existsSync, home: "/home/u", platform: "linux" });
     expect(probed.length).toBeGreaterThan(0);
     assertNoTokenAccess(probed);
     // Every probed path ends in the bare binary name — pure executable lookups.
@@ -176,7 +176,7 @@ describe("probeVendor — installed-or-not only (rules d, 2)", () => {
       versionCalls.push({ path, args });
       return "claude 1.2.3";
     });
-    const status = probeVendor("claude", { which, existsSync, home: "/home/u", runVersion });
+    const status = probeVendor("claude", { which, existsSync, home: "/home/u", platform: "linux", runVersion });
     expect(status).toMatchObject({ vendor: "claude", installed: true, path: "/opt/homebrew/bin/claude", version: "claude 1.2.3" });
     // version is read from the BINARY, never from a token/login file (rule d).
     expect(versionCalls).toEqual([{ path: "/opt/homebrew/bin/claude", args: ["--version"] }]);
