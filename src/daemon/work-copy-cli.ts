@@ -10,7 +10,7 @@ import { createWorkCopy, discardWorkCopy, inspectWorkCopy, removeWorkCopy, settl
 export const COPIES_USAGE = `usage: ${WORK_COPIES_SYNTAX}`;
 
 /** Not under ~/.braavo: the sandbox hides that folder from the commands and hooks of a session. */
-const copiesDir = () => join(homedir(), ".braavo-copies");
+export const copiesDir = () => join(homedir(), ".braavo-copies");
 
 function refusal(error: unknown): string {
   switch (error instanceof WorkCopyRefused ? error.reason : "failed") {
@@ -34,14 +34,14 @@ function stateText(found: CopyState): string {
 }
 
 /** The copy one session works in. `end` never throws; true = the copy is still there. `unused`: no session ran in it. */
-export async function openWorkCopy(dir: string, session: string, say: (line: string) => void, die: (message: string) => never): Promise<{ root: string; undoFrom: string; end: (unused?: boolean) => Promise<boolean> }> {
+export async function openWorkCopy(dir: string, session: string, say: (line: string) => void, die: (message: string) => never): Promise<{ id: string; uncommitted: boolean; root: string; undoFrom: string; end: (unused?: boolean) => Promise<boolean> }> {
   const copies = copiesDir();
   const made = await createWorkCopy(copies, dir, session).catch(error => die(refusal(error)));
   const { copy, root } = made;
   say(t("Work copy {0} of commit {1}: {2}", copy.id, copy.base.slice(0, 12), copy.root));
   if (made.uncommitted) say(t("Changes in your folder that are not committed are not in the copy."));
   // Undo asks for the folder: a copy is never the one the person stands in.
-  return { root, undoFrom: ` --dir ${argvText([root])}`, end: async (unused = false) => {
+  return { id: copy.id, uncommitted: made.uncommitted, root, undoFrom: ` --dir ${argvText([root])}`, end: async (unused = false) => {
     const found = await (unused ? discardWorkCopy : settleWorkCopy)(copies, copy).catch((): CopyState => ({ state: "unknown" }));
     if (found.state === "removed") { say(t("The work copy held nothing to keep and was removed.")); return false; }
     say(t("Work copy {0} stays: {1}", copy.id, stateText(found)));

@@ -5,6 +5,7 @@ import { CALLER_GRANTS_SYNTAX } from "./caller-grants";
 import { callerIdentityEnabled } from "./caller-proof";
 import { LOCAL_ACCESS_SYNTAX, localAddressEnabled } from "./local-access-syntax";
 import { memoryAskOn, RUN_MEMORY_SYNTAX } from "./memory-consent";
+import { PHONE_CODE_SYNTAX, phoneCodeEnabled } from "./phone-code-syntax";
 import { WORK_COPIES_SYNTAX, workCopiesEnabled } from "./work-copy-syntax";
 /** Command tokens and option syntax stay stable in every language. */
 export const COMMAND_HELP = [
@@ -74,6 +75,8 @@ export function renderHelp(ui: Ui, command?: string, width = process.stdout.isTT
     if (_name === "run-chat" && memoryAskOn()) lines.push(...runMemory);
     // KOD-06, OFF: the same.
     if (_name === "code" && workCopiesEnabled()) lines.push(ui.primary(WORK_COPIES_SYNTAX), `  ${t("Give a session its own work copy, list the copies or remove one")}`);
+    // KOD-02, OFF: the same.
+    if (_name === "code" && phoneCodeEnabled()) lines.push(ui.primary(PHONE_CODE_SYNTAX), `  ${t("Choose the projects a message from your phone may start a coding job in, and answer what a job asks")}`);
     if (_name === "audit")lines.push(ui.primary("braavo audit evidence --run <runId> [--json]"),
       "  Show matched server receipts and evidence sources (no independent verification).");
   }
