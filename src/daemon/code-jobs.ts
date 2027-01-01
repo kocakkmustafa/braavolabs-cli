@@ -128,8 +128,8 @@ export class CodeJobs {
       const id = randomBytes(4).toString("hex"); const now = Date.now(); const waitMs = this.deps.waitMs ?? ANSWER_WAIT_MS;
       const timer = setTimeout(() => { alone = true; waiting.settle(false); }, waitMs);
       const waiting: Waiting = { id, project: project.name, askedAt: new Date(now).toISOString(), until: new Date(now + waitMs).toISOString(), question, settle: yes => {
-        if (!this.waiting.delete(id)) return;
         clearTimeout(timer);
+        this.waiting.delete(id);
         mine.delete(waiting);
         answered(yes);
       } };
@@ -150,7 +150,11 @@ export class CodeJobs {
             message.uncommitted ? ` ${t("Changes in your folder that are not committed are not in the copy.")}` : ""}\n`);
         case "text": said += message.text; return out(message.text);
         case "tool": said = ""; return out(`\n· ${message.name} ${message.summary}`.trimEnd() + "\n");
-        case "change": if (message.applied) files.add(message.path); return;
+        case "change":
+          if (!message.applied) return;
+          said = "";
+          files.add(message.path);
+          return out(`\n· ${t("Changed: {0}", message.path)}\n`);
         case "ask": return ask(message);
         case "done": done = message.stopReason; return;
         case "failed": failed = message.message; return;
@@ -167,9 +171,9 @@ export class CodeJobs {
     };
     signal.addEventListener("abort", stop, { once: true });
     if (signal.aborted) stop();
-    await new Promise<void>(resolve => {
-      child.once("close", () => resolve());
-      child.once("error", error => { failed ??= error.message.slice(0, 200); if (!child.pid) resolve(); });
+    const code = await new Promise<number | null>(resolve => {
+      child.once("close", resolve);
+      child.once("error", error => { failed ??= error.message.slice(0, 200); if (!child.pid) resolve(null); });
     });
     clearTimeout(force);
     signal.removeEventListener("abort", stop);
@@ -180,7 +184,7 @@ export class CodeJobs {
     const head = signal.aborted ? t("Stopped: {0}", name)
       : done === "end_turn" && end && failed === undefined ? t("Finished: {0}", name)
       : done !== undefined && end && failed === undefined ? t("{0} ended before the work was finished.", name)
-      : `error: ${name}: ${failed ?? (errors.trim().split("\n").at(-1)?.slice(0, 300) || t("the coding job ended by itself"))}`;
+      : `error: ${name}: ${failed ?? ((code ? errors.trim().split("\n").at(-1)?.slice(0, 300) : "") || t("the coding job ended by itself"))}`;
     const facts = copy === undefined ? [] : [
       files.size ? t("Changed files ({0}): {1}", files.size, list([...files])) : t("No file was changed."),
       ...(commands ? [t("Commands run after a yes: {0}. What they changed is not listed.", commands)] : []),

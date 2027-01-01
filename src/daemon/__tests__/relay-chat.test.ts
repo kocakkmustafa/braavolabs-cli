@@ -231,3 +231,126 @@ describe("receipts of the daemon chat (MOB-07, BRAAVO_RELAY_RECEIPTS=1)", () => 
     expect(l.posted.at(-2)).toEqual({ type: "agent-turn", summary: "ok" });
   });
 });
+
+describe("coding jobs from the phone (KOD-02, BRAAVO_PHONE_CODE=1)", () => {
+  type Started = { project: string; task: string; out: (text: string) => void; signal: AbortSignal; end: (text: string) => void };
+  function phone(fetchImpl: (...a: any[]) => Promise<Response> = async () => sse("x")) {
+    const s = setup(fetchImpl); const started: Started[] = [];
+    (s.relay as any).options.code = { projects: () => "• shop · up to $2.00 per job",
+      start: (project: string, task: string, out: Started["out"], signal: AbortSignal) => new Promise<string>(end => {
+        started.push({ project, task, out, signal, end }); signal.addEventListener("abort", () => end(`Stopped: ${project}`));
+      }) };
+    const output = () => s.frames.filter(f => f[0] === "output").map(f => f[1]).join("");
+    return { ...s, started, output };
+  }
+  const soon = (ok: () => void) => vi.waitFor(ok, { timeout: 3000, interval: 5 });
+
+  it("switched off, /code is a message like any other", async () => {
+    const asked: string[] = [];
+    const { relay, frames, chat } = setup(async (_url, init) => { asked.push(String(init.body)); return sse("ok"); });
+    await relay.onSteer("/code shop fix it");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("/code shop fix it");
+    expect(frames.at(-2)).toEqual(["agent-turn", "ok"]);
+    expect(chat.list()).toHaveLength(1);
+  });
+
+  it("lists the projects, and hands name and task over as they are written", async () => {
+    const { relay, frames, started, chat } = phone();
+    await relay.onSteer("/code");
+    expect(frames).toEqual([["status", "running"], ["agent-turn", "• shop · up to $2.00 per job"], ["status", "idle"]]);
+    for (const message of ["/code shop first line\n\n  --yes second", "/code shop"]) void relay.onSteer(message);
+    await soon(() => expect(started.map(s => [s.project, s.task])).toEqual([["shop", "first line\n\n  --yes second"], ["shop", ""]]));
+    started.forEach(s => s.end("done"));
+    await relay.onSteer("/codeshop x");
+    expect(started).toHaveLength(2);
+    expect(chat.list()).toHaveLength(1);
+  });
+
+  it("is running until the job ends, shows what it says in whole lines and ends with its summary", async () => {
+    const { relay, frames, started, output } = phone();
+    const job = relay.onSteer("/code shop fix it");
+    await soon(() => expect(started).toHaveLength(1));
+    expect(frames).toEqual([["status", "running"]]);
+    started[0].out("one\ntw");
+    await soon(() => expect(output()).toBe("\n[shop]\none\n"));
+    started[0].out("o");
+    await new Promise(r => setTimeout(r, 30));
+    expect(output()).toBe("\n[shop]\none\n");
+    started[0].end("Finished: shop"); await job;
+    expect(output()).toBe("\n[shop]\none\ntwo");
+    expect(frames.slice(-2)).toEqual([["agent-turn", "Finished: shop"], ["status", "idle"]]);
+  });
+
+  it("names the project again when another one spoke, and a stop from the phone ends them all", async () => {
+    const { relay, frames, started, output } = phone();
+    const jobs = [relay.onSteer("/code shop a"), relay.onSteer("/code site b")];
+    await soon(() => expect(started).toHaveLength(2));
+    started[0].out("1\n"); await soon(() => expect(output()).toContain("1\n"));
+    started[1].out("2\n"); await soon(() => expect(output()).toContain("2\n"));
+    started[0].out("3\n"); await soon(() => expect(output()).toBe("\n[shop]\n1\n\n[site]\n2\n\n[shop]\n3\n"));
+    await relay.handlers().onKill!(); await Promise.all(jobs);
+    expect(started.every(s => s.signal.aborted)).toBe(true);
+    expect(frames.filter(f => f[0] === "agent-turn").map(f => f[1])).toEqual(["Stopped: shop", "Stopped: site"]);
+    expect(frames.at(-1)).toEqual(["status", "idle"]);
+  });
+
+  it("does not mix what a job says with an answer of the chat", async () => {
+    let write!: (text: string) => void; let close!: () => void;
+    const { relay, started, output, frames } = phone(async () => new Response(new ReadableStream({ start(c) {
+      const send = (text: string) => c.enqueue(new TextEncoder().encode(text));
+      write = text => send(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+      close = () => { send("data: [DONE]\n\n"); c.close(); };
+    } }), { status: 200 }));
+    const job = relay.onSteer("/code shop a");
+    await soon(() => expect(started).toHaveLength(1));
+    started[0].out("first\n"); await soon(() => expect(output()).toBe("\n[shop]\nfirst\n"));
+    const answer = relay.onSteer("hello");
+    await soon(() => expect(write).toBeTypeOf("function"));
+    write("Hel"); await soon(() => expect(output()).toBe("\n[shop]\nfirst\nHel"));
+    started[0].out("from the job\n"); await new Promise(r => setTimeout(r, 30));
+    await relay.onSteer("/code");
+    expect(frames.at(-1)).toEqual(["agent-turn", "• shop · up to $2.00 per job"]);
+    write("lo."); close(); await answer;
+    await soon(() => expect(output()).toBe("\n[shop]\nfirst\nHello.\n[shop]\nfrom the job\n"));
+    expect(frames.filter(f => f[0] === "status").at(-1)).toEqual(["status", "running"]);
+    started[0].end("Finished: shop"); await job;
+    expect(frames.at(-1)).toEqual(["status", "idle"]);
+  });
+
+  it("answers /code while the chat answers a message, and that answer goes on", async () => {
+    let close!: () => void;
+    const { relay, frames } = phone(async () => new Response(new ReadableStream({ start(c) { close = () => { c.enqueue(new TextEncoder().encode("data: [DONE]\n\n")); c.close(); }; } }), { status: 200 }));
+    const answer = relay.onSteer("hello");
+    await soon(() => expect(close).toBeTypeOf("function"));
+    await relay.onSteer("/code");
+    expect(frames).toEqual([["status", "running"], ["agent-turn", "• shop · up to $2.00 per job"]]);
+    close(); await answer;
+    expect(frames.at(-1)).toEqual(["status", "idle"]);
+  });
+
+  it("keeps a bounded part of what it has to hold back, and does not wait for the end of an endless line", async () => {
+    const { relay, started, output } = phone();
+    const job = relay.onSteer("/code shop a");
+    await soon(() => expect(started).toHaveLength(1));
+    started[0].out("x".repeat(4_001));
+    await soon(() => expect(output()).toBe(`\n[shop]\n${"x".repeat(4_001)}`));
+    started[0].out(`old${"y".repeat(19_999)}\n`);
+    await soon(() => expect(output().slice(4_009)).toBe(`${"y".repeat(19_999)}\n`));
+    started[0].end("Finished: shop"); await job;
+  });
+
+  it("the same message delivered twice starts one job", async () => {
+    const { relay, started } = phone(); let deliver!: (raw: unknown, seq?: number) => void; const told: string[] = [];
+    const bridge = new RelayBridge({
+      register: async () => ({ sessionId: "s1" }), postEvent: async (_id, ev: any) => { if (ev.type === "command-receipt") told.push(ev.outcome); },
+      subscribeCommands: (_id, onCmd) => { deliver = onCmd as never; return () => {}; },
+    }, relay.handlers(), { receipts: true });
+    relay.attach(bridge);
+    await bridge.start({ surface: "cli", label: "Braavo chat · test" });
+    for (let i = 0; i < 2; i++) deliver({ type: "steer", message: "/code shop fix it", commandId: "cmd_00000001" });
+    await soon(() => expect(told).toEqual(["written", "written"]));
+    expect(started).toHaveLength(1);
+    started[0].end("Finished: shop");
+  });
+});

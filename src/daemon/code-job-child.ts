@@ -66,8 +66,8 @@ export async function openCodeJob(refuse: () => never) {
     copy: (id: string, uncommitted: boolean) => send({ type: "copy", id, uncommitted }),
     event(event: CoderEvent, mask: (text: string) => string) {
       if (event.type === "text") void send({ type: "text", text: event.text });
-      // What a command says stays on the computer, as with the questions of CLI employees.
-      else if (event.type === "tool") void send({ type: "tool", name: event.name, summary: event.name === "run_command" ? "" : mask(event.summary) });
+      // What a command says stays on the computer, as with the questions of CLI employees. A hook names its command too.
+      else if (event.type === "tool") void send({ type: "tool", name: event.name, summary: event.name === "run_command" || event.name === "hook" ? "" : mask(event.summary) });
       else if (event.type === "change") void send({ type: "change", path: event.change.path, applied: event.applied });
       else void send({ type: "done", stopReason: event.stopReason });
     },
