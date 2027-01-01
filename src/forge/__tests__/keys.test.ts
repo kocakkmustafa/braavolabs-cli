@@ -47,7 +47,7 @@ describe("keychain store (macOS)", () => {
 
     expect(store.secure).toBe(true);
     expect(kc.items.get(kc.key(KEYCHAIN_SERVICE, "openai"))).toBe("sk-secret-value-xyz");
-    const index = files.get("/home/.braavo/keys-index.json")!;
+    const index = files.get(join("/home/.braavo", "keys-index.json"))!;
     expect(index).toContain("openai");
     expect(index).not.toContain("sk-secret-value-xyz");
   });
@@ -78,7 +78,7 @@ describe("keychain store (macOS)", () => {
     store.remove("openai");
     expect(kc.items.has(kc.key(KEYCHAIN_SERVICE, "openai"))).toBe(false);
     expect(kc.items.has(kc.key(KEYCHAIN_SERVICE, "groq"))).toBe(true);
-    const index = files.get("/home/.braavo/keys-index.json")!;
+    const index = files.get(join("/home/.braavo", "keys-index.json"))!;
     expect(index).not.toContain("openai");
     expect(index).toContain("groq");
   });
@@ -90,8 +90,8 @@ describe("fallback file store (non-macOS)", () => {
     const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", secrets: memorySecrets().backend, fs });
     store.add("openai", "sk-linux-secret");
     expect(store.secure).toBe(false);
-    expect(files.get("/home/.braavo/keys.json")).toContain("sk-linux-secret");
-    expect(chmods).toContainEqual({ path: "/home/.braavo/keys.json", mode: 0o600 });
+    expect(files.get(join("/home/.braavo", "keys.json"))).toContain("sk-linux-secret");
+    expect(chmods).toContainEqual({ path: join("/home/.braavo", "keys.json"), mode: 0o600 });
   });
 
   it("list masks fallback secrets and rm removes them", () => {
@@ -101,6 +101,6 @@ describe("fallback file store (non-macOS)", () => {
     expect(store.list()).toEqual([{ provider: "openai", masked: "sk-a…wxyz" }]);
     store.remove("openai");
     expect(store.list()).toEqual([]);
-    expect(files.get("/home/.braavo/keys.json")).not.toContain("sk-abcd00001234wxyz");
+    expect(files.get(join("/home/.braavo", "keys.json"))).not.toContain("sk-abcd00001234wxyz");
   });
 });

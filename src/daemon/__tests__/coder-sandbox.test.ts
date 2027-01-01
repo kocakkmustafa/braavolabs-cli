@@ -138,7 +138,7 @@ describe("protected paths", () => {
     expect(existsSync(join(root, ".github", "workflows", "x.yml"))).toBe(false);
     expect(readFileSync(join(root, "package.json"), "utf8")).toBe("{}\n");
     expect(existsSync(join(root, "src", "ok.ts"))).toBe(true);
-    expect(result.changes.map(c => c.path)).toEqual(["src/ok.ts"]);
+    expect(result.changes.map(c => c.path)).toEqual([join("src", "ok.ts")]);
     expect(toolResults(sent).slice(0, 3).every((m: string) => m.startsWith("error:"))).toBe(true);
     // No approver at all: protected files are refused too.
     const bare = scripted([[tool("1", "write_file", { path: "package.json", content: '{"a":1}\n' }), { type: "done", stopReason: "tool_use" }]]);

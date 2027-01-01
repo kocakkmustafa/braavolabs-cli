@@ -128,14 +128,14 @@ describe("folder triggers", () => {
     onChange("2026/inv-1.pdf"); onChange("2026/inv-1.pdf"); onChange("notes.txt"); onChange(".secret.pdf");
     expect(store.listTasks(co.id)).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(2_100);
-    expect(store.listTasks(co.id).map(x => x.title)).toEqual(["File New: 2026/inv-1.pdf"]);
+    expect(store.listTasks(co.id).map(x => x.title)).toEqual([`File New: ${join("2026", "inv-1.pdf")}`]);
     onChange("2026/inv-1.pdf");
     await vi.advanceTimersByTimeAsync(2_100);
     expect(store.listTasks(co.id)).toHaveLength(1);
     utimesSync(join(dir, "2026", "inv-1.pdf"), new Date(), new Date(Date.now() + 60_000));
     onChange("2026/inv-1.pdf");
     await vi.advanceTimersByTimeAsync(2_100);
-    expect(store.listTasks(co.id).map(x => x.title).sort()).toEqual(["File Changed: 2026/inv-1.pdf", "File New: 2026/inv-1.pdf"]);
+    expect(store.listTasks(co.id).map(x => x.title).sort()).toEqual([`File Changed: ${join("2026", "inv-1.pdf")}`, `File New: ${join("2026", "inv-1.pdf")}`]);
     engine.stop();
   });
 });

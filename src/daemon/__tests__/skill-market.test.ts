@@ -6,7 +6,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { cpSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   declaredPermissions, installVerdicts, registryKey, builtinPin, loadKeyRotation, acceptKeyRotation, verifyRevocations, interruptedSkills, recoverInterrupted, applyRevocations, assertMarketAvailable, assertStoreOpen, cachedRevocations, releaseRevoked, gateSkillsAction, LOCK_FILE, SKILL_REGISTRY_PUBLIC_KEY, installed, installPackage, marketAvailable, MarketError, verifySignature, refreshRevocations, saveRevocations, syncKeyRotation, fetchKeyRotation, skillsUsage, verifyPackage,
   type RegistryPackage, type RevocationList,
@@ -661,9 +661,11 @@ it("verifies installs through the packed CLI with isolated registry responses", 
     cpSync("package.json", join(stage, "package.json"));
     execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json",
       "--outDir", join(stage, "dist")]);
-    const archive = execFileSync("npm", ["pack", "--ignore-scripts", "--offline", "--silent"],
+    // On Windows npm is a batch file; the script it starts lies beside Node.
+    const [npm, ...first] = process.platform === "win32" ? [process.execPath, join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js")] : ["npm"];
+    const archive = execFileSync(npm, [...first, "pack", "--ignore-scripts", "--offline", "--silent"],
       { cwd: stage, encoding: "utf8" }).trim();
-    execFileSync("tar", ["-xf", join(stage, archive), "-C", root]);
+    execFileSync("tar", ["-xf", `stage/${archive}`], { cwd: root });
     symlinkSync(join(process.cwd(), "node_modules"), join(root, "node_modules"), "junction");
     const unpacked = join(root, "package");
     const bin = join(unpacked, JSON.parse(readFileSync(join(unpacked, "package.json"), "utf8")).bin.braavo);

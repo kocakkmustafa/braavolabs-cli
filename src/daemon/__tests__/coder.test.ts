@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { insideRoot, projectInstructions, runCoder, sandboxArgv, undoSession, unifiedDiff, type CoderEvent } from "../coder";
+import { realPath } from "../real-place";
 import type { StreamEvent } from "../../core/providers";
 
 const dirs: string[] = [];
@@ -34,7 +35,7 @@ function project() {
 describe("coding agent paths and context", () => {
   it("keeps every path inside the project", () => {
     const root = project(); const outside = tmp();
-    expect(insideRoot(root, "src/greet.ts")).toMatch(/src\/greet\.ts$/);
+    expect(insideRoot(root, "src/greet.ts")).toBe(join(realPath(root), "src", "greet.ts"));
     expect(() => insideRoot(root, "../x")).toThrow(/outside the project/);
     expect(() => insideRoot(root, "/etc/passwd")).toThrow(/outside the project/);
     expect(() => insideRoot(root, ".git/config")).toThrow(/off limits/);
@@ -68,7 +69,7 @@ describe("coding agent loop", () => {
     const result = await runCoder({ root, task: "Use a template string in greet", call, checkpointDir: cp, sessionId: "s1", onEvent: e => events.push(e) });
 
     expect(readFileSync(join(root, "src", "greet.ts"), "utf8")).toContain("`Hello, ${name}!`");
-    expect(result.changes.map(c => c.path)).toEqual(["src/greet.ts", "src/greet.test.ts"]);
+    expect(result.changes.map(c => c.path)).toEqual([join("src", "greet.ts"), join("src", "greet.test.ts")]);
     expect(result.changes[0].diff).toContain('-  return "Hello " + name;');
     expect(result.text).toBe("Switched to a template string and added a test file.");
     expect(sent[0].system).toContain("Use two-space indentation");
@@ -77,7 +78,7 @@ describe("coding agent loop", () => {
     expect(sent[1].messages.at(-1).content).toContain('return "Hello " + name;');
     expect(events.filter(e => e.type === "change")).toHaveLength(2);
 
-    expect(undoSession(cp).sort()).toEqual(["src/greet.test.ts", "src/greet.ts"]);
+    expect(undoSession(cp).sort()).toEqual([join("src", "greet.test.ts"), join("src", "greet.ts")]);
     expect(readFileSync(join(root, "src", "greet.ts"), "utf8")).toContain('"Hello " + name');
     expect(existsSync(join(root, "src", "greet.test.ts"))).toBe(false);
     expect(undoSession(cp)).toEqual([]);
@@ -232,6 +233,13 @@ describe("hooks (FK-5)", () => {
       [{ type: "text", text: "ok" }, { type: "done", stopReason: "end_turn" }],
     ]);
     const result = await runCoder({ root, task: "t", call, hooks, checkpointDir: cp, sessionId: "h" });
+    if (process.platform === "win32") {
+      // No sandbox there, so a run with hooks never starts.
+      expect(result).toMatchObject({ stopReason: "sandbox_unavailable", changes: [], text: expect.stringContaining("Hooks need an OS sandbox") });
+      expect(sent).toEqual([]);
+      expect(existsSync(join(root, "src", "new.ts"))).toBe(false);
+      return;
+    }
     const results = sent[1].messages.filter((m: any) => m.role === "tool").map((m: any) => m.content);
     expect(results[0]).toBe("error: a preWrite hook refused secrets.env: no env files");
     expect(existsSync(join(root, "secrets.env"))).toBe(false);

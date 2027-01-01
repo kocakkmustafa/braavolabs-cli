@@ -85,8 +85,8 @@ describe("Claude Code hook installer", () => {
 
 describe("settings location", () => {
   it("follows CLAUDE_CONFIG_DIR, else ~/.claude", () => {
-    expect(defaultSettingsPath({ CLAUDE_CONFIG_DIR: "/a/b" }, "/home/u")).toBe("/a/b/settings.json");
-    expect(defaultSettingsPath({}, "/home/u")).toBe("/home/u/.claude/settings.json");
+    expect(defaultSettingsPath({ CLAUDE_CONFIG_DIR: "/a/b" }, "/home/u")).toBe(join("/a/b", "settings.json"));
+    expect(defaultSettingsPath({}, "/home/u")).toBe(join("/home/u", ".claude", "settings.json"));
   });
 });
 
