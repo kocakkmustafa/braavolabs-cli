@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 import { getLocale, moneyText, t } from "../forge/locale";
 import type { FromJob, JobQuestion, ToJob } from "./code-job-child";
 import { phoneProject, phoneProjects, type PhoneProject } from "./phone-projects";
@@ -45,6 +46,13 @@ const list = (items: readonly string[]) => items.length > MAX_LISTED ? `${items.
 /** Ends a process and everything it started, also what moved into a group of its own. */
 function killTree(child: ChildProcess): void {
   if (!child.pid) return;
+  if (process.platform === "win32") {
+    // No groups and no `ps` there. By its whole path: Windows would first look for a program of that name in the folder this one stands in.
+    try { execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { timeout: 5_000, stdio: "ignore", windowsHide: true }); }
+    catch { /* gone, or only the program itself can be ended */ }
+    child.kill("SIGKILL");
+    return;
+  }
   const all = [child.pid];
   try {
     const rows = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 2_000, stdio: ["ignore", "pipe", "ignore"] })

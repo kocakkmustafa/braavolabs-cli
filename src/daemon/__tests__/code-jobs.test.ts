@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CodeJobs, type CodeJobDeps, type OpenQuestion } from "../code-jobs";
 import { phoneProject, phoneProjects, removePhoneProject, savePhoneProject } from "../phone-projects";
 import { RunRegistry } from "../runs";
+import { removeFolder, WINDOWS } from "../../test-support/platform";
 
 // KOD-02: the daemon's side of a coding job. The program it starts is a stand-in that does the steps its task names.
 let base: string; let dir: string; let root: string; let log: string; let stub: string;
@@ -56,7 +57,7 @@ const open: CodeJobs[] = [];
 afterEach(async () => {
   for (const jobs of open.splice(0)) await jobs.close();
   delete process.env.STUB_LOG;
-  rmSync(base, { recursive: true, force: true });
+  await removeFolder(base);
 });
 
 function setup(extra: Partial<CodeJobDeps> = {}) {
@@ -74,7 +75,7 @@ const until = async <T>(get: () => T | undefined | false): Promise<T> => {
   throw new Error("it never came");
 };
 const asks = (jobs: CodeJobs): Promise<OpenQuestion> => until(() => jobs.questions()[0]);
-const alive = (pid: number) => { try { return !/^Z/.test(execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim()); } catch { return false; } };
+const alive = (pid: number) => { try { if (WINDOWS) return process.kill(pid, 0); return !/^Z/.test(execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim()); } catch { return false; } };
 const DONE = { type: "done", stopReason: "end_turn" };
 const command = { ask: { kind: "command", command: "npm test -- --secret-word" } };
 const change = (path: string) => ({ ask: { kind: "change", path, diff: "+x" } });
@@ -303,7 +304,8 @@ describe("a coding job", () => {
     expect(await setup({ dropCopy: async () => { throw new Error("locked"); } }).start(["copy", { die: "x" }])).toContain("abcd1234");
     expect(await gone.start(["copy", { type: "done", stopReason: "budget" }, "end"])).toMatch(/^Shop ended before the work was finished\./);
     expect(await gone.start(["copy", { type: "failed", message: "no answer" }, "end"])).toMatch(/^error: Shop: no answer/);
-    expect(await gone.start(["copy", "killed"])).toMatch(/^error: Shop: the coding job ended by itself\n/);
+    // Windows gives a killed program the same exit code 1 as a failed one, so there its last words are all that is known.
+    expect(await gone.start(["copy", "killed"])).toMatch(WINDOWS ? /^error: Shop: GROQ\/m · folder\n/ : /^error: Shop: the coding job ended by itself\n/);
     const early = await gone.start([{ die: "no checkout" }]);
     expect(early).toBe("error: Shop: no checkout");
     expect(await setup({ command: [join(base, "missing")] }).start("x")).toMatch(/^error: Shop: .*ENOENT/);
