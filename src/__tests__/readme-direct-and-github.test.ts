@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { GITHUB_APP_CLIENT_ID, githubClientId, startDeviceFlow } from "../daemon/github";
+import { DEFAULT_GITHUB_EVENTS, GITHUB_APP_CLIENT_ID, githubClientId, pollRepo, startDeviceFlow } from "../daemon/github";
 import { DIRECT_DEFAULT_MODEL, DIRECT_PROVIDERS } from "../forge/direct";
 
 const readme = readFileSync(join(__dirname, "..", "..", "README.md"), "utf8");
@@ -34,5 +34,18 @@ describe("what the README says about a direct question and the GitHub sign-in", 
       expect(line).toMatch(/your own GitHub App/);
     }
     expect(readme).not.toContain("the Braavolabs GitHub App's device flow");
+  });
+
+  // GitHub's page "Permissions required for GitHub Apps" names these two for the two addresses that a poll asks.
+  it("names the permission that an own app needs for each address of a poll with the default events", async () => {
+    const asked: string[] = [];
+    await pollRepo("acme/app", DEFAULT_GITHUB_EVENTS, {}, "tok", async (url) => {
+      asked.push(new URL(url).pathname.replace("/repos/acme/app", ""));
+      return { status: 200, headers: { get: () => null }, json: async () => [], text: async () => "" };
+    });
+    const needs: Record<string, string> = { "/events": "Metadata: read-only", "/actions/runs": "Actions: read-only" };
+    expect(asked).toEqual(Object.keys(needs));
+    const recipe = readme.split("\n").find((line) => line.startsWith("- **GitHub triggers**"))!;
+    for (const path of asked) expect(recipe, path).toContain(needs[path]);
   });
 });

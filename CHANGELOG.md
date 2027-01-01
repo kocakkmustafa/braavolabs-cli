@@ -106,7 +106,8 @@ development history remains grouped by date.
 - The board at 80 columns: a long approve or reject question takes the line above the keys, with yes and cancel below it, and a long title ends in `…`. The help screen lists its three commands below the label when one line does not hold both.
 - `braavo direct groq` asks `openai/gpt-oss-20b` when no `--model` is given. The computer tools of `braavo mcp serve`
   (switch OFF) tell the agent that a click, a text or a key was sent and its effect not checked. The README describes the
-  GitHub sign-in with your own GitHub App (`BRAAVO_GITHUB_CLIENT_ID`).
+  GitHub sign-in with your own GitHub App (`BRAAVO_GITHUB_CLIENT_ID`) and the permissions it needs, and a GitHub trigger
+  names a missing permission.
 - A session with `--copy` that is refused after its copy was made also removes a copy in which git alone changed
   files, for example through a line-end setting of the project. Work a person made stays.
 - The README lists each runtime dependency and what it is used for, and the package description names them.
