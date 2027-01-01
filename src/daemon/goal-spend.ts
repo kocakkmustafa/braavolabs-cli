@@ -23,6 +23,8 @@ export const STOPPED_BUDGET = "stopped_budget";
 export const BUDGET_STOP_NOTE = "stopped by budget";
 /** Note of a task a user Stop ended, before or after its call. */
 export const USER_STOP_NOTE = "stopped by user";
+/** Note of a goal step that the end of the background program cut off, before or after its call. */
+export const ENDED_STEP_NOTE = "cut off: the background program ended";
 
 /** A goal step or check may not start now (Stop, agent unavailable, turn cap, or a spend block). */
 export class GoalBlocked extends Error {}

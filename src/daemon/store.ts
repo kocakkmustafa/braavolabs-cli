@@ -395,6 +395,7 @@ export class DaemonStore {
   }
   getGoal(id: string): GoalRow | undefined { return this.db.prepare("SELECT * FROM goal WHERE id = ?").get(id) as GoalRow | undefined; }
   listGoals(companyId: string): GoalRow[] { return this.db.prepare("SELECT * FROM goal WHERE company_id = ? ORDER BY created_at DESC LIMIT 50").all(companyId) as unknown as GoalRow[]; }
+  runningGoals(): GoalRow[] { return this.db.prepare("SELECT * FROM goal WHERE status = 'RUNNING'").all() as unknown as GoalRow[]; }
   updateGoal(id: string, patch: { status?: string; ledger?: string; note?: string | null; result?: string | null; replans?: number }): void {
     const cur = this.getGoal(id);
     if (!cur) return;
