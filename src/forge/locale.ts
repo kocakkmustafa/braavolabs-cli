@@ -33,6 +33,7 @@ import { signedBundleRows } from "./locale-signed-bundle";
 import { managedRows } from "./locale-managed";
 import { keyVaultRows } from "./locale-key-vault";
 import { workCopyRows } from "./locale-work-copy";
+import { localDataRows } from "./locale-local-data";
 import { memoryAskRows } from "./locale-memory-ask";
 export const LOCALES = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -733,6 +734,8 @@ for (const row of repairRows) { const all = [...columns, ...EXTRA_LOCALES]; all.
 for (const row of workCopyRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // SOH-06: the question whether a run may remember something, same shape.
 for (const row of memoryAskRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+// DGR-02: the local database report, same shape.
+for (const row of localDataRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-03: receipt coverage and match, same shape.
 for (const row of receiptRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // MAL-12: skill draft from a reviewed run; EK4-03: sign-in policy lines, same shape.
