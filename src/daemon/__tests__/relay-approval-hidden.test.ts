@@ -216,7 +216,7 @@ describe("BRA-339 (9): the marker passes the bridge filter unchanged, in every l
         expect(redact(m)).toBe(m);
       }
       if (loc === "en") { expect(markerText(12)).toBe(EN_MARKER(12)); expect(markerText(null)).toBe(EN_MARKER_NO_COUNT); }
-      if (loc === "tr") expect(markerText(12)).toBe("[12 karakter gizlendi; bilgisayarında gör]");
+      if (loc === "tr") expect(markerText(12)).toBe("[12 karakter gizlendi; bilgisayarınızda görün]");
     });
   }
 });

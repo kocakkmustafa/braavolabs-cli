@@ -2,7 +2,7 @@
 export const retiredModelRows = [
   [
     'The model "{0}" is no longer offered by {1}. Choose another model.',
-    '"{0}" modeli artık {1} tarafından sunulmuyor. Başka bir model seç.',
+    '"{0}" modeli artık {1} tarafından sunulmuyor. Başka bir model seçin.',
     '{1} ya no ofrece el modelo "{0}". Elige otro modelo.',
     'O modelo "{0}" não é mais oferecido por {1}. Escolha outro modelo.',
     'Das Modell "{0}" wird von {1} nicht mehr angeboten. Wähle ein anderes Modell.',
