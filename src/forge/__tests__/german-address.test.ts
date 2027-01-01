@@ -16,8 +16,9 @@ const NOT_THE_PERSON = [
   "Sie kann unvollständig oder falsch sein und Geld gekostet haben.", "Ihre Datei oder ihr Port ist nicht nutzbar.", "Ihr Ergebnis folgt hier.",
 ];
 const FORMAL = /(?<![\p{L}\p{N}])(Sie|Ihr|Ihre[mnrs]?|Ihnen)(?![\p{L}\p{N}])/u;
+// A written \n, \r or \t is a space here, else its letter would hide the word that follows it.
 const formalIn = (source: string) => source.split("\n")
-  .filter(line => FORMAL.test(NOT_THE_PERSON.reduce((rest, sentence) => rest.split(sentence).join(""), line)));
+  .filter(line => FORMAL.test(NOT_THE_PERSON.reduce((rest, sentence) => rest.split(sentence).join(""), line).replace(/\\[nrt]/g, " ")));
 
 it("no text says Sie to the person", () => {
   const sources = filesIn("").map(path => [path, readFileSync(join(SRC, path), "utf8")] as const);
@@ -27,7 +28,8 @@ it("no text says Sie to the person", () => {
 });
 
 it("knows the formal address when it stands there", () => {
-  for (const line of ["Prüfe die Verbindung. Versuchen Sie es erneut.", "Ihre Antwort", "Die Regeln Ihres Teams", "Sie sind abgemeldet.", "die Ihnen zugeordneten"])
+  for (const line of ["Prüfe die Verbindung. Versuchen Sie es erneut.", "Ihre Antwort", "Die Regeln Ihres Teams", "Sie sind abgemeldet.", "die Ihnen zugeordneten",
+    String.raw`Fertig.\nSie können weitermachen.`, String.raw`Fertig.\r\nIhr Lauf`, String.raw`Lauf:\tIhnen zugeordnet`])
     expect(formalIn(line), line).toEqual([line]);
   for (const line of ["Prüfe die Verbindung.", "ihre Antwort", "Sie bleiben unberührt; committe sie.", "Siehe oben", "się"]) expect(formalIn(line), line).toEqual([]);
 });
