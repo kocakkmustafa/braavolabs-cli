@@ -21,7 +21,7 @@ export const bundlePolicyRows = [
     "Ortak politika değişti. Beklenen sürüm {0}, güncel sürüm {1}. Güvenmeden önce yeniden okuyun.",
     "La política compartida cambió. Revisión esperada {0}, revisión actual {1}. Vuelve a leerla antes de confiar en ella.",
     "A política compartilhada mudou. Revisão esperada {0}, revisão atual {1}. Leia novamente antes de confiar nela.",
-    "Die gemeinsame Richtlinie hat sich geändert. Erwartete Revision {0}, aktuelle Revision {1}. Lesen Sie sie erneut, bevor Sie sich darauf verlassen.",
+    "Die gemeinsame Richtlinie hat sich geändert. Erwartete Revision {0}, aktuelle Revision {1}. Lies sie erneut, bevor du dich darauf verlässt.",
     "La politique partagée a changé. Révision attendue {0}, révision actuelle {1}. Relisez-la avant de vous y fier.",
     "共有ポリシーが変更されました。想定リビジョン {0}、現在のリビジョン {1}。利用する前にもう一度読み込んでください。",
     "تغيّرت السياسة المشتركة. المراجعة المتوقعة {0}، المراجعة الحالية {1}. اقرأها مجددًا قبل الاعتماد عليها.",

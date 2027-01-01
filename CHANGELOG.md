@@ -165,6 +165,7 @@ development history remains grouped by date.
 
 ### Changed
 - The macOS keychain lookup no longer prints `security`'s "item not found" line.
+- German texts of the command line address you with “du”.
 - `direct` and `fix --via direct` default Anthropic to
   `claude-sonnet-5-5` (claude-3-5-sonnet is retired) and allow 4096 output
   tokens, since current models think before answering.
