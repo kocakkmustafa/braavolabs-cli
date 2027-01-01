@@ -1,0 +1,58 @@
+name: Device test
+
+# The command line on macOS, Windows and Linux: the packed package installed and used as a person would, and the whole
+# test suite. By hand, and on a pull request that changes the check itself.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/device.yml
+      - scripts/device-smoke.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: device-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Install the packed package
+        shell: bash
+        run: |
+          npm pack
+          npm install -g ./braavolabs-cli-*.tgz
+      - run: node scripts/device-smoke.mjs
+      # As in ci.yml: the sandbox tests run under the real bubblewrap.
+      - name: Install bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Not every test of the suite passes on macOS and Windows yet, so there it runs by hand only and shows what is
+      # red. A pull request runs it on Linux; the installed-command check above runs on all three.
+      - name: Whole test suite on this system
+        if: runner.os == 'Linux' || github.event_name == 'workflow_dispatch'
+        run: pnpm test
+        # As in ci.yml: on Linux a missing sandbox fails the tests instead of skipping them.
+        env:
+          BRAAVO_REQUIRE_BWRAP: ${{ runner.os == 'Linux' && '1' || '' }}
