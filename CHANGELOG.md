@@ -98,6 +98,7 @@ development history remains grouped by date.
   any other source (goals, MCP clients, triggers, routines, the phone, anything
   new or unknown) always asks before an edit (BRA-247, default reject). Before,
   only trigger tasks were lowered to asking.
+- The board at 80 columns: a long approve or reject question takes the line above the keys, with yes and cancel below it, and a long title ends in `…`. The help screen lists its three commands below the label when one line does not hold both.
 - A session with `--copy` that is refused after its copy was made also removes a copy in which git alone changed
   files, for example through a line-end setting of the project. Work a person made stays.
 - The README lists each runtime dependency and what it is used for, and the package description names them.
