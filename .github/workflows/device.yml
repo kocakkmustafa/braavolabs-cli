@@ -42,5 +42,11 @@ jobs:
           npm pack
           npm install -g ./braavolabs-cli-*.tgz
       - run: node scripts/device-smoke.mjs
+      # As in ci.yml: the sandbox tests run under the real bubblewrap.
+      - name: Install bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Whole test suite on this system
         run: pnpm test
