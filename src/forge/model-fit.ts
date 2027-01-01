@@ -1,5 +1,6 @@
 import { freemem } from "node:os";
 import { t } from "./locale";
+import { TOOL_CALL_TABLE } from "./tool-call-table";
 
 export async function capabilities(host: string, name: string, signal: AbortSignal, request = fetch) {
   try {
@@ -65,4 +66,10 @@ export async function toolSupport(host: string, models: string[], request = fetc
     result.set(name, !caps ? "unknown" : caps.has("tools") ? "declared" : "not-declared");
   }
   return result;
+}
+
+// A tag can be pointed at other weights, so a result holds only for the digest that was run.
+export function toolCallResult(model: string, digest: string | undefined) {
+  const own = digest?.replace(/^sha256:/, "");
+  return TOOL_CALL_TABLE.find(run => run.model === model && run.digest === own)?.result;
 }

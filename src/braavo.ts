@@ -325,7 +325,7 @@ export function renderSavingsTable(ui: Ui, data: any): string[] {
 
 export function renderModelsTable(
   ui: Ui,
-  data: { ollamaHost: string; ollamaReachable: boolean; ollamaError?: string; ollamaModels: string[]; tools?: Map<string, import("./forge/model-fit").ToolSupport>; keyProviders: string[] },
+  data: { ollamaHost: string; ollamaReachable: boolean; ollamaError?: string; ollamaModels: string[]; tools?: Map<string, import("./forge/model-fit").ToolSupport>; toolCalls?: Map<string, "passed" | "failed">; keyProviders: string[] },
 ): string[] {
   const out: string[] = [];
   out.push(ui.primary(`── ${t("local (Ollama)")} ──`));
@@ -340,7 +340,11 @@ export function renderModelsTable(
     if (data.tools) {
       out.push(ui.steel(t("Model · Tool calling (metadata only, unverified)")));
       const labels = { declared: t("Declared"), "not-declared": t("Not declared"), unknown: t("Unknown support") };
-      for (const [name, support] of data.tools) out.push(`  ${ui.primary(name)} | ${labels[support]}`);
+      const results = { passed: t("Passed our tool-call test"), failed: t("Failed our tool-call test") };
+      for (const [name, support] of data.tools) {
+        const run = data.toolCalls?.get(name);
+        out.push(`  ${ui.primary(name)} | ${labels[support]}${run ? ` | ${results[run]}` : ""}`);
+      }
     } else for (const m of data.ollamaModels) out.push(`  ${ui.primary(m)}`);
   }
   out.push("");
@@ -1766,8 +1770,9 @@ async function main(): Promise<void> {
       let ollamaReachable = true;
       let ollamaError: string | undefined;
       let ollamaModels: string[] = [];
+      const digests = new Map<string, string>();
       try {
-        ollamaModels = await listOllamaModels(host);
+        ollamaModels = await listOllamaModels(host, { digests });
       } catch (e) {
         if (e instanceof OllamaUnreachableError) ollamaReachable = false;
         else if (e instanceof OllamaDiscoveryError) ollamaError = e.message;
@@ -1778,15 +1783,21 @@ async function main(): Promise<void> {
         ollamaModels = [];
         ollamaError = t("Invalid response");
       }
-      const tools = check ? await (await import("./forge/model-fit")).toolSupport(host, ollamaModels) : undefined;
+      const fit = check ? await import("./forge/model-fit") : undefined;
+      const tools = await fit?.toolSupport(host, ollamaModels);
+      const toolCalls = new Map<string, "passed" | "failed">();
+      for (const name of tools?.keys() ?? []) {
+        const run = fit!.toolCallResult(name, digests.get(name));
+        if (run) toolCalls.set(name, run);
+      }
       if (tools && has(flags, "json")) {
         emit(flags, { ollamaReachable, ollamaError, verified: false,
-          models: Array.from(tools, ([model, support]) => ({ model, tools: support })) }, () => "");
+          models: Array.from(tools, ([model, support]) => ({ model, tools: support, toolCallTest: toolCalls.get(model) })) }, () => "");
         return;
       }
       const store = makeKeyStore();
       const keyProviders = store.list().map((k) => k.provider);
-      for (const line of renderModelsTable(ui, { ollamaHost: host, ollamaReachable, ollamaError, ollamaModels, tools, keyProviders })) {
+      for (const line of renderModelsTable(ui, { ollamaHost: host, ollamaReachable, ollamaError, ollamaModels, tools, toolCalls, keyProviders })) {
         console.log(line);
       }
       return;

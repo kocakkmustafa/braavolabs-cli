@@ -288,6 +288,31 @@ describe("compiled CLI lifecycle", () => {
     expect(JSON.parse(result.stdout)).toEqual({ ollamaReachable: true, verified: false,
       models: [{ model: "a", tools: "declared" }, { model: "b", tools: "not-declared" }, { model: "c-tools", tools: "unknown" }] });
   });
+  it("shows the tool-call test result beside the declaration for the same name and digest only", () => {
+    const digest = "a".repeat(64);
+    const row = (model: string, result: string) => ({ model, digest, runtime: "0.0.0", testedOn: "2027-01-01", result });
+    // The shipped table is empty: fill the compiled copy for this case only.
+    const table = join(buildRoot, "dist", "forge", "tool-call-table.js");
+    const shipped = readFileSync(table, "utf8");
+    const inventory = [
+      { body: { models: [{ name: "a", digest }, { name: "b", digest: "sha256:" + digest }, { name: "c", digest: "b".repeat(64) }] } },
+      { body: { capabilities: ["completion", "tools"] } }, { body: { capabilities: ["completion"] } },
+      { body: { capabilities: ["completion", "tools"] } },
+    ];
+    try {
+      writeFileSync(table, `exports.TOOL_CALL_TABLE = ${JSON.stringify([row("a", "passed"), row("b", "failed"), row("c", "passed")])};`);
+      const text = run(["models", "--check-local"], inventory, false);
+      expect(text.stdout).toContain("a | Declared | Passed our tool-call test\n");
+      expect(text.stdout).toContain("b | Not declared | Failed our tool-call test\n");
+      expect(text.stdout).toContain("c | Declared\n");
+      const json = run(["models", "--check-local", "--json"], inventory, false);
+      expect(JSON.parse(json.stdout).models).toEqual([{ model: "a", tools: "declared", toolCallTest: "passed" },
+        { model: "b", tools: "not-declared", toolCallTest: "failed" }, { model: "c", tools: "declared" }]);
+    } finally { writeFileSync(table, shipped); }
+    const empty = run(["models", "--check-local"], inventory, false);
+    expect(empty.stdout).toContain("a | Declared\n");
+    expect(empty.stdout).not.toContain("tool-call test");
+  });
   it("does not probe capabilities by default", () => {
     expect(run(["models"], toolsInventory, false).calls).toEqual([{ path: "/api/tags" }]);
   });
