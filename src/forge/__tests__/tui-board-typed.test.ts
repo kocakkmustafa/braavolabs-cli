@@ -27,7 +27,7 @@ describe("the line being typed on the board", () => {
     expect(line(typing(`${"a".repeat(80 - "To Ada › ▌".length)}z`))).toMatch(/› …a+z▌$/);
   });
   it("fits wide signs, whole ones only", () => {
-    for (const sign of ["漢", "👍", "é", "한"]) {
+    for (const sign of ["漢", "👍", "e\u0301", "한"]) {
       for (const cols of [79, 80]) {
         const shown = line(typing(`${sign.repeat(100)}end`), cols);
         expect(terminalWidth(shown)).toBeLessThanOrEqual(cols);
@@ -41,6 +41,14 @@ describe("the line being typed on the board", () => {
     const shown = line(typing(`${"a\u202e".repeat(100)}end`));
     expect(shown).toMatch(/› …a+end▌$/);
     expect(terminalWidth(shown)).toBe(80);
+  });
+  it("measures a joined sign as the parts that are drawn", () => {
+    const shown = line(typing(`${"👨\u200d👩".repeat(60)}end`));
+    expect(shown.endsWith("end▌")).toBe(true);
+    expect(terminalWidth(shown)).toBeLessThanOrEqual(80);
+  });
+  it("shortens a long name before it leaves it out", () => {
+    expect(line(typing(words, "N".repeat(30)), 40)).toMatch(/^To N+… › …/);
   });
   it("shows the newest words and the cursor in every language and on a narrow screen with a long name", () => {
     for (const locale of LOCALES) {
