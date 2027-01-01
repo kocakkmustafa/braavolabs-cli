@@ -12,6 +12,7 @@ const real = Object.getOwnPropertyDescriptor(process, "platform")!;
 const cleanup: (() => void)[] = [];
 afterEach(() => { Object.defineProperty(process, "platform", real); while (cleanup.length) cleanup.pop()!(); });
 const same = (p: string) => p;
+const REFUSED = { drafts: "Local draft unavailable or superseded.", review: "Review history or files changed." };
 
 describe("a place outside another one", () => {
   it.each<[string, string, boolean]>([
@@ -55,7 +56,9 @@ describe("the private records where every file shows 0o666", () => {
     if ("apply" in store) expect(store.apply({ path: "a.txt", before: null, after: "text", diff: "" }, "")("keep")).toBeUndefined();
   });
 
-  it.skipIf(WINDOWS).each(["drafts", "review"] as const)("anywhere else a file others may read is refused: the %s", what => {
-    expect(() => open[what](fixture())).toThrow();
+  // On Windows too, where the files really show 0o666, this is the rule of the other systems.
+  it.each(["drafts", "review"] as const)("anywhere else a file others may read is refused: the %s", what => {
+    if (WINDOWS) Object.defineProperty(process, "platform", { value: "linux" });
+    expect(() => open[what](fixture())).toThrow(REFUSED[what]);
   });
 });

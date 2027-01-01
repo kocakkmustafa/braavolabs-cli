@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../../core/providers";
+import { WINDOWS } from "../../test-support/platform";
 import { runCoder, runHook, runHookNet } from "../coder";
+
+const started = vi.hoisted(() => [] as string[]);
 
 // macOS's sandbox program is replaced by a plain start of the same command with the same options, so the environment
 // of a real child is seen on every system. What the sandbox itself allows is tested in coder-sandbox*.test.ts.
@@ -16,8 +19,12 @@ vi.mock("node:fs", async (original) => {
 });
 vi.mock("node:child_process", async (original) => {
   const cp = await original<typeof import("node:child_process")>();
-  const plain = (start: (...a: any[]) => unknown) => (bin: string, args: string[], options: object) =>
-    bin === "/usr/bin/sandbox-exec" ? start(args.at(-3), args.slice(-2), options) : start(bin, args, options);
+  const plain = (start: (...a: any[]) => unknown) => (bin: string, args: string[], options: object) => {
+    started.push(bin);
+    if (bin !== "/usr/bin/sandbox-exec") return start(bin, args, options);
+    // Windows has no /bin/sh and no `env`: a Node of the same options says there what it was given.
+    return WINDOWS ? start(process.execPath, ["-e", "for (const [k, v] of Object.entries(process.env)) console.log(k + '=' + v)"], options) : start(args.at(-3), args.slice(-2), options);
+  };
   return { ...cp, spawn: plain(cp.spawn), spawnSync: plain(cp.spawnSync) };
 });
 
@@ -59,9 +66,12 @@ const OPTIONAL = new Set([
   "SHLVL",
   "_",
   "__CF_USER_TEXT_ENCODING",
+  // Windows itself puts these into every program that is started (libuv's list): where the system, the person's folder and the
+  // temporary files are, and no value of the one who starts it beyond that.
+  ...(WINDOWS ? ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"] : []),
 ]);
 
-async function commandOutput(command: string): Promise<string> {
+async function commandOutput(command: string, platform: NodeJS.Platform = "darwin"): Promise<string> {
   const turns: StreamEvent[][] = [
     [
       { type: "tool_call", call: { id: "1", name: "run_command", argumentsJson: JSON.stringify({ command }) } },
@@ -86,14 +96,23 @@ async function commandOutput(command: string): Promise<string> {
     call: call as never,
     checkpointDir: tmp(),
     sessionId: "s",
-    shell: { platform: "darwin", home: tmp(), approve: async () => true },
+    shell: { platform, home: tmp(), approve: async () => true },
   });
   return sent[1].find((m: any) => m.role === "tool").content;
 }
 
 describe("the environment of what the coding agent runs", () => {
-  // Windows has no sandbox for commands, so nothing is run there and there is no environment to look at.
-  it.skipIf(process.platform === "win32").each([
+  it.each([
+    { what: "a command", run: (c: string) => commandOutput(c, "win32"), says: /^error: running commands is off for this run$/ },
+    { what: "a hook", run: async (c: string) => runHook(c, tmp(), "a.ts", "win32").output, says: /^no OS sandbox available; hook not run$/ },
+    { what: "a hook with allowed hosts", run: async (c: string) => (await runHookNet(c, tmp(), "a.ts", "win32", { allow: ["example.com"] })).output, says: /^no OS sandbox available; hook not run$/ },
+  ])("on Windows, where there is no sandbox, $what is not run at all", async ({ run, says }) => {
+    started.length = 0;
+    expect(await run("env")).toMatch(says);
+    expect(started).toEqual([]);
+  });
+
+  it.each([
     { what: "a command", run: commandOutput, more: [] },
     { what: "a hook", run: async (c: string) => runHook(c, tmp(), "a.ts", "darwin").output, more: ["BRAAVO_FILE"] },
     {
@@ -105,11 +124,13 @@ describe("the environment of what the coding agent runs", () => {
     for (const [name, value] of Object.entries({ ...PLANTED, LANG: "tr_TR.UTF-8" })) vi.stubEnv(name, value);
     const seen = new Map(
       (await run("env"))
-        .split("\n")
+        .split(/\r?\n/)
         .filter((line) => line.includes("="))
         .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
     );
-    expect([...seen.keys()].filter((name) => !OPTIONAL.has(name)).sort()).toEqual([...GIVEN, ...more].sort());
+    // Windows makes no difference between capitals in these names: http_proxy and HTTP_PROXY are one there.
+    const names = (all: Iterable<string>) => [...new Set([...all].map((name) => (WINDOWS ? name.toUpperCase() : name)))].sort();
+    expect(names(seen.keys()).filter((name) => !OPTIONAL.has(name))).toEqual(names([...GIVEN, ...more]));
     expect([...seen.values()].join("\n")).not.toContain("planted");
     expect(seen.get("LANG")).toBe("tr_TR.UTF-8");
   });
