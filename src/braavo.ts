@@ -37,6 +37,7 @@ import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
 import { workCopiesEnabled } from "./forge/work-copy-syntax";
 import { reasonWords, runReason, withListReasons } from "./forge/refusal";
+import { pauseReason, pauseReasons } from "./forge/pause-reason";
 import { lostReason, lostWords, outcomeOf, refusalWords, withOutcome, withRunOutcome } from "./forge/request-words";
 import { CostOfferError, runCostConsentEnabled, obtainCostConsent, explainStartRefusal, parseRunBudget, type CostConsent } from "./forge/run-cost-consent";
 import { runDoctor, humanDoctorCheck } from "./forge/doctor";
@@ -2179,9 +2180,11 @@ async function main(): Promise<void> {
       }
       const { rowPlace } = await import("./forge/run-place");
       const { plain } = await import("./forge/company-tui");
-      const listed = await withListReasons(runs, id => apiFetch(`/runs/${encodeURIComponent(id)}`, { cfg, timeoutMs: 10_000 }));
+      const read = (id: string) => apiFetch(`/runs/${encodeURIComponent(id)}`, { cfg, timeoutMs: 10_000 });
+      const listed = await withListReasons(runs, read);
+      const paused = await pauseReasons(listed, read);
       for (const r of listed) {
-        const why = runReason(r);
+        const why = runReason(r) ?? paused.get(r);
         console.log(`${statusText(plain(r.status)).padEnd(10)}  ${plain(r.id)}  ${plain(r.pipelineId)}${r.createdAt ? `  ${dateText(r.createdAt)}` : ""}${rowPlace(r)}`);
         if (why) console.log(wrapWords(indent(why), screenWidth(process.stdout)));
       }
@@ -2388,11 +2391,18 @@ async function main(): Promise<void> {
       const id = positionals[0];
       if (!id) usage("usage: braavo watch <runId> [--json]");
       const terminal = new Set(["COMPLETED", "FAILED", "STOPPED", "CANCELLED"]);
+      let toldPause: string | null = null; // said once, not on every look
       const result = await interruptible(
         () => t("Stopped watching {0}. The run may still be running; stop explicitly: {1}", id, `braavo stop ${id} --yes`),
         signal => pollRun(cfg, id, {
           signal,
           onTick: status => { if (!flags.json && !terminal.has(status)) console.log(`${statusText(status)}  ${id}`); },
+          onResult: run => {
+            if (flags.json) return;
+            const pause = pauseReason(run);
+            if (pause && pause !== toldPause) console.log(wrapWords(indent(pause), screenWidth(process.stdout)));
+            toldPause = pause;
+          },
         }),
       );
       const why = runReason(result);

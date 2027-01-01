@@ -421,6 +421,23 @@ describe("compiled CLI lifecycle", () => {
     expect(result.status).toBe(EXIT.INTERRUPTED); expect(result.calls).toHaveLength(1); expect(result.stdout).toBe("");
   });
 
+  const waits = { status: "PAUSED", waitingFor: { kind: "milestone", name: "Draft ready" } };
+  const reason = "Paused: waits for an independent check of a milestone: Draft ready";
+
+  it("watch says why a run is paused, once and again after it went on", () => {
+    const result = run(["watch", "run"], [waits, waits, { status: "RUNNING" }, waits, { status: "COMPLETED" }].map(body => ({ body })));
+    expect(result.status).toBe(EXIT.OK);
+    expect(result.stdout.split(reason)).toHaveLength(3);
+    expect(result.stdout.indexOf(reason)).toBeLessThan(result.stdout.indexOf("RUNNING"));
+  });
+
+  it("runs says why each paused run waits", () => {
+    const result = run(["runs"], [{ body: { runs: [{ id: "run_1", pipelineId: "p", status: "PAUSED" }, { id: "run_2", pipelineId: "p", status: "RUNNING" }] } }, { body: waits }]);
+    expect(result.status).toBe(EXIT.OK);
+    expect(result.stdout).toMatch(/run_1.*\n  Paused: waits for an independent check of a milestone: Draft ready\n.*run_2/);
+    expect(result.calls.map(call => call.path)).toEqual(["/api/v1/dashboard/runs", "/api/v1/runs/run_1"]);
+  });
+
   it("run emits the actual started run as JSON", () => {
     const body = { id: "run", status: "PENDING", jobId: "job" };
     const result = run(["run", "a/b c", "--yes", "--json"], [{ status: 201, body }]);

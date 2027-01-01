@@ -342,6 +342,24 @@ function placeholder(state: BoardState): string {
   return "";
 }
 
+/** The end of a text that fits `width` cells, with a mark where the beginning is left out. */
+function newest(text: string, width: number): string {
+  if (terminalWidth(text) <= width) return text;
+  const signs = Array.from(new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text), s => s.segment);
+  let from = signs.length;
+  for (let used = 0; from > 0 && (used += terminalWidth(signs[from - 1]!)) <= width - 1; from--);
+  return width > 0 ? `…${signs.slice(from).join("")}` : "";
+}
+
+/** The line being typed. A long one keeps its newest words and the cursor; a long name gives way before they do. */
+function writeLine(state: BoardState, cols: number): Line {
+  const room = cols - terminalWidth(t("To {0}", "")) - 4; // a space, "› " and the cursor
+  const named: Line = [[`${t("To {0}", fitTerminalLine(sanitize(state.target?.name ?? "—"), Math.max(room - 20, Math.floor(room / 3), 2)))} `, "t3"], ["› ", "t3"]];
+  // A screen too narrow for both shows the typed words, not whom they go to.
+  const head: Line = cols - lineWidth(named) - 1 < 8 ? [["› ", "t3"]] : named;
+  return [...head, [newest(sanitize(state.input), cols - lineWidth(head) - 1), "t1"], ["▌", "t3"]];
+}
+
 /**
  * The question before an irreversible key, as [line above, line with the keys]. It stays one line while it fits.
  * Else the question takes the notice line, a long title giving way, so that yes and cancel are never cut.
@@ -401,7 +419,7 @@ export function renderBoard(state: BoardState, size: { cols: number; rows: numbe
   const [question, answer] = state.confirm ? confirmLines(state.confirm, cols, theme) : [null, null];
   out.push(paint(fitLine(question ?? [[state.notice, "t2"]], cols, false), theme));
   if (answer) out.push(paint(fitLine(answer, cols, false), theme));
-  else if (state.mode === "write") out.push(paint(fitLine([[`${t("To {0}", state.target?.name ?? "—")} `, "t3"], ["› ", "t3"], [state.input, "t1"], ["▌", "t3"]], cols, false), theme));
+  else if (state.mode === "write") out.push(paint(fitLine(writeLine(state, cols), cols, false), theme));
   else out.push(paint(fitLine([["› ", "t3"], [placeholder(state), "t4"]], cols, false), theme));
   out.push(paint(fitLine([[hintText(state), "t4"]], cols, false), theme));
   return out;

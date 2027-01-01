@@ -518,6 +518,8 @@ export interface PollOptions {
   timeoutMs?: number;
   requestTimeoutMs?: number;
   onTick?: (status: string, attempt: number) => void;
+  /** The whole answer of the same look, after `onTick`. */
+  onResult?: (result: unknown) => void;
 }
 
 function assertNotAborted(signal?: AbortSignal): void {
@@ -584,6 +586,7 @@ async function pollResource(
       throw new ApiError(502, t("Invalid status while polling {0}", label));
     }
     o.onTick?.(result.status, attempt);
+    o.onResult?.(result);
     assertNotAborted(o.signal);
     assertOwner();
     if (terminal.has(result.status)) return result;

@@ -34,6 +34,7 @@ import { managedRows } from "./locale-managed";
 import { keyVaultRows } from "./locale-key-vault";
 import { workCopyRows } from "./locale-work-copy";
 import { memoryAskRows } from "./locale-memory-ask";
+import { pauseRows } from "./locale-pause";
 export const LOCALES = ["tr", "en", "es-419", "pt-BR", "de", "fr", "ja", "ar", "it", "ko", "id", "pl", "hi", "zh-Hans"] as const;
 export type Locale = (typeof LOCALES)[number];
 const intlLocales: Record<Locale, string> = { tr: "tr-TR", en: "en-US", "es-419": "es-419", "pt-BR": "pt-BR", de: "de-DE", fr: "fr-FR", ja: "ja-JP", ar: "ar-u-nu-arab", it: "it-IT", ko: "ko-KR", id: "id-ID", pl: "pl-PL", hi: "hi-IN", "zh-Hans": "zh-Hans-CN" };
@@ -746,7 +747,7 @@ for (const row of bundlePolicyRows) { const all = [...columns, ...EXTRA_LOCALES]
 for (const row of [...adviceRows, ...outsideAskRows, ...approvalOpenRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 for (const row of memberRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]!] = row[index]!; }); }
 // MAL-02: cost limit approval, same shape.
-for (const row of [...runCostRows, ...requestRows, ...refusalRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...runCostRows, ...requestRows, ...refusalRows, ...pauseRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 export function t(source: string, ...values: unknown[]): string {
   const template = catalogue[active][source] ?? catalogue.en[source] ?? source;
   return template.replace(/\{(\d+)\}/g, (_match, index) => {
