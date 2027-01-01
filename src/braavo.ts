@@ -3632,6 +3632,9 @@ async function main(): Promise<void> {
             return s.embedModel ? vectors.ollamaEmbedder(s.embedModel, { host: s.ollamaHost }) : null;
           },
         });
+        // The person's own prices come first: a cost row keeps the price it is written with.
+        const { loadPriceOverrides } = await import("./daemon/pricing");
+        store.priceOverrides = loadPriceOverrides(`${CONFIG_DIR}/prices.json`);
         // Goals of the program before this one: nothing runs them any more. Asked again, for two starts at the same moment.
         const { parkCutGoals } = await import("./daemon/ledger");
         const other = runningDaemon(paths);
@@ -3676,8 +3679,6 @@ async function main(): Promise<void> {
           relayAudit?.(`${title}: ${body}`);
         };
         const { runTask } = await import("./daemon/tasks");
-        const { loadPriceOverrides } = await import("./daemon/pricing");
-        store.priceOverrides = loadPriceOverrides(`${CONFIG_DIR}/prices.json`);
                 // Plan 3.1: CLI employees (the user's own Claude Code / Codex / Gemini CLI over ACP) and their approval queue.
         const { ApprovalCenter, workerContext } = await import("./daemon/workers");
         const { loadAdapters } = await import("./daemon/acp");

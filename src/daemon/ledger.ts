@@ -49,9 +49,9 @@ export interface ProgressEntry {
 /** `finalizing`: the manager decided to finish (a step was `done`/`finish`, or the plan ran out). Saved BEFORE the summary call, so a Stop that cuts it resumes at the summary instead of running the steps it decided against. */
 /** `assessDue`: the last progress entry is written but the manager has not judged it yet (the step finished, the check was cut by Stop). A resume asks the check again BEFORE any step, on the same entry. */
 /** `missing`: what the person said was still missing after a result, oldest first; `missingFrom`: the steps before the last of these no longer count as "met". */
-/** `calling`: the model call that is out now. Written before it leaves and taken back once it is booked, so a start after a cut can book it. */
+/** `calling`: the model call that is out now, with the model it went to: an employee can get another one meanwhile. Written before it leaves and taken back once it is booked, so a start after a cut can book it. */
 /** `verification`: set once, together with DONE (goal-verification.ts, finishGoal). */
-export interface Ledger extends TaskLedger { missing?: string[]; missingFrom?: number; verification?: GoalVerification; calling?: { agentId: string; inputBytes: number; taskId?: string }; turns: number; awaitingVerification?: boolean; progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean; assessDue?: boolean }
+export interface Ledger extends TaskLedger { missing?: string[]; missingFrom?: number; verification?: GoalVerification; calling?: { agentId: string; provider: string; model: string; inputBytes: number; taskId?: string }; turns: number; awaitingVerification?: boolean; progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean; assessDue?: boolean }
 
 export const emptyLedger = (): Ledger => ({ turns: 0, facts: [], assumptions: [], plan: [], progress: [], stalls: 0 });
 
@@ -180,7 +180,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
     recheck(agent, inputBytes);
     if (ledger.turns >= MAX_GOAL_TURNS) throw new GoalBlocked("goal turn limit reached");
     ledger.turns++;
-    if (inputBytes) ledger.calling = { agentId: agent.id, inputBytes };
+    if (inputBytes) ledger.calling = { agentId: agent.id, provider: agent.provider, model: agent.model, inputBytes };
     store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) });
   };
   /** A call that was held back is not an attempt: waiting for budget never uses up the goal's turns. */
@@ -305,7 +305,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
       store.setTaskGoal(task.id, goal.id);
       const run = await deps.runTask(task.id, (inputBytes?: number) => {
         recheck(assignee, inputBytes);
-        if (inputBytes) { ledger.calling = { agentId: assignee.id, inputBytes, taskId: task.id }; store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) }); }
+        if (inputBytes) { ledger.calling = { agentId: assignee.id, provider: assignee.provider, model: assignee.model, inputBytes, taskId: task.id }; store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) }); }
       });
       delete ledger.calling;
       // No goal-linked task stays OPEN (nothing runs it later: a goal task only runs through its goal); a stopped or budget-stopped step is planned again on resume; a waiting or skipped one stays recorded as a failed step.
@@ -367,8 +367,8 @@ export function parkCutGoals(store: DaemonStore, memory?: CompanyMemory, now: ()
     const calling = ledger?.calling;
     /** Whether the call was billed is not known: its worst case is charged, as for any cut call. */
     const book = (runId: string) => {
-      const agent = store.getAgent(calling!.agentId);
-      if (agent) store.recordCost({ companyId: goal.company_id, agentId: agent.id, runId, provider: agent.provider, model: agent.model, ...unknownUsage(agent, calling!.inputBytes) });
+      const { agentId, provider, model, inputBytes } = calling!;
+      store.recordCost({ companyId: goal.company_id, agentId, runId, provider, model, ...unknownUsage({ provider, model }, inputBytes) });
     };
     for (const task of store.goalTasks(goal.id)) {
       // An OPEN step with an end time was reopened by a person.

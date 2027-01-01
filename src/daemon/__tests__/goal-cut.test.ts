@@ -232,11 +232,20 @@ describe("the budget after a cut", () => {
     expect(costs()).toEqual([{ agent_id: manager, run_id: GOAL, input_tokens: 20, output_tokens: 5 }, { agent_id: writer, run_id: run, ...worst(asked()[1]!) }]);
   });
 
+  it.each([["the manager", 1], ["an employee", 2]] as const)("counts a call of %s at the model it went to, also when another one was chosen meanwhile", async (_, calls) => {
+    says(...[plan("Draft the page")].slice(0, calls - 1));
+    await leaveAt(calls);
+    for (const id of [manager, writer]) store.db.prepare("UPDATE agent SET provider = 'OLLAMA', model = 'local' WHERE id = ?").run(id);
+    start();
+    const last = store.db.prepare("SELECT agent_id, provider, model, output_tokens, priced FROM cost_event ORDER BY rowid DESC LIMIT 1").get();
+    expect(last).toEqual({ agent_id: calls === 1 ? manager : writer, provider: "GROQ", model: "made-up", output_tokens: DEFAULT_MAX_TOKENS, priced: 1 });
+  });
+
   it("counts nothing for a call that had already been counted", async () => {
     says(plan("Draft the page"), "A draft");
     await leaveAt(3);
     expect(costs()).toHaveLength(2);
-    store.updateGoal(GOAL, { ledger: JSON.stringify({ ...ledger(), calling: { agentId: writer, inputBytes: 5, taskId: steps()[0]!.id } }) });
+    store.updateGoal(GOAL, { ledger: JSON.stringify({ ...ledger(), calling: { agentId: writer, provider: "GROQ", model: "made-up", inputBytes: 5, taskId: steps()[0]!.id } }) });
     start();
     expect(costs()).toHaveLength(2);
     expect(steps()[0]!.status).toBe("DONE");

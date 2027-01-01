@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { EXIT } from "../../exit-codes";
 import { builtCli, modelTurn, until, world, type Reply, type World } from "./harness";
 
@@ -68,3 +69,40 @@ it("a goal goes on after a kill and after a stop, a running one is left alone, a
     await pc.run(["daemon", "stop"]);
   }
 }, 120_000);
+
+it("a call cut off by a kill is counted at the person's own price, and the goal goes on inside its budget", async () => {
+  const turns: Reply[] = [plan("Draft the page")];
+  const at = open = await world(({ path }) => (path.endsWith("/chat/completions") ? turns.shift() ?? { hold: true } : undefined));
+  const asked = (n: number) => until(() => at.calls.filter(c => c.path.endsWith("/chat/completions")).length === n, `${n} questions to the model`);
+  const pc = cli.computer(at);
+  const ok = async (args: string[], env: Record<string, string> = {}) => {
+    const result = await pc.run(args, { env });
+    expect(result.status, `${args.join(" ")}\n${result.stdout}\n${result.stderr}`).toBe(EXIT.OK);
+    return result.stdout;
+  };
+  writeFileSync(join(pc.home, ".braavo", "prices.json"), JSON.stringify({ "GROQ/made-up": { inputPerM: 1, outputPerM: 1 } }));
+  await ok(["keys", "add", "groq"], { BRAAVO_KEY: "gsk-made-up-0123456789" });
+  await ok(["daemon", "start"]);
+  try {
+    await ok(["company", "init", "Made Up", "--templates", "ceo"]);
+    await ok(["company", "set", "General Manager", "--model", "GROQ/made-up"]);
+    await ok(["company", "budget", "10"]);
+    const goal = JSON.parse(await ok(["company", "goal", "add", "Launch the page", "--run", "--json"])) as { id: string };
+    await asked(2);
+    const { pid } = JSON.parse(readFileSync(join(pc.home, ".braavo", "daemon", "state.json"), "utf8")) as { pid: number };
+    process.kill(pid, "SIGKILL");
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, "the end of the program");
+    await ok(["daemon", "start"]);
+    const db = new DatabaseSync(join(pc.home, ".braavo", "braavo.db"), { readOnly: true });
+    const rows = db.prepare("SELECT input_tokens, output_tokens, usd, priced FROM cost_event ORDER BY rowid").all() as { input_tokens: number; output_tokens: number; usd: number; priced: number }[];
+    db.close();
+    expect(rows.map(r => r.priced)).toEqual([1, 1]);
+    expect(rows[1]!.output_tokens).toBeGreaterThan(1_000); // the worst case of the cut call
+    expect(rows[1]!.usd).toBeCloseTo((rows[1]!.input_tokens + rows[1]!.output_tokens) / 1e6, 9);
+    turns.push(modelTurn("A draft"), met, modelTurn("The page is drafted."));
+    await ok(["company", "goal", "run", goal.id]);
+    await until(async () => (JSON.parse(await ok(["company", "goal", "show", goal.id, "--json"])) as { result: string | null }).result, "a result");
+  } finally {
+    await pc.run(["daemon", "stop"]);
+  }
+}, 90_000);
