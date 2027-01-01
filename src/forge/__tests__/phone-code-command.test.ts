@@ -8,6 +8,7 @@ import { EXIT } from "../exit-codes";
 
 // KOD-02 whole path: the compiled CLI as a real daemon with `--relay`, and the real `braavo code` it starts. The
 // relay and the models are stand-ins inside the processes: commands come from a file, events go to one. Nothing real is reached.
+// A command needs a sandbox: macOS has one, Linux has bubblewrap, Windows none, so there no command runs.
 const sandbox = process.platform === "darwin" || spawnSync("bwrap", ["--ro-bind", "/", "/", "--unshare-net", "true"]).status === 0;
 if (!sandbox && process.env.BRAAVO_REQUIRE_BWRAP === "1") throw new Error("BRAAVO_REQUIRE_BWRAP=1 but bwrap cannot run here");
 let build: string; let preload: string; let bin: string;

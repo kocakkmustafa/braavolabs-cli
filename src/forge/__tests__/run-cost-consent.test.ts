@@ -435,6 +435,7 @@ describe("braavo run against the stub", () => {
     expect(r.stderr).toContain("API 403: SERVER TEXT");
     expect(flat(r.stderr)).toContain("Die Ausführung wurde nicht gestartet.");
   });
+  // On Windows no program can send another one a Ctrl-C: `kill` ends it at once, whatever the signal.
   it.skipIf(process.platform === "win32")("Ctrl-C while the start is on its way: not known, exit 130", async () => {
     const child = fx().start(YES, verified, { ...ON, FATE: "hang" });
     let err = "", asked = false;

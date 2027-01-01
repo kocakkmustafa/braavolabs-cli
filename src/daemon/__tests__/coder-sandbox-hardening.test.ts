@@ -12,6 +12,7 @@ import type { StreamEvent } from "../../core/providers";
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
 const tmp = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), "braavo-hard-"))); dirs.push(d); return d; };
+// The sandbox of macOS, which no other system has: Windows has none, and there the coder starts no command and no hook.
 const hasSandbox = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 
 const EXPECTED_SECRETS = [".claude", ".codex", ".config/gcloud", ".azure", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".vault-token", ".terraform.d/credentials.tfrc.json", ".bash_history", ".zsh_history", ".python_history", ".node_repl_history"];

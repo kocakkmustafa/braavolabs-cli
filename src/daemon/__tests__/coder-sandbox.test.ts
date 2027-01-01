@@ -23,6 +23,7 @@ function scripted(turns: StreamEvent[][]) {
 }
 const tool = (id: string, name: string, args: unknown): StreamEvent => ({ type: "tool_call", call: { id, name, argumentsJson: JSON.stringify(args) } });
 const toolResults = (sent: any[]) => sent[1].messages.filter((m: any) => m.role === "tool").map((m: any) => m.content as string);
+// The sandbox of macOS, which no other system has: Windows has none, and there the coder starts no command and no hook.
 const hasSandbox = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 
 describe("sandbox profile", () => {

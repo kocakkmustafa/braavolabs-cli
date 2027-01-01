@@ -7,6 +7,7 @@ import { sandboxArgv } from "../coder";
 
 // Real bubblewrap, no argv-string mocks. Runs on Linux when bwrap works; CI sets
 // BRAAVO_REQUIRE_BWRAP=1 so a missing or broken bwrap fails instead of skipping.
+// bubblewrap exists for Linux only: on Windows and macOS there is nothing to run.
 const required = process.env.BRAAVO_REQUIRE_BWRAP === "1";
 const linux = process.platform === "linux";
 

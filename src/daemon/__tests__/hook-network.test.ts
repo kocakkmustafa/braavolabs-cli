@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadHooks, runHookNet, sandboxArgv, seatbeltProfile } from "../coder";
 
+// The sandbox of macOS, which no other system has: Windows has none, and there the coder starts no command and no hook.
 const hasSandbox = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 const PUBLIC = "93.184.216.34";
 const closers: Array<() => unknown> = [];

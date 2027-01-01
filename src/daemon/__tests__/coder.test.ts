@@ -282,6 +282,7 @@ describe("sandboxed shell (FK-15)", () => {
     expect(existsSync(join(root, "made.txt"))).toBe(false);
   });
 
+  // With the real sandbox of macOS; no other system has it.
   it.runIf(process.platform === "darwin")("runs approved commands with no network, no writes to .git, no secrets and no API keys", async () => {
     const root = project(); const cp = tmp(); const home = realpathSync(tmp());
     mkdirSync(join(root, ".git")); mkdirSync(join(home, ".braavo")); writeFileSync(join(home, ".braavo", "keys"), "sk-secret");

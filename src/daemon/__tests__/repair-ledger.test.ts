@@ -110,6 +110,7 @@ it("refuses a deleted, swapped or emptied counter in a later session", () => {
   expect(open(emptied)).toThrow("Repair spend changed");
 });
 
+// About the bits for group and others, which Windows does not have.
 it.skipIf(process.platform === "win32")("refuses a folder or counter others may write", () => {
   const dir = temp(), root = temp();
   repairLedger(dir, root, "org/one#1");
