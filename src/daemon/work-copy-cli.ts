@@ -34,12 +34,13 @@ function stateText(found: CopyState): string {
 
 /**
  * A folder as it is typed after a command: one argument for the shell. On Windows double quotes hold for `cmd.exe` and PowerShell alike, except that
- * PowerShell reads `$`, a backtick and a curly double quote in them: such a name stands in single quotes, for PowerShell, which also ends them at a curly one.
+ * PowerShell reads `$`, a backtick and a curly double quote in them: a backtick before each keeps it as it is. `cmd.exe` takes that backtick for a part
+ * of the name, so there such a line finds no folder, and runs nothing else.
  */
 export function typedFolder(folder: string, platform: NodeJS.Platform = process.platform): string {
   if (platform === "win32") {
     if (/^[\w\\:.-]+$/.test(folder)) return folder;
-    return /[$`\u201c-\u201e]/.test(folder) ? `'${folder.replace(/['\u2018-\u201b]/g, "$&$&")}'` : `"${folder}"`; // no name there can hold a straight double quote
+    return `"${folder.replace(/[$`\u201c-\u201e]/g, "`$&")}"`; // no name there can hold a straight double quote
   }
   return /^[\w/:.@+-]+$/.test(folder) ? folder : `'${folder.replaceAll("'", "'\\''")}'`;
 }

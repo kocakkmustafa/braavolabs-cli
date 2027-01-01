@@ -203,10 +203,10 @@ it("a folder in a printed command is one argument for the shell it is typed into
   expect(typedFolder("C:\\a&b", "win32")).toBe(`"C:\\a&b"`);
   expect(typedFolder("C:\\plain-1\\x", "win32")).toBe("C:\\plain-1\\x");
   expect(typedFolder("/plain-1/x", "linux")).toBe("/plain-1/x");
-  // What PowerShell reads in double quotes stands in single ones, and every mark it takes for a single quote is doubled there.
-  for (const [name, typed] of [["$(calc)", "'C:\\$(calc)'"], ["$env:X y", "'C:\\$env:X y'"], ["a`b", "'C:\\a`b'"], ["a\u201cb\u201dc\u201e", "'C:\\a\u201cb\u201dc\u201e'"],
-    ["it's $5", "'C:\\it''s $5'"], ["$\u2018\u2019\u201a\u201b", "'C:\\$\u2018\u2018\u2019\u2019\u201a\u201a\u201b\u201b'"], ["it\u2019s", "\"C:\\it\u2019s\""]] as const) expect(typedFolder(`C:\\${name}`, "win32")).toBe(typed);
-  const names = ["my app", "it's", "it\u2019s", "a&b", "(x)", "a;b,c=d", "50% off", "x^y!z", "plain", "$HOME", "$(1+1)", "a`b", "it's $5", "$\u2018x\u2019", "a\u201cb\u201d"];
+  // A backtick keeps what PowerShell would read in double quotes.
+  for (const [name, typed] of [["$(calc)", "`$(calc)"], ["$env:X y", "`$env:X y"], ["a`b", "a``b"], ["a\u201cb\u201dc\u201e", "a`\u201cb`\u201dc`\u201e"], ["it's $5", "it's `$5"], ["it\u2019s", "it\u2019s"], ["$a&b", "`$a&b"]] as const)
+    expect(typedFolder(`C:\\${name}`, "win32")).toBe(`"C:\\${typed}"`);
+  const names = ["my app", "it's", "it\u2019s", "a&b", "(x)", "a;b,c=d", "50% off", "x^y!z", "plain", "$HOME", "$(1+1)", "a`b", "it's $5", "$\u2018x\u2019", "a\u201cb\u201d", "$a&echo ran"];
   const node = WINDOWS ? `"${process.execPath}"` : `'${process.execPath}'`;
   const show = (folder: string) => `${node} -p "encodeURIComponent(process.argv[1])" -- ${typedFolder(folder)}`;
   const folders = names.map(name => join(tmpdir(), name));
@@ -219,6 +219,9 @@ it("a folder in a printed command is one argument for the shell it is typed into
     const r = spawnSync("cmd.exe", ["/d", "/s", "/c", `"${show(folder)}"`], { encoding: "utf8", windowsVerbatimArguments: true });
     expect(read(r.stdout), r.stderr).toEqual([folder]);
   }
+  // cmd finds no such folder, but runs nothing beside the command.
+  const beside = spawnSync("cmd.exe", ["/d", "/s", "/c", `"${show(join(tmpdir(), "$a&echo ran"))}"`], { encoding: "utf8", windowsVerbatimArguments: true });
+  expect(read(beside.stdout), beside.stderr).toEqual([join(tmpdir(), "`$a&echo ran")]);
   const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = folders.map(folder => `& ${show(folder)}`).join("\n");
   const r = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8" });
