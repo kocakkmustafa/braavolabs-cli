@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { CTRL_C } from "../../test-support/platform";
 
 // EK2-08 whole path with the compiled CLI: run twice, report, compare. Isolated home; the provider
 // and the platform are scripted, so nothing real is reached and nothing is spent.
@@ -30,7 +31,7 @@ globalThis.fetch = async (url, init = {}) => {
   const hang = () => new Promise((_, reject) => { // until the Ctrl-C it sends itself arrives
     const alive = setTimeout(() => process.exit(99), 5000);
     init.signal.addEventListener("abort", () => { clearTimeout(alive); reject(init.signal.reason); });
-    setImmediate(() => process.kill(process.pid, "SIGINT"));
+    setImmediate(() => ${CTRL_C});
   });
   if (at.host === "api.groq.com") {
     if (turn && process.env.TEST_CUT === "fail") return json(400, { error: { message: "synthetic" } });

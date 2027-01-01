@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { EXIT } from "../exit-codes";
+import { CTRL_C } from "../../test-support/platform";
 
 // KOD-06 whole path with the compiled CLI in an isolated home and a throw-away repository. The provider is
 // scripted: one write (or none), then the end. Nothing real is reached.
@@ -38,7 +39,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (end === "stop") return new Promise((_, reject) => {
     const alive = setTimeout(() => process.exit(99), 5000);
     init.signal.addEventListener("abort", () => { clearTimeout(alive); reject(init.signal.reason); });
-    setImmediate(() => process.kill(process.pid, "SIGINT"));
+    setImmediate(() => ${CTRL_C});
   });
   return answer({ content: "Done." }, "stop");
 };
