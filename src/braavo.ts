@@ -3769,6 +3769,7 @@ async function main(): Promise<void> {
         console.log(t("Daemon running · pid {0} · port {1}", process.pid, port));
         // Opt-in phone chat over the cloud relay (docs/DAEMON-CHAT.md §4); outbound connections only.
         let relayStop: (() => Promise<void>) | undefined;
+        let endCode = async () => { await codeJobs?.close(); };
         if (has(flags, "relay")) {
           requireAuth(cfg);
           onSessionEnded(ended => { if (ended === cfg) console.error(ui.fail(`${new SessionEndedError().message}. ${t("After signing in, start the daemon again.")}`)); });
@@ -3820,6 +3821,7 @@ async function main(): Promise<void> {
             onRegistered: () => { relayChat.registered(); showWaiting?.(); pushSnapshot(); },
           });
           relayChat.attach(bridge);
+          if (codeJobs) endCode = () => relayChat.endCode(() => codeJobs.close());
           // BRA-228: CLI employees' approvals go to the phone, and its approve/reject settles only those (session-bound, once).
           const { RelayApprovals } = await import("./daemon/relay-approval");
           const relayApprovals = new RelayApprovals(approvals, bridge, !!pairOwner);
@@ -3863,7 +3865,7 @@ async function main(): Promise<void> {
           process.once("SIGTERM", stop); process.once("SIGINT", stop);
         });
         daemon.endQuestions(); // while the phone can still hear of it
-        await codeJobs?.close();
+        await endCode();
         await relayStop?.();
         await localAddress?.close();
         await daemon.close(); outbox?.close(); store.close(); clearState(paths);

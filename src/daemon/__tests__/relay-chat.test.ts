@@ -318,6 +318,55 @@ describe("coding jobs from the phone (KOD-02, BRAAVO_PHONE_CODE=1)", () => {
     expect(frames.at(-1)).toEqual(["status", "idle"]);
   });
 
+  const answering = () => {
+    let close!: () => void;
+    const s = phone(async () => new Response(new ReadableStream({ start(c) { close = () => { c.enqueue(new TextEncoder().encode("data: [DONE]\n\n")); c.close(); }; } }), { status: 200 }));
+    return { ...s, close: () => close(), busy: () => soon(() => expect(close).toBeTypeOf("function")) };
+  };
+
+  it("a job that ends while the chat answers says what was held back after that answer, and then its summary", async () => {
+    const { relay, frames, started, close, busy } = answering();
+    const job = relay.onSteer("/code shop a");
+    await soon(() => expect(started).toHaveLength(1));
+    const answer = relay.onSteer("hello"); await busy();
+    started[0].out("last words"); started[0].end("Finished: shop");
+    await new Promise(r => setTimeout(r, 30));
+    expect(frames.filter(f => f[0] !== "status")).toEqual([]);
+    close(); await answer; await job;
+    expect(frames.filter(f => f[0] !== "status")).toEqual([["agent-turn", "(empty answer)"], ["output", "\n[shop]\nlast words"], ["agent-turn", "Finished: shop"]]);
+    expect(frames.at(-1)).toEqual(["status", "idle"]);
+  });
+
+  it("the end of the program waits until the phone heard how the jobs ended, also in the middle of an answer", async () => {
+    const { relay, frames, started, close, busy } = answering();
+    void relay.onSteer("/code shop a");
+    await soon(() => expect(started).toHaveLength(1));
+    const answer = relay.onSteer("hello"); await busy();
+    started[0].out("last words");
+    await relay.endCode(async () => { started[0].end("Stopped: shop"); });
+    expect(frames.filter(f => f[0] !== "status")).toEqual([["output", "\n[shop]\nlast words"], ["agent-turn", "Stopped: shop"]]);
+    close(); await answer;
+    // A job that had ended before and waited for the answer is let go as well.
+    const held = answering(); void held.relay.onSteer("/code shop a");
+    await soon(() => expect(held.started).toHaveLength(1));
+    const other = held.relay.onSteer("hello"); await held.busy();
+    held.started[0].out("x"); held.started[0].end("Finished: shop"); await new Promise(r => setTimeout(r, 20));
+    await held.relay.endCode(async () => {});
+    expect(held.frames.at(-1)).toEqual(["agent-turn", "Finished: shop"]);
+    held.close(); await other;
+  });
+
+  it("the end of the program does not wait for a relay that takes nothing, nor at all without a job", async () => {
+    const { relay, started } = phone();
+    (relay as any).options.lastWordsMs = 50;
+    relay.attach({ emitOutput: () => new Promise(() => {}), emitAgentTurn: () => new Promise(() => {}), setStatus: () => new Promise(() => {}) });
+    void relay.onSteer("/code shop a");
+    await soon(() => expect(started).toHaveLength(1));
+    await relay.endCode(async () => { started[0].end("Stopped: shop"); });
+    const none = phone(); (none.relay as any).options.lastWordsMs = 60_000;
+    await none.relay.endCode(async () => {});
+  });
+
   it("answers /code while the chat answers a message, and that answer goes on", async () => {
     let close!: () => void;
     const { relay, frames } = phone(async () => new Response(new ReadableStream({ start(c) { close = () => { c.enqueue(new TextEncoder().encode("data: [DONE]\n\n")); c.close(); }; } }), { status: 200 }));

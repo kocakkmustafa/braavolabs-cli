@@ -52,7 +52,8 @@ own, no more:
 ## Questions
 
 A job that asks shows a notice on the computer and a line in the chat with the id.
-`braavo code --phone-answer <id>` shows the whole change or command and asks; only
+`braavo code --phone-answer <id>` shows the change or command and asks (a change too
+large to show is named as such, as in every session); only
 `y` or `yes` in a terminal is a yes. Signs that would not be seen, such as a change of
 the writing direction, are shown as `\u{…}`.
 
@@ -69,8 +70,10 @@ what was spent, and the copy the work lies in. A copy with nothing in it is remo
 
 A Stop, a hard stop of the computer (`docs/DAEMON-CHAT.md` §2) and the end of the
 daemon end a job. One that does not end within a few seconds is ended by force; then the
-amount spent is not known and the summary names the cap instead. If the daemon is gone
-without an end of its own, the job ends by itself.
+amount spent is not known and the summary names the cap instead. The daemon waits up
+to three seconds for the relay to take the summaries before it ends. If it is gone
+without an end of its own, the job ends by itself; a command that runs then first comes
+to its end, at most two minutes.
 
 ## Local address
 

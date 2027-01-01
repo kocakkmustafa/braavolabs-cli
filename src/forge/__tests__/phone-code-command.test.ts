@@ -115,6 +115,8 @@ function home(switches: Record<string, string> = ON) {
     phone: (command: Record<string, string>) => appendFileSync(join(dir, "commands"), `${JSON.stringify(command)}\n`),
     answers: () => lines("events").filter(e => e.type === "agent-turn").map(e => e.summary as string),
     output: () => lines("events").filter(e => e.type === "output").map(e => Buffer.from(e.textB64, "base64").toString()).join(""),
+    /** The last answer and the end of the session, in the order the relay got them. */
+    ends: () => lines("events").filter(e => e.type === "agent-turn" || e.state === "ended").map(e => e.state ?? e.type).slice(-2),
     started: () => lines("started") as { pid: number; text: string; tools: string[] }[],
     questions: () => JSON.parse(braavo(["code", "--phone-questions", "--json"]).stdout).questions as { id: string; project: string; question: { kind: string; path?: string; command?: string } }[],
     async answered(n = 1) { return (await until(() => this.answers().length >= n && this.answers(), () => daemonSaid + this.output()))[n - 1]; },
@@ -219,8 +221,13 @@ it("a stop from the phone ends the job, a second one runs only after it, and the
   await until(() => !alive(at.started()[0].pid), () => "the job lives");
   at.phone({ type: "steer", message: "/code shop once more" });
   const second = await until(() => at.started()[1]);
+  await until(() => at.output().split("Changed: a.txt").length === 3);
   const gone = new Promise(resolve => daemon.once("close", resolve));
   daemon.kill("SIGTERM"); await gone;
+  const last = at.answers().at(-1)!;
+  expect(at.answers()).toHaveLength(3);
+  expect(last).toMatch(/^Stopped: shop\n/); expect(last).toContain("The work lies in copy ");
+  expect(at.ends()).toEqual(["agent-turn", "ended"]);
   await until(() => !alive(second.pid));
   at.untouched();
 }, 60000);
