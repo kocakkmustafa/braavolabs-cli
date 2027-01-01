@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { realPath } from "./real-place";
 import { parseRepo } from "./github";
 
@@ -124,6 +124,20 @@ function standing(root: string, file: string): string {
   }
 }
 
+/**
+ * Nothing stands at a path, nor a file where one of its folders would go. Windows gives one answer (ENOENT) for both, so the folders
+ * are looked at as well.
+ */
+export function isFree(root: string, file: string, stat = { at: lstatSync as (path: string) => unknown, folder: (path: string) => statSync(path).isDirectory() }): boolean {
+  try { stat.at(join(root, file)); return false; }
+  catch (error) { if (codeOf(error) !== "ENOENT") return false; }
+  for (let up = dirname(file); up !== "."; up = dirname(up)) {
+    try { return stat.folder(join(root, up)); }
+    catch (error) { if (codeOf(error) !== "ENOENT") return false; }
+  }
+  return true;
+}
+
 const unmerged = async (root: string) => [...new Set(lines(await must(root, ["diff", "--name-only", "--diff-filter=U", "-z"]), "\0"))];
 const merging = async (root: string) => (await git(root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).out.trim() || null;
 
@@ -179,8 +193,7 @@ export async function startMerge(at: Checkout, base: { repo: string; ref: string
   const written = bases.length === 1 ? new Set(lines(await must(root, ["diff", "--name-only", "--no-renames", "-z", bases[0], sha], signal), "\0")) : null;
   const files = added.filter(file => {
     if (written && !written.has(file)) return false;
-    try { lstatSync(join(root, file)); return true; }
-    catch (error) { return codeOf(error) !== "ENOENT"; }
+    return !isFree(root, file);
   });
   if (files.length) return { state: "in_the_way", files };
   // A fetch can take long, and somebody may have begun something here meanwhile.

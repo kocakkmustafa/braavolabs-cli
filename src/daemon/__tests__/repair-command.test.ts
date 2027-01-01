@@ -8,8 +8,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { parseArgs } from "../../braavo";
 import { repairArgs, repairCommand, type RepairDeps } from "../repair-command";
 import { repairRows } from "../../forge/locale-repair";
-import { startMerge, checkout, abandonMerge, unresolved } from "../repair-git";
+import { startMerge, checkout, abandonMerge, unresolved, isFree } from "../repair-git";
 import { dropTyped, holdInterrupt } from "../repair-cli";
+import { WINDOWS } from "../../test-support/platform";
 
 /** The whole path of `braavo repair` with its switches ON: real git, engine, counters and outbox; GitHub, the platform and the model are synthetic. */
 // Real git processes: slow on a busy computer.
@@ -23,6 +24,9 @@ type Turn = { refused?: boolean; path?: string; content?: string; text?: string 
 const KEY = randomUUID();
 const PULL = "org/app#7";
 const usageLine = (input: number, output: number) => `data: {"choices":[],"usage":{"prompt_tokens":${input},"completion_tokens":${output}}}\n\ndata: [DONE]\n\n`;
+
+// Git for Windows writes lines with CRLF into a checkout by its own setting; the test keeps that setting, as a person would.
+const asCommitted = (text: string) => (WINDOWS ? text.replaceAll("\r\n", "\n") : text);
 
 function world() {
   const root = temp(), configDir = temp();
@@ -106,7 +110,7 @@ function world() {
       ask: async q => { w.questions.push(q); return w.answers(q); }, signal: w.signal.signal, env: { BRAAVO_USAGE_REPORTS: "1" }, fetchImpl: fetchImpl as never,
       sandbox: { platform: "darwin" }, ...over });
   };
-  return Object.assign(w, { run, note: () => readFileSync(join(root, "note"), "utf8"), said: () => w.lines.join("\n") });
+  return Object.assign(w, { run, note: () => asCommitted(readFileSync(join(root, "note"), "utf8")), said: () => w.lines.join("\n") });
 }
 
 it("repairs failed checks from the command to a reported, registered round, and never commits or writes to GitHub", async () => {
@@ -415,6 +419,17 @@ it("never overwrites a file git ignores here", async () => {
   expect(readFileSync(conf, "utf8")).toBe("mine\n");
   expect(existsSync(join(w.root, ".git", "MERGE_HEAD"))).toBe(false);
   expect(w.modelRequests).toEqual([]);
+});
+
+it("sees a file where a folder would go also when the system only says that nothing is there", () => {
+  const gone = () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); }; // the one answer of Windows
+  const stands = (found: Record<string, boolean>) => ({ at: gone, folder: (path: string) => found[path] ?? gone() });
+  const root = temp();
+  expect(isFree(root, "conf/deep/local", stands({ [join(root, "conf")]: false }))).toBe(false);
+  expect(isFree(root, "conf/deep/local", stands({ [join(root, "conf")]: true }))).toBe(true);
+  expect(isFree(root, "conf/deep/local", stands({}))).toBe(true);
+  writeFileSync(join(root, "conf"), "mine");
+  expect([isFree(root, "conf"), isFree(root, "conf/local"), isFree(root, "other/local")]).toEqual([false, false, true]);
 });
 
 it("sees a change to a binary file in conflict, and says when one is as the merge left it", async () => {
