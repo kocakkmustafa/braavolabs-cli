@@ -43,6 +43,9 @@ asks which session is live, so it counts as two of the 30 requests a minute.
 - It never retries. A refusal comes back with the app's own code and reason.
 - It never calls an unknown result done. `unconfirmed` means that something may have been sent; the server also
   says it when the app goes away, does not answer, or answers something that is not in the contract.
+- It never calls a sent input done. The app does not look at what a click, a text or a key did, so the answer carries
+  `"reaction": "not-checked"` and says so in words; the agent looks at a new screenshot. An app version whose answer
+  does not name the reaction is told in the same way.
 - It does not show the key: not in a tool, an answer or an error. An answer that contains it is thrown away.
 - It does not read files or run commands. Text and keys go to the app as they are.
 - Double click, right click, scroll and the steps approved on the phone are not offered: the example client

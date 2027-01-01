@@ -28,7 +28,7 @@
       "input": { "op": "click", "app": "com.apple.Notes", "sessionId": "cs_1", "x": 12, "y": 34, "value": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
       "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nPoint: 12, 34\nDo: click",
       "result": { "ok": true },
-      "answer": { "ok": true, "result": { "ok": true } }
+      "answer": { "ok": true, "result": { "ok": true, "reaction": "not-checked" } }
     },
     {
       "name": "type",
@@ -38,7 +38,7 @@
       "input": { "op": "type", "app": "com.apple.Notes", "sessionId": "cs_1", "value": "Milk and eggs", "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
       "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nType: Milk and eggs",
       "result": { "ok": true },
-      "answer": { "ok": true, "result": { "ok": true } }
+      "answer": { "ok": true, "result": { "ok": true, "reaction": "not-checked" } }
     },
     {
       "name": "key",
@@ -48,7 +48,7 @@
       "input": { "op": "key", "app": "com.apple.Notes", "sessionId": "cs_1", "value": "cmd+shift+s", "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
       "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nKeys: cmd+shift+s",
       "result": { "ok": true },
-      "answer": { "ok": true, "result": { "ok": true } }
+      "answer": { "ok": true, "result": { "ok": true, "reaction": "not-checked" } }
     },
     {
       "name": "scroll",
@@ -58,7 +58,7 @@
       "input": { "op": "scroll", "app": "com.apple.Notes", "sessionId": "cs_1", "x": 5, "y": 6, "value": "0,-120", "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
       "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nScroll at: 5, 6\nScroll by: 0,-120",
       "result": { "ok": true },
-      "answer": { "ok": true, "result": { "ok": true } }
+      "answer": { "ok": true, "result": { "ok": true, "reaction": "not-checked" } }
     },
     {
       "name": "double click",
@@ -68,7 +68,7 @@
       "input": { "op": "double_click", "app": "com.apple.Notes", "sessionId": "cs_1", "x": 12, "y": 34, "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
       "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nPoint: 12, 34\nDo: double_click",
       "result": { "ok": true },
-      "answer": { "ok": true, "result": { "ok": true } }
+      "answer": { "ok": true, "result": { "ok": true, "reaction": "not-checked" } }
     },
     {
       "name": "right click",
@@ -78,7 +78,7 @@
       "input": { "op": "right_click", "app": "com.apple.Notes", "sessionId": "cs_1", "x": 12, "y": 34, "revision": "7", "externalSource": { "kind": "sdk", "label": "Agent SDK" } },
       "dialog": "Request from outside this app, not from your own computer-control pane.\nClaimed source: SDK \"Agent SDK\"\nAction: computer.interact\nApp: com.apple.Notes\nPoint: 12, 34\nDo: right_click",
       "result": { "ok": true },
-      "answer": { "ok": true, "result": { "ok": true } }
+      "answer": { "ok": true, "result": { "ok": true, "reaction": "not-checked" } }
     }
   ]
 }

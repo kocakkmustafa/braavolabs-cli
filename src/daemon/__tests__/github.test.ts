@@ -106,6 +106,30 @@ describe("polling", () => {
     await expect(pollRepo("acme/app", ["issues"], {}, "tok", at(404))).rejects.toThrow(/App is not installed/);
     await expect(pollRepo("acme/app", ["issues"], {}, undefined, at(403))).rejects.toThrow(/rate limit/);
   });
+
+  it("says what a signed-in 403 is: a limit, a permission that the own app lacks, or GitHub's own reason", async () => {
+    const problem = async (path: string, status: number, message: unknown, named: Record<string, string> = {}) => {
+      const impl: FetchLike = async url => {
+        const wrong = url.includes(path);
+        return { status: wrong ? status : 200, headers: { get: (n: string) => (wrong ? named[n.toLowerCase()] ?? null : null) }, json: async () => { if (!wrong) return []; if (message === undefined) throw new SyntaxError("no JSON"); return { message }; }, text: async () => "" };
+      };
+      return pollRepo("acme/app", ["issues", "workflow_run"], {}, "tok", impl).then(() => "no problem", (e: Error) => e.message);
+    };
+    const lacks = "Resource not accessible by integration";
+    const runs = await problem("/actions/runs", 403, lacks, { "x-ratelimit-remaining": "4990", "x-ratelimit-reset": "1800000000" });
+    expect(runs).toContain("acme/app: the GitHub App you signed in with lacks the repository permission Actions: read-only");
+    expect(await problem("/events", 403, lacks)).toContain("lacks the repository permission Metadata: read-only");
+    for (const limited of [
+      await problem("/events", 403, "API rate limit exceeded", {}),
+      await problem("/events", 403, "x", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1800000000" }),
+      await problem("/events", 403, "x", { "retry-after": "60" }),
+      await problem("/events", 429, undefined),
+    ]) expect(limited).toMatch(/^GitHub rate limit/);
+    expect(await problem("/events", 403, "x", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1800000000" })).toBe("GitHub rate limit until 08:00 UTC");
+    expect(await problem("/events", 403, `Resource protected by organization\n\u001b[31m SAML ${"a".repeat(400)}`)).toMatch(/^acme\/app: GitHub refused the request \(403\): Resource protected by organization \[31m SAML a{100,170}$/);
+    expect(await problem("/events", 403, undefined)).toBe("acme/app: GitHub refused the request (403)");
+    expect(await problem("/events", 404, "Not Found")).toBe("acme/app: not found, or your GitHub App is not installed on it");
+  });
 });
 
 describe("OAuth device flow", () => {
