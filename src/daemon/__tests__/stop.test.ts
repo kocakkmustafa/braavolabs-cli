@@ -67,9 +67,9 @@ describe("hard stop of the vendor process tree (ACP)", () => {
     expect(await waitUntil(() => !alive(agentPid) && !alive(kidPid))).toBe(true);
   });
 
-  it("on Windows, without process groups, the first step of a Stop already ends the agent and what it started", async () => {
+  it.each([["ignores a Stop, at its first step", "stubborn", 50], ["obeys a Stop and leaves, before it is gone", "polite", 3_000]])("on Windows, without process groups, what an agent started ends with it: one that %s", async (_name, scenario, term) => {
     const dir = mkdtempSync(join(tmpdir(), "braavo-stop-tree-")), pidFile = join(dir, "pids"), asked = join(dir, "asked");
-    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = "stubborn"; process.env.GEMINI_CLI_FAKE_ACP_PIDFILE = pidFile; process.env.GEMINI_CLI_FAKE_ACP_DETACHED = "1";
+    process.env.GEMINI_CLI_FAKE_ACP_SCENARIO = scenario; process.env.GEMINI_CLI_FAKE_ACP_PIDFILE = pidFile; process.env.GEMINI_CLI_FAKE_ACP_DETACHED = "1";
     closers.push(() => { delete process.env.GEMINI_CLI_FAKE_ACP_DETACHED; reapPidFile(pidFile); });
     if (!WINDOWS) { // elsewhere a stand-in for the system's own program, which ends the tree of one process
       mkdirSync(join(dir, "System32"));
@@ -80,7 +80,7 @@ describe("hard stop of the vendor process tree (ACP)", () => {
     }
     const ac = new AbortController();
     const turn = runWorkerTurn({ engine: "gemini", command: process.execPath, args: [FAKE], cwd: dir, prompt: "x", onEvent() {}, ask: async () => ({ decision: "reject", by: "user" }), policy: "ask", signal: ac.signal,
-      stopGraceMs: { term: 50, kill: 20_000 }, spawnImpl: (command, args, cwd) => spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env }) as ChildProcessWithoutNullStreams });
+      stopGraceMs: { term, kill: 20_000 }, spawnImpl: (command, args, cwd) => spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: process.env }) as ChildProcessWithoutNullStreams });
     const [agentPid, kidPid] = await pids(pidFile);
     expect(alive(agentPid) && alive(kidPid)).toBe(true);
     ac.abort();

@@ -203,9 +203,24 @@ it("a folder in a printed command is one argument for the shell it is typed into
   expect(typedFolder("C:\\a&b", "win32")).toBe(`"C:\\a&b"`);
   expect(typedFolder("C:\\plain-1\\x", "win32")).toBe("C:\\plain-1\\x");
   expect(typedFolder("/plain-1/x", "linux")).toBe("/plain-1/x");
-  for (const name of ["my app", "it's", "a&b", "(x)", "a;b,c=d", "50% $HOME", "x^y!z", "plain"]) {
-    const folder = join(tmpdir(), name), show = `${WINDOWS ? `"${process.execPath}"` : `'${process.execPath}'`} -p "process.argv[1]" -- ${typedFolder(folder)}`;
-    const r = WINDOWS ? spawnSync("cmd.exe", ["/d", "/s", "/c", `"${show}"`], { encoding: "utf8", windowsVerbatimArguments: true }) : spawnSync("/bin/sh", ["-c", show], { encoding: "utf8" });
-    expect(r.stdout.trimEnd(), name + r.stderr).toBe(folder);
+  // What PowerShell reads in double quotes stands in single ones, and every mark it takes for a single quote is doubled there.
+  for (const [name, typed] of [["$(calc)", "'C:\\$(calc)'"], ["$env:X y", "'C:\\$env:X y'"], ["a`b", "'C:\\a`b'"], ["a\u201cb\u201dc\u201e", "'C:\\a\u201cb\u201dc\u201e'"],
+    ["it's $5", "'C:\\it''s $5'"], ["$\u2018\u2019\u201a\u201b", "'C:\\$\u2018\u2018\u2019\u2019\u201a\u201a\u201b\u201b'"], ["it\u2019s", "\"C:\\it\u2019s\""]] as const) expect(typedFolder(`C:\\${name}`, "win32")).toBe(typed);
+  const names = ["my app", "it's", "it\u2019s", "a&b", "(x)", "a;b,c=d", "50% off", "x^y!z", "plain", "$HOME", "$(1+1)", "a`b", "it's $5", "$\u2018x\u2019", "a\u201cb\u201d"];
+  const node = WINDOWS ? `"${process.execPath}"` : `'${process.execPath}'`;
+  const show = (folder: string) => `${node} -p "encodeURIComponent(process.argv[1])" -- ${typedFolder(folder)}`;
+  const folders = names.map(name => join(tmpdir(), name));
+  const read = (out: string) => out.trim().split(/\r?\n/).map(decodeURIComponent);
+  if (!WINDOWS) {
+    const r = spawnSync("/bin/sh", ["-c", folders.map(show).join("\n")], { encoding: "utf8" });
+    return expect(read(r.stdout), r.stderr).toEqual(folders);
   }
-});
+  for (const folder of folders.filter(name => !/[$`\u201c-\u201e]/.test(name))) {
+    const r = spawnSync("cmd.exe", ["/d", "/s", "/c", `"${show(folder)}"`], { encoding: "utf8", windowsVerbatimArguments: true });
+    expect(read(r.stdout), r.stderr).toEqual([folder]);
+  }
+  const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = folders.map(folder => `& ${show(folder)}`).join("\n");
+  const r = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8" });
+  expect(read(r.stdout), r.stderr).toEqual(folders);
+}, 60_000);

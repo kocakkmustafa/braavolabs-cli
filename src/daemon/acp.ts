@@ -619,6 +619,8 @@ export async function runWorkerTurn(t: WorkerTurn): Promise<WorkerResult> {
     closePrompt();
     clock.end();
     t.signal?.removeEventListener("abort", hardStop);
+    // An agent that obeys a Stop has answered and leaves once its input ends. Without groups what it started is found only before that.
+    if (!group && (stopped || timedOut)) kill();
     try { child.stdin.end(); } catch { /* gone */ }
     setTimeout(() => { if (child.exitCode === null) kill(); }, 1_000).unref();
   }
