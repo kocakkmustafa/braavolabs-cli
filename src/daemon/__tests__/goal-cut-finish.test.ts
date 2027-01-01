@@ -148,6 +148,7 @@ describe("a step cut off after its call had left", () => {
     "the note of a cut": () => { store.updateTask(cutStep().id, { note: "stopped by budget: used up" }); },
     "the state cancelled": () => { store.updateTask(cutStep().id, { status: "OPEN" }); },
     "an empty result": () => { store.updateTask(cutStep().id, { result: "partial" }); },
+    "a step without a conversation": () => { store.updateTask(cutStep().id, { conversationId: store.createConversation({ companyId, agentId: writer, provider: "GROQ", model: "made-up" }) }); },
     "an unlocked step": () => { store.updateTask(cutStep().id, { lockedByRunId: "tr_other" }); },
     "a finished step beside it": () => { store.db.prepare("DELETE FROM task WHERE status = 'DONE'").run(); },
   };
@@ -166,6 +167,19 @@ describe("a step cut off after its call had left", () => {
     restart();
     expect(costs()).toHaveLength(2);
     expect(ledger().cutSteps).toEqual([step.id]);
+  });
+
+  it("two kills: both steps are recorded, and the result can be checked", async () => {
+    await out(); restart();
+    says();
+    void runGoal(store, GOAL, deps());
+    await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(1));
+    restart();
+    expect(ledger().cutSteps).toEqual(store.goalTasks(GOAL).map(t => t.id));
+    expect(ledger().cutSteps).toHaveLength(2);
+    says("A draft", met, "The page is drafted.");
+    await runGoal(store, GOAL, deps());
+    expect((await shown()).reviewBudgetHash).toMatch(HASH);
   });
 
   it("a step that was finished when the program was killed is not recorded as cut", async () => {
