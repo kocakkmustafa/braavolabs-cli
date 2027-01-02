@@ -200,6 +200,18 @@ describe("a provider name typed with capitals", () => {
     expect(files.get(join("/home/.braavo", "keys.json")) ?? "").not.toContain("made-up-value");
   });
 
+  it.each(["darwin", "linux"] as const)("the row shown for both spellings is the key that is used (%s)", platform => {
+    const { fs, files } = fakeFs();
+    const kc = memorySecrets();
+    const saved = { OpenAI: "sk-made-up-value-0012", openai: "sk-made-up-value-0013" };
+    if (platform === "darwin") {
+      for (const [name, value] of Object.entries(saved)) kc.backend.set(KEYCHAIN_SERVICE, name, value);
+      files.set(join("/home/.braavo", "keys-index.json"), JSON.stringify(Object.keys(saved)));
+    } else files.set(join("/home/.braavo", "keys.json"), JSON.stringify(saved));
+    const store = makeKeyStore({ platform, dir: "/home/.braavo", secrets: kc.backend, fs });
+    expect(store.list()).toEqual([{ provider: "openai", masked: maskKey(store.get("openai")!) }]);
+  });
+
   it("leaves other names as typed", () => {
     const { fs } = fakeFs();
     const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", secrets: memorySecrets().backend, fs });
