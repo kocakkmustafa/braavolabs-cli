@@ -22,7 +22,7 @@ import { isSkillName, parseSkillFile, SkillError, type SkillRegistry } from "./s
  * stays "external-unverified": a mark of its own, never the lock, the signature or the badge of a skill from the registry.
  */
 export type SkillSource = "claude" | "codex";
-type Kind = "script" | "hook" | "connector" | "permission" | "trust" | "setting" | "link" | "size" | "other";
+type Kind = "script" | "hook" | "connector" | "permission" | "trust" | "setting" | "link" | "size" | "unclear" | "other";
 export interface LeftOut { kind: Kind; name: string; detail?: string }
 
 const WAITING = "skills-waiting";
@@ -50,41 +50,56 @@ function kindByName(name: string, folder: boolean): Kind | undefined {
   if (!PART.test(name) || mayMeanAnother(name) || (!folder && !TEXT.test(plain) && name !== "LICENSE")) return "other";
   return undefined;
 }
-/** A name that grants or starts something wherever it stands, also in settings of a kind we do not know. */
+/** A name that grants or starts something wherever it stands. One list for every kind of text. */
 function grants(key: string): Kind | undefined {
-  const plain = key.toLowerCase().replace(/[-_]/g, "");
-  if (/^hooks?$/.test(plain)) return "hook";
-  if (/^mcpservers?$/.test(plain)) return "connector";
-  if (/^(?:permissions?|permissionmode|(?:dis)?allowedtools)$/.test(plain)) return "permission";
-  return plain === "scripts" ? "script" : undefined;
+  const kind = kindByKey(key);
+  return kind === "hook" || kind === "connector" || kind === "permission" ? kind : /^scripts$/i.test(key) ? "script" : undefined;
 }
-/** Every name of a JSON or YAML text. What does not parse as JSON is read line by line. */
-function namesIn(path: string, text: string): string[] {
-  if (/\.json$/i.test(path)) try {
-    const names: string[] = [], open: unknown[] = [JSON.parse(text.replace(/^\uFEFF/, ""))];
-    while (open.length) {
-      const value = open.pop();
-      if (!value || typeof value !== "object") continue;
-      if (!Array.isArray(value)) names.push(...Object.keys(value));
-      for (const inner of Object.values(value)) open.push(inner);
-    }
-    return names;
-  } catch { /* line by line */ }
-  return [...text.matchAll(/(?:^\uFEFF?|[{,\n])[ \t\r]*(?:-[ \t]+)*["']?([A-Za-z_][\w.-]*)["']?[ \t\r\n]*:/g)].map(m => m[1]!);
+/** Every name of a JSON text, one written twice too; undefined: no plain JSON. */
+function jsonNames(text: string): string[] | undefined {
+  try { JSON.parse(text); } catch { return undefined; }
+  return [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(m => m[1]).map(m => JSON.parse(m[0].slice(0, -m[1]!.length)) as string);
 }
-/** What the text of a file says: a program under another name, settings that start one, or a head that grants something. */
+/** A value that holds no name of its own: a block sign, one closed quoted text, a list of plain words, or plain words. */
+const VALUE = /^(?:[|>][-+\d]*|"[^"\\]*"|'[^']*'|\[[^[\]{}:"'&*!?]*\]|[^\s"'[\]{}&*!?|>%@`](?:(?!:(?:\s|$)).)*)$/u;
+const NAME = /^(?:"([^"\\]*)"|'([^']*)'|([\p{L}\p{N}_](?:[^:#{}[\]&*!|>'"%@`]){0,200}?))[ \t]*:(?:[ \t]+(.*))?$/u;
+/**
+ * Every name of a YAML text in its plainest form, line by line; undefined as soon as one line could mean something else. YAML has
+ * many ways to write a name, and a list of them is never whole, so only what is known to be harmless counts as read.
+ */
+function yamlNames(text: string): string[] | undefined {
+  const names: string[] = [];
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return undefined;
+  for (const raw of text.split(/\r\n|[\n\r\x85\u2028\u2029]/)) {
+    const line = raw.replace(/^[ \t]*(?:-[ \t]+)*/, "").trimEnd();
+    if (!line || line === "-" || line === "---" || line.startsWith("#")) continue;
+    const name = NAME.exec(line);
+    if (name) names.push(name[1] ?? name[2] ?? name[3]!);
+    const value = name ? (name[4] ?? "").trim() : line;
+    if (value && !VALUE.test(value)) return undefined;
+  }
+  return names;
+}
+/** The names in the head of a text; none without a head; undefined: something like a head that cannot be read for certain. */
+function headNames(text: string): string[] | undefined {
+  const lines = text.replace(UNSEEN, "").trimStart().split(/\r\n|[\n\r]/), first = lines[0]!.trimEnd();
+  if (!/^(?:---|\+\+\+|;;;|\{)/.test(first)) return [];
+  const end = lines.findIndex((line, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(line));
+  return first !== "---" || end < 0 || lines[end]!.startsWith(".") ? undefined : yamlNames(lines.slice(1, end).join("\n"));
+}
+/** Why a text stays behind; undefined only when it was read for certain and nothing in it grants or starts something. */
 function kindByText(path: string, text: string): Kind | undefined {
-  if (/^\uFEFF?#!/.test(text)) return "script";
-  if (/\.(?:json|ya?ml)$/i.test(path)) return namesIn(path, text).map(grants).find(Boolean);
+  const plain = text.replace(/^\uFEFF/, "");
+  if (plain.startsWith("#!")) return "script";
   if (path === "SKILL.md") return undefined; // its head is written anew
-  const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
-  return head === undefined ? undefined : namesIn("", head).map(kindByKey).find(kind => kind === "hook" || kind === "connector" || kind === "permission");
+  const names = /\.json$/i.test(path) ? jsonNames(plain) : /\.ya?ml$/i.test(path) ? yamlNames(plain) : headNames(plain);
+  return names ? names.map(grants).find(Boolean) : "unclear";
 }
 function kindByKey(key: string): Kind {
   const plain = key.toLowerCase();
   if (/hook/.test(plain)) return "hook";
   if (/mcp|connector/.test(plain)) return "connector";
-  if (/tool|permission|allow|sandbox|approval/.test(plain)) return "permission";
+  if (/tool|permission|allow|deny|grant|sandbox|approval/.test(plain)) return "permission";
   if (/trust|verif|sign|publisher|official|badge|scan/.test(plain)) return "trust";
   return "setting";
 }
@@ -92,7 +107,7 @@ function kindByKey(key: string): Kind {
 /** Signs without a look of their own. More than the rules look for, as those are the registry's; the sign that makes an emoji colourful may stay. */
 const UNSEEN = /(?!\uFE0F)[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/gu;
 /** Control signs, signs without a look and signs that turn the reading order, made visible. */
-export const shownText = (text: string): string => registryText(text).replace(UNSEEN, "\uFFFD");
+export const shownText = (text: string): string => registryText(text.replace(/\r\n/g, "\n")).replace(UNSEEN, "\uFFFD");
 export const shownLine = (text: string): string => registryLine(shownText(text));
 /** The first `max` signs, never half of a sign that takes two places. */
 const cut = (text: string, max: number): string => text.slice(0, max).replace(/[\ud800-\udbff]$/, "");
@@ -105,7 +120,8 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
   const parsed = parseSkillFile(text);
   if (!parsed) return undefined;
   const leftOut: LeftOut[] = [];
-  const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+  // The same end as in parseSkillFile, so that no line falls between the two.
+  const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1] ?? "";
   const kept: Record<string, string[]> = {};
   let open: LeftOut | undefined, lines: string[] | undefined;
   for (const line of head.split(/\r?\n/)) {
@@ -136,7 +152,8 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
     if (short !== whole) leftOut.push({ kind: "size", name: key, detail: whole.slice(short.length).trim() });
     return short;
   };
-  const meta = { name: one("name", 200), description: one("description", 1024), license: one("license", 200) };
+  // The name as the rules check it: their reader drops a lone quote too, ours would keep it and then find no skill of this name.
+  const meta = { name: one("name", 200).replace(/^["'\s]+|["'\s]+$/g, ""), description: one("description", 1024), license: one("license", 200) };
   // Quoted, so that no value reads as a block sign or loses quotes of its own.
   const own = [...(meta.name ? [`name: ${meta.name}`] : []), ...(meta.description ? [`description: "${meta.description}"`] : []), ...(meta.license ? [`license: "${meta.license}"`] : [])];
   const body = drop(parsed.body);
@@ -212,7 +229,7 @@ function read(dir: string): { files: SkillFile[]; leftOut: LeftOut[] } {
 const copy = z.strictObject({
   version: z.literal(1), trust: z.literal(TRUST), source: z.enum(["claude", "codex"]), name: z.string().refine(isSkillName),
   files: z.array(z.strictObject({ path: z.string(), content: z.string() })).min(1).max(LIMITS.files),
-  leftOut: z.array(z.strictObject({ kind: z.enum(["script", "hook", "connector", "permission", "trust", "setting", "link", "size", "other"]), name: z.string().max(200), detail: z.string().max(200).optional() })).max(LIMITS.leftOut + 1),
+  leftOut: z.array(z.strictObject({ kind: z.enum(["script", "hook", "connector", "permission", "trust", "setting", "link", "size", "unclear", "other"]), name: z.string().max(200), detail: z.string().max(200).optional() })).max(LIMITS.leftOut + 1),
 });
 type Copy = z.infer<typeof copy>;
 export interface Look extends Copy { id: string; description: string; rules: string; level: "block" | "review" | "none"; findings: Finding[] }

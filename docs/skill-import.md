@@ -22,8 +22,12 @@ braavo skills bring --discard <id>             # delete it
 
 What comes along: `SKILL.md` and ordinary text files (`.md`, `.txt`, `.json`, `.yaml`, `.yml`, `.csv`, `LICENSE`), at most 64
 files, 64 KB each and 256 KB together. What stays behind is named: scripts, hooks, connections (MCP), settings, links, hidden
-files, other texts that grant or start something by their names or their own head, and every line of the head of `SKILL.md` except name, description and license. So permission lines and the skill's own
+files, and every line of the head of `SKILL.md` except name, description and license. So permission lines and the skill's own
 words about trust do not come along either.
+
+A side file comes along only when it was read for certain and no name in it grants or starts something: a JSON file must be
+plain JSON, a YAML file and the head of a text must be in the plainest form (one name or value a line, no braces, references or
+open quotes). Everything else stays behind and is named, also when it would have been harmless.
 
 A brought skill carries the mark `.braavo-external.json` with the trust "external-unverified". `skills list`, `skills show` and
 the daemon's list of skills name it. It never gets the lock, signature or badge of a skill from the registry, and it never

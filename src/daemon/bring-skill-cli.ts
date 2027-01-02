@@ -18,7 +18,7 @@ export interface BringDeps {
 
 const kinds = {
   script: "scripts", hook: "hooks", connector: "connections", permission: "permissions it asks for", trust: "its own words about trust",
-  setting: "settings", link: "links", size: "too large or too deep", other: "other files",
+  setting: "settings", link: "links", size: "too large or too deep", unclear: "not read for certain", other: "other files",
 } as const;
 const codes: Record<string, string> = {
   "frontmatter.name": "the name in SKILL.md is missing or is another one", "frontmatter.description": "the description in SKILL.md is missing",
@@ -46,8 +46,8 @@ export function lookText(look: Look): string {
       ? [t("Our rules (version {0}) found something in {1} places:", look.rules, String(findings.length)),
         ...findings.map(f => `  ${shownLine(f.path)} · ${codes[f.code] ? t(codes[f.code]!) : f.code}: ${shownLine(f.detail)}`)]
       : [t("Nothing found by our rules (version {0}). That does not prove the skill harmless; read it before you say yes.", look.rules)]),
-    // Every text whole, the one an agent gets first.
-    ...[...look.files].sort((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md")).flatMap(f => ["", shownLine(f.path), shownText(f.content)]),
+    // Every text whole, the one an agent gets first, with a line beside it: a foreign text cannot pass for one of ours.
+    ...[...look.files].sort((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md")).flatMap(f => ["", shownLine(f.path), shownText(f.content).replace(/^/gm, "│ ")]),
   ].join("\n");
 }
 
