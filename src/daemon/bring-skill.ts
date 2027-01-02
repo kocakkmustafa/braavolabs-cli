@@ -50,58 +50,40 @@ function kindByName(name: string, folder: boolean): Kind | undefined {
   if (!PART.test(name) || mayMeanAnother(name) || (!folder && !TEXT.test(plain) && name !== "LICENSE")) return "other";
   return undefined;
 }
-/** A name that grants or starts something wherever it stands. One list for every kind of text. */
-function grants(key: string): Kind | undefined {
-  const kind = kindByKey(key);
-  return kind === "hook" || kind === "connector" || kind === "permission" ? kind : /^scripts$/i.test(key) ? "script" : undefined;
+/** What grants or starts something, found anywhere in a text. The names a skill can carry are known; the ways to write them are not. */
+const GRANTS: ReadonlyArray<[Kind, RegExp]> = [["hook", /hook/], ["connector", /mcp|connector/], ["permission", /tool|permission|allow|deny|grant|sandbox|approval/], ["script", /scripts/]];
+/** The names that say nothing else, also in ordinary words about a skill. */
+const GRANTING_NAMES = /allowedtools|permissionmode|bypasspermission|mcpserver|approvalpolicy|sandboxmode|tooluse/;
+/** One way to write a text: no signs without a look, no written-out signs, no capitals, no accents. Only for searching. */
+function folded(text: string): string {
+  const sign = (code: number) => code <= 0x10ffff ? String.fromCodePoint(code) : " ";
+  return text.replace(/\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|U([\da-fA-F]{8}))/g, (_, x, u, U) => sign(parseInt(x ?? u ?? U, 16)))
+    .replace(/\\\s+|\\/g, "").replace(UNSEEN, "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 }
-/** Every name of a JSON text, one written twice too; undefined: no plain JSON. */
-function jsonNames(text: string): string[] | undefined {
-  try { JSON.parse(text); } catch { return undefined; }
-  return [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(m => m[1]).map(m => JSON.parse(m[0].slice(0, -m[1]!.length)) as string);
+function grants(text: string): Kind | undefined {
+  const plain = folded(text);
+  return GRANTS.find(([, words]) => words.test(plain))?.[0];
 }
-/** A value that holds no name of its own: a block sign, one closed quoted text, a list of plain words, or plain words. */
-const VALUE = /^(?:[|>][-+\d]*|"[^"\\]*"|'[^']*'|\[[^[\]{}:"'&*!?]*\]|[^\s"'[\]{}&*!?|>%@`](?:(?!:(?:\s|$)).)*)$/u;
-const NAME = /^(?:"([^"\\]*)"|'([^']*)'|([\p{L}\p{N}_](?:[^:#{}[\]&*!|>'"%@`]){0,200}?))[ \t]*:(?:[ \t]+(.*))?$/u;
+/** A text that begins like ordinary words: a heading, or a line without a name and its colon. Anything else may be settings. */
+const WORDS = /^(?:[#*(©]|[\p{L}\p{N}](?:[^:=]|:\/\/)*$)/u;
 /**
- * Every name of a YAML text in its plainest form, line by line; undefined as soon as one line could mean something else. YAML has
- * many ways to write a name, and a list of them is never whole, so only what is known to be harmless counts as read.
+ * Why a side file stays behind. Settings, and every text that does not begin like ordinary words, stay behind as soon as a
+ * granting word stands anywhere in them, whatever is around it. Ordinary words stay behind for a name that says nothing else.
  */
-function yamlNames(text: string): string[] | undefined {
-  const names: string[] = [];
-  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return undefined;
-  for (const raw of text.split(/\r\n|[\n\r\x85\u2028\u2029]/)) {
-    const line = raw.replace(/^[ \t]*(?:-[ \t]+)*/, "").trimEnd();
-    if (!line || line === "-" || line === "---" || line.startsWith("#")) continue;
-    const name = NAME.exec(line);
-    if (name) names.push(name[1] ?? name[2] ?? name[3]!);
-    const value = name ? (name[4] ?? "").trim() : line;
-    if (value && !VALUE.test(value)) return undefined;
-  }
-  return names;
-}
-/** The names in the head of a text; none without a head; undefined: something like a head that cannot be read for certain. */
-function headNames(text: string): string[] | undefined {
-  const lines = text.replace(UNSEEN, "").trimStart().split(/\r\n|[\n\r]/), first = lines[0]!.trimEnd();
-  if (!/^(?:---|\+\+\+|;;;|\{)/.test(first)) return [];
-  const end = lines.findIndex((line, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(line));
-  return first !== "---" || end < 0 || lines[end]!.startsWith(".") ? undefined : yamlNames(lines.slice(1, end).join("\n"));
-}
-/** Why a text stays behind; undefined only when it was read for certain and nothing in it grants or starts something. */
 function kindByText(path: string, text: string): Kind | undefined {
-  const plain = text.replace(/^\uFEFF/, "");
+  const plain = text.replace(UNSEEN, "").trimStart();
   if (plain.startsWith("#!")) return "script";
   if (path === "SKILL.md") return undefined; // its head is written anew
-  const names = /\.json$/i.test(path) ? jsonNames(plain) : /\.ya?ml$/i.test(path) ? yamlNames(plain) : headNames(plain);
-  return names ? names.map(grants).find(Boolean) : "unclear";
+  if (/[\x00-\x08\x0b\x0e-\x1f\x7f-\x84\x86-\x9f]/.test(text)) return "unclear";
+  const settings = /\.(?:json|ya?ml)$/i.test(path) || (plain !== "" && !WORDS.test(plain.split(/[\n\r\f\x85\u2028\u2029]/, 1)[0]!.trimEnd()));
+  const kind = grants(text);
+  if (kind && (settings || GRANTING_NAMES.test(folded(text).replace(/[^\p{L}\p{N}]/gu, "")))) return kind;
+  if (/\.json$/i.test(path)) try { JSON.parse(text.replace(/^\uFEFF/, "")); } catch { return "unclear"; }
+  // Words kept as numbers (binary) or under a shortened tag cannot be searched.
+  return settings && /(?:^|[\s,[{:?-])!(?:\S*(?:binary|%)|<)|^%/im.test(text) ? "unclear" : undefined;
 }
 function kindByKey(key: string): Kind {
-  const plain = key.toLowerCase();
-  if (/hook/.test(plain)) return "hook";
-  if (/mcp|connector/.test(plain)) return "connector";
-  if (/tool|permission|allow|deny|grant|sandbox|approval/.test(plain)) return "permission";
-  if (/trust|verif|sign|publisher|official|badge|scan/.test(plain)) return "trust";
-  return "setting";
+  return grants(key) ?? (/trust|verif|sign|publisher|official|badge|scan/i.test(key) ? "trust" : "setting");
 }
 
 /** Signs without a look of their own. More than the rules look for, as those are the registry's; the sign that makes an emoji colourful may stay. */
@@ -124,7 +106,7 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
   const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1] ?? "";
   const kept: Record<string, string[]> = {};
   let open: LeftOut | undefined, lines: string[] | undefined;
-  for (const line of head.split(/\r?\n/)) {
+  for (const line of head.split(/\r\n|[\n\r\x85\u2028\u2029]/)) {
     const below = /^\s+["']?([A-Za-z_][\w.-]*)["']?[ \t]*:(.*)$/.exec(line);
     const key = /^(["']?)([A-Za-z_][\w.-]*)\1[ \t]*:(.*)$/.exec(line);
     if (key) {
@@ -134,6 +116,8 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
       if (KEPT.has(key[2]!) && !key[1]) kept[key[2]!] = lines = [key[3]!.trim()];
       else leftOut.push(open = { kind: kindByKey(key[2]!), name: key[2]!, detail: key[3]!.trim() });
     } else if (!line.trim()) continue;
+    // A line that grants something is named on its own, never as the end of another one.
+    else if (!lines && grants(line)) leftOut.push({ kind: grants(line)!, name: below?.[1] ?? line.trim(), ...(below ? { detail: below[2]!.trim() } : {}) });
     else if (open) open.detail = `${open.detail} ${line.trim()}`.trim();
     else if (lines && below && grants(below[1]!)) leftOut.push({ kind: grants(below[1]!)!, name: below[1]!, detail: below[2]!.trim() });
     else if (lines && /^\s/.test(line)) lines.push(line.trim()); // a value may go on in the lines below it
@@ -157,7 +141,20 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
   // Quoted, so that no value reads as a block sign or loses quotes of its own.
   const own = [...(meta.name ? [`name: ${meta.name}`] : []), ...(meta.description ? [`description: "${meta.description}"`] : []), ...(meta.license ? [`license: "${meta.license}"`] : [])];
   const body = drop(parsed.body);
-  return { text: `---\n${own.join("\n")}\n---\n\n${body}\n`, leftOut: leftOut.map(({ kind, name, detail }) => ({ kind, name: cut(shownLine(name), 200), ...(detail ? { detail: cut(shownLine(detail), 200) } : {}) })) };
+  return { text: `---\n${own.join("\n")}\n---\n\n${body}\n`, leftOut: leftOut.flatMap(named) };
+}
+/** One thing that stays behind, as it is shown: what does not fit into one entry goes on in the next, so that nothing ends unsaid. */
+function named({ kind, name, detail }: LeftOut): LeftOut[] {
+  const parts = (text: string): string[] => {
+    const all: string[] = [];
+    for (let at = 0; at < text.length; at += all.at(-1)!.length) all.push(cut(text.slice(at, at + 200), 200) || text[at]!);
+    return all;
+  };
+  const names = parts(shownLine(name)), details = parts(shownLine(detail ?? ""));
+  // A word may stand across two parts.
+  const more = (all: string[]) => all.slice(1).map((part, i) => [grants(all[i]!.slice(-20) + part) ?? kind, part] as const);
+  return [{ kind, name: names[0] ?? "", ...(details[0] ? { detail: details[0] } : {}) },
+    ...more(names).map(([kind, name]) => ({ kind, name })), ...more(details).map(([kind, detail]) => ({ kind, name: names[0]!, detail }))];
 }
 
 const folderAt = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -275,6 +272,8 @@ export function lookAt(store: string, source: SkillSource, root: string, name: s
   if (!head) throw unreadable();
   skill.content = head.text;
   const all = [...head.leftOut, ...leftOut];
+  // Not all can be shown: what grants something first.
+  if (all.length > LIMITS.leftOut) all.sort((a, b) => Number(GRANTS.some(([kind]) => kind === b.kind)) - Number(GRANTS.some(([kind]) => kind === a.kind)));
   const data: Copy = { version: 1, trust: TRUST, source, name, files,
     leftOut: all.length > LIMITS.leftOut ? [...all.slice(0, LIMITS.leftOut), { kind: "other", name: `+${all.length - LIMITS.leftOut}` }] : all };
   const text = JSON.stringify(data), id = digest(text), look = looked(id, data);

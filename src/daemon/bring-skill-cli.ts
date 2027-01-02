@@ -35,7 +35,9 @@ export function lookText(look: Look): string {
     return rows.length ? [`  ${t(kinds[kind])}: ${rows.map(l => shownLine(l.detail ? `${l.name} (${l.detail})` : l.name)).join(", ")}`] : [];
   });
   const findings = look.findings.filter(f => f.level !== "info");
-  const license = look.findings.find(f => f.code === "license")?.detail.replace(/^license: /, "");
+  // The rules read the first line alone, and it may be empty.
+  const first = look.files.find(f => f.path === "LICENSE")?.content.split(/\r\n|[\n\r]/).map(line => shownLine(line).trim()).find(Boolean);
+  const license = first ?? look.findings.find(f => f.code === "license")?.detail.replace(/^license: /, "");
   return [
     `${look.name} · ${look.source} · ${t("from another folder, not verified")}`,
     shownLine(look.description),

@@ -25,9 +25,11 @@ files, 64 KB each and 256 KB together. What stays behind is named: scripts, hook
 files, and every line of the head of `SKILL.md` except name, description and license. So permission lines and the skill's own
 words about trust do not come along either.
 
-A side file comes along only when it was read for certain and no name in it grants or starts something: a JSON file must be
-plain JSON, a YAML file and the head of a text must be in the plainest form (one name or value a line, no braces, references or
-open quotes). Everything else stays behind and is named, also when it would have been harmless.
+A side file stays behind as soon as a word for a permission, tool, hook, connection or script list stands anywhere in it,
+whatever is around it. That holds for JSON and YAML files and for every text that does not begin like ordinary words (a
+heading, or a line without a name and its colon). A text of ordinary words may speak of tools; it stays behind for a name that
+says nothing else, such as `allowed-tools` or `mcpServers`, and for control signs. Broken JSON stays behind too. Each file that
+stays behind is named, also when it would have been harmless.
 
 A brought skill carries the mark `.braavo-external.json` with the trust "external-unverified". `skills list`, `skills show` and
 the daemon's list of skills name it. It never gets the lock, signature or badge of a skill from the registry, and it never
