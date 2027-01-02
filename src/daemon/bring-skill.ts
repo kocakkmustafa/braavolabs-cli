@@ -75,8 +75,8 @@ function kindByText(path: string, text: string): Kind | undefined {
   if (plain.startsWith("#!")) return "script";
   if (path === "SKILL.md") return undefined; // its head is written anew
   if (/[\x00-\x08\x0b\x0e-\x1f\x7f-\x84\x86-\x9f]/.test(text)) return "unclear";
-  // A license is ordinary words by its name, also when its first line is a name and a value.
-  const settings = /\.(?:json|ya?ml)$/i.test(path) || (!/(?:^|\/)LICENSE(?:\.(?:md|txt))?$/i.test(path) && plain !== "" && !WORDS.test(plain.split(/[\n\r\f\x85\u2028\u2029]/, 1)[0]!.trimEnd()));
+  // A license that begins with a word is ordinary words, also when its first line is a name and a value.
+  const settings = /\.(?:json|ya?ml)$/i.test(path) || (!(/(?:^|\/)LICENSE(?:\.(?:md|txt))?$/i.test(path) && /^[\p{L}\p{N}]/u.test(plain)) && plain !== "" && !WORDS.test(plain.split(/[\n\r\f\x85\u2028\u2029]/, 1)[0]!.trimEnd()));
   const kind = grants(text);
   if (kind && (settings || GRANTING_NAMES.test(folded(text)))) return kind;
   if (/\.json$/i.test(path)) try { JSON.parse(text.replace(/^\uFEFF/, "")); } catch { return "unclear"; }

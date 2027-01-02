@@ -28,8 +28,8 @@ words about trust do not come along either.
 A side file stays behind as soon as a word for a permission, tool, hook, connection or script list stands anywhere in it,
 whatever is around it. That holds for JSON and YAML files and for every text that does not begin like ordinary words (a
 heading, or a line without a name and its colon). A text of ordinary words may speak of tools; it stays behind for a name that
-says nothing else and is written as one, such as `allowed-tools` or `mcpServers`, and for control signs. A LICENSE always counts
-as ordinary words. Broken JSON stays behind too. Each file that
+says nothing else and is written as one, such as `allowed-tools` or `mcpServers`, and for control signs. A LICENSE that begins
+with a word counts as ordinary words. Broken JSON stays behind too. Each file that
 stays behind is named, also when it would have been harmless.
 
 A brought skill carries the mark `.braavo-external.json` with the trust "external-unverified". `skills list`, `skills show` and
