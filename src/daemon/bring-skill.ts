@@ -70,6 +70,8 @@ function kindByKey(key: string): Kind {
 /** Control signs and signs without a width or with another reading order, made visible. */
 export const shownText = (text: string): string => registryText(text).replace(new RegExp(HIDDEN.source, "gu"), "\uFFFD");
 export const shownLine = (text: string): string => shownText(registryLine(text));
+/** The first `max` signs, never half of a sign that takes two places. */
+const cut = (text: string, max: number): string => text.slice(0, max).replace(/[\ud800-\udbff]$/, "");
 const KEPT = new Set(["name", "description", "license"]);
 /** A line with which our own prompt names a release of the registry (skills.ts). Foreign text never carries one. */
 const RELEASE = /<!--\s*registry\s+release[^>]*(?:>|$)/giu;
@@ -80,13 +82,18 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
   if (!parsed) return undefined;
   const leftOut: LeftOut[] = [];
   const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
-  let open: LeftOut | undefined;
+  const kept: Record<string, string[]> = {};
+  let open: LeftOut | undefined, lines: string[] | undefined;
   for (const line of head.split(/\r?\n/)) {
     const key = /^(["']?)([A-Za-z_][\w.-]*)\1[ \t]*:(.*)$/.exec(line);
     if (key) {
-      open = KEPT.has(key[2]!) && !key[1] ? undefined : { kind: kindByKey(key[2]!), name: key[2]!, detail: key[3]!.trim() };
-      if (open) leftOut.push(open);
-    } else if (open && line.trim()) open.detail = `${open.detail} ${line.trim()}`.trim();
+      open = lines = undefined;
+      if (KEPT.has(key[2]!) && !key[1]) kept[key[2]!] = lines = [key[3]!.trim()];
+      else leftOut.push(open = { kind: kindByKey(key[2]!), name: key[2]!, detail: key[3]!.trim() });
+    } else if (!line.trim()) continue;
+    else if (open) open.detail = `${open.detail} ${line.trim()}`.trim();
+    else if (lines && /^\s/.test(line)) lines.push(line.trim()); // a value may go on in the lines below it
+    else leftOut.push({ kind: "setting", name: line.trim() });
   }
   let claims = 0;
   const drop = (value: string) => {
@@ -94,13 +101,20 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
     for (let before = ""; before !== value;) { before = value; value = value.replace(RELEASE, () => { claims++; return ""; }); }
     return value.trim();
   };
-  const one = (value: string | undefined, max: number) => drop((value ?? "").replace(/\s+/g, " ")).replace(/\s+/g, " ").slice(0, max).trim();
-  const meta = { name: one(parsed.meta.name, 200), description: one(parsed.meta.description, 1024), license: one(parsed.meta.license, 200) };
+  const one = (key: string, max: number) => {
+    const [first = "", ...more] = kept[key] ?? [];
+    const value = [...(more.length && /^[>|][-+\d]*$/.test(first) ? [] : [first]), ...more].join(" ").trim();
+    const whole = drop((/^(["']).*\1$/.test(value) ? value.slice(1, -1) : value).replace(/\s+/g, " ")).replace(/\s+/g, " ");
+    const short = cut(whole, max).trim();
+    if (short !== whole) leftOut.push({ kind: "size", name: key, detail: whole.slice(short.length).trim() });
+    return short;
+  };
+  const meta = { name: one("name", 200), description: one("description", 1024), license: one("license", 200) };
   // Quoted, so that no value reads as a block sign or loses quotes of its own.
-  const lines = [...(meta.name ? [`name: ${meta.name}`] : []), ...(meta.description ? [`description: "${meta.description}"`] : []), ...(meta.license ? [`license: "${meta.license}"`] : [])];
+  const own = [...(meta.name ? [`name: ${meta.name}`] : []), ...(meta.description ? [`description: "${meta.description}"`] : []), ...(meta.license ? [`license: "${meta.license}"`] : [])];
   const body = drop(parsed.body);
   if (claims) leftOut.push({ kind: "trust", name: "registry release" });
-  return { text: `---\n${lines.join("\n")}\n---\n\n${body}\n`, leftOut: leftOut.map(({ detail, ...row }) => detail ? { ...row, detail: shownLine(detail).slice(0, 200) } : row) };
+  return { text: `---\n${own.join("\n")}\n---\n\n${body}\n`, leftOut: leftOut.map(({ kind, name, detail }) => ({ kind, name: cut(shownLine(name), 200), ...(detail ? { detail: cut(shownLine(detail), 200) } : {}) })) };
 }
 
 const folderAt = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -131,7 +145,7 @@ function find(source: SkillSource, root: string, name: string): string {
 function read(dir: string): { files: SkillFile[]; leftOut: LeftOut[] } {
   const files: SkillFile[] = [], leftOut: LeftOut[] = [], taken = new Set<string>();
   let entries = 0, total = 0;
-  const leave = (kind: Kind, path: string) => { leftOut.push({ kind, name: shownLine(path).slice(0, 200) }); };
+  const leave = (kind: Kind, path: string) => { leftOut.push({ kind, name: cut(shownLine(path), 200) }); };
   const walk = (at: string, prefix: string, depth: number) => {
     const names: string[] = [];
     const open = opendirSync(at);
@@ -151,6 +165,7 @@ function read(dir: string): { files: SkillFile[]; leftOut: LeftOut[] } {
         if (depth >= LIMITS.depth) leave("size", path + "/"); else walk(full, path + "/", depth + 1);
         continue;
       }
+      if (found.size > LIMITS.file && path === "SKILL.md") throw new SkillError(400, t("SKILL.md is too large. It can have at most {0} KB.", String(LIMITS.file / 1024)));
       if (found.size > LIMITS.file) { leave("size", path); continue; }
       // Two names that differ only in capitals are one file on many computers.
       const text = taken.has(path.toLowerCase()) || (path.toLowerCase() === "skill.md" && path !== "SKILL.md") ? undefined : plainText(full, LIMITS.file, true);

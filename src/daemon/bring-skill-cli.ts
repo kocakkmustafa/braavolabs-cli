@@ -28,7 +28,7 @@ const codes: Record<string, string> = {
   "secret-path": "names a place where keys or passwords are kept",
 };
 
-/** Everything a person needs for a yes: what comes, what stays behind, each finding, and the text an agent would get. */
+/** Everything a person needs for a yes: what comes, what stays behind, each finding, and the whole text of every file. */
 export function lookText(look: Look): string {
   const behind = (Object.keys(kinds) as Array<keyof typeof kinds>).flatMap(kind => {
     const rows = look.leftOut.filter(l => l.kind === kind);
@@ -46,7 +46,8 @@ export function lookText(look: Look): string {
       ? [t("Our rules (version {0}) found something in {1} places:", look.rules, String(findings.length)),
         ...findings.map(f => `  ${shownLine(f.path)} · ${codes[f.code] ? t(codes[f.code]!) : f.code}: ${shownLine(f.detail)}`)]
       : [t("Nothing found by our rules (version {0}). That does not prove the skill harmless; read it before you say yes.", look.rules)]),
-    "", "SKILL.md", shownText(look.files.find(f => f.path === "SKILL.md")!.content),
+    // Every text whole, the one an agent gets first.
+    ...[...look.files].sort((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md")).flatMap(f => ["", shownLine(f.path), shownText(f.content)]),
   ].join("\n");
 }
 

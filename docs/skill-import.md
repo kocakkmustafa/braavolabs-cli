@@ -14,7 +14,7 @@ braavo skills bring --discard <id>             # delete it
 1. **Copy.** The texts of the skill go into one file, `~/.braavo/skills-waiting/<sha256>.json`. It is no skill folder, so
    no agent reads it. A later look at a skill of the same name replaces it.
 2. **Scan.** The rules the registry runs at publishing run over the copy, on this computer (`src/daemon/skill-scan.ts`).
-   "block" refuses and keeps nothing. "review" is shown finding by finding. Without a finding the command says that the
+   "block" refuses and keeps nothing. "review" is shown finding by finding. The command shows the whole text of every file that comes along, hidden signs made visible. Without a finding the command says that the
    rules found nothing, which proves nothing.
 3. **Yes.** In a terminal the command asks. Anywhere else the copy waits, and `--accept <id> --yes` switches it on. The id is
    the digest of the copy, so the yes is for exactly these files: the folder may change meanwhile, a changed copy is

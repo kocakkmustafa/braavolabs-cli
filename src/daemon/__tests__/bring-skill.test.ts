@@ -148,6 +148,49 @@ describe("looking at a skill of another folder", () => {
   });
 });
 
+describe("nothing is cut, lost or refused without a word", () => {
+  const head = (lines: string) => place({ "SKILL.md": `---\nname: weekly\n${lines}\n---\n\nBody\n` });
+
+  it("shows the whole text of every file that comes along", () => {
+    const text = lookText(place({ "refs/a.md": "A sentence of its own.\u200b", "z.json": '{"a":"second"}' }).look());
+    expect(text).toContain("\nrefs/a.md\nA sentence of its own.\uFFFD");
+    expect(text).toContain('\nz.json\n{"a":"second"}');
+  });
+
+  it("never cuts a sign in half", () => {
+    const p = head(`description: ${"d".repeat(1023)}😀\nlicense: ${"l".repeat(199)}😀\nmodel: ${"m".repeat(199)}😀`), look = p.look();
+    expect(look.description).toBe("d".repeat(1023));
+    expect(look.files[0]!.content).toContain(`license: "${"l".repeat(199)}"`);
+    // What did not fit is named too.
+    expect(look.leftOut).toEqual([{ kind: "setting", name: "model", detail: "m".repeat(199) }, { kind: "size", name: "description", detail: "😀" }, { kind: "size", name: "license", detail: "😀" }]);
+    expect(p.yes(look.id).name).toBe("weekly");
+  });
+
+  it("names a very long key of the head, shortened", () => {
+    const p = head(`description: x\n${"k".repeat(250)}: y`), look = p.look();
+    expect(look.leftOut).toEqual([{ kind: "setting", name: "k".repeat(200), detail: "y" }]);
+    expect(p.copies()).toEqual([`${look.id}.json`]);
+  });
+
+  it.each([
+    ["plain", "description: First part\n  second: part\n\n  third"], ["quoted", 'description: "First part\n  second: part\n  third"'], ["on the next line", "description:\n  First part\n  second: part third"],
+    ["folded", "description: >-\n  First part\n  second: part\n  third"], ["kept lines", "description: |+\n  First part\n  second: part\n  third"],
+  ])("takes a description over several lines whole: %s", (_form, lines) => {
+    const p = head(`${lines}\nlicense: MIT`), look = p.look();
+    expect([look.description, look.leftOut]).toEqual(["First part second: part third", []]);
+    p.yes(look.id);
+    expect(p.registry.get("weekly")!.description).toBe("First part second: part third");
+  });
+
+  it("names a line of the head that belongs to nothing", () => {
+    expect(head("description: x\nstray words").look()).toMatchObject({ description: "x", leftOut: [{ kind: "setting", name: "stray words" }] });
+  });
+
+  it("says that SKILL.md is too large", () => {
+    expect(() => place({ "SKILL.md": MD + "x".repeat(70 * 1024) }).look()).toThrow("SKILL.md is too large. It can have at most 64 KB.");
+  });
+});
+
 describe("the yes is for exactly the files that were shown", () => {
   it("uses the copy, not the folder that changed meanwhile", () => {
     const p = place(), look = p.look();
