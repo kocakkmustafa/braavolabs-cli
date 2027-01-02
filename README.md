@@ -691,6 +691,7 @@ braavo chat list | show <id> | search <text> [--json]
 
 - Without `--model`, the model is suggested from the keys you stored (`braavo keys add`) and the models you pulled into Ollama or LM Studio; with neither, the command tells you what to set up.
 - The conversation id is printed to stderr after a one-shot message (`--quiet` hides it).
+- Moving to a new computer: with `BRAAVO_CHAT_MOVE=1` (off by default) `braavo chat export --all --out <file>` writes every chat into one file and `braavo chat import <file>` adds the missing ones there. See [docs/chat-move.md](docs/chat-move.md).
 
 ### direct
 

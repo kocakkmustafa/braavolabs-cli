@@ -45,6 +45,7 @@ development history remains grouped by date.
   itself is bound to the same action as before. Shown on the phone card, in the "approve on your computer" line and
   in `GET /v1/companies/:id/approvals` (new `summary` field). Needs no new phone app version.
 - `braavo models --check-local` shows the result of our tool-call test beside a local model's declaration, for a model whose name and digest match a row of the table; `--json` gives it as `toolCallTest`. The table is still empty, so nothing new shows today.
+- Chats move to a new computer: behind `BRAAVO_CHAT_MOVE=1` (OFF) `braavo chat export --all --out <file>` writes all chats of the local service into one new file, with saved keys and everything shaped like a key replaced by `[redacted]`, and `braavo chat import <file>` shows what is missing on this computer, asks, and adds only that. A chat that is there already is never changed. A file that was cut off or changed is refused as a whole. See `docs/chat-move.md`.
 
 ### Fixed
 - A provider name typed with capitals (`braavo keys add OpenAI`) is the same provider for every command. The message about a damaged session owner marker names the file.

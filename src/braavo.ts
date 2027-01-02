@@ -36,6 +36,7 @@ import { cardText, findWaiting, jsonCardText, listText, listWaiting, noYes, outs
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
 import { workCopiesEnabled } from "./forge/work-copy-syntax";
+import { chatMoveEnabled } from "./forge/chat-move-syntax";
 import { phoneCodeEnabled } from "./forge/phone-code-syntax";
 import { reasonWords, runReason, withListReasons } from "./forge/refusal";
 import { pauseReason, pauseReasons } from "./forge/pause-reason";
@@ -3494,6 +3495,18 @@ async function main(): Promise<void> {
       // Multi-turn, streamed chat on the local daemon (plan 1.2; docs/DAEMON-CHAT.md). The daemon
       // holds the history and the user's own keys; this process only reads its loopback token.
       const paths = daemonPaths();
+      // OFF: without the flag `export --all` and `import` mean what they meant before.
+      if (chatMoveEnabled() && ((positionals[0] === "export" && flags.all !== undefined) || positionals[0] === "import")) {
+        const { chatMove, secretsIn } = await import("./daemon/chat-move-cli");
+        const { existsSync } = await import("node:fs");
+        await chatMove(positionals, flags, { db: paths.db, usage, die, running: () => runningDaemon(paths) !== undefined,
+          secrets: () => {
+            const keys = makeKeyStore(), cfg = loadConfig();
+            return [...keys.list().map(k => keys.get(k.provider)), cfg.token, cfg.refreshToken, existsSync(paths.token) ? ensureToken(paths) : undefined].flatMap(secretsIn);
+          },
+          ...(process.stdin.isTTY && process.stdout.isTTY ? { ask: async (question: string) => await promptCode(question) ?? "" } : {}) });
+        return;
+      }
       const live = runningDaemon(paths);
       if (!live) die(t("The daemon is not running. Start it: braavo daemon start"));
       const { DaemonClient, DaemonRequestError, parseModelFlag } = await import("./forge/daemon-client");

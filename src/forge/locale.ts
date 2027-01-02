@@ -34,6 +34,7 @@ import { managedRows } from "./locale-managed";
 import { keyVaultRows } from "./locale-key-vault";
 import { workCopyRows } from "./locale-work-copy";
 import { phoneCodeRows } from "./locale-phone-code";
+import { chatMoveRows } from "./locale-chat-move";
 import { localDataRows } from "./locale-local-data";
 import { memoryAskRows } from "./locale-memory-ask";
 import { pauseRows } from "./locale-pause";
@@ -741,7 +742,7 @@ for (const row of runAccountRows) { const all = [...columns, ...EXTRA_LOCALES]; 
 // KOD-04: pull request repair, same shape.
 for (const row of repairRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // KOD-06: work copies; KOD-02: coding jobs from the phone, same shape.
-for (const row of [...workCopyRows, ...phoneCodeRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
+for (const row of [...workCopyRows, ...phoneCodeRows, ...chatMoveRows]) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // SOH-06: the question whether a run may remember something, same shape.
 for (const row of memoryAskRows) { const all = [...columns, ...EXTRA_LOCALES]; all.forEach((locale, index) => { catalogue[locale][row[0]] = row[index]; }); }
 // DGR-02: the local database report, same shape.
