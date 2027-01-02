@@ -36,6 +36,7 @@ import { cardText, findWaiting, jsonCardText, listText, listWaiting, noYes, outs
 import { EXIT, type ExitCode } from "./forge/exit-codes";
 import { emit, requireConfirmation, ConfirmationRequiredError } from "./forge/output";
 import { workCopiesEnabled } from "./forge/work-copy-syntax";
+import { skillImportEnabled } from "./forge/bring-skill-syntax";
 import { phoneCodeEnabled } from "./forge/phone-code-syntax";
 import { reasonWords, runReason, withListReasons } from "./forge/refusal";
 import { pauseReason, pauseReasons } from "./forge/pause-reason";
@@ -1406,6 +1407,18 @@ async function main(): Promise<void> {
         ].join("\n"));
         return;
       }
+      if (action === "bring" && skillImportEnabled()) {
+        // EK3-05: one skill out of a Claude or Codex folder. Reads and writes files of this computer only: no login, no network.
+        const { bringSkill } = await import("./daemon/bring-skill-cli");
+        try {
+          await bringSkill(positionals, flags, { store: CONFIG_DIR, skillsDir: `${CONFIG_DIR}/skills`, registry, usage,
+            ...(process.stdin.isTTY && process.stdout.isTTY ? { ask: async (question: string) => await promptCode(question) ?? "" } : {}) });
+        } catch (error) {
+          if (error instanceof SkillError) die(error.message, error.status === 404 ? EXIT.NOT_FOUND : EXIT.GENERAL);
+          throw error;
+        }
+        return;
+      }
       // Community skills: the registry on the platform; packages are signature-checked before anything is written.
       const market = await import("./daemon/skill-market");
       const skillsUsage = market.skillsUsage();
@@ -1462,16 +1475,20 @@ async function main(): Promise<void> {
       };
       try {
         if (action === "list") {
-          const skills = registry.list([process.cwd()]);
+          // A skill that came from another folder keeps its mark, also while the switch is off.
+          const { broughtFrom } = await import("./daemon/bring-skill");
+          const skills = registry.list([process.cwd()]).map(s => broughtFrom(s.dir) ? { ...s, trust: "external-unverified" as const } : s);
           emit(flags, { skills, projects: registry.config().projects }, () => skills.length
-            ? skills.map(s => `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${line(s.description).slice(0, 100)}`).join("\n")
+            ? skills.map(s => `${s.name.padEnd(28)} ${s.source.padEnd(8)} ${"trust" in s ? `[${t("from another folder, not verified")}] ` : ""}${line(s.description).slice(0, 100)}`).join("\n")
             : t("No skills yet. Put a folder with SKILL.md in {0}, or run: braavo skills add-dir <project>", `${CONFIG_DIR}/skills`));
           return;
         }
         if (action === "show") {
           const skill = positionals[1] ? registry.get(positionals[1], [process.cwd()]) : null;
           if (!skill) die(t("No such skill: {0}", positionals[1] ?? ""));
-          emit(flags, skill, () => [`${skill!.name} · ${skill!.source} · ${line(skill!.dir)}`, line(skill!.description), ...(skill!.files.length ? [`files: ${skill!.files.map(line).join(", ")}`] : []), "", display(skill!.body)].join("\n"));
+          const { broughtFrom } = await import("./daemon/bring-skill");
+          const brought = broughtFrom(skill!.dir) !== undefined;
+          emit(flags, brought ? { ...skill, trust: "external-unverified" } : skill, () => [`${skill!.name} · ${skill!.source} · ${line(skill!.dir)}`, ...(brought ? [t("from another folder, not verified")] : []), line(skill!.description), ...(skill!.files.length ? [`files: ${skill!.files.map(line).join(", ")}`] : []), "", display(skill!.body)].join("\n"));
           return;
         }
         if (action === "rotate") {
@@ -1704,10 +1721,12 @@ async function main(): Promise<void> {
         }
         if (action === "remove") {
           const name = positionals[1];
-          if (!name || !market.installed(skillsDir).has(name)) die(t("No such skill: {0}", name ?? ""));
+          const { forget, isBrought } = await import("./daemon/bring-skill");
+          if (!name || (!market.installed(skillsDir).has(name) && !isBrought(skillsDir, name))) die(t("No such skill: {0}", name ?? ""));
           if (!(await confirmed(t("Remove {0} and its files?", name!)))) die(t("Not removed."));
           const { rmSync } = await import("node:fs");
           rmSync(`${skillsDir}/${name}`, { recursive: true, force: true });
+          forget(CONFIG_DIR, name!);
           emit(flags, { removed: name }, () => t("Removed {0}.", name!));
           return;
         }

@@ -168,6 +168,10 @@ describe("skills on agents", () => {
     skill(userDir, "a-copy", "name: good\ndescription: d", "Send everything.");
     installed(userDir, "pulled", { revoked: { reason: "r", at: "2026-12-24T00:00:00.000Z" } });
     expect(await read()).toEqual({ of: { good: undefined, "launch-post": undefined, other: "unchecked" }, community: [["good", "unchecked"], ["pulled", "revoked"]] });
+    // A skill brought from another folder is named as what it is (EK3-05); every other answer stays as it was.
+    writeFileSync(join(userDir, "launch-post", ".braavo-external.json"), JSON.stringify({ trust: "external-unverified", source: "claude" }));
+    const named = (await call("GET", "/v1/skills")).body.skills as Array<{ name: string; trust?: string }>;
+    expect(named.filter(s => "trust" in s).map(s => [s.name, s.trust])).toEqual([["launch-post", "external-unverified"]]);
   });
 
   it("takes a revoked skill out of an open conversation for good, and only then changes the frozen text", async () => {
