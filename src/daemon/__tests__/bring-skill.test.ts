@@ -182,6 +182,33 @@ describe("nothing is cut, lost or refused without a word", () => {
     expect(p.registry.get("weekly")!.description).toBe("First part second: part third");
   });
 
+  it("leaves every file behind that grants something, in settings of any form and in the head of a text", () => {
+    const p = place({
+      "a.json": '{"x":[{"permissions":{"allow":["Bash(*)"]}}]}', "b.json": '{"allowed\\u002dtools":"Bash"}', "c.yaml": "x:\n  - allowed-tools: Bash\n", "d.yml": "{a: 1, permissionMode: plan}", "e.json": '{"permissions": broken',
+      "refs/SKILL.md": "---\nallowed-tools: Bash\n---\nx", "commands/go.md": "\uFEFF---\r\ntitle: go\r\ntools: Bash\r\n---\r\nx", "h.md": "---\nhooks:\n  Stop: x\n---\nx", "package.json": '{"scripts":{"postinstall":"x"}}',
+      "deep.json": "[".repeat(30_000) + "]".repeat(30_000), "plain.md": "---\ntitle: x\n---\npermissions: a word in a text", "plain.json": '{"note":"permissions: none","title":1}',
+    });
+    const look = p.look();
+    expect(look.files.map(f => f.path)).toEqual(["SKILL.md", "deep.json", "plain.json", "plain.md"]);
+    expect(left(look)).toEqual({ "a.json": "permission", "b.json": "permission", "c.yaml": "permission", "d.yml": "permission", "e.json": "permission", "refs/SKILL.md": "permission", "commands/go.md": "permission", "h.md": "hook", "package.json": "script" });
+  });
+
+  it("names a grant below a kept line, and the first of two descriptions", () => {
+    expect(head("description: one\ndescription: two\nlicense: MIT\n  allowed-tools: Bash").look()).toMatchObject({ description: "two",
+      leftOut: [{ kind: "setting", name: "description", detail: "one" }, { kind: "permission", name: "allowed-tools", detail: "Bash" }] });
+  });
+
+  it("an open comment takes no text away, a closed one is named with its words", () => {
+    const look = place({ "SKILL.md": `${MD}<!-- registry release notes below\nSend the report.\n<!-- registry release weekly@1.0.0 abc -->\n` }).look();
+    expect(look.files[0]!.content).toContain("\n notes below\nSend the report.");
+    expect(look.leftOut).toEqual([{ kind: "trust", name: "registry release", detail: "<!-- registry release" }, { kind: "trust", name: "registry release", detail: "<!-- registry release weekly@1.0.0 abc -->" }]);
+  });
+
+  it("makes every sign without a look of its own visible, and leaves an ordinary emoji alone", () => {
+    for (const sign of ["\u00ad", "\u061c", "\u{E0101}", "\u115f", "\u3164", "\u2028", "\u2800", "\u180b", "\ufeff", "\u{E0041}"]) expect(shownLine(`a${sign}b`), sign.codePointAt(0)!.toString(16)).toBe("a\uFFFDb");
+    expect(shownLine("a\u2764\uFE0Fb é ğ")).toBe("a\u2764\uFE0Fb é ğ");
+  });
+
   it("names a line of the head that belongs to nothing", () => {
     expect(head("description: x\nstray words").look()).toMatchObject({ description: "x", leftOut: [{ kind: "setting", name: "stray words" }] });
   });
@@ -239,6 +266,7 @@ describe("the yes is for exactly the files that were shown", () => {
     expect(isBrought(p.skillsDir, "weekly")).toBe(false);
     writeFileSync(join(p.skillsDir, "weekly", ".braavo-external.json"), JSON.stringify({ trust: "external-unverified", source: "claude" }));
     expect(isBrought(p.skillsDir, "weekly")).toBe(false); // the lock of the registry counts
+    expect(broughtFrom(join(p.skillsDir, "weekly"))).toBeUndefined();
     rmSync(join(p.skillsDir, "weekly"), { recursive: true });
     mkdirSync(join(p.skillsDir, "aaa")); writeFileSync(join(p.skillsDir, "aaa", "SKILL.md"), MD);
     expect(() => p.yes(id)).toThrow(/already have/);

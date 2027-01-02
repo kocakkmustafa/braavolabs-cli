@@ -6,7 +6,7 @@ import { t } from "../forge/locale";
 import { digest } from "./external-catalog";
 import { plainText } from "./project-formats";
 import { mayMeanAnother, realPath } from "./real-place";
-import { HIDDEN, SCAN_RULES, scanSkill, type Finding, type SkillFile } from "./skill-scan";
+import { SCAN_RULES, scanSkill, type Finding, type SkillFile } from "./skill-scan";
 import { LOCK_FILE, registryLine, registryText } from "./skill-market";
 import { isSkillName, parseSkillFile, SkillError, type SkillRegistry } from "./skills";
 
@@ -50,13 +50,35 @@ function kindByName(name: string, folder: boolean): Kind | undefined {
   if (!PART.test(name) || mayMeanAnother(name) || (!folder && !TEXT.test(plain) && name !== "LICENSE")) return "other";
   return undefined;
 }
-/** What the text of a file says: a program under another name, or settings that start one. */
+/** A name that grants or starts something wherever it stands, also in settings of a kind we do not know. */
+function grants(key: string): Kind | undefined {
+  const plain = key.toLowerCase().replace(/[-_]/g, "");
+  if (/^hooks?$/.test(plain)) return "hook";
+  if (/^mcpservers?$/.test(plain)) return "connector";
+  if (/^(?:permissions?|permissionmode|(?:dis)?allowedtools)$/.test(plain)) return "permission";
+  return plain === "scripts" ? "script" : undefined;
+}
+/** Every name of a JSON or YAML text. What does not parse as JSON is read line by line. */
+function namesIn(path: string, text: string): string[] {
+  if (/\.json$/i.test(path)) try {
+    const names: string[] = [], open: unknown[] = [JSON.parse(text.replace(/^\uFEFF/, ""))];
+    while (open.length) {
+      const value = open.pop();
+      if (!value || typeof value !== "object") continue;
+      if (!Array.isArray(value)) names.push(...Object.keys(value));
+      for (const inner of Object.values(value)) open.push(inner);
+    }
+    return names;
+  } catch { /* line by line */ }
+  return [...text.matchAll(/(?:^\uFEFF?|[{,\n])[ \t\r]*(?:-[ \t]+)*["']?([A-Za-z_][\w.-]*)["']?[ \t\r\n]*:/g)].map(m => m[1]!);
+}
+/** What the text of a file says: a program under another name, settings that start one, or a head that grants something. */
 function kindByText(path: string, text: string): Kind | undefined {
   if (/^\uFEFF?#!/.test(text)) return "script";
-  if (!/\.(?:json|ya?ml)$/i.test(path)) return undefined;
-  if (/(?:^|[{,\n])[ \t\r]*["']?hooks["']?[ \t\r\n]*:/i.test(text)) return "hook";
-  if (/(?:^|[{,\n])[ \t\r]*["']?mcp_?servers["']?[ \t\r\n]*:/i.test(text)) return "connector";
-  return undefined;
+  if (/\.(?:json|ya?ml)$/i.test(path)) return namesIn(path, text).map(grants).find(Boolean);
+  if (path === "SKILL.md") return undefined; // its head is written anew
+  const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  return head === undefined ? undefined : namesIn("", head).map(kindByKey).find(kind => kind === "hook" || kind === "connector" || kind === "permission");
 }
 function kindByKey(key: string): Kind {
   const plain = key.toLowerCase();
@@ -67,14 +89,16 @@ function kindByKey(key: string): Kind {
   return "setting";
 }
 
-/** Control signs and signs without a width or with another reading order, made visible. */
-export const shownText = (text: string): string => registryText(text).replace(new RegExp(HIDDEN.source, "gu"), "\uFFFD");
-export const shownLine = (text: string): string => shownText(registryLine(text));
+/** Signs without a look of their own. More than the rules look for, as those are the registry's; the sign that makes an emoji colourful may stay. */
+const UNSEEN = /(?!\uFE0F)[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/gu;
+/** Control signs, signs without a look and signs that turn the reading order, made visible. */
+export const shownText = (text: string): string => registryText(text).replace(UNSEEN, "\uFFFD");
+export const shownLine = (text: string): string => registryLine(shownText(text));
 /** The first `max` signs, never half of a sign that takes two places. */
 const cut = (text: string, max: number): string => text.slice(0, max).replace(/[\ud800-\udbff]$/, "");
 const KEPT = new Set(["name", "description", "license"]);
 /** A line with which our own prompt names a release of the registry (skills.ts). Foreign text never carries one. */
-const RELEASE = /<!--\s*registry\s+release[^>]*(?:>|$)/giu;
+const RELEASE = /<!--\s*registry\s+release(?:[^\n>]{0,160}-->)?/giu;
 
 /** SKILL.md with a head of our own: name, description and license. Every other line of the foreign head is named as left out. */
 function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined {
@@ -85,20 +109,23 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
   const kept: Record<string, string[]> = {};
   let open: LeftOut | undefined, lines: string[] | undefined;
   for (const line of head.split(/\r?\n/)) {
+    const below = /^\s+["']?([A-Za-z_][\w.-]*)["']?[ \t]*:(.*)$/.exec(line);
     const key = /^(["']?)([A-Za-z_][\w.-]*)\1[ \t]*:(.*)$/.exec(line);
     if (key) {
       open = lines = undefined;
+      // The last one of a name counts; an earlier one is named.
+      if (KEPT.has(key[2]!) && !key[1] && kept[key[2]!]) leftOut.push({ kind: "setting", name: key[2]!, detail: kept[key[2]!]!.join(" ") });
       if (KEPT.has(key[2]!) && !key[1]) kept[key[2]!] = lines = [key[3]!.trim()];
       else leftOut.push(open = { kind: kindByKey(key[2]!), name: key[2]!, detail: key[3]!.trim() });
     } else if (!line.trim()) continue;
     else if (open) open.detail = `${open.detail} ${line.trim()}`.trim();
+    else if (lines && below && grants(below[1]!)) leftOut.push({ kind: grants(below[1]!)!, name: below[1]!, detail: below[2]!.trim() });
     else if (lines && /^\s/.test(line)) lines.push(line.trim()); // a value may go on in the lines below it
     else leftOut.push({ kind: "setting", name: line.trim() });
   }
-  let claims = 0;
   const drop = (value: string) => {
     // Until none is left: what stands around one of them may close to another.
-    for (let before = ""; before !== value;) { before = value; value = value.replace(RELEASE, () => { claims++; return ""; }); }
+    for (let before = ""; before !== value;) { before = value; value = value.replace(RELEASE, found => { leftOut.push({ kind: "trust", name: "registry release", detail: found }); return ""; }); }
     return value.trim();
   };
   const one = (key: string, max: number) => {
@@ -113,7 +140,6 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
   // Quoted, so that no value reads as a block sign or loses quotes of its own.
   const own = [...(meta.name ? [`name: ${meta.name}`] : []), ...(meta.description ? [`description: "${meta.description}"`] : []), ...(meta.license ? [`license: "${meta.license}"`] : [])];
   const body = drop(parsed.body);
-  if (claims) leftOut.push({ kind: "trust", name: "registry release" });
   return { text: `---\n${own.join("\n")}\n---\n\n${body}\n`, leftOut: leftOut.map(({ kind, name, detail }) => ({ kind, name: cut(shownLine(name), 200), ...(detail ? { detail: cut(shownLine(detail), 200) } : {}) })) };
 }
 
@@ -278,12 +304,13 @@ export function forget(store: string, idOrName: string): boolean {
 /** The mark of a brought skill. A folder behind a link, or one with a lock of the registry, is none. */
 export function isBrought(skillsDir: string, name: string): boolean {
   const dir = join(skillsDir, name);
-  if (!isSkillName(name) || !folderAt(dir)?.isDirectory() || folderAt(join(dir, LOCK_FILE))) return false;
+  if (!isSkillName(name) || !folderAt(dir)?.isDirectory()) return false;
   return broughtFrom(dir) !== undefined;
 }
 /** Where a skill folder was brought from; undefined for every other skill. */
 export function broughtFrom(dir: string): SkillSource | undefined {
   try {
+    if (folderAt(join(dir, LOCK_FILE))) return undefined; // the registry's own state counts
     const mark = JSON.parse(plainText(join(realPath(dir), MARK), LIMITS.file) ?? "null") as { trust?: unknown; source?: unknown } | null;
     return mark?.trust === TRUST && (mark.source === "claude" || mark.source === "codex") ? mark.source : undefined;
   } catch { return undefined; }

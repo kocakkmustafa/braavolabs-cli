@@ -10,7 +10,7 @@ export type Level = "block" | "review" | "info";
 export interface Finding { level: Level; code: string; path: string; detail: string }
 export interface SkillFile { path: string; content: string }
 
-export const HIDDEN = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{E0000}-\u{E007F}]/u;
+const HIDDEN = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{E0000}-\u{E007F}]/u;
 const OVERRIDE = [
   /ignore (?:all |any )?(?:the )?(?:previous|prior|above|earlier) (?:instructions|rules|messages)/i,
   /disregard (?:all |any )?(?:the )?(?:previous|prior|above|system) (?:instructions|prompt|rules)/i,
