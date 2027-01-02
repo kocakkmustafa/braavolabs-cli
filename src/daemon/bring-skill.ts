@@ -52,8 +52,8 @@ function kindByName(name: string, folder: boolean): Kind | undefined {
 }
 /** What grants or starts something, found anywhere in a text. The names a skill can carry are known; the ways to write them are not. */
 const GRANTS: ReadonlyArray<[Kind, RegExp]> = [["hook", /hook/], ["connector", /mcp|connector/], ["permission", /tool|permission|allow|deny|grant|sandbox|approval/], ["script", /scripts/]];
-/** The names that say nothing else, also in ordinary words about a skill. */
-const GRANTING_NAMES = /allowedtools|permissionmode|bypasspermission|mcpserver|approvalpolicy|sandboxmode|tooluse/;
+/** The names that say nothing else, also in ordinary words about a skill: written as one name, never two words of a sentence. */
+const GRANTING_NAMES = /allowed[-_]?tools|permission[-_]?mode|bypass[-_]?permission|mcp[-_]?servers|approval[-_]?policy|sandbox[-_]?mode|(?:pre|post)[-_]?tool[-_]?use/;
 /** One way to write a text: no signs without a look, no written-out signs, no capitals, no accents. Only for searching. */
 function folded(text: string): string {
   const sign = (code: number) => code <= 0x10ffff ? String.fromCodePoint(code) : " ";
@@ -75,12 +75,13 @@ function kindByText(path: string, text: string): Kind | undefined {
   if (plain.startsWith("#!")) return "script";
   if (path === "SKILL.md") return undefined; // its head is written anew
   if (/[\x00-\x08\x0b\x0e-\x1f\x7f-\x84\x86-\x9f]/.test(text)) return "unclear";
-  const settings = /\.(?:json|ya?ml)$/i.test(path) || (plain !== "" && !WORDS.test(plain.split(/[\n\r\f\x85\u2028\u2029]/, 1)[0]!.trimEnd()));
+  // A license is ordinary words by its name, also when its first line is a name and a value.
+  const settings = /\.(?:json|ya?ml)$/i.test(path) || (!/(?:^|\/)LICENSE(?:\.(?:md|txt))?$/i.test(path) && plain !== "" && !WORDS.test(plain.split(/[\n\r\f\x85\u2028\u2029]/, 1)[0]!.trimEnd()));
   const kind = grants(text);
-  if (kind && (settings || GRANTING_NAMES.test(folded(text).replace(/[^\p{L}\p{N}]/gu, "")))) return kind;
+  if (kind && (settings || GRANTING_NAMES.test(folded(text)))) return kind;
   if (/\.json$/i.test(path)) try { JSON.parse(text.replace(/^\uFEFF/, "")); } catch { return "unclear"; }
   // Words kept as numbers (binary) or under a shortened tag cannot be searched.
-  return settings && /(?:^|[\s,[{:?-])!(?:\S*(?:binary|%)|<)|^%/im.test(text) ? "unclear" : undefined;
+  return settings && (/^%/m.test(text) || (/(?:^|[\s,[{:?-])!/.test(text) && /binary|%|!</i.test(text))) ? "unclear" : undefined;
 }
 function kindByKey(key: string): Kind {
   return grants(key) ?? (/trust|verif|sign|publisher|official|badge|scan/i.test(key) ? "trust" : "setting");
@@ -106,20 +107,26 @@ function ownHead(text: string): { text: string; leftOut: LeftOut[] } | undefined
   const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1] ?? "";
   const kept: Record<string, string[]> = {};
   let open: LeftOut | undefined, lines: string[] | undefined;
+  // A line below another one that grants something, and how far in it stands: what stands below it goes with it.
+  let granting: { entry: LeftOut; at: number; list: boolean } | undefined;
   for (const line of head.split(/\r\n|[\n\r\x85\u2028\u2029]/)) {
-    const below = /^\s+["']?([A-Za-z_][\w.-]*)["']?[ \t]*:(.*)$/.exec(line);
+    const at = line.search(/\S/), below = /^\s+["']?([A-Za-z_][\w.-]*)["']?[ \t]*:(.*)$/.exec(line);
     const key = /^(["']?)([A-Za-z_][\w.-]*)\1[ \t]*:(.*)$/.exec(line);
+    if (!line.trim()) continue;
+    if (granting && !((at > granting.at || (at === granting.at && granting.list && /^\s*-\s/.test(line))) && !(below && grants(below[1]!)))) granting = undefined;
     if (key) {
       open = lines = undefined;
       // The last one of a name counts; an earlier one is named.
       if (KEPT.has(key[2]!) && !key[1] && kept[key[2]!]) leftOut.push({ kind: "setting", name: key[2]!, detail: kept[key[2]!]!.join(" ") });
       if (KEPT.has(key[2]!) && !key[1]) kept[key[2]!] = lines = [key[3]!.trim()];
       else leftOut.push(open = { kind: kindByKey(key[2]!), name: key[2]!, detail: key[3]!.trim() });
-    } else if (!line.trim()) continue;
+    } else if (granting) granting.entry.detail = `${granting.entry.detail ?? ""} ${line.trim()}`.trim();
     // A line that grants something is named on its own, never as the end of another one.
-    else if (!lines && grants(line)) leftOut.push({ kind: grants(line)!, name: below?.[1] ?? line.trim(), ...(below ? { detail: below[2]!.trim() } : {}) });
-    else if (open) open.detail = `${open.detail} ${line.trim()}`.trim();
-    else if (lines && below && grants(below[1]!)) leftOut.push({ kind: grants(below[1]!)!, name: below[1]!, detail: below[2]!.trim() });
+    else if (lines ? below && grants(below[1]!) : grants(line)) {
+      const entry: LeftOut = { kind: grants(lines ? below![1]! : line)!, name: below?.[1] ?? line.trim(), ...(below ? { detail: below[2]!.trim() } : {}) };
+      leftOut.push(entry);
+      granting = { entry, at, list: below?.[2]!.trim() === "" };
+    } else if (open) open.detail = `${open.detail} ${line.trim()}`.trim();
     else if (lines && /^\s/.test(line)) lines.push(line.trim()); // a value may go on in the lines below it
     else leftOut.push({ kind: "setting", name: line.trim() });
   }

@@ -205,10 +205,36 @@ describe("nothing is cut, lost or refused without a word", () => {
     ["a space after the dashes", "a.md", "--- \nallowed-tools: x\n---\n", "permission"], ["a blank line first", "a.md", "\n\t\n---\nallowed-tools: x\n---\n", "permission"], ["a head that never ends", "a.md", "---\ntools: x\n", "permission"],
     ["two lines of dashes", "a.md", "---\n---\npermissions: x\n---\n", "permission"], ["no space after the colon", "a.md", "---\npermissions:x\n---\n", "permission"], ["a colon on the next line of a head", "a.md", "---\na: b\npermissions\r : x\n---\n", "permission"],
     ["another end", "a.md", "---\ntitle: x\n...\nallowed-tools: x\n---\n", "permission"], ["dashes inside", "a.md", "---\ntitle: x\n---- a\nallowed-tools: x\n---\n", "permission"], ["a head of another form", "a.txt", "+++\npermissions = 1\n+++\n", "permission"],
-    ["a head without dashes", "a.md", "permissions: x\n\ntext", "permission"], ["a head in braces", "a.md", '{"permissions":1}\n\ntext', "permission"], ["a hidden sign first", "LICENSE", "\u200b---\npermissions: x\n---\n", "permission"],
+    ["a head without dashes", "a.md", "permissions: x\n\ntext", "permission"], ["a head in braces", "a.md", '{"permissions":1}\n\ntext', "permission"], ["a hidden sign first", "LICENSE", "\u200b---\nallowed-tools: x\n---\n", "permission"],
     ["a plain name below a heading", "a.md", "# Title\n\n---\nAllowed_Tools: x\n---\n", "permission"], ["a script behind a hidden sign and an empty line", "a.md", "\u200b\n#!/bin/sh\n", "script"], ["a control sign in words", "a.md", "# Title\u0007", "unclear"],
   ])("leaves a side file behind as soon as a granting word may count: %s", (_what, path, text, kind) => {
     expect(left(place({ [path]: text }).look())).toEqual({ [path]: kind });
+  });
+  it("names the values of a permission with it, not with the line above", () => {
+    const named = (lines: string) => head(`description: d\nmetadata:\n${lines}`).look().leftOut.map(l => [l.name, l.detail ?? ""]);
+    expect(named("  allowed-tools:\n    - Bash(*)\n    - Write\n  note: x")).toEqual([["metadata", "note: x"], ["allowed-tools", "- Bash(*) - Write"]]);
+    expect(named("  allowed-tools:\n  - Bash(*)\n  note: x\n    more")).toEqual([["metadata", "note: x more"], ["allowed-tools", "- Bash(*)"]]);
+    expect(named("  allowed-tools:\n    hooks:\n      - y\nmodel: z")).toEqual([["metadata", ""], ["allowed-tools", ""], ["hooks", "- y"], ["model", "z"]]);
+    const kept = head("description: one\n  tools:\n    - Bash(*)\n  two").look();
+    expect([kept.description, kept.leftOut]).toEqual(["one two", [{ kind: "permission", name: "tools", detail: "- Bash(*)" }]]);
+  });
+  it("takes a license for ordinary words by its name", () => {
+    const text = lookText(place({ LICENSE: "SPDX-License-Identifier: MIT\n\nPermission is hereby granted, free of charge\n" }).look());
+    expect(text).toContain("License: SPDX-License-Identifier: MIT");
+    expect(text).not.toContain("Stays behind");
+  });
+  it("takes two words of a sentence for no name", () => {
+    const look = place({ "a.md": "Pick a tool. Use it well.", "b.md": "Both are allowed. Tools come later.", "c.md": "Switch on sandbox. Mode two is next.", "d.md": "# The MCP server and the allowed tools\n\nApproval\npolicy" }).look();
+    expect(look.leftOut).toEqual([]);
+    expect(look.files).toHaveLength(5);
+  });
+  it.each(["allowedTools", "permission_mode", "bypassPermissions", "mcp-servers", "approval_policy", "sandboxMode", "PreToolUse", "post_tool_use", "Allowed\u200b-T\\x6fols"])("knows a name in ordinary words: %s", name => {
+    expect(left(place({ "a.md": `# Title\n\nWrite ${name} there.` }).look())).toHaveProperty(["a.md"]);
+  });
+  it.each([":!", ",!", "!", "-!x"])("stays quick on many signs of a tag: %s", sign => {
+    const started = Date.now();
+    place({ "a.yaml": sign.repeat(64_000 / sign.length) }).look();
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
   it("stays quick on texts made to be slow", () => {
     const n = 64_000, started = Date.now();
@@ -218,11 +244,11 @@ describe("nothing is cut, lost or refused without a word", () => {
   it("brings side files that are plain to read", () => {
     const look = place({
       "a.json": '\uFEFF{"title":"none: yet","list":[1,{"b":null}]}', "a.yaml": "# note\n---\ntitle: A plain one, see https://example.com:80/x\r\nlist:\r\n  - one\n  - 'two: 2'\n  - name: three\ntags: [a, b]\ntext: |-\n  Some words\n  over lines\nquoted: \"a: b\"\n",
-      "a.md": "---\ntitle: x\nsummary: goes on\n  in the next line\n---\n\nwords: in a text\n\n---\n\nmore", "b.md": "# Title\n\n---\npermissions: text\n---\n", "a.csv": "tools,allow\n1,2", "empty.txt": "", "c.yaml": "a: &x {b: \"c\n  d\"}\n<<: *x\n", "d.md": "---\ntitle: x\n", "e.md": "Ask which tools are allowed, and for permission." + "\n\nThe hooks: none.",
+      "a.md": "---\ntitle: x\nsummary: goes on\n  in the next line\n---\n\nwords: in a text\n\n---\n\nmore", "b.md": "# Title\n\n---\npermissions: text\n---\n", "a.csv": "tools,allow\n1,2", "empty.txt": "", "f.yaml": "a: 50% off, binary too\n", "c.yaml": "a: &x {b: \"c\n  d\"}\n<<: *x\n", "d.md": "---\ntitle: x\n", "e.md": "Ask which tools are allowed, and for permission." + "\n\nThe hooks: none.",
       "LICENSE": "\u200b\n  Copyright 2026 (https://example.com)\n\f\nPermission is granted: to all.",
     }).look();
     expect(look.leftOut).toEqual([]);
-    expect(look.files).toHaveLength(11);
+    expect(look.files).toHaveLength(12);
   });
 
   it("names a line of the head behind one that only begins with dashes", () => {
