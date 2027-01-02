@@ -150,6 +150,13 @@ describe("launchd agent", () => {
     expect(plain).toBe(renderPlist(o));
   });
 
+  it("keeps the own GitHub App id, only when it is set", () => {
+    const id = (env: Record<string, string>) => /<key>BRAAVO_GITHUB_CLIENT_ID<\/key>\s*<string>([^<]*)<\/string>/.exec(renderPlist({ ...o, ...serviceSwitches(env) }))?.[1];
+    expect(id({ BRAAVO_GITHUB_CLIENT_ID: " Iv1.made&up " })).toBe("Iv1.made&amp;up");
+    for (const env of [{}, { BRAAVO_GITHUB_CLIENT_ID: "" }, { BRAAVO_GITHUB_CLIENT_ID: "  " }] as Record<string, string>[]) expect(renderPlist({ ...o, ...serviceSwitches(env) })).toBe(renderPlist(o));
+    expect(renderPlist({ ...o, ...serviceSwitches({ BRAAVO_GITHUB_CLIENT_ID: "abc", BRAAVO_USAGE_REPORTS: "1" }) })).toContain("<key>BRAAVO_USAGE_REPORTS</key>\n    <string>1</string>\n    <key>BRAAVO_GITHUB_CLIENT_ID</key>");
+  });
+
   it("keeps the computer-execution and goal-finishing switches in the written service, each only when it is set", () => {
     const written = (env: Record<string, string>, relay = false) => {
       const files = new Map<string, string>();

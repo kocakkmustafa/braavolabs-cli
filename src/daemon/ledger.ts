@@ -50,8 +50,9 @@ export interface ProgressEntry {
 /** `assessDue`: the last progress entry is written but the manager has not judged it yet (the step finished, the check was cut by Stop). A resume asks the check again BEFORE any step, on the same entry. */
 /** `missing`: what the person said was still missing after a result, oldest first; `missingFrom`: the steps before the last of these no longer count as "met". */
 /** `calling`: the model call that is out now, with the model it went to: an employee can get another one meanwhile. Written before it leaves and taken back once it is booked, so a start after a cut can book it. */
+/** `cutSteps`: tasks of steps that a Stop or the end of the program cut off; the review reads their booked calls (goal-review-budget.ts). */
 /** `verification`: set once, together with DONE (goal-verification.ts, finishGoal). */
-export interface Ledger extends TaskLedger { missing?: string[]; missingFrom?: number; verification?: GoalVerification; calling?: { agentId: string; provider: string; model: string; inputBytes: number; taskId?: string }; turns: number; awaitingVerification?: boolean; progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean; assessDue?: boolean }
+export interface Ledger extends TaskLedger { cutSteps?: string[]; missing?: string[]; missingFrom?: number; verification?: GoalVerification; calling?: { agentId: string; provider: string; model: string; inputBytes: number; taskId?: string }; turns: number; awaitingVerification?: boolean; progress: ProgressEntry[]; stalls: number; finalizing?: boolean; replanDue?: boolean; assessDue?: boolean }
 
 export const emptyLedger = (): Ledger => ({ turns: 0, facts: [], assumptions: [], plan: [], progress: [], stalls: 0 });
 
@@ -308,6 +309,7 @@ export async function runGoal(store: DaemonStore, goalId: string, deps: LedgerDe
         if (inputBytes) { ledger.calling = { agentId: assignee.id, provider: assignee.provider, model: assignee.model, inputBytes, taskId: task.id }; store.updateGoal(goal.id, { ledger: JSON.stringify(ledger) }); }
       });
       delete ledger.calling;
+      if (run.outcome === "stopped") ledger.cutSteps = [...(ledger.cutSteps ?? []), task.id];
       // No goal-linked task stays OPEN (nothing runs it later: a goal task only runs through its goal); a stopped or budget-stopped step is planned again on resume; a waiting or skipped one stays recorded as a failed step.
       const left = store.getTask(task.id);
       if (left?.status === "OPEN") store.updateTask(task.id, { status: "CANCELLED", note: `step did not run${run.note ? `: ${run.note}` : ""}`.slice(0, 300), endedAt: now() });
@@ -381,6 +383,8 @@ export function parkCutGoals(store: DaemonStore, memory?: CompanyMemory, now: ()
     let note = ENDED_NOTE;
     if (ledger) {
       delete ledger.calling;
+      // Also a step that was booked and closed just before the program ended, when the ledger did not say so yet.
+      if (calling?.taskId && store.getTask(calling.taskId)?.status === "CANCELLED") ledger.cutSteps = [...(ledger.cutSteps ?? []), calling.taskId];
       // Going on, before the new plan: the same put-back as in `save`.
       if (ledger.missing?.length && ledger.replanDue && ledger.missingFrom === ledger.progress.length) {
         ledger = { ...ledger, awaitingVerification: true, finalizing: true, replanDue: false, missing: ledger.missing.slice(0, -1) };

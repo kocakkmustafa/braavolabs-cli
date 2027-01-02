@@ -45,8 +45,13 @@ describe("journey: add your own key and get a first answer (J05)", () => {
     const asked = await pc.run(["direct", "openai", "hello"]);
     expect(asked.stdout, asked.stderr + JSON.stringify(open.calls)).toContain("A made-up first answer.");
     expect(open.calls).toMatchObject([{ auth: `Bearer ${key}` }]);
+    // The name typed with capitals is the same provider.
+    const again = await pc.run(["direct", "OpenAI", "hello"]);
+    expect(again.stdout, again.stderr).toContain("A made-up first answer.");
+    const fixed = await pc.run(["fix", "--cmd", "node -e process.exit(1)", "--via", "direct", "--provider", "OpenAI"]);
+    expect(open.calls, fixed.stderr).toHaveLength(3);
     expect((await pc.run(["keys", "rm", "openai"])).status).toBe(EXIT.OK);
     expect((await pc.run(["direct", "openai", "hello"])).status).not.toBe(EXIT.OK);
-    expect(open.calls).toHaveLength(1);
+    expect(open.calls).toHaveLength(3);
   }, 60_000);
 });

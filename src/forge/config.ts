@@ -365,9 +365,10 @@ function readNonce(path: string): string | undefined {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
-  const marker = JSON.parse(contents) as { version?: unknown; nonce?: unknown };
+  let marker: { version?: unknown; nonce?: unknown } | undefined;
+  try { marker = JSON.parse(contents); } catch { /* said below, with the file's name */ }
   if (marker?.version !== 1 || typeof marker.nonce !== "string" || !marker.nonce) {
-    throw new Error(t("Invalid config session owner marker"));
+    throw new Error(`${t("Invalid config session owner marker")}: ${path}.owner`);
   }
   return marker.nonce;
 }

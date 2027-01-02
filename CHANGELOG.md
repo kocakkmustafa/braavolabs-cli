@@ -48,6 +48,12 @@ development history remains grouped by date.
 - `braavo models --check-local` shows the result of our tool-call test beside a local model's declaration, for a model whose name and digest match a row of the table; `--json` gives it as `toolCallTest`. The table is still empty, so nothing new shows today.
 
 ### Fixed
+- A provider name typed with capitals (`braavo keys add OpenAI`) is the same provider for every command. The message about a damaged session owner marker names the file.
+- After a start, a task of an employee that was under way when the background program ended is closed, so it can be reopened and run.
+- A phone coding job tells its end also when closing its work copy fails.
+- `braavo daemon install` keeps `BRAAVO_GITHUB_CLIENT_ID` in the service.
+- With `BRAAVO_GOAL_FINISH=1` (OFF) a goal can be checked and finished also when one of its steps was cut off by a Stop or the
+  end of the background program and ran again. The cut call stays counted at its worst case. See `docs/goal-review.md`.
 - The nightly memory consolidation works on new journal entries only: a night without one asks no model and archives nothing. What is written into a journal while the model works on the summary stays in it, and an entry changed in that time is left for the next night. Without a model the line that names the archive stands once in the journal.
   A long journal is brought under its size limit in one night, and entries that do not fit into the month's archive wait for the next month.
 - Commands started at the same moment wait up to half a second for each other's short lock on the settings file. A lock that stays is refused.

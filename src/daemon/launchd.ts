@@ -10,7 +10,8 @@ import { join } from "node:path";
  * ~/Library/LaunchAgents and is loaded into the user's GUI domain so the login
  * keychain (BYOK keys) stays reachable.
  *
- * The plist carries no secrets, and of the environment only which of our own switches are on:
+ * The plist carries no secrets, and of the environment only which of our own switches are on and the client ID of the
+ * person's own GitHub App (not a secret):
  * the daemon reads its token and keys from ~/.braavo and the keychain itself. `exec`/fs are injected so
  * tests never touch the real launchctl.
  */
@@ -46,14 +47,15 @@ export function plistPath(home: string): string {
 }
 
 /** The switches an install keeps: `sealed` and `receipts` count only with the relay. */
-export interface ServiceSwitches { sealed?: boolean; receipts?: boolean; masking?: boolean; localAddress?: boolean; skillStore?: boolean; keyVault?: boolean; usageReports?: boolean; spendHolds?: boolean; callerIdentity?: boolean; phoneCode?: boolean; executor?: boolean; goalFinish?: boolean }
+export interface ServiceSwitches { sealed?: boolean; receipts?: boolean; masking?: boolean; localAddress?: boolean; skillStore?: boolean; keyVault?: boolean; usageReports?: boolean; spendHolds?: boolean; callerIdentity?: boolean; phoneCode?: boolean; executor?: boolean; goalFinish?: boolean; githubClientId?: string }
 
-/** What is switched on where `braavo daemon install` runs. Only on or off is kept, never a value. */
+/** What is switched on where `braavo daemon install` runs. Of a switch only on or off is kept, never its value. */
 export const serviceSwitches = (env: NodeJS.ProcessEnv = process.env): Required<ServiceSwitches> => ({
   sealed: env.BRAAVO_SEALED_RELAY === "1", receipts: env.BRAAVO_RELAY_RECEIPTS === "1", masking: env.BRAAVO_MODEL_TEXT_MASKING === "1",
   localAddress: env.BRAAVO_LOCAL_ADDRESS === "1", skillStore: env.BRAAVO_SKILL_STORE === "1", keyVault: env.BRAAVO_KEY_VAULT === "1",
   usageReports: env.BRAAVO_USAGE_REPORTS === "1", spendHolds: env.BRAAVO_SPEND_HOLDS === "1", callerIdentity: env.BRAAVO_CALLER_IDENTITY === "1",
   phoneCode: phoneCodeEnabled(env), executor: env.BRAAVO_EXECUTOR === "1", goalFinish: env.BRAAVO_GOAL_FINISH === "1",
+  githubClientId: (env.BRAAVO_GITHUB_CLIENT_ID ?? "").trim(),
 });
 
 type Target = { node: string; script: string; log: string; relay?: boolean } & ServiceSwitches;
@@ -65,7 +67,8 @@ export function renderPlist(o: Target): string {
     // Read by the daemon too: without them the service would report, reserve and sign unlike the terminal it was installed from.
     ...(o.usageReports ? ["BRAAVO_USAGE_REPORTS"] : []), ...(o.spendHolds ? ["BRAAVO_SPEND_HOLDS"] : []), ...(o.callerIdentity ? ["BRAAVO_CALLER_IDENTITY"] : []),
     ...(o.executor ? ["BRAAVO_EXECUTOR"] : []), ...(o.goalFinish ? ["BRAAVO_GOAL_FINISH"] : []),
-    ...(o.relay && o.phoneCode ? ["BRAAVO_PHONE_CODE", "BRAAVO_WORK_COPIES"] : [])];
+    ...(o.relay && o.phoneCode ? ["BRAAVO_PHONE_CODE", "BRAAVO_WORK_COPIES"] : [])].map(name => [name, "1"]);
+  if (o.githubClientId) env.push(["BRAAVO_GITHUB_CLIENT_ID", o.githubClientId]);
   const args = [o.node, o.script, "daemon", "run", ...(o.relay ? ["--relay"] : [])].map(a => `    <string>${xml(a)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -78,9 +81,9 @@ export function renderPlist(o: Target): string {
 ${args}
   </array>${env.length ? `
   <key>EnvironmentVariables</key>
-  <dict>${env.map(name => `
+  <dict>${env.map(([name, value]) => `
     <key>${name}</key>
-    <string>1</string>`).join("")}
+    <string>${xml(value)}</string>`).join("")}
   </dict>` : ""}
   <key>RunAtLoad</key>
   <true/>

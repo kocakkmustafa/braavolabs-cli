@@ -692,6 +692,11 @@ export class DaemonStore {
     if (!d) return null;
     return this.db.prepare("SELECT company_id, agent_id, provider, model FROM cost_event WHERE run_id = ?").all(d.run_id) as unknown as Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }>;
   }
+  /** The same rows for a dispatch that left and never completed: a call that was cut off. Null when there is no such dispatch. */
+  cutRunCosts(taskId: string): Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }> | null {
+    const d = this.db.prepare("SELECT run_id FROM task_dispatch WHERE task_id = ? AND completed = 0").get(taskId) as { run_id: string } | undefined;
+    return d ? this.runCosts(d.run_id) : null;
+  }
   /** Metered cost_event rows written under one run id (the manager's goal calls use the goal id). */
   runCosts(runId: string): Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }> {
     return this.db.prepare("SELECT company_id, agent_id, provider, model FROM cost_event WHERE run_id = ?").all(runId) as unknown as Array<{ company_id: string | null; agent_id: string | null; provider: string; model: string }>;
@@ -702,6 +707,7 @@ export class DaemonStore {
       .run(runId, this.now(), this.now(), id) as { changes: number | bigint };
     return Number(r.changes) === 1;
   }
+  runningTasks(): TaskRow[] { return this.db.prepare("SELECT * FROM task WHERE status = 'RUNNING'").all() as unknown as TaskRow[]; }
   /** OPEN tasks with an assignee, highest priority and oldest first. */
   runnableTasks(limit = 10, exceptAgents: readonly string[] = []): TaskRow[] {
     return this.db.prepare(`SELECT t.* FROM task t JOIN agent a ON a.id = t.assignee_agent_id
