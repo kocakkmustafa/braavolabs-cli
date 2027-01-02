@@ -134,6 +134,57 @@ describe("a provider name typed with capitals", () => {
     expect(kc.items.has(kc.key(KEYCHAIN_SERVICE, "OpenAI"))).toBe(false);
   });
 
+  it("a save that fails keeps the key saved before", () => {
+    const { fs, files } = fakeFs();
+    const kc = memorySecrets();
+    kc.backend.set(KEYCHAIN_SERVICE, "OpenAI", "sk-made-up-value-0004");
+    files.set(join("/home/.braavo", "keys-index.json"), JSON.stringify(["OpenAI"]));
+    const secrets = { ...kc.backend, get: kc.backend.get.bind(kc.backend), delete: kc.backend.delete.bind(kc.backend), set: () => { throw new Error("made-up failure"); } };
+    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", secrets, fs });
+    expect(() => store.add("openai", "sk-made-up-value-0005")).toThrow("made-up failure");
+    expect(store.get("openai")).toBe("sk-made-up-value-0004");
+    expect(store.list().map(e => e.provider)).toEqual(["openai"]);
+  });
+
+  it("the new key stays when the credential store reads both spellings as one entry", () => {
+    const { fs, files } = fakeFs();
+    const kc = memorySecrets();
+    const b = kc.backend;
+    const secrets = {
+      set: (service: string, account: string, secret: string) => b.set(service, account.toLowerCase(), secret),
+      get: (service: string, account: string) => b.get(service, account.toLowerCase()),
+      delete: (service: string, account: string) => b.delete(service, account.toLowerCase()),
+    };
+    secrets.set(KEYCHAIN_SERVICE, "OpenAI", "sk-made-up-value-0006");
+    files.set(join("/home/.braavo", "keys-index.json"), JSON.stringify(["OpenAI"]));
+    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", secrets: secrets as typeof b, fs });
+    store.add("openai", "sk-made-up-value-0007");
+    expect(store.get("openai")).toBe("sk-made-up-value-0007");
+    expect(store.list().map(e => e.provider)).toEqual(["openai"]);
+  });
+
+  it.each(["darwin", "linux"] as const)("two spellings with capitals are shown once, with the key that is used (%s)", platform => {
+    const { fs, files } = fakeFs();
+    const kc = memorySecrets();
+    const saved = { OPENAI: "sk-made-up-value-0008", OpenAI: "sk-made-up-value-0009" };
+    if (platform === "darwin") {
+      for (const [name, value] of Object.entries(saved)) kc.backend.set(KEYCHAIN_SERVICE, name, value);
+      files.set(join("/home/.braavo", "keys-index.json"), JSON.stringify(Object.keys(saved)));
+    } else files.set(join("/home/.braavo", "keys.json"), JSON.stringify(saved));
+    const store = makeKeyStore({ platform, dir: "/home/.braavo", secrets: kc.backend, fs });
+    expect(store.list()).toEqual([{ provider: "openai", masked: maskKey(store.get("openai")!) }]);
+  });
+
+  it("shows the spelling that still has its key", () => {
+    const { fs, files } = fakeFs();
+    const kc = memorySecrets();
+    kc.backend.set(KEYCHAIN_SERVICE, "OpenAI", "sk-made-up-value-0010");
+    files.set(join("/home/.braavo", "keys-index.json"), JSON.stringify(["OPENAI", "OpenAI"]));
+    const store = makeKeyStore({ platform: "darwin", dir: "/home/.braavo", secrets: kc.backend, fs });
+    expect(store.get("openai")).toBe("sk-made-up-value-0010");
+    expect(store.list()).toEqual([{ provider: "openai", masked: maskKey("sk-made-up-value-0010") }]);
+  });
+
   it("leaves other names as typed", () => {
     const { fs } = fakeFs();
     const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", secrets: memorySecrets().backend, fs });

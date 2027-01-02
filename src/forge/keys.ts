@@ -82,15 +82,24 @@ function anyCase(store: KeyStore, names: () => string[]): KeyStore {
   return {
     secure: store.secure,
     add(provider, secret) {
-      // The older spelling goes first, so that removing it can never take the new key along.
-      for (const name of saved(provider)) if (name !== keyName(provider)) store.remove(name);
-      store.add(keyName(provider), secret);
+      const name = keyName(provider);
+      const older = saved(provider).filter(n => n !== name);
+      // The new key first: a save that fails leaves the one saved before.
+      store.add(name, secret);
+      for (const other of older) store.remove(other);
+      // A credential store that reads both spellings as one entry took the new key along.
+      if (older.length && store.get(name) !== secret) store.add(name, secret);
     },
     list() {
-      const entries = store.list();
-      const names = entries.map(e => e.provider);
-      return entries.filter(e => e.provider === keyName(e.provider) || !names.includes(keyName(e.provider)))
-        .map(e => ({ ...e, provider: keyName(e.provider) }));
+      // One row for each provider: a spelling that has its key first, then the name in lower case.
+      const rank = (e: KeyEntry) => (e.masked === "(missing)" ? 2 : 0) + (e.provider === keyName(e.provider) ? 0 : 1);
+      const rows = new Map<string, KeyEntry>();
+      for (const entry of store.list()) {
+        const name = keyName(entry.provider);
+        const shown = rows.get(name);
+        if (!shown || rank(entry) < rank(shown)) rows.set(name, entry);
+      }
+      return [...rows].map(([provider, entry]) => ({ ...entry, provider }));
     },
     remove(provider) {
       for (const name of new Set([keyName(provider), ...saved(provider)])) store.remove(name);
@@ -98,8 +107,11 @@ function anyCase(store: KeyStore, names: () => string[]): KeyStore {
     get(provider) {
       const found = store.get(keyName(provider));
       if (found !== undefined) return found;
-      const older = saved(provider).find(name => name !== keyName(provider));
-      return older === undefined ? undefined : store.get(older);
+      for (const name of saved(provider)) {
+        const value = name === keyName(provider) ? undefined : store.get(name);
+        if (value !== undefined) return value;
+      }
+      return undefined;
     },
   };
 }
