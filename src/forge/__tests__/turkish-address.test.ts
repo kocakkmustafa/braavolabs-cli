@@ -51,7 +51,10 @@ function literals(node: ts.Node, out: string[] = []): string[] {
 
 /** The Turkish texts written beside the catalogue: `tr` entries and `tr ? …` branches. */
 function turkishTexts(name: string): Found[] {
-  const source = ts.createSourceFile(name, readFileSync(`src/${name}`, "utf8"), ts.ScriptTarget.Latest, true);
+  const code = readFileSync(`src/${name}`, "utf8");
+  // Only these words lead to a text below; a file without them need not be parsed, which is most of the time this test takes.
+  if (!/locale/.test(name) && !/\b(?:tr|turkish)\b/.test(code)) return [];
+  const source = ts.createSourceFile(name, code, ts.ScriptTarget.Latest, true);
   const out: Found[] = [];
   const add = (node: ts.Node) => {
     const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
