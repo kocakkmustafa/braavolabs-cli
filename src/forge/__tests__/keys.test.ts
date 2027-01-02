@@ -185,6 +185,21 @@ describe("a provider name typed with capitals", () => {
     expect(store.list()).toEqual([{ provider: "openai", masked: maskKey("sk-made-up-value-0010") }]);
   });
 
+  it.each(["darwin", "linux"] as const)("removing by the lower-case name takes a key saved only under capitals (%s)", platform => {
+    const { fs, files } = fakeFs();
+    const kc = memorySecrets();
+    if (platform === "darwin") {
+      kc.backend.set(KEYCHAIN_SERVICE, "OpenAI", "sk-made-up-value-0011");
+      files.set(join("/home/.braavo", "keys-index.json"), JSON.stringify(["OpenAI"]));
+    } else files.set(join("/home/.braavo", "keys.json"), JSON.stringify({ OpenAI: "sk-made-up-value-0011" }));
+    const store = makeKeyStore({ platform, dir: "/home/.braavo", secrets: kc.backend, fs });
+    store.remove("openai");
+    expect(store.get("openai")).toBeUndefined();
+    expect(store.list()).toEqual([]);
+    expect(kc.items.size).toBe(0);
+    expect(files.get(join("/home/.braavo", "keys.json")) ?? "").not.toContain("made-up-value");
+  });
+
   it("leaves other names as typed", () => {
     const { fs } = fakeFs();
     const store = makeKeyStore({ platform: "linux", dir: "/home/.braavo", secrets: memorySecrets().backend, fs });

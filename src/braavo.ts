@@ -1308,7 +1308,7 @@ async function main(): Promise<void> {
     }
 
     case "direct": {
-      const provider = positionals[0];
+      const provider = keyName(positionals[0] ?? "");
       let query = positionals.slice(1).join(" ").trim();
       if (!provider || !query) usage('usage: braavo direct <provider> "<question>" [--model <name>] [--repo]');
       if (!isDirectProvider(provider)) {
@@ -1946,7 +1946,7 @@ async function main(): Promise<void> {
           return (await ollamaChat(host, model, p)).content;
         };
       } else if (via === "direct") {
-        const provider = flag(flags, "provider");
+        const provider = keyName(flag(flags, "provider") ?? "");
         if (!provider || !isDirectProvider(provider)) {
           usage(t("--via direct needs --provider <{0}>", DIRECT_PROVIDERS.join("|")));
         }
