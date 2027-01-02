@@ -18,10 +18,22 @@ function neverSent(store: DaemonStore, task: TaskRow): boolean {
   return !store.db.prepare("SELECT 1 FROM task_dispatch WHERE task_id = ?").get(task.id);
 }
 
+/**
+ * Cost rows of a step that was cut off after its call had left (Stop or the end of the program), or null. Such a step has no result and was
+ * planned again, but its call was paid. It counts only with the whole trail: named by the goal's own ledger, closed by the cut, its dispatch
+ * still open, and its cost booked. The caller checks the rows like those of a finished step, and the spend stays in every budget line.
+ */
+function cutCosts(store: DaemonStore, task: TaskRow, cutSteps: readonly string[]) {
+  if (!cutSteps.includes(task.id) || task.status !== "CANCELLED" || (task.note !== USER_STOP_NOTE && task.note !== ENDED_STEP_NOTE) ||
+      task.result || task.conversation_id || task.locked_by_run_id) return null;
+  return store.cutRunCosts(task.id);
+}
+
 // Budget posture bound per target and version (budget-posture-v1). A local veto only. Never a reservation, execution grant or reviewer credential.
 // Keep this inside goal so the independent goal-v1 publisher hashes it too.
-export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now = new Date().toISOString()) {
-  const lines = budgetLines(store, goal, tasks, now);
+// `cutSteps`: the steps the ledger names as cut off after their call had left (Ledger.cutSteps). Without them such a step refuses the review.
+export function reviewBudget(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now = new Date().toISOString(), cutSteps: readonly string[] = []) {
+  const lines = budgetLines(store, goal, tasks, now, cutSteps);
   return lines && createHash("sha256").update(JSON.stringify(["budget-posture-v1", monthStart(now), lines])).digest("hex");
 }
 
@@ -32,8 +44,8 @@ export const postureHash = (text: string) => createHash("sha256").update(text).d
  * platform can read and check against its own ledger. Null while any call of the
  * company is unreported, or its month holds customer-key spend without a report.
  */
-export function reviewPosture(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], outbox: UsageOutbox, now = new Date().toISOString()): string | null {
-  const lines = budgetLines(store, goal, tasks, now);
+export function reviewPosture(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], outbox: UsageOutbox, now = new Date().toISOString(), cutSteps: readonly string[] = []): string | null {
+  const lines = budgetLines(store, goal, tasks, now, cutSteps);
   if (!lines) return null;
   const since = monthStart(now);
   const metered = store.costEventsSince(goal.company_id, since).filter(c => !LOCAL.includes(c.provider) && !c.provider.startsWith("ACP:"));
@@ -48,28 +60,32 @@ export function reviewPosture(store: DaemonStore, goal: GoalRow, tasks: TaskRow[
 }
 
 /** One line per participant, the company line last; null when the posture cannot be stated. */
-function budgetLines(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now: string): Line[] | null {
+function budgetLines(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now: string, cutSteps: readonly string[]): Line[] | null {
   const company = goal.company_id;
   if (goal.status !== "WAITING" || !tasks.length || !goal.manager_agent_id ||
       store.stoppedAt() !== null || store.getCompany(company)?.status !== "ACTIVE") return null;
   const participants = new Set([goal.manager_agent_id]);
-  let skipped = 0;
+  let finished = 0;
   const ran = new Map<string, [string | null, string | null][]>();
   for (const task of tasks) {
     if (!task.assignee_agent_id || task.company_id !== company || task.origin !== "goal" ||
         task.created_by !== goal.manager_agent_id) return null;
     // A step the budget, the user or the end of the program stopped before anything was sent (CANCELLED with that note, no result, no conversation,
     // no dispatch record, so no cost row) never ran: it does not block review. A step that ran or cost money keeps every check below.
-    if (neverSent(store, task)) { skipped++; continue; }
+    if (neverSent(store, task)) continue;
     // A completed task can be reopened or reassigned. Charge the original
     // worker's scope or refuse review if its execution record is gone.
-    if (task.status !== "DONE" || !task.result?.trim() || !task.conversation_id) return null;
-    const run = store.getConversation(task.conversation_id);
-    if (!run || run.company_id !== company || run.agent_id !== task.assignee_agent_id) return null;
+    const cut = cutCosts(store, task, cutSteps);
+    if (!cut) {
+      if (task.status !== "DONE" || !task.result?.trim() || !task.conversation_id) return null;
+      const run = store.getConversation(task.conversation_id);
+      if (!run || run.company_id !== company || run.agent_id !== task.assignee_agent_id) return null;
+      finished++;
+    }
     participants.add(task.assignee_agent_id);
     // The conversation row is only a link: a chat can re-stamp its provider and model.
-    // The immutable source is the cost_event written under the task's completed dispatch run.
-    const costs = store.completedRunCosts(task.id);
+    // The immutable source is the cost_event written under the task's dispatch run.
+    const costs = cut ?? store.completedRunCosts(task.id);
     if (!costs?.length) return null;
     const seen: [string | null, string | null][] = [];
     for (const c of costs) {
@@ -88,7 +104,7 @@ function budgetLines(store: DaemonStore, goal: GoalRow, tasks: TaskRow[], now: s
     if (c.company_id !== company || c.agent_id !== goal.manager_agent_id) return null;
     ran.set(goal.manager_agent_id, [...(ran.get(goal.manager_agent_id) ?? []), [c.provider, c.model]]);
   }
-  if (skipped === tasks.length) return null; // no step finished: nothing to review
+  if (!finished) return null; // no step finished: nothing to review
   const lines: Line[] = [];
   const line = (id: string | undefined, head: string[]) => {
     const { budgetUsd, spentUsd, unpricedCalls } = budgetLine(store, company, now, id);
