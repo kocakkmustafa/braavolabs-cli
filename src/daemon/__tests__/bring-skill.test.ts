@@ -194,6 +194,8 @@ describe("the yes is for exactly the files that were shown", () => {
     writeFileSync(join(p.skillsDir, "weekly", ".braavo-skill.json"), JSON.stringify({ name: "weekly", revoked: { reason: "x", at: "y" } }));
     expect(() => p.yes(id)).toThrow(/already have/);
     expect(isBrought(p.skillsDir, "weekly")).toBe(false);
+    writeFileSync(join(p.skillsDir, "weekly", ".braavo-external.json"), JSON.stringify({ trust: "external-unverified", source: "claude" }));
+    expect(isBrought(p.skillsDir, "weekly")).toBe(false); // the lock of the registry counts
     rmSync(join(p.skillsDir, "weekly"), { recursive: true });
     mkdirSync(join(p.skillsDir, "aaa")); writeFileSync(join(p.skillsDir, "aaa", "SKILL.md"), MD);
     expect(() => p.yes(id)).toThrow(/already have/);
