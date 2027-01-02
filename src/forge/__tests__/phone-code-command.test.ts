@@ -25,6 +25,10 @@ const fs = require("node:fs"); const os = require("node:os"); const { join } = r
 const HOME = process.env.TEST_HOME; os.homedir = () => HOME;
 const keys = require(${JSON.stringify(join(build, "dist", "forge", "keys.js"))}); const store = keys.makeKeyStore;
 keys.makeKeyStore = () => store({ platform: "linux" });
+if (process.env.TEST_COPY_END_FAILS) {
+  const copies = require(${JSON.stringify(join(build, "dist", "daemon", "work-copy-cli.js"))}); const opened = copies.openWorkCopy;
+  copies.openWorkCopy = async (...a) => ({ ...await opened(...a), end: async () => { throw new Error("made-up failure"); } });
+}
 if (process.env.TEST_ANSWER !== undefined) {
   for (const io of [process.stdin, process.stdout, process.stderr]) Object.defineProperty(io, "isTTY", { value: true });
   require("node:readline").createInterface = () => {
@@ -261,6 +265,23 @@ it("a stop after the end of a job ends it while it still sends usage reports, an
   expect(await at.answered(2)).toMatch(/^Finished: shop\n/);
   // The report that was on its way goes again under the same id.
   expect(sent().filter(id => id === held)).toHaveLength(2);
+  at.untouched();
+}, 60000);
+
+it("when closing the copy fails the end is still told, so a stop ends a job that still sends usage reports", async () => {
+  const at = home({ ...ON, BRAAVO_USAGE_REPORTS: "1", TEST_COPY_END_FAILS: "1" });
+  const token = `x.${Buffer.from(JSON.stringify({ tenantId: "t1", userId: "u1" })).toString("base64url")}.x`;
+  writeFileSync(join(at.dir, ".braavo", "config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token, defaultCompany: "c1" }));
+  at.allow();
+  at.plan(write("a.txt", "work"));
+  writeFileSync(join(at.dir, "silent"), "");
+  await at.daemon();
+  at.phone({ type: "steer", message: "/code shop go" });
+  await until(() => existsSync(join(at.dir, "reports")), () => at.output());
+  const { pid } = at.started()[0];
+  at.phone({ type: "kill" });
+  expect(await at.answered()).toMatch(/^Stopped: shop\n[\s\S]*The work lies in copy /);
+  await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, () => "the job lives");
   at.untouched();
 }, 60000);
 

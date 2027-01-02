@@ -48,7 +48,11 @@ braavo company goal run <id> --again "The prices are missing"
 - After the new plan a Stop, a budget stop or the end of the background program parks the
   goal. `goal run <id>` goes on, and the text is kept.
 - A step that was cut off after its model call had left is run again as a new step. Its
-  call is counted at its worst case, and a goal with such a step gets no check.
+  call is counted at its worst case, in the month's spend and in the budgets the check reads.
+- A goal with such a step can be checked once a later step has finished, while the switch
+  above is on. The cut call must be booked under the step's own run, for its own employee and
+  the model that employee still has. Anything less, and a step that was cut off by an older
+  version, gets no check.
 - Afterwards the goal waits for a new check. An earlier pass does not fit any more.
 
 Nobody is asked in the background, and no check starts by itself.
