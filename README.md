@@ -952,6 +952,10 @@ name format. Snapshots live under `~/.braavo/external-catalogs` and always carry
 `external-unverified` trust. The ID hashes only the saved metadata. Import never
 fetches sources, installs plugins, runs hooks or changes the trusted registry.
 
+`braavo skills bring <name> --from claude|codex --dir <folder>` (off unless `BRAAVO_SKILL_IMPORT=1`) brings one skill of such
+a folder: copied, scanned on this computer, shown and switched on only after your yes. Scripts, hooks, connections and
+permission lines stay behind. See [A skill from another folder](docs/skill-import.md).
+
 #### Community skills
 
 ```bash

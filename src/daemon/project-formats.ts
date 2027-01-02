@@ -23,15 +23,19 @@ function directory(root: string, parts: string[]): string | undefined {
 export function projectText(root: string, folders: string[], file: string, preserveBOM = false): string | undefined {
   const dir = directory(root, folders);
   if (!dir || !/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(file)) return;
-  const path = join(dir, file);
+  return plainText(join(dir, file), MAX_BYTES, preserveBOM);
+}
+
+/** The text of one ordinary file whose real place is this path: no link on the way, no second name, no more than `max` bytes. */
+export function plainText(path: string, max: number, preserveBOM = false): string | undefined {
   let fd: number | undefined;
   try {
     const before = lstatSync(path);
-    if (!before.isFile() || before.nlink !== 1 || before.size > MAX_BYTES) return;
+    if (!before.isFile() || before.nlink !== 1 || before.size > max) return;
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== before.dev || stat.ino !== before.ino ||
-        stat.size > MAX_BYTES || realPath(path) !== path) return;
+        stat.size > max || realPath(path) !== path) return;
     const current = lstatSync(path);
     if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino || current.nlink !== 1) return;
     const bytes = Buffer.alloc(stat.size + 1);

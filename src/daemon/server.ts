@@ -11,6 +11,7 @@ import { firstFireAt, isSupportedRrule, planTick, TICK_MS, type TickAction } fro
 import { ChatError, type ChatEvent, type ChatService } from "./chat";
 import { MemoryError, type CompanyMemory } from "./memory";
 import { installVerdicts } from "./skill-market";
+import { broughtFrom } from "./bring-skill";
 import { isSkillName, SkillError, type SkillRegistry } from "./skills";
 import { BrowseError, type BrowserPolicy, type Page } from "./browse";
 import { APPROVAL_POLICIES, isWorkerEngine } from "./acp";
@@ -821,7 +822,7 @@ export class Daemon {
           const skills = this.skills().list().map(s => {
             const community = states.get(s.dir);
             states.delete(s.dir);
-            return community ? { ...s, community } : s;
+            return community ? { ...s, community } : broughtFrom(s.dir) ? { ...s, trust: "external-unverified" } : s;
           });
           return this.json(res, 200, { skills, projects: this.skills().config().projects, community: [...states.values()] });
         }
