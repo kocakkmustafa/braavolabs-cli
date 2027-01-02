@@ -553,7 +553,7 @@ function verifiedSteps(p: z.infer<typeof playbookSchema>): z.infer<typeof steps>
 
 // ── the draft ───────────────────────────────────────────────────────────────
 
-const MASK = "«redacted»";
+export const MASK = "«redacted»";
 /** One part of a path: a word, camel case, a short number at the end, letters around a number ("i18n", "oauth2client"), "V2Config", or a date. */
 const PATH_WORD =
   /^(?:20\d{6}(?:\d{6})?|[A-Z]\d(?:[A-Z][a-z]+)+|(?:[a-z]+|[A-Z]+)?(?:[A-Z][a-z]+)*\d{0,4}|[a-z]\d{1,2}[a-z]|[a-z]{3,}\d{1,3}[a-z]{3,})$/;
@@ -561,7 +561,7 @@ const PATH_WORD =
  * A long file, function or path name made of ordinary words: long, but no secret. Without a slash the rule is stricter,
  * because grouped keys look alike: at least three words, not all of one length, most of them with a vowel.
  */
-const ordinaryName = (text: string): boolean => {
+export const ordinaryName = (text: string): boolean => {
   const name = text.replace(/^-{0,2}[a-z-]{1,24}=/, "").replace(/^20\d{6}(?:\d{6})?(?=_[a-z])/, "");
   const parts = name.split(/[/._-]/).filter(Boolean);
   if (!parts.every((w) => PATH_WORD.test(w))) return false;
@@ -677,24 +677,10 @@ function maskColumns(text: string): string {
     .join("\n");
 }
 
-/** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns, and the short forms they miss). */
-export const clean = (text: string) =>
+/** Passwords, keys and tokens by their name or the place they stand in: `password: x`, `-p x`, a table's column, an address. */
+export const maskNamed = (text: string) =>
   maskColumns(
-    SECRET_PATTERNS.reduce(
-      (out, pattern) =>
-        out.replace(pattern, (found: string, at: number, all: string) =>
-          // The provider key and Bearer patterns have a prefix of their own: there a name of words is no excuse.
-          (/^(?:sk-|bearer\s)/i.test(found) ? insideWord(found, at, all) : ordinaryName(found)) ? found : MASK,
-        ),
-      // First: a long path is then judged without the name, and the rest of it stays.
-      hideHomes(
-        stripZeroWidth(text)
-          .replace(/\r\n?/g, "\n")
-          .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u00a0\u2007\u202f]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
-        MASK,
-        homeRest,
-      ),
-    )
+    text
       .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, MASK)
       .replace(/\b[sr]k_(?:live|test)_[A-Za-z0-9]+/g, MASK)
       .replace(/\b(?:glpat-|xox[abeprs]-)[\w-]{10,}/g, MASK)
@@ -735,6 +721,25 @@ export const clean = (text: string) =>
         FOLDER.test(value) ? found : `${name}${separator}${MASK}`,
       )
       .replace(CELL, `$1${MASK}`),
+  );
+/** No hidden characters; anything that looks like a secret is replaced (relay redaction patterns, and the short forms they miss). */
+export const clean = (text: string) =>
+  maskNamed(
+    SECRET_PATTERNS.reduce(
+      (out, pattern) =>
+        out.replace(pattern, (found: string, at: number, all: string) =>
+          // The provider key and Bearer patterns have a prefix of their own: there a name of words is no excuse.
+          (/^(?:sk-|bearer\s)/i.test(found) ? insideWord(found, at, all) : ordinaryName(found)) ? found : MASK,
+        ),
+      // First: a long path is then judged without the name, and the rest of it stays.
+      hideHomes(
+        stripZeroWidth(text)
+          .replace(/\r\n?/g, "\n")
+          .replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u00a0\u2007\u202f]/gu, (c) => (c === "\n" || c === "\t" ? c : " ")),
+        MASK,
+        homeRest,
+      ),
+    ),
   );
 const line = (text: string) => clean(text).replace(/\s+/g, " ").trim();
 

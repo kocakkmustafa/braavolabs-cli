@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AGENT_EFFORTS } from "../core/effort";
 import { isAIProvider } from "../core/providers";
+import { MASK, maskNamed, ordinaryName } from "../skill-market/from-run";
 import { DaemonStore, inspectDatabase, type ConversationRow, type MessageRow } from "./store";
 
 /**
@@ -26,43 +27,64 @@ export class ChatMoveError extends Error {
 const damaged = (why: string) => new ChatMoveError("damaged", why);
 
 // ─── Keys in the text ────────────────────────────────────────────────────
-/** Well-known shapes of keys; the saved keys of this computer are replaced by their exact value before. */
-const SHAPES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, HIDDEN],
-  [/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,256}:)[^\s@/]{1,512}@/gi, `$1${HIDDEN}@`],
-  [/\b(?:sk|csk|xai|pplx)-[A-Za-z0-9_-]{16,}/g, HIDDEN],
-  [/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}/g, HIDDEN],
-  [/\bwhsec_[A-Za-z0-9+/=]{8,}/g, HIDDEN],
-  [/\bglpat-[A-Za-z0-9_-]{10,}/g, HIDDEN],
-  [/\b(?:npm|gsk|hf|gh[pousr])_[A-Za-z0-9]{20,}/g, HIDDEN],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, HIDDEN],
-  [/\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}/g, HIDDEN],
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, HIDDEN],
-  [/\bAIza[0-9A-Za-z_-]{30,}/g, HIDDEN],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, HIDDEN],
-  [/\b(Bearer\s{1,8})[A-Za-z0-9._~+/=-]{16,}/gi, `$1${HIDDEN}`],
-  // name = value; a name of an environment variable is no value.
-  [/((?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_-]{0,20}["']?[ \t]{0,8}[:=][ \t]{0,8})(?!\[redacted\]|process\.env\.|\$\{?[A-Z_]+\b)(?:"[^"\n]{8,}"|'[^'\n]{8,}'|[^\s"',}]{8,})/gi, `$1${HIDDEN}`],
-];
+// Rather too much than too little: nobody can take back what is in a file. The rules by name and place (`password: x`, an address
+// with a password, a table's column, an option of a program) are those of the skill draft, skill-market/from-run.ts.
+/** Beginnings that only a key has. */
+const PREFIX = String.raw`(?:(?:sk|csk|xai|pplx)-|(?:sk|rk|pk)_(?:live|test)_|whsec_|glpat-|(?:npm|gsk|hf|gh[pousr])_|github_pat_|xox[abeprs]-|xapp-|AKIA|ASIA|AIza|eyJ|braavo-local-)`;
+const PREFIXED = new RegExp(String.raw`(?<![A-Za-z0-9_])${PREFIX}[A-Za-z0-9_.+/=-]{10,}`, "g");
+const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g;
+/** A quoted value after its name, up to the same quote: also with quotes inside it, and in JSON that stands in a text itself. */
+const QUOTED = /((?:key|secret|token|password|passwd|passphrase|pwd)[\w-]{0,20}\\{0,7}["'`]?[ \t]{0,8}(?:=>|:=|[:=])[ \t]{0,8})(\\{0,7})(["'`])(?=\S)[^\n]{0,4096}?(?<!\\)\2\3/gi;
+const BEARER = /\b(Bearer\s{1,8})[A-Za-z0-9._~+/=-]{8,}/gi;
+/** Long, with capitals, small letters and digits, and no name made of words. A commit, a checksum and a UUID have no capitals. */
+const LONG = /(?<![A-Za-z0-9+/=._-])[A-Za-z0-9+/=._-]{32,}(?![A-Za-z0-9+/=._-])/g;
+const opaque = (run: string) => /[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run) && !ordinaryName(run);
+/** The end of a text that was cut inside a key or inside the password of an address. */
+const CUT = [new RegExp(String.raw`(?<![A-Za-z0-9_])()${PREFIX}\S*$`), /(:\/\/[^\s:/@]*:)(?!\d{1,5}$)[^\s/]+$/];
+const CUT_FROM = 6;
 
-/** Replaces the given secrets and everything that looks like a key; counts the places. */
+const places = (text: string) => text.split(MASK).length + text.split(HIDDEN).length;
+
+/** Replaces the given secrets and everything that looks like one; counts the places. */
 export function keyMask(secrets: Iterable<string>) {
-  // The longest first: a secret that holds another one goes as a whole.
-  const exact = [...new Set([...secrets].map(s => s.trim()))].filter(s => s.length >= 8).sort((a, b) => b.length - a.length);
+  const saved = [...new Set([...secrets].map(s => s.trim()))].filter(s => s.length >= 8);
+  // Also as they stand in an address or in JSON. The longest first: a secret that holds another one goes as a whole.
+  const forms = [...new Set(saved.flatMap(s => [s, encodeURIComponent(Buffer.from(s).toString()), JSON.stringify(s).slice(1, -1)]))].sort((a, b) => b.length - a.length);
   const state = { hidden: 0 };
-  const mask = (text: string) => {
-    for (const secret of exact) {
-      const parts = text.split(secret);
-      state.hidden += parts.length - 1;
-      text = parts.join(HIDDEN);
+  /** Saved secrets only, for what is no text: the name of a model. */
+  const exact = (text: string) => forms.reduce((out, secret) => out.split(secret).join(HIDDEN), text);
+  const quiet = (text: string) => maskNamed(exact(text).replace(PRIVATE_KEY, MASK).replace(QUOTED, `$1${MASK}`).replace(BEARER, `$1${MASK}`)
+    .replace(PREFIXED, MASK).replace(LONG, run => (opaque(run) ? MASK : run))).split(MASK).join(HIDDEN);
+  const counted = (text: string, out: string) => { state.hidden += Math.max(0, places(out) - places(text)); return out; };
+  const mask = (text: string) => counted(text, quiet(text));
+  /** A text that may have been cut from a longer one: a beginning of a secret at its end goes too. */
+  const maskCut = (text: string) => {
+    let out = text;
+    for (const secret of forms) for (let n = Math.min(secret.length - 1, text.length); n >= CUT_FROM; n--) {
+      if (!out.endsWith(secret.slice(0, n))) continue;
+      out = out.slice(0, -n) + HIDDEN;
+      break;
     }
-    for (const [shape, by] of SHAPES) text = text.replace(shape, (...m) => {
-      state.hidden++;
-      return by.replace("$1", () => m[1] as string);
-    });
-    return text;
+    return counted(text, quiet(CUT.reduce((cut, end) => cut.replace(end, `$1${MASK}`), out)));
   };
-  return { mask, state };
+  /** A title: one that is the beginning of a message is made anew from the whole message after its secrets are replaced. */
+  const maskTitle = (title: string, messages: Iterable<{ content: string }>) => {
+    const words = (text: string) => text.trim().replace(/\s+/g, " ");
+    if (title) for (const { content } of messages) {
+      const text = words(content);
+      if (!text.startsWith(title)) continue;
+      const clean = words(quiet(content));
+      if (clean.startsWith(title)) break; // nothing of it was replaced, but it may end inside something
+      return counted(title, maskCutQuietly(clean.slice(0, title.length)));
+    }
+    return maskCut(title);
+  };
+  /** The cut may fall into the sign itself; then it is written out. */
+  const maskCutQuietly = (text: string) => {
+    const open = text.lastIndexOf("[");
+    return open >= 0 && HIDDEN.startsWith(text.slice(open)) ? text.slice(0, open) + HIDDEN : text;
+  };
+  return { mask, maskCut, maskTitle, exact, state };
 }
 
 // ─── Records ─────────────────────────────────────────────────────────────
@@ -106,7 +128,7 @@ export function exportChats(dbPath: string, file: string, secrets: Iterable<stri
   if (found.state === "none") return { chats: 0, messages: 0, hidden: 0 };
   if (found.state !== "current") throw new ChatMoveError("database");
   const db = new DatabaseSync(dbPath, { readOnly: true });
-  const { mask, state } = keyMask(secrets);
+  const { mask, maskCut, maskTitle, exact, state } = keyMask(secrets);
   let out: number | undefined;
   try {
     db.exec("PRAGMA busy_timeout = 5000; BEGIN"); // one moment of the database, also while the daemon writes on
@@ -127,17 +149,17 @@ export function exportChats(dbPath: string, file: string, secrets: Iterable<stri
     const inChat = db.prepare("SELECT 1 FROM message WHERE id = ? AND conversation_id = ?");
     for (const c of db.prepare("SELECT * FROM conversation ORDER BY created_at, rowid").iterate() as Iterable<unknown> as Iterable<ConversationRow>) {
       // Where a chat came from counts only with its name there. Without one it says which device goes on with it, and that is this computer's.
-      const from = c.source !== null && c.external_id !== null && mask(c.external_id) === c.external_id;
+      const from = c.source !== null && c.external_id !== null && exact(c.source) === c.source && exact(c.external_id) === c.external_id;
       const folded = c.summary !== null && c.summary_upto !== null && !!inChat.get(c.summary_upto, c.id);
       const chat: ChatRecord = {
-        id: c.id, title: mask(c.title), provider: c.provider, model: c.model === null ? null : mask(c.model), effort: c.effort,
+        id: c.id, title: maskTitle(c.title, messages.iterate(c.id) as Iterable<unknown> as Iterable<MessageRow>), provider: c.provider, model: c.model === null ? null : exact(c.model), effort: c.effort,
         source: from ? c.source : null, externalId: from ? c.external_id : null, createdAt: c.created_at, updatedAt: c.updated_at,
-        summary: folded ? mask(c.summary!) : null, summaryUpto: folded ? c.summary_upto : null, agent: c.agent_id !== null || c.company_id !== null,
+        summary: folded ? maskCut(c.summary!) : null, summaryUpto: folded ? c.summary_upto : null, agent: c.agent_id !== null || c.company_id !== null,
       };
       write({ chat });
       result.chats++;
       for (const m of messages.iterate(c.id) as Iterable<unknown> as Iterable<MessageRow>) {
-        const message: MessageRecord = { id: m.id, role: m.role, content: mask(m.content), at: m.at, stopReason: m.stop_reason };
+        const message: MessageRecord = { id: m.id, role: m.role, content: mask(m.content), at: m.at, stopReason: m.stop_reason === null ? null : exact(m.stop_reason) };
         write({ message });
         result.messages++;
       }

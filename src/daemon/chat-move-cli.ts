@@ -73,7 +73,7 @@ export async function chatMove(positionals: string[], flags: Flags, deps: ChatMo
     if (!(error instanceof ChatMoveError)) throw error;
     switch (error.problem) {
       case "exists": return deps.die(t("This file exists already. Choose another name. Nothing was written."));
-      case "no-file": return deps.die(`${t("There is no such file: {0}", path)} ${nothing()}`, EXIT.NOT_FOUND);
+      case "no-file": return deps.die(`${t("There is no such file: {0}", path)}\n${nothing()}`, EXIT.NOT_FOUND);
       case "newer": return deps.die(`${t("A newer version of braavo wrote this file. Update braavo first.")} ${nothing()}`);
       case "running": return deps.die(`${t("The daemon is running. Quit the desktop app and stop the daemon first: braavo daemon stop")}\n${nothing()}`);
       case "database": return deps.die(t("The local database does not fit this version. Nothing was changed. See: braavo doctor"));

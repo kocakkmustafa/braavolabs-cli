@@ -25,9 +25,13 @@ What is not in the file: agents, companies, memory, skills, schedules, costs, se
 and keys.
 
 Keys in the text: the saved keys and tokens of this computer are replaced by
-`[redacted]`, and so is text that has the shape of a well-known key, a private key, a
-password in an address or a `password = ...`. The command says how many places it
-replaced. A secret in any other form, such as a password in a sentence, is not
+`[redacted]`, and so is everything that looks like a secret: a value after a name such
+as password, token or key, a password in an address or in an option of a command, text
+with the beginning of a well-known key, a private key, and any long run of capitals,
+small letters and digits. A title or summary that was cut inside one is covered too.
+This replaces rather too much than too little: `token = getToken()` in a piece of code
+is replaced as well. The chats on this computer stay as they are. The command says how
+many places it replaced. A secret that stands in a sentence without a name is not
 recognised.
 
 ## Import

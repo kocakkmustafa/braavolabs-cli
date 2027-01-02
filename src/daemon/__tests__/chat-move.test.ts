@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkMove, exportChats, importChats, keyMask, type ChatMoveError } from "../chat-move";
 import { secretsIn } from "../chat-move-cli";
+import { ChatService } from "../chat";
 import { RelayChat } from "../relay-chat";
 import { DaemonStore, MIGRATIONS } from "../store";
 
@@ -118,15 +119,77 @@ describe("keys and tokens", () => {
     add(fresh.db, old.file);
     expect(seen(fresh.db)[0]).toMatchObject({ title: "about [redacted]", summary: "they said [redacted]" });
     expect(seen(fresh.db)[0]!.messages.map(m => m.content)).toEqual(["a [redacted] b [redacted] c", shapes.map(() => "[redacted]").join(" and "),
-      `[redacted]\nDB_PASSWORD=[redacted]\napi_key: [redacted]\nAuthorization: Bearer [redacted]\npostgres://me:[redacted]@host/db`]);
+      `[redacted]\nDB_PASSWORD=[redacted]\napi_key: [redacted]\nAuthorization: [redacted]\npostgres://[redacted]@host/db`]);
     expect(seen(old.db)[0]!.title).toBe(`about ${saved}`); // the old computer keeps its own
   });
 
   it("leaves ordinary words, code and a short saved value alone", () => {
     const { mask, state } = keyMask(["abc", ""]);
-    for (const text of ["abc", "commit 0123456789abcdef0123456789abcdef01234567", "const token = process.env.MADE_UP", "password: $DB_PASSWORD", "a secret garden: tea", "https://example.com/a:b@c", "sk-learn"]) expect(mask(text)).toBe(text);
+    for (const text of ["abc", "commit 0123456789abcdef0123456789abcdef01234567", "id 0b9f3c52-7a1e-4d58-9c26-3f0e8a7b6c5d", "src/daemon/__tests__/ChatMoveOfThisPlace2.ts", "http://localhost:3000", "a secret garden: tea", "https://example.com/a:b@c", "sk-learn"]) expect(mask(text)).toBe(text);
     expect(state.hidden).toBe(0);
   });
+
+  const long = "madeUp_-9".repeat(5);
+  it.each([
+    ["an address without a user", "redis://:madeuppass1@host/0", "madeuppass1"],
+    ["the local service's own access", `braavo-local-${long}`, long],
+    ["a private key block", `${made("-----BEGIN ", "PGP PRIVATE KEY BLOCK-----")}\n${long}\n-----END PGP PRIVATE KEY BLOCK-----`, long],
+    ["a quote inside the value", '{"password":"abc\\"madeup def","b":1}', "def"],
+    ["JSON inside a text", '{"text":"{\\"api_key\\":\\"madeup key 123\\"}"}', "123"],
+    ["JSON inside JSON inside a text", '\\\\\\"secret\\\\\\":\\\\\\"made up 123\\\\\\"', "123"],
+    ["a dollar sign at the start", "password=$ecret!madeup26", "ecret"],
+    ["a short value", "password: madeup", "madeup"],
+    ["another language", "şifre: madeup1", "madeup1"],
+    ["a sign-in line", "Authorization: Basic bWFkZTp1cA==", "bWFk"],
+    ["a long run without a name", `it is ${long}`, long],
+    ["a saved key in an address", "https://x/?k=made%2Bup%2Fkey", "made%2Bup"],
+  ])("replaces %s", (_, text, secret) => {
+    const { mask, state } = keyMask(["made+up/key"]);
+    expect(mask(text)).not.toContain(secret);
+    expect(mask(text)).toContain("[redacted]");
+    expect(state.hidden).toBe(2); // once for each of the two
+  });
+
+  it("replaces what a title or a summary was cut in", async () => {
+    const old = profile(), key = "q7Zp2LmX9vRt4KcW8sNd1HyB6fGj3TuA", pass = "madeuppassword1";
+    const store = new DaemonStore(old.db);
+    const chat = new ChatService(store, { keyProviders: () => [], getKey: () => undefined, fetchImpl: async () => { throw new Error("offline"); } } as never);
+    const say = async (text: string) => { const c = chat.create({ provider: "OLLAMA", model: "made-up" }); await chat.send(c.id, text, () => {}); return c.id; };
+    await say(`Here is my other key, is it fine: ${key} thanks`);
+    await say(`The address of the made-up base  is postgres://me:${pass}@host/db`);
+    await say(`The value for the made-up machine at home is ${long} and so on`); // too short in the title to be seen as a key
+    await say(`Nothing to hide in these words, which go on for a while longer than a title`);
+    const titles = store.listConversations(9).map(c => c.title);
+    expect(titles.some(t => t.endsWith(key.slice(0, 26)))).toBe(true); // the database holds it cut
+    const renamed = store.createConversation({ title: `mine ${key.slice(0, 9)}` }); // no message begins with it
+    store.addMessage(renamed, "user", "hello");
+    const folded = store.createConversation({ title: "folded" });
+    store.setConversationSummary(folded, `and then ${key.slice(0, 12)}`, store.addMessage(folded, "user", "hello"));
+    store.createConversation({ title: `go to postgres://me:${pass.slice(0, 7)}` });
+    store.createConversation({ title: "use sk-mad" });
+    store.close();
+    exportChats(old.db, old.file, [key]);
+    const text = readFileSync(old.file, "utf8");
+    for (const part of [key.slice(0, 6), pass.slice(0, 5), "sk-mad", "madeUp_"]) expect(text).not.toContain(part);
+    expect(text).toContain("Nothing to hide in these words, which go on for a while long");
+    expect(text).toContain('"title":"mine [redacted]"');
+  });
+
+  it("counts only places that are in the file", () => {
+    const old = profile(), key = "madeUpKeyWithoutAnyShape";
+    use(old.db, s => { const id = s.createConversation({ title: "t", model: `m-${key}`, source: "desktop", externalId: key }); s.addMessage(id, "user", "password: [redacted] and [redacted]"); });
+    expect(exportChats(old.db, old.file, [key]).hidden).toBe(0);
+    expect(readFileSync(old.file, "utf8")).not.toContain(key);
+  });
+
+  it("reads a large text in good time", () => {
+    const { mask } = keyMask([long]);
+    for (const unit of ["the quick tea ", "aGVsbG8td29ybGQ_", "-eyJ", made("-----BEGIN ", "A PRIVATE KEY"), "token_token-", "a://b:", 'password="', "x|", "curl "]) {
+      const from = Date.now();
+      mask(unit.repeat(Math.ceil(100_000 / unit.length)));
+      expect(Date.now() - from, unit).toBeLessThan(5_000);
+    }
+  }, 60_000);
 
   it("knows the tokens inside a saved sign-in, not its name", () => {
     expect(secretsIn(JSON.stringify({ access: "made-up-a", refresh: "made-up-r", login: "invented-person" })).slice(1)).toEqual(["made-up-a", "made-up-r"]);
