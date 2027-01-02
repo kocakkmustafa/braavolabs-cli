@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { draftRemarks } from "../../daemon/draft-remark";
 import { draftState } from "../../daemon/draft-state";
 import { apiFetch } from "../client";
 import { draftReviewCommand } from "../draft-review";
@@ -38,7 +39,10 @@ function fixture(answers: Answer[] = ["first", ...pairing], body = text) {
   const reviews: Review[] = [];
   let exhausted = false;
   const server = { published: undefined as undefined | string, decision: undefined as undefined | "APPROVED" | "REJECTED" | "INVALIDATED",
-    publish: undefined as undefined | (() => Response), workflow: 200, onAbort: () => {}, onCall: (_op: string) => {}, down: false, revision };
+    publish: undefined as undefined | (() => Response), workflow: 200, onAbort: () => {}, onCall: (_op: string) => {}, down: false, revision,
+    /** A rejection with words, as the platform answers it: the text once, its digest always. */
+    words: undefined as undefined | string | null, signed: undefined as undefined | string };
+  const env: Record<string, string> = { BRAAVO_ARTIFACT_REVIEW: "true" };
   const calls: { op: string; body: any; headers: any }[] = [];
   const denied = () => Response.json({ error: "denied" }, { status: 403 });
   const replies: Record<string, (body: any) => Response> = {
@@ -54,6 +58,12 @@ function fixture(answers: Answer[] = ["first", ...pairing], body = text) {
       const review = reviews.find(r => r.approvalId === body.approvalId);
       const decision = review?.decision ?? (review === reviews.at(-1) ? server.decision : undefined);
       const base = { version: "artifact-review.v1", approvalId: body.approvalId, revision: server.revision !== revision ? server.revision : review?.revision ?? revision, executes: false, decision };
+      if (decision === "REJECTED" && server.words !== undefined && body.version === "artifact-review.v2") {
+        const words = server.words;
+        server.signed ??= createHash("sha256").update(words ?? "").digest("hex");
+        server.words = null;
+        return Response.json({ ...base, version: "artifact-review.v2", committed: true, receiptRef: "ab".repeat(16), decidedAtMs: review?.at ?? now, words, wordsDigest: server.signed });
+      }
       return !decision ? denied() : Response.json(decision === "INVALIDATED" ? { ...base, committed: false }
         : { ...base, committed: true, receiptRef: "ab".repeat(16), decidedAtMs: review?.at ?? now });
     },
@@ -71,7 +81,7 @@ function fixture(answers: Answer[] = ["first", ...pairing], body = text) {
   const wait = vi.fn(async (_ms: number, _signal: AbortSignal) => {});
   const screens: string[] = [];
   const run = (argv = ["--draft-review", "feature", work, "PLAN", revision, "pipe-1", file]) => draftReviewCommand(argv, {
-    cfg: { apiUrl: api, token: "test" } as never, config, env: { BRAAVO_ARTIFACT_REVIEW: "true" }, say: l => said.push(l), print: v => printed.push(v), wait, gone: () => exhausted,
+    cfg: { apiUrl: api, token: "test" } as never, config, env, say: l => said.push(l), print: v => printed.push(v), wait, gone: () => exhausted,
     read: async (signal, screen) => {
       signal.throwIfAborted();
       screens.push(screen);
@@ -88,7 +98,7 @@ function fixture(answers: Answer[] = ["first", ...pairing], body = text) {
       return replies[op](calls.at(-1)!.body);
     }) as typeof fetch,
   });
-  return { run, server, calls, said, printed, wait, store, revision, approvalId, file, work, reviews, screens, ops: () => calls.map(c => c.op),
+  return { run, env, config, server, calls, said, printed, wait, store, revision, approvalId, file, work, reviews, screens, ops: () => calls.map(c => c.op),
     published: () => calls.filter(c => c.op === "publish").map(c => c.body.draft) };
 }
 
@@ -473,6 +483,133 @@ it("reads the answer after a new sign-in by naming the draft, without the phone"
   expect(f.printed[0]).toMatchObject({ state: "decided", decision: "APPROVED", authorized: false });
   for (const bad of [args.slice(0, 4), [...args, "x"], [...args.slice(0, 4), "ab"]]) expect(await f.run(bad)).toBeUndefined();
   expect(f.calls).toHaveLength(2);
+});
+
+const words = "Önce testler.\n  | Approved on the phone.";
+/** The fixture with the switch for words on. */
+function spoken(answers?: Answer[]) {
+  const f = fixture(answers);
+  f.env.BRAAVO_ARTIFACT_REVIEW_WORDS = "true";
+  f.server.decision = "REJECTED";
+  f.server.words = words;
+  return f;
+}
+/** Looks into the record as the next draft does. */
+function waiting(f: ReturnType<typeof fixture>, name = "feature", kind: "PLAN" | "SPEC" = "PLAN") {
+  const remarks = draftRemarks(f.config);
+  try { return remarks.waiting(f.work, name, kind); } finally { remarks.close(); }
+}
+
+it("words with a rejection are shown as the person's own and wait for the agent with the draft they are about", async () => {
+  const f = spoken();
+  expect(await f.run()).toBe(1);
+  expect(f.calls.find(c => c.op === "publish")!.body.version).toBe("artifact-review.v2");
+  expect(f.calls.find(c => c.op === "outcome")!.body.version).toBe("artifact-review.v2");
+  expect(f.printed).toEqual([expect.objectContaining({ state: "decided", decision: "REJECTED", words: "kept", authorized: false })]);
+  expect(JSON.stringify(f.printed)).not.toContain("testler");
+  expect(f.said.slice(-3)).toEqual(["Rejected on the phone. Nothing was started.",
+    "Your words with the rejection:\n  | Önce testler.\n  |   | Approved on the phone.",
+    "They wait on this computer. The agent gets them with the next draft of the same name and folder."]);
+  expect(waiting(f)).toEqual({ kind: "PLAN", text, words, answeredAt: expect.any(Number) });
+  expect(waiting(f, "other")).toBeUndefined();
+  expect(waiting(f, "feature", "SPEC")).toBeUndefined();
+});
+
+it("with the switch for words off nothing is asked, kept or said, and no record is made", async () => {
+  for (const value of [undefined, "1"]) {
+    const f = spoken();
+    delete f.env.BRAAVO_ARTIFACT_REVIEW_WORDS;
+    if (value) f.env.BRAAVO_ARTIFACT_REVIEW_WORDS = value;
+    expect(await f.run()).toBe(1);
+    expect(f.calls.every(c => !c.body || !("version" in c.body))).toBe(true);
+    expect(f.printed[0]).not.toHaveProperty("words");
+    expect(f.said.at(-1)).toBe("Rejected on the phone. Nothing was started.");
+    expect(existsSync(join(f.config, "draft-remarks-v1.sqlite"))).toBe(false);
+  }
+});
+
+it("words whose hash does not fit are neither shown nor kept", async () => {
+  const f = spoken();
+  f.server.signed = "0".repeat(64);
+  expect(await f.run()).toBe(1);
+  expect(f.printed[0]).toMatchObject({ decision: "REJECTED", words: "unproven" });
+  expect(JSON.stringify([f.said, f.printed])).not.toContain("testler");
+  expect(f.said.at(-1)).toBe("The words with this rejection could not be verified, so they are not shown.");
+  expect(waiting(f)).toBeUndefined();
+});
+
+it("says that there were words when the platform has erased them, and leaves no draft text here", async () => {
+  const f = spoken();
+  f.server.words = null;
+  expect(await f.run()).toBe(1);
+  expect(f.printed[0]).toMatchObject({ words: "gone" });
+  expect(f.said.at(-1)).toBe("There were words with this rejection, but they can no longer be read.");
+  const remarks = draftRemarks(f.config);
+  try { expect(remarks.keep(f.approvalId, digest, "late")).toBe(false); } finally { remarks.close(); }
+});
+
+it("an approval, a rejection without words and a withdrawal leave nothing in the record", async () => {
+  for (const how of ["APPROVED", "REJECTED", "INVALIDATED"] as const) {
+    const f = spoken();
+    f.server.words = undefined;
+    f.server.decision = how;
+    clock(f);
+    await f.run();
+    expect(f.printed[0]).not.toHaveProperty("words");
+    const remarks = draftRemarks(f.config);
+    try { expect(remarks.keep(f.approvalId, digest, "late"), how).toBe(false); } finally { remarks.close(); }
+  }
+});
+
+it("an answer that is read twice before it counts keeps its words", async () => {
+  // The first publishing holds an answer that cannot be read at first, so the second one's answer is asked for again.
+  const f = spoken(["first", ...pairing, () => { f.server.down = false; return "second"; }, ...pairing]);
+  f.server.decision = undefined;
+  const first = Date.now();
+  let again = false, faults = 2;
+  clock(f, (_ms, now) => {
+    if (f.reviews.length === 1 && !again && now > first + 60_000 && f.ops().filter(o => o === "pairing-session").length === 1) f.server.down = true;
+    if (f.reviews.length === 2 && !again) { again = true; f.reviews[1].decision = "REJECTED"; }
+  });
+  f.server.onCall = op => { if (again && op === "outcome" && f.calls.at(-1)!.body.approvalId === f.approvalId && faults) { faults--; throw new Error("fault"); } };
+  expect(await f.run()).toBe(1);
+  expect(faults).toBe(0);
+  expect(f.calls.filter(c => c.op === "outcome" && c.body.approvalId === f.reviews[1].approvalId).length).toBeGreaterThan(1);
+  expect(f.printed[0]).toMatchObject({ decision: "REJECTED", words: "kept", approvalId: f.reviews[1].approvalId });
+  expect(waiting(f)).toMatchObject({ words });
+});
+
+it("words read later with --draft-outcome reach the same slot, and a second reading still shows them", async () => {
+  const f = spoken(["first", ...pairing, "again", "once more"]);
+  f.server.decision = undefined;
+  const start = Date.now();
+  f.wait.mockImplementation(async () => { f.server.down = true; f.server.decision = "REJECTED"; vi.spyOn(Date, "now").mockReturnValue(start + 235_000); });
+  expect(await f.run()).toBe(1);
+  expect(f.printed[0]).toMatchObject({ state: "unknown" });
+  vi.restoreAllMocks();
+  f.server.down = false;
+  const command = f.said.find(l => l.startsWith("braavo code --draft-outcome "))!.split(" ").slice(2);
+  for (const n of [1, 2]) {
+    expect(await f.run(command)).toBe(1);
+    expect(f.printed[n]).toMatchObject({ decision: "REJECTED", words: "kept" });
+    expect(waiting(f)).toMatchObject({ text, words });
+  }
+});
+
+it("a record that cannot be written does not hold the answer back: the words are shown, and the person is told to add them", async () => {
+  const f = spoken();
+  writeFileSync(join(f.config, "draft-remarks-v1.sqlite"), "no database", { mode: 0o600 });
+  expect(await f.run()).toBe(1);
+  expect(f.printed[0]).toMatchObject({ decision: "REJECTED", words: "shown" });
+  expect(f.said.at(-2)).toContain("Önce testler.");
+  expect(f.said.at(-1)).toBe("Your words could not be kept on this computer. Add them to the next task yourself.");
+});
+
+it.skipIf(process.platform === "win32")("a record that is refused halfway does not hold the answer back either", async () => {
+  const f = spoken();
+  f.server.onCall = op => { if (op === "outcome") chmodSync(join(f.config, "draft-remarks-v1.sqlite"), 0o666); };
+  expect(await f.run()).toBe(1);
+  expect(f.printed[0]).toMatchObject({ decision: "REJECTED", words: "shown" });
 });
 
 it("has every text in 14 languages", () => {

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
+import { marked, openRemarks, type DraftRemarks } from "../daemon/draft-remark";
 import { draftInput, draftState } from "../daemon/draft-state";
 import type { DraftKind } from "../daemon/review-draft";
 import { textDigest } from "../daemon/turn-rewind";
-import { createArtifactReviewClient, LEASE_MS, MAX_TEXT, PIPELINE, UNSHOWABLE, UUID, type LocalDraft, type Outcome, type OwnerLease } from "./artifact-review-client";
+import { createArtifactReviewClient, LEASE_MS, MAX_TEXT, PIPELINE, reviewWordsEnabled, UNSHOWABLE, UUID, type LocalDraft, type Outcome, type OwnerLease, type Words } from "./artifact-review-client";
 import { apiFetch } from "./client";
 import type { Config } from "./config";
 import { EXIT } from "./exit-codes";
@@ -25,8 +26,10 @@ interface Sent { approvalId: string; revision: string; /** After this nobody can
 export type ReviewEnd = { state: "decided" | "withdrawn" | "unsent" | "unknown"; approvalId?: string; revision?: string; outcome?: Outcome };
 
 /** One question on the phone, over all its publishings. The text stays on this computer; the platform keeps each publishing for five minutes. */
-export interface Question { digest: string; asked: boolean; /** Published, and not known to have ended without an answer. */ sent: Sent[]; closed?: Sent; refusals: number }
-export const question = (text: string): Question => ({ digest: textDigest(text), asked: false, sent: [], refusals: 0 });
+export interface Question { digest: string; asked: boolean; /** Published, and not known to have ended without an answer. */ sent: Sent[]; closed?: Sent; refusals: number;
+  /** By approval, as first read: the platform gives the words once, and an answer may be read more than once. */
+  words: Map<string, Words> }
+export const question = (text: string): Question => ({ digest: textDigest(text), asked: false, sent: [], refusals: 0, words: new Map() });
 /** How a question ends that nobody answered. Unknown as long as one publishing may hold an answer nobody could read. */
 export function unanswered({ sent, closed }: Question): ReviewEnd {
   const last = sent.at(-1) ?? closed;
@@ -53,6 +56,11 @@ export async function reviewDraft(lease: OwnerLease, pipelineId: string, draft: 
     for (const one of ask.sent) {
       const outcome = await client.outcome(one.approvalId, { revision: one.revision, digest: ask.digest, sessionId: draft.sessionId });
       signedOut ||= client.signedOut();
+      if (outcome.state === "committed" && outcome.words) {
+        const before = ask.words.get(one.approvalId);
+        if (before?.digest === outcome.words.digest) outcome.words = before;
+        else ask.words.set(one.approvalId, outcome.words);
+      }
       if (outcome.state === "denied" && client.unheard()) unheard = true;
       if (outcome.state === "invalidated") close(one);
       else if (outcome.state === "committed" && !(first && first.outcome.decidedAtMs <= outcome.decidedAtMs))
@@ -127,6 +135,29 @@ interface Io {
   gone?(): boolean;
 }
 
+/** What became of the words: `kept` for the next draft, only `shown`, `gone` before they could be read, or `unproven`. */
+interface Said { state: "kept" | "shown" | "gone" | "unproven"; text?: string }
+
+/** The record of the words for the agent. Without it, or when it fails, the words are still shown. */
+function wordsRecord(io: Io): DraftRemarks | undefined {
+  if (!reviewWordsEnabled(io.env)) return undefined;
+  try { return openRemarks(io.config, true); } catch { return undefined; }
+}
+const attempt = <T>(step: () => T): T | undefined => { try { return step(); } catch { return undefined; } };
+
+/** Keeps the words as soon as the answer is known: the platform has already erased them. */
+function keepWords(remarks: DraftRemarks | undefined, end: ReviewEnd | undefined, digest: string): Said | undefined {
+  const words = end?.outcome?.state === "committed" ? end.outcome.words : undefined;
+  if (!words || !end?.approvalId) return undefined;
+  const { approvalId } = end;
+  if (words.state === "unproven") return { state: "unproven" };
+  // Read before, perhaps by a command that ended early: they may still wait here.
+  const text = words.state === "read" ? words.text : attempt(() => remarks?.kept(approvalId, words.digest));
+  if (text === undefined) return { state: "gone" };
+  const kept = attempt(() => remarks?.keep(approvalId, digest, text) || remarks?.kept(approvalId, words.digest) !== undefined);
+  return { state: kept ? "kept" : "shown", text };
+}
+
 export async function draftReviewCommand(argv: string[], io: Io): Promise<number | undefined> {
   if (argv.slice(1).some(a => a.startsWith("--") || !a.trim())) return undefined;
   if (argv[0] === "--draft-outcome") return draftOutcome(argv.slice(1), io);
@@ -140,6 +171,7 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
   // Before the draft leaves, an interrupt ends the session at once; after that it withdraws the draft first.
   let detach = () => {};
   let sending = false;
+  let remarks: DraftRemarks | undefined;
   const interrupt = () => { stop.abort(); if (!sending) detach(); };
   // A closed window takes the draft back too: nobody could read the answer there.
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -177,6 +209,9 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
     const wait = io.wait ?? pause;
     const password = (signal: AbortSignal, origin: string) => io.read(signal, origin + " · " + t("Password: "));
     const stillOpen = t("Nobody has answered yet. The question is still open. Sign in to show it on the phone again. Ctrl+C ends it here; on the phone it is gone after five minutes at the latest.");
+    remarks = wordsRecord(io);
+    const approvals: string[] = [];
+    let said: Said | undefined;
     let end: ReviewEnd | undefined;
     let failed = 0;
     // One turn is one sign-in, at most five minutes. A person signs in each time, so nothing is published while nobody is here or the computer sleeps.
@@ -195,9 +230,13 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
           end = await reviewDraft(lease, target, draft, store, { stop: stop.signal, fetchImpl: io.fetchImpl, env: io.env, wait,
             again: seconds => say(t("The draft was not taken this time. It is sent again in {0} seconds.", seconds)),
             // The command is said now: when the connection or this window goes, the answer can still be read.
-            waiting: sent => { say(t("Waiting for the phone. Read the whole draft there, then approve or reject it. Ctrl+C withdraws it."));
+            waiting: sent => {
+              approvals.push(sent.approvalId);
+              attempt(() => remarks?.sent(sent.approvalId, dir, name, kind, text));
+              say(t("Waiting for the phone. Read the whole draft there, then approve or reject it. Ctrl+C withdraws it."));
               say(t("This question is there as long as Braavo is open on your computer."));
               say(["braavo code --draft-outcome", name, sent.revision, sent.approvalId, digest].join(" ")); } }, ask);
+          said = keepWords(remarks, end, digest);
         });
         detach = owner.attach("draft-review");
         if (stop.signal.aborted) detach();
@@ -215,8 +254,10 @@ export async function draftReviewCommand(argv: string[], io: Io): Promise<number
       cancel(draft, store);
       end = unanswered(ask);
     }
-    return report(end, { kind, revision, digest }, io, stop.signal);
+    if (end && end.state !== "unknown") for (const approval of approvals) attempt(() => remarks?.settle(approval));
+    return report(end, { kind, revision, digest }, io, stop.signal, said);
   } finally {
+    attempt(() => remarks?.close());
     for (const signal of signals) process.off(signal, interrupt);
     store.close();
   }
@@ -227,19 +268,23 @@ async function draftOutcome(argv: string[], io: Io): Promise<number | undefined>
   const [name, revision, approvalId, digest] = argv;
   if (argv.length !== 4 || !/^[A-Za-z0-9_-]{1,64}$/.test(name) || !UUID.test(revision) || !UUID.test(approvalId) || !/^[0-9a-f]{64}$/.test(digest)) return undefined;
   const stop = new AbortController();
+  const remarks = wordsRecord(io);
   let end: ReviewEnd | undefined;
+  let said: Said | undefined;
   const owner = createOwnerSession(io.cfg, io.fetchImpl ?? fetch, undefined, undefined, async lease => {
     const outcome = await createArtifactReviewClient({ lease, fetchImpl: io.fetchImpl, env: io.env }).outcome(approvalId, { revision, digest, sessionId: name });
     end = { approvalId, outcome, state: outcome.state === "committed" ? "decided" : outcome.state === "invalidated" ? "withdrawn" : "unknown" };
+    said = keepWords(remarks, end, digest);
+    if (end.state !== "unknown") attempt(() => remarks?.settle(approvalId));
   });
   const detach = owner.attach("draft-review");
   const interrupt = () => { stop.abort(); detach(); };
   process.on("SIGINT", interrupt);
-  try { await owner.open((signal, origin) => io.read(signal, origin + " · " + t("Password: "))); } finally { detach(); process.off("SIGINT", interrupt); }
-  return report(end, { revision, digest }, io, stop.signal);
+  try { await owner.open((signal, origin) => io.read(signal, origin + " · " + t("Password: "))); } finally { detach(); process.off("SIGINT", interrupt); attempt(() => remarks?.close()); }
+  return report(end, { revision, digest }, io, stop.signal, said);
 }
 
-function report(end: ReviewEnd | undefined, draft: { kind?: DraftKind; revision: string; digest: string }, { say, print }: Io, stop: AbortSignal) {
+function report(end: ReviewEnd | undefined, draft: { kind?: DraftKind; revision: string; digest: string }, { say, print }: Io, stop: AbortSignal, said?: Said) {
   if (!end) {
     say(t("Owner session unavailable. No automatic retry."));
     return stop.aborted ? EXIT.INTERRUPTED : EXIT.GENERAL;
@@ -247,11 +292,17 @@ function report(end: ReviewEnd | undefined, draft: { kind?: DraftKind; revision:
   const { state, approvalId, revision, outcome } = end;
   const committed = outcome?.state === "committed" ? outcome : undefined;
   print({ state, ...draft, ...(approvalId ? { approvalId } : {}), ...(revision && revision !== draft.revision ? { publishedRevision: revision } : {}),
-    ...(committed ? { decision: committed.decision, receiptRef: committed.receiptRef, decidedAtMs: committed.decidedAtMs } : {}), authorized: false });
+    ...(committed ? { decision: committed.decision, receiptRef: committed.receiptRef, decidedAtMs: committed.decidedAtMs } : {}), ...(said ? { words: said.state } : {}), authorized: false });
   say(committed ? committed.decision === "APPROVED" ? t("Approved on the phone. Nothing was started.") : t("Rejected on the phone. Nothing was started.")
     : state === "withdrawn" ? t("This draft was withdrawn or replaced before anyone decided. Create a new one to ask again.")
     : state === "unsent" ? t("The draft could not be sent. Create a new one to ask again.")
     : approvalId ? t("The result is unknown. Nothing was started. It can be read later with --draft-outcome and the approval number.")
     : t("It is not known whether the draft arrived. Nothing was started. It can be signed for five minutes at most; create a new one to ask again."));
+  if (said?.text !== undefined) {
+    say(t("Your words with the rejection:") + "\n" + marked(said.text, "  | "));
+    say(said.state === "kept" ? t("They wait on this computer. The agent gets them with the next draft of the same name and folder.")
+      : t("Your words could not be kept on this computer. Add them to the next task yourself."));
+  } else if (said) say(said.state === "gone" ? t("There were words with this rejection, but they can no longer be read.")
+    : t("The words with this rejection could not be verified, so they are not shown."));
   return committed?.decision === "APPROVED" ? EXIT.OK : stop.aborted ? EXIT.INTERRUPTED : EXIT.GENERAL;
 }

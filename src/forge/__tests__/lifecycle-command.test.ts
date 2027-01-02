@@ -1,5 +1,7 @@
-import { turnJournal } from "../../daemon/turn-rewind";
+import { draftRemarks } from "../../daemon/draft-remark";
+import { textDigest, turnJournal } from "../../daemon/turn-rewind";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -107,7 +109,7 @@ afterAll(() => {
 
 interface Step { answers?: string[]; crash?: string; snapshot?: boolean; changeSession?: boolean; reply?: string; interruptApproval?: boolean; sse?: string; status?: number; body?: unknown; interrupt?: boolean; interruptAfterResponse?: boolean; offline?: boolean }
 function run(args: string[], script: Step[], authenticated = true, prepare?: (home: string) => void,
-  home = mkdtempSync(join(buildRoot, "home-")), input?: string, preview: boolean | "ordered" = false) {
+  home = mkdtempSync(join(buildRoot, "home-")), input?: string, preview: boolean | "ordered" = false, extra: Record<string, string> = {}) {
   const calls = join(home, "calls.jsonl"); const aborted = join(home, "aborted");
   if (authenticated) {
     mkdirSync(join(home, ".braavo"), { mode: 0o700 });
@@ -120,7 +122,7 @@ function run(args: string[], script: Step[], authenticated = true, prepare?: (ho
     cwd: home, encoding: "utf8", timeout: 8000, input,
     env: { PATH: process.env.PATH, LANG: "C", TERM: "dumb", NO_COLOR: "1", BRAAVO_TEST_HOME: home, BRAAVO_NO_KEYCHAIN: "1",
       ...(preview ? { BRAAVO_MCP_AUTHORITY_PREVIEW: "1" } : {}),
-      ...(preview === "ordered" ? { BRAAVO_ORDERED_RULES_PREVIEW: "1" } : {}),
+      ...(preview === "ordered" ? { BRAAVO_ORDERED_RULES_PREVIEW: "1" } : {}), ...extra,
       BRAAVO_TEST_CALLS: calls, BRAAVO_TEST_ABORTED: aborted, BRAAVO_TEST_SCRIPT: JSON.stringify(script) },
   });
   expect(result.error).toBeUndefined();
@@ -1182,6 +1184,56 @@ describe("private local coding evidence", () => {
     expect(result.status).toBe(EXIT.USAGE);
     expect(result.calls).toEqual([]);
   });
+
+  it("gives the words of a rejection to the agent with the next draft, once, and only with the switch", () => {
+    const home = mkdtempSync(join(buildRoot, "remark-"));
+    prepare(home);
+    const on = { BRAAVO_ARTIFACT_REVIEW: "true", BRAAVO_ARTIFACT_REVIEW_WORDS: "true" };
+    const generate = (env: Record<string, string>, step: Step = response({ content: "new plan" }, "stop"), kind = "PLAN") =>
+      run([...args.slice(0, -1), "--plan", "--review-draft", kind, "--track-draft", "work"], [step], false, undefined, home, undefined, false, env);
+    const sent = (r: ReturnType<typeof generate>) => JSON.stringify(r.calls.at(-1)!.body.messages);
+    const reject = (words: string) => {
+      const remarks = draftRemarks(join(home, ".braavo")), approval = randomUUID();
+      remarks.sent(approval, join(home, "project"), "work", "PLAN", "old plan");
+      remarks.keep(approval, textDigest("old plan"), words);
+      remarks.close();
+    };
+    expect(generate({}).status).toBe(0);
+    expect(existsSync(join(home, ".braavo", "draft-remarks-v1.sqlite"))).toBe(false);
+    reject("Smaller steps.");
+    const off = generate({});
+    expect(sent(off) + off.stderr).not.toContain("Smaller steps.");
+    expect(sent(generate(on, undefined, "SPEC"))).not.toContain("Smaller steps.");
+    // A draft that fails leaves the words for the next one.
+    const failed = generate(on, { status: 400, body: {} });
+    expect(failed.status).not.toBe(0);
+    expect(sent(failed)).toContain("Smaller steps.");
+    const next = generate(on);
+    expect(next.status, next.stderr).toBe(0);
+    expect(next.stdout).toBe("new plan");
+    expect(next.stderr).toContain("The agent gets your words about the rejected draft:\n  | Smaller steps.");
+    const messages = next.calls.at(-1)!.body.messages as { role: string; content: string }[];
+    expect(messages.filter(m => JSON.stringify(m).includes("Smaller steps.")).map(m => m.role)).toEqual(["user"]);
+    expect(messages.at(-1)!.content).toContain("private-task\n\nThe person read your last PLAN");
+    expect(messages.at(-1)!.content).toContain("> old plan");
+    expect(sent(generate(on))).not.toContain("Smaller steps.");
+    // Cancelling the draft ends the words about it, with the switch off too.
+    const fresh = generate(on);
+    reject("Not any more.");
+    const revision = fresh.stderr.match(/revision ([a-f0-9-]+)/)![1]!;
+    const cancel = () => run(["code", "--draft-cancel", "work", "project", "PLAN", revision], [], false, undefined, home).status;
+    expect(cancel()).toBe(0);
+    expect(cancel()).not.toBe(0);
+    // Ctrl+C had cancelled the draft before the words came: they can still be taken back.
+    reject("Not any more.");
+    expect(cancel()).toBe(0);
+    expect(sent(generate(on))).not.toContain("Not any more.");
+    writeFileSync(join(home, ".braavo", "draft-remarks-v1.sqlite"), "no database", { mode: 0o600 });
+    const damaged = generate(on);
+    expect(damaged.status, damaged.stderr).toBe(0);
+    expect(damaged.stderr).toContain("Your words from the phone could not be read on this computer.");
+    expect(generate({}).stderr).not.toContain("Your words");
+  }, 30_000);
 
   it("checks exact local draft bytes, replaces and cancels across processes without accepting receipts", () => {
     const home = mkdtempSync(join(buildRoot, "draft-"));

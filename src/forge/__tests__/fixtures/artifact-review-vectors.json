@@ -1,0 +1,320 @@
+{
+  "v1": {
+    "publicJwk": {
+      "kty": "EC",
+      "x": "KMN7xR0O0-dcmewEeBiuW52_sMGTKpeO4xXXDzf_XGk",
+      "y": "u-R64KlueFdtg2keoTahHWZUe5pxf7OGorAbdlpstjE",
+      "crv": "P-256"
+    },
+    "nowMs": 1797589985000,
+    "previewRequest": {
+      "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32"
+    },
+    "preview": {
+      "version": "artifact-review.v1",
+      "complete": true,
+      "kind": "PLAN",
+      "revision": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+      "digest": "6d7324abe67817d9cf79257daabc5822acace5b5491d7dc7246a224eb118e747",
+      "text": "Review the local release plan. No dispatch.",
+      "signing": {
+        "tenantId": "synthetic-tenant",
+        "userId": "synthetic-user",
+        "deviceId": "synthetic-device",
+        "keyId": "synthetic-key",
+        "sessionId": "synthetic-origin",
+        "runId": "synthetic-run",
+        "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+        "actionId": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+        "actionHash": "v1:c5ef5fd3323354b6c58767edeba4ff03e3a50f4ccefb90a0b459959e6ea126a3",
+        "nonce": "YXsPidRCcS2R0EA0kvA5Aq3tzJsXENP1",
+        "expiresAtMs": 1797590000000
+      }
+    },
+    "decisionRequest": {
+      "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+      "confirmation": {
+        "version": "artifact-review.v1",
+        "complete": true,
+        "revision": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+        "digest": "6d7324abe67817d9cf79257daabc5822acace5b5491d7dc7246a224eb118e747",
+        "decision": "APPROVED",
+        "envelope": {
+          "protocol": "braavo.signed-approval",
+          "algorithm": "ES256",
+          "version": 1,
+          "payload": {
+            "tenantId": "synthetic-tenant",
+            "userId": "synthetic-user",
+            "deviceId": "synthetic-device",
+            "keyId": "synthetic-key",
+            "sessionId": "synthetic-origin",
+            "runId": "synthetic-run",
+            "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+            "actionId": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+            "actionHash": "v1:c5ef5fd3323354b6c58767edeba4ff03e3a50f4ccefb90a0b459959e6ea126a3",
+            "nonce": "YXsPidRCcS2R0EA0kvA5Aq3tzJsXENP1",
+            "expiresAtMs": 1797590000000,
+            "decision": "APPROVED"
+          },
+          "signature": "fpEDb5UFztxmtsfX_glxiZgG39BXXczGQcpZdN3Jl5JirXXvK_Q3sI5KlxKj3fj8UEWNPeHajurjt0fPWjM6UA"
+        }
+      }
+    },
+    "refusedRequest": {
+      "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+      "confirmation": {
+        "version": "artifact-review.v1",
+        "complete": false,
+        "revision": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+        "digest": "6d7324abe67817d9cf79257daabc5822acace5b5491d7dc7246a224eb118e747",
+        "decision": "APPROVED",
+        "envelope": {
+          "protocol": "braavo.signed-approval",
+          "algorithm": "ES256",
+          "version": 1,
+          "payload": {
+            "tenantId": "synthetic-tenant",
+            "userId": "synthetic-user",
+            "deviceId": "synthetic-device",
+            "keyId": "synthetic-key",
+            "sessionId": "synthetic-origin",
+            "runId": "synthetic-run",
+            "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+            "actionId": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+            "actionHash": "v1:c5ef5fd3323354b6c58767edeba4ff03e3a50f4ccefb90a0b459959e6ea126a3",
+            "nonce": "YXsPidRCcS2R0EA0kvA5Aq3tzJsXENP1",
+            "expiresAtMs": 1797590000000,
+            "decision": "APPROVED"
+          },
+          "signature": "fpEDb5UFztxmtsfX_glxiZgG39BXXczGQcpZdN3Jl5JirXXvK_Q3sI5KlxKj3fj8UEWNPeHajurjt0fPWjM6UA"
+        }
+      }
+    },
+    "refusedResponse": {
+      "error": "denied"
+    }
+  },
+  "v2": {
+    "publicJwk": {
+      "kty": "EC",
+      "x": "HZ38YqjmwrGrLPeYJ_i7HlSKWC7HRbNLgMIRoWnrq_k",
+      "y": "tvQE5gf_D_C2ymgDDWKnF4Tp7KO74qy3Ck6CqD91A6s",
+      "crv": "P-256"
+    },
+    "nowMs": 1797589985000,
+    "previewRequest": {
+      "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+      "version": "artifact-review.v2"
+    },
+    "preview": {
+      "version": "artifact-review.v2",
+      "complete": true,
+      "kind": "PLAN",
+      "revision": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+      "digest": "6d7324abe67817d9cf79257daabc5822acace5b5491d7dc7246a224eb118e747",
+      "text": "Review the local release plan. No dispatch.",
+      "signing": {
+        "tenantId": "synthetic-tenant",
+        "userId": "synthetic-user",
+        "deviceId": "synthetic-device",
+        "keyId": "synthetic-key",
+        "sessionId": "synthetic-origin",
+        "runId": "synthetic-run",
+        "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+        "actionId": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+        "actionHash": "v1:c5ef5fd3323354b6c58767edeba4ff03e3a50f4ccefb90a0b459959e6ea126a3",
+        "nonce": "YXsPidRCcS2R0EA0kvA5Aq3tzJsXENP1",
+        "expiresAtMs": 1797590000000
+      }
+    },
+    "words": "Önce testleri yaz.\nSonra \"küçük\" adımlara böl 👍🏽 مرحبا",
+    "input": "[\"braavo.signed-approval\",2,\"ES256\",\"synthetic-tenant\",\"synthetic-user\",\"synthetic-device\",\"synthetic-key\",\"synthetic-origin\",\"synthetic-run\",\"403e6e5c-9ad6-46e2-b643-6f244f89bb32\",\"f15ab62e-61a3-4c12-bb98-fabe76766feb\",\"v1:c5ef5fd3323354b6c58767edeba4ff03e3a50f4ccefb90a0b459959e6ea126a3\",\"YXsPidRCcS2R0EA0kvA5Aq3tzJsXENP1\",1797590000000,\"REJECTED\",\"d95145c98a2333292c3ce42f66971ae7e1821641338f44501f182353b17d866b\"]",
+    "decisionRequest": {
+      "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+      "confirmation": {
+        "version": "artifact-review.v2",
+        "complete": true,
+        "revision": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+        "digest": "6d7324abe67817d9cf79257daabc5822acace5b5491d7dc7246a224eb118e747",
+        "decision": "REJECTED",
+        "words": "Önce testleri yaz.\nSonra \"küçük\" adımlara böl 👍🏽 مرحبا",
+        "envelope": {
+          "protocol": "braavo.signed-approval",
+          "algorithm": "ES256",
+          "version": 2,
+          "payload": {
+            "tenantId": "synthetic-tenant",
+            "userId": "synthetic-user",
+            "deviceId": "synthetic-device",
+            "keyId": "synthetic-key",
+            "sessionId": "synthetic-origin",
+            "runId": "synthetic-run",
+            "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+            "actionId": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+            "actionHash": "v1:c5ef5fd3323354b6c58767edeba4ff03e3a50f4ccefb90a0b459959e6ea126a3",
+            "nonce": "YXsPidRCcS2R0EA0kvA5Aq3tzJsXENP1",
+            "expiresAtMs": 1797590000000,
+            "decision": "REJECTED",
+            "wordsDigest": "d95145c98a2333292c3ce42f66971ae7e1821641338f44501f182353b17d866b"
+          },
+          "signature": "l-fp9GgB0GaxwHX0vwTEd1m5n1Vp5atievgiWrUDG0RIBqvg5SL_M3enE_phQ_N0gthwIiBLlPM4FhElb-w06w"
+        }
+      }
+    },
+    "receipt": {
+      "protocol": "braavo.decision-audit",
+      "version": 2,
+      "decision": "REJECTED",
+      "receiptRef": "99999999999999999999999999999999",
+      "decidedAtMs": 1797589986000,
+      "actorRef": "11111111111111111111111111111111",
+      "deviceRef": "22222222222222222222222222222222",
+      "sessionRef": "33333333333333333333333333333333",
+      "phoneSessionRef": "44444444444444444444444444444444",
+      "scope": {
+        "tenantRef": "55555555555555555555555555555555",
+        "runRef": "66666666666666666666666666666666",
+        "approvalRef": "77777777777777777777777777777777",
+        "actionRef": "88888888888888888888888888888888"
+      },
+      "wordsDigest": "d95145c98a2333292c3ce42f66971ae7e1821641338f44501f182353b17d866b"
+    },
+    "outcomeRequest": {
+      "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+      "version": "artifact-review.v2"
+    },
+    "outcome": {
+      "version": "artifact-review.v2",
+      "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+      "revision": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+      "executes": false,
+      "decision": "REJECTED",
+      "committed": true,
+      "receiptRef": "99999999999999999999999999999999",
+      "decidedAtMs": 1797589986000,
+      "words": "Önce testleri yaz.\nSonra \"küçük\" adımlara böl 👍🏽 مرحبا",
+      "wordsDigest": "d95145c98a2333292c3ce42f66971ae7e1821641338f44501f182353b17d866b"
+    },
+    "outcomeAgain": {
+      "version": "artifact-review.v2",
+      "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+      "revision": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+      "executes": false,
+      "decision": "REJECTED",
+      "committed": true,
+      "receiptRef": "99999999999999999999999999999999",
+      "decidedAtMs": 1797589986000,
+      "words": null,
+      "wordsDigest": "d95145c98a2333292c3ce42f66971ae7e1821641338f44501f182353b17d866b"
+    },
+    "withoutWords": {
+      "input": "[\"braavo.signed-approval\",1,\"ES256\",\"synthetic-tenant\",\"synthetic-user\",\"synthetic-device\",\"synthetic-key\",\"synthetic-origin\",\"synthetic-run\",\"403e6e5c-9ad6-46e2-b643-6f244f89bb32\",\"f15ab62e-61a3-4c12-bb98-fabe76766feb\",\"v1:c5ef5fd3323354b6c58767edeba4ff03e3a50f4ccefb90a0b459959e6ea126a3\",\"YXsPidRCcS2R0EA0kvA5Aq3tzJsXENP1\",1797590000000,\"REJECTED\"]",
+      "confirmation": {
+        "version": "artifact-review.v1",
+        "complete": true,
+        "revision": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+        "digest": "6d7324abe67817d9cf79257daabc5822acace5b5491d7dc7246a224eb118e747",
+        "decision": "REJECTED",
+        "envelope": {
+          "protocol": "braavo.signed-approval",
+          "algorithm": "ES256",
+          "version": 1,
+          "payload": {
+            "tenantId": "synthetic-tenant",
+            "userId": "synthetic-user",
+            "deviceId": "synthetic-device",
+            "keyId": "synthetic-key",
+            "sessionId": "synthetic-origin",
+            "runId": "synthetic-run",
+            "approvalId": "403e6e5c-9ad6-46e2-b643-6f244f89bb32",
+            "actionId": "f15ab62e-61a3-4c12-bb98-fabe76766feb",
+            "actionHash": "v1:c5ef5fd3323354b6c58767edeba4ff03e3a50f4ccefb90a0b459959e6ea126a3",
+            "nonce": "YXsPidRCcS2R0EA0kvA5Aq3tzJsXENP1",
+            "expiresAtMs": 1797590000000,
+            "decision": "REJECTED"
+          },
+          "signature": "hUhrbRn3Xi432JLo8yX9AtMTYZG08M8BXE8hLNuczusldx4wDCj7zZ6FLREJCEXAyagvKWUaJHUsVe-0PZXXNw"
+        }
+      }
+    }
+  },
+  "wordsCases": [
+    {
+      "words": "Kısa.",
+      "ok": true
+    },
+    {
+      "words": "Tab\tand\nnew line",
+      "ok": true
+    },
+    {
+      "words": "👍🏽",
+      "ok": true
+    },
+    {
+      "words": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ok": true
+    },
+    {
+      "words": "مرحبا",
+      "ok": true
+    },
+    {
+      "words": "",
+      "ok": false
+    },
+    {
+      "words": " \n\t ",
+      "ok": false
+    },
+    {
+      "words": "\u00a0\ufeff",
+      "ok": false
+    },
+    {
+      "words": "👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍",
+      "ok": true
+    },
+    {
+      "words": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ok": false
+    },
+    {
+      "words": "👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍👍",
+      "ok": false
+    },
+    {
+      "words": "half \ud83d pair",
+      "ok": false
+    },
+    {
+      "words": "nul \u0000",
+      "ok": false
+    },
+    {
+      "words": "escape \u001b[31m",
+      "ok": false
+    },
+    {
+      "words": "carriage\r\nreturn",
+      "ok": false
+    },
+    {
+      "words": "del \u007f",
+      "ok": false
+    },
+    {
+      "words": "c1 \u009b31m",
+      "ok": false
+    },
+    {
+      "words": "turn \u202e around",
+      "ok": false
+    },
+    {
+      "words": "isolate \u2066x\u2069",
+      "ok": false
+    }
+  ]
+}

@@ -716,7 +716,13 @@ async function main(): Promise<void> {
             if (process.stdin.isTTY) throw new Error();
             console.log(JSON.stringify(store.match(kind, revision, await draftInput(process.stdin))));
           } else {
-            if (!store.cancel(kind, revision)) throw new Error();
+            const cancelled = store.cancel(kind, revision);
+            // Words that wait for the agent go with the draft they are about, also when Ctrl+C had already cancelled it.
+            const last = store.read();
+            const remarks = last.revision === revision && last.kind === kind ? (await import("./daemon/draft-remark")).openRemarks(CONFIG_DIR, false) : undefined;
+            let forgotten = 0;
+            try { forgotten = remarks?.forget(dir, name, kind) ?? 0; } finally { remarks?.close(); }
+            if (!cancelled && !forgotten) throw new Error();
             console.log(JSON.stringify({ kind, revision, phase: "cancelled", localOnly: true, authorized: false }));
           }
         }
@@ -2781,6 +2787,18 @@ async function main(): Promise<void> {
       if (reviewTurns && !reviewId) console.error(t("Review one edit per turn. Rewind restores the file and active dialogue only. Shell and hook effects cannot be undone."));
       const store = track ? (await import("./daemon/draft-state")).draftState(CONFIG_DIR, root, track) : undefined;
       let reserved: string | undefined;
+      // KOD-07, OFF: what the person wrote on the phone when they rejected the last draft goes to the agent with this one.
+      let remarks: import("./daemon/draft-remark").DraftRemarks | undefined;
+      let remark: import("./daemon/draft-remark").Remark | undefined;
+      if (track && (kind === "PLAN" || kind === "SPEC")) {
+        const wanted = (await import("./forge/artifact-review-client")).reviewWordsEnabled();
+        const { marked, openRemarks } = await import("./daemon/draft-remark");
+        try {
+          remarks = openRemarks(CONFIG_DIR, wanted);
+          remark = wanted ? remarks?.waiting(root, track, kind) : undefined;
+        } catch { if (wanted) console.error(t("Your words from the phone could not be read on this computer. Add them to the task yourself.")); }
+        if (remark) console.error(t("The agent gets your words about the rejected draft:") + "\n" + marked(remark.words, "  | "));
+      }
       const draft = kind === "PLAN" || kind === "SPEC"
         ? {
           kind,
@@ -2830,7 +2848,8 @@ async function main(): Promise<void> {
         onReview: review => spend.record(review),
         shell: has(flags, "shell") ? { approve: approveCommand } : undefined,
         hooks: saved || session || store ? undefined : loadHooks([join(CONFIG_DIR, "hooks.json"), ...(has(flags, "project-hooks") ? [join(root, ".braavo", "hooks.json")] : [])], { userFile: join(CONFIG_DIR, "hooks.json"), privateReport: evidence }),
-        root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task : task,
+        root, task: resume ? "Continue the interrupted task from the current files. Inspect them before editing. Previous dialogue is unavailable. Task: " + task
+          : remark ? (await import("./daemon/draft-remark")).taskWithRemark(task, remark) : task,
         call, draft, plan: has(flags, "plan"), maxTurns, approve, checkpointDir, sessionId, signal: controller.signal,
         onEvent: evidence ? undefined : ev => {
           job?.event(ev, text => credentials.mask(text));
@@ -2860,8 +2879,11 @@ async function main(): Promise<void> {
           const item = draft.slot.current();
           if (result && completed && item && item.revision === reserved && !controller.signal.aborted) {
             published = store.finish(item.kind, item.revision, result.text);
+            // A draft that failed leaves them for the next one.
+            if (published && remark) try { remarks?.given(root, track!, remark); } catch { /* they go again with the next draft, or end by age */ }
           }
         } finally {
+          try { remarks?.close(); } catch { /* already closed */ }
           try { if (!published && reserved) store.cancel(draft.kind, reserved); }
           finally { store.close(); }
         }

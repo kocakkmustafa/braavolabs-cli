@@ -20,6 +20,11 @@ const HANDLE_HEADER = "X-Braavo-Pairing-Handle";
 const VERSION = "artifact-review.v1";
 export const MAX_TEXT = 32_768;
 const MAX_RESPONSE = 4_096;
+/** Version 2 is a rejection with words and nothing else; every other answer stays version 1. */
+const WORDS_VERSION = "artifact-review.v2";
+/** 1000 signs of four bytes, and the rest of the answer. */
+const MAX_WORDS_RESPONSE = 8_192;
+const HASH = /^[0-9a-f]{64}$/;
 export const PIPELINE = /^[A-Za-z0-9_-]{1,200}$/;
 /** Half pairs, NUL and signs that turn the writing direction: the platform and the phone refuse a draft that has one. */
 export const UNSHOWABLE = /[\uD800-\uDFFF\u0000\u202A-\u202E\u2066-\u2069]/u;
@@ -28,6 +33,24 @@ export const LEASE_MS = 300_000;
 
 export function artifactReviewEnabled(env: NodeJS.ProcessEnv = process.env) {
   return env.BRAAVO_ARTIFACT_REVIEW === "true";
+}
+
+/** Words with a rejection, OFF by default. An older platform refuses a request that names version 2: on only after the platform. */
+export function reviewWordsEnabled(env: NodeJS.ProcessEnv = process.env) {
+  return artifactReviewEnabled(env) && env.BRAAVO_ARTIFACT_REVIEW_WORDS === "true";
+}
+
+const UNSHOWABLE_WORDS = /[\uD800-\uDFFF\u0000-\u0008\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/u;
+/** The platform's own rule: 1 to 1000 signs, not only blanks, no control characters but tab and line feed, no direction signs. */
+export const showableWords = (words: string) => !!words.trim() && [...words].length <= 1_000 && !UNSHOWABLE_WORDS.test(words);
+
+/** What the person wrote when they rejected. The platform gives the text once. `gone`: it was given before or its time is over.
+ * `unproven`: the text is not the one that was signed, so it is never shown. */
+export type Words = { digest: string } & ({ state: "read"; text: string } | { state: "gone" | "unproven" });
+
+function wordsOf(text: string | null, digest: string): Words {
+  if (text === null) return { digest, state: "gone" };
+  return showableWords(text) && createHash("sha256").update(text, "utf8").digest("hex") === digest ? { digest, state: "read", text } : { digest, state: "unproven" };
 }
 
 /** Live owner pairing lease. Supplied only by the owner session that holds the
@@ -49,7 +72,7 @@ export interface LocalDraft {
 
 export type Outcome =
   | { state: "committed"; approvalId: string; revision: string; decision: "APPROVED" | "REJECTED";
-      receiptRef: string; decidedAtMs: number; authorizes: false }
+      receiptRef: string; decidedAtMs: number; words?: Words; authorizes: false }
   | { state: "invalidated"; approvalId: string; revision: string; authorizes: false }
   | { state: "denied"; authorizes: false };
 
@@ -69,7 +92,7 @@ export interface ClientOptions {
 /** Names a published draft to a later owner session: its revision, digest and work session. */
 export interface DraftProof { revision: string; digest: string; sessionId: string }
 
-async function readJson(response: Response) {
+async function readJson(response: Response, limit: number) {
   if (response.redirected || response.status !== 200 || !response.body ||
       response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
     void response.body?.cancel().catch(() => {});
@@ -78,7 +101,7 @@ async function readJson(response: Response) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response.body) {
-    if ((size += chunk.length) > MAX_RESPONSE) { void response.body.cancel().catch(() => {}); return undefined; }
+    if ((size += chunk.length) > limit) { void response.body.cancel().catch(() => {}); return undefined; }
     chunks.push(Buffer.from(chunk));
   }
   try {
@@ -92,6 +115,8 @@ const exactKeys = (value: Record<string, unknown>, keys: string[]) =>
 
 export function createArtifactReviewClient(options: ClientOptions) {
   const { lease } = options;
+  const words = reviewWordsEnabled(options.env);
+  const named = words ? { version: WORDS_VERSION } : {};
   const request = options.fetchImpl ?? fetch;
 
   // The lease must be live, within five minutes of issue, and point at an official https API.
@@ -113,7 +138,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
   let refused = false;
   // The sign-in of this session is not taken any more: nothing was stored either.
   let signedOut = false;
-  async function post(path: string, body: unknown) {
+  async function post(path: string, body: unknown, limit = MAX_RESPONSE) {
     ended = refused = signedOut = false;
     const live = ready();
     if (!live) return undefined;
@@ -129,7 +154,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
       refused = response.status === 403 && !response.redirected;
       signedOut = response.status === 401 && !response.redirected;
       // The lease may have ended while the request was in flight.
-      const json = await readJson(response);
+      const json = await readJson(response, limit);
       if (lease.signal.aborted || !lease.current() || Date.now() >= lease.expiresAtMs) { ended = true; return undefined; }
       return json;
     } catch { ended = !!lease.signal.aborted; return undefined; }
@@ -145,17 +170,20 @@ export function createArtifactReviewClient(options: ClientOptions) {
      * an expired but unclosed review (the platform answers 403) all read as denied. */
     async outcome(approvalId: string, draft?: DraftProof): Promise<Outcome> {
       if (!UUID.test(approvalId)) return denied();
-      const r = await post(REVIEW_BASE + "/outcome", { approvalId, ...(draft ? { draft } : {}) });
-      if (!r || r.version !== VERSION || r.approvalId !== approvalId || r.executes !== false ||
+      const r = await post(REVIEW_BASE + "/outcome", { approvalId, ...named, ...(draft ? { draft } : {}) }, words ? MAX_WORDS_RESPONSE : MAX_RESPONSE);
+      const spoken = words && r?.version === WORDS_VERSION;
+      if (!r || (!spoken && r.version !== VERSION) || r.approvalId !== approvalId || r.executes !== false ||
           typeof r.revision !== "string" || !UUID.test(r.revision) || (draft && r.revision !== draft.revision)) return denied();
-      if (r.decision === "INVALIDATED" && r.committed === false && exactKeys(r, ["version", "approvalId", "revision", "executes", "decision", "committed"]))
+      if (!spoken && r.decision === "INVALIDATED" && r.committed === false && exactKeys(r, ["version", "approvalId", "revision", "executes", "decision", "committed"]))
         return { state: "invalidated", approvalId, revision: r.revision, authorizes: false };
-      if ((r.decision === "APPROVED" || r.decision === "REJECTED") && r.committed === true &&
-          exactKeys(r, ["version", "approvalId", "revision", "executes", "decision", "committed", "receiptRef", "decidedAtMs"]) &&
+      if (((!spoken && r.decision === "APPROVED") || r.decision === "REJECTED") && r.committed === true &&
+          exactKeys(r, ["version", "approvalId", "revision", "executes", "decision", "committed", "receiptRef", "decidedAtMs", ...(spoken ? ["words", "wordsDigest"] : [])]) &&
+          (!spoken || ((r.words === null || typeof r.words === "string") && typeof r.wordsDigest === "string" && HASH.test(r.wordsDigest))) &&
           typeof r.receiptRef === "string" && /^[0-9a-f]{32}$/.test(r.receiptRef) &&
           typeof r.decidedAtMs === "number" && Number.isSafeInteger(r.decidedAtMs) && r.decidedAtMs > 0)
         return { state: "committed", approvalId, revision: r.revision, decision: r.decision,
-          receiptRef: r.receiptRef, decidedAtMs: r.decidedAtMs, authorizes: false };
+          receiptRef: r.receiptRef, decidedAtMs: r.decidedAtMs,
+          ...(spoken ? { words: wordsOf(r.words as string | null, r.wordsDigest as string) } : {}), authorizes: false };
       return denied();
     },
 
@@ -173,7 +201,7 @@ export function createArtifactReviewClient(options: ClientOptions) {
       const digest = createHash("sha256").update(draft.text, "utf8").digest("hex");
       aborted.delete(draft.revision);
       const { kind, sessionId, revision, text, sentAs = revision } = draft;
-      const r = await post(REVIEW_BASE + "/publish", { pipelineId, replaces, draft: { kind, sessionId, revision: sentAs, digest, text } });
+      const r = await post(REVIEW_BASE + "/publish", { pipelineId, replaces, ...named, draft: { kind, sessionId, revision: sentAs, digest, text } });
       if (!r || !exactKeys(r, ["approvalId"]) || typeof r.approvalId !== "string" || !UUID.test(r.approvalId))
         return no(signedOut ? "lease" : refused && !ended ? "rejected" : "unknown");
       // An abort or a replacement of the local draft during the request wins:

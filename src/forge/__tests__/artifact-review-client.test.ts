@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { artifactReviewEnabled, createArtifactReviewClient, type LocalDraft, type OwnerLease } from "../artifact-review-client";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { artifactReviewEnabled, createArtifactReviewClient, reviewWordsEnabled, showableWords, type LocalDraft, type OwnerLease } from "../artifact-review-client";
 
 const api = "https://braavolabs.com/api/v1";
 const handle = "cd".repeat(32);
@@ -230,4 +232,58 @@ it("accepts a charset content type and denies a real redirect response", async (
     fetchImpl: server(() => json(committed, 200, "application/json; charset=utf-8")).fetchImpl }).outcome(id)).state).toBe("committed");
   const redirected = server(() => { const r = json(committed); Object.defineProperty(r, "redirected", { value: true }); return r; });
   expect((await createArtifactReviewClient({ lease: lease(), env: on, fetchImpl: redirected.fetchImpl }).outcome(id)).state).toBe("denied");
+});
+
+// The file of the platform, copied unchanged.
+const vectors = JSON.parse(readFileSync(join(__dirname, "fixtures", "artifact-review-vectors.json"), "utf8"));
+const spoken = { ...on, BRAAVO_ARTIFACT_REVIEW_WORDS: "true" };
+const { outcome: v2, outcomeAgain, outcomeRequest, words } = vectors.v2;
+const ask = (body: unknown, env: Record<string, string> = spoken) => {
+  const s = server(() => json(body));
+  return createArtifactReviewClient({ lease: lease(), fetchImpl: s.fetchImpl, env }).outcome(v2.approvalId).then(out => ({ out, sent: JSON.parse(String(s.calls[0][1].body)) }));
+};
+
+it("words need both switches", () => {
+  expect(reviewWordsEnabled(spoken)).toBe(true);
+  for (const env of [{}, on, { BRAAVO_ARTIFACT_REVIEW_WORDS: "true" }, { ...on, BRAAVO_ARTIFACT_REVIEW_WORDS: "1" }]) expect(reviewWordsEnabled(env)).toBe(false);
+});
+
+it("reads the platform's vector of a rejection with words, and of the same answer asked again", async () => {
+  const { out, sent } = await ask(v2);
+  expect(sent).toEqual(outcomeRequest);
+  expect(out).toMatchObject({ state: "committed", decision: "REJECTED", words: { state: "read", text: words, digest: v2.wordsDigest }, authorizes: false });
+  expect((await ask(outcomeAgain)).out).toMatchObject({ decision: "REJECTED", words: { state: "gone", digest: v2.wordsDigest } });
+  expect((await ask(v2, on)).out.state).toBe("denied");
+});
+
+it("allows and refuses the same words as the platform", () => {
+  for (const c of vectors.wordsCases) expect(showableWords(c.words), JSON.stringify(c.words.slice(0, 40))).toBe(c.ok);
+});
+
+it("never hands on words that are not the signed ones or that nobody may be shown", async () => {
+  const hash = (t: string) => createHash("sha256").update(t).digest("hex");
+  for (const [said, digest] of [[words + " ", v2.wordsDigest], ["a\u001b[2Jb", hash("a\u001b[2Jb")], ["a\u202eb", hash("a\u202eb")], ["x".repeat(1001), hash("x".repeat(1001))], [" ", hash(" ")]]) {
+    const { out } = await ask({ ...v2, words: said, wordsDigest: digest });
+    expect(out).toMatchObject({ state: "committed", decision: "REJECTED", words: { state: "unproven", digest } });
+    expect(JSON.stringify(out)).not.toContain('"text"');
+  }
+});
+
+it.each([
+  ["an approval with words", { ...v2, decision: "APPROVED" }],
+  ["a withdrawn review in version 2", { version: v2.version, approvalId: v2.approvalId, revision: v2.revision, executes: false, decision: "INVALIDATED", committed: false }],
+  ["words without a digest", { ...v2, wordsDigest: undefined }],
+  ["a digest of another form", { ...v2, wordsDigest: v2.wordsDigest.toUpperCase() }],
+  ["words that are no text", { ...v2, words: 5 }],
+  ["words in version 1", { ...v2, version: "artifact-review.v1" }],
+  ["one field more", { ...v2, note: "x" }],
+])("denies %s", async (_n, body) => { expect((await ask(body)).out.state).toBe("denied"); });
+
+it("takes the longest words, and with the switch off no longer answer than before", async () => {
+  const long = "\u{1F44D}".repeat(1000);
+  const body = { ...v2, words: long, wordsDigest: createHash("sha256").update(long).digest("hex") };
+  expect((await ask(body)).out).toMatchObject({ words: { state: "read", text: long } });
+  expect((await ask({ ...body, pad: "x".repeat(5000) })).out.state).toBe("denied");
+  const plain = { version: "artifact-review.v1", approvalId: v2.approvalId, revision: v2.revision, executes: false, decision: "REJECTED", committed: true, receiptRef, decidedAtMs: 1 };
+  expect((await ask(plain)).out).toEqual({ state: "committed", approvalId: v2.approvalId, revision: v2.revision, decision: "REJECTED", receiptRef, decidedAtMs: 1, authorizes: false });
 });

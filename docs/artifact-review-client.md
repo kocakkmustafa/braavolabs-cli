@@ -31,3 +31,23 @@ braavo code --draft-outcome feature "$REVISION" "$APPROVAL" "$DIGEST"   # printe
 - Any malformed answer, redirect, oversized body, ended session or HTTP 403 reads as `denied`, shown as `unknown`.
 - **An approval starts nothing.** Every result carries `authorizes: false` / `authorized: false`; nothing here resumes, dispatches or
   continues a run.
+
+## Words with a rejection, OFF
+
+`BRAAVO_ARTIFACT_REVIEW_WORDS=true` beside `BRAAVO_ARTIFACT_REVIEW=true`. Turn it on only after the platform has version 2 of the contract:
+an older platform refuses a request that names it. With it off every request, answer and file is as above.
+
+- **Asked for.** `--draft-review` and `--draft-outcome` name `artifact-review.v2`. Only then does a phone that knows it offer a field for words.
+  Only a rejection can carry them; any other answer in version 2 reads as `denied`.
+- **Checked.** The words are shown and used only when their SHA-256 is the signed `wordsDigest` and they keep the platform's rule (1 to 1000
+  characters, no control characters but tab and line feed, no direction signs). Otherwise the rejection stands and the words are not shown.
+- **Once.** The platform gives the words once. They are written down on this computer before the session ends, and shown with `  | ` before every line.
+- **To the agent.** The next `braavo code ... --track-draft <name>` of the same folder, name and kind gives them to the local model in the
+  person's message, after the task: marked as the person's own text, with the rejected draft, every line behind `> `. The run stays
+  read-only, and nothing starts by itself. When the new draft is finished, they are erased; a run that fails leaves them for the next one.
+- **Kept** in `~/.braavo/draft-remarks-v1.sqlite`, readable only by the person: the draft from the moment it is sent, the words from the
+  answer. An answer without words erases the draft there. `--draft-cancel` of the draft erases both, and nothing stays longer than seven
+  days (looked at whenever the file is opened, also with the switch off again).
+- `words` in the JSON line: `kept`, `shown` (they could not be kept: add them to the next task yourself), `gone` (they can no longer be
+  read) or `unproven`. The words themselves stand only in the text for the person.
+- Vectors: `src/forge/__tests__/fixtures/artifact-review-vectors.json`, the platform's file unchanged.
