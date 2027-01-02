@@ -37,7 +37,7 @@ function normalize(source: unknown, catalog: unknown, entries: unknown, incoming
   return { source, catalog, trust: "external-unverified" as const, plugins };
 }
 
-function digest(text: string) {
+export function digest(text: string) {
   return createHash("sha256").update(text).digest("hex");
 }
 

@@ -6,6 +6,7 @@ import { callerIdentityEnabled } from "./caller-proof";
 import { LOCAL_ACCESS_SYNTAX, localAddressEnabled } from "./local-access-syntax";
 import { memoryAskOn, RUN_MEMORY_SYNTAX } from "./memory-consent";
 import { PHONE_CODE_SYNTAX, phoneCodeEnabled } from "./phone-code-syntax";
+import { BRING_SKILL_SYNTAX, skillImportEnabled } from "./bring-skill-syntax";
 import { WORK_COPIES_SYNTAX, workCopiesEnabled } from "./work-copy-syntax";
 /** Command tokens and option syntax stay stable in every language. */
 export const COMMAND_HELP = [
@@ -77,6 +78,8 @@ export function renderHelp(ui: Ui, command?: string, width = process.stdout.isTT
     if (_name === "code" && workCopiesEnabled()) lines.push(ui.primary(WORK_COPIES_SYNTAX), `  ${t("Give a session its own work copy, list the copies or remove one")}`);
     // KOD-02, OFF: the same.
     if (_name === "code" && phoneCodeEnabled()) lines.push(ui.primary(PHONE_CODE_SYNTAX), `  ${t("Choose the projects a message from your phone may start a coding job in, and answer what a job asks")}`);
+    // EK3-05, OFF: the same.
+    if (_name === "skills" && skillImportEnabled()) lines.push(ui.primary(BRING_SKILL_SYNTAX), `  ${t("Bring one skill from a Claude or Codex folder, look at it and switch it on")}`);
     if (_name === "audit")lines.push(ui.primary("braavo audit evidence --run <runId> [--json]"),
       "  Show matched server receipts and evidence sources (no independent verification).");
   }
